@@ -1,5 +1,5 @@
 """Porta de status da VM (spec 2026-10-18 §4.10). cd /opt/friday/status && python3 -m unittest -q"""
-import json, os, sqlite3, tempfile, threading, unittest, urllib.error, urllib.request
+import json, os, shutil, sqlite3, tempfile, threading, unittest, urllib.error, urllib.request
 
 import friday_status as fs
 
@@ -17,6 +17,7 @@ class Deps:
     def lucid(self): return {"date": "2026-10-20", "status": "ok"}
     def memory_views(self): return {"mode": "ab", "sessions": {"off": 3, "on": 2}, "since": "2026-10-22T09:00:00-03:00"}
     def memory_watcher(self): return {"degraded": False, "since": None, "reason": None}
+    def openclaw_version(self): return "2026.11.6"
     def meminfo(self): return "MemTotal: 11534336 kB\nMemAvailable: 6291456 kB\n"
     def log_tail(self): return self.log
     def activity(self): return self._activity
@@ -58,7 +59,7 @@ class TestServidor(Base):
         self.assertEqual(codigo, 200)
         self.assertEqual(corpo, '{"ready": true, "last_dream": "2026-10-20T05:00:00.000Z", "restarted_in_process": false, '
                                 '"warm_brain": {"key": "on", "patched": true, "at": "2026-10-20T01:00:00-03:00"}, '
-                                '"memory": {"total_mb": 11264, "available_mb": 6144}, "openclaw_version": "2026.9.9", '
+                                '"memory": {"total_mb": 11264, "available_mb": 6144}, "openclaw_version": "2026.11.6", '
                                 '"lucid": {"date": "2026-10-20", "status": "ok"}, "memory_views": {"mode": "ab", '
                                 '"sessions": {"off": 3, "on": 2}, "since": "2026-10-22T09:00:00-03:00"}, '
                                 '"memory_watcher": {"degraded": false, "since": null, "reason": null}}')
@@ -109,6 +110,27 @@ class TestServidor(Base):
     def test_rota_desconhecida_404(self):
         self.sobe(Deps())
         self.assertEqual(self.chamar("GET", "/v1/outra"), (404, '{"error": "not_found"}'))
+
+
+class TestOpenclawVersion(unittest.TestCase):
+    """28/11: a versão era fixa no código e ficou em 2026.9.9 depois do bump; agora vem do que o gateway anotou."""
+
+    def _w(self, texto):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        p = os.path.join(d, "openclaw.version")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(texto)
+        return p
+
+    def test_le_a_versao_anotada(self):
+        self.assertEqual(fs.openclaw_version(self._w("2026.11.6\n")), "2026.11.6")
+        self.assertEqual(fs.openclaw_version(self._w("2026.11.10-beta.3\n")), "2026.11.10-beta.3")
+
+    def test_sem_arquivo_ou_lixo_e_none(self):
+        self.assertIsNone(fs.openclaw_version("/nao/existe"))
+        self.assertIsNone(fs.openclaw_version(self._w("")))
+        self.assertIsNone(fs.openclaw_version(self._w("qualquer coisa\n")))
 
 
 class TestLucidEVistas(unittest.TestCase):
