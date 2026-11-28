@@ -37,8 +37,9 @@ jq 'def secret: test("token|secret|password|apikey|api_key"; "i");
     walk(if type == "object" then with_entries(if (.key | secret) and (.value | type) == "string"
          then .value = "REDACTED" else . end) else . end)' "$OC/openclaw.json" > "$S/openclaw.json"
 
-# colunas que guardam credencial: a tabela inteira é esvaziada na cópia (levantadas na 2026.9.9 em 19/10)
-SECRET_COLS="'token','tokens_json','private_key_pem','store_json','hmac_key','credential_hash','claim_token','dispatch_token'"
+# colunas que guardam credencial: a tabela inteira é esvaziada na cópia (levantadas na 2026.9.9 em 19/10; socket_token
+# na 2026.11.6 em 28/11, no banco novo client/credentials.sqlite)
+SECRET_COLS="'token','tokens_json','private_key_pem','store_json','hmac_key','credential_hash','claim_token','dispatch_token','socket_token'"
 SECRET_TABLES="'audit_identity_keys','device_pairing_pending','device_identities','secret_store_entries'"
 # o cofre do OpenClaw (secret_store_entries) guarda o valor das SecretRef do openclaw.json, como o botToken do
 # Telegram (revisão final de 19/10); toda tabela com "secret" no nome também é esvaziada
