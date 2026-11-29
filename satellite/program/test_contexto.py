@@ -1,11 +1,12 @@
 """cd satellite/program && python3 -m unittest test_contexto -v"""
-import os, tempfile, unittest
+import os, shutil, tempfile, unittest
 import contexto as c
 
 
 class TestContexto(unittest.TestCase):
     def setUp(self):
-        self.d = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
 
     def p(self, n, size=0):
         path = os.path.join(self.d, n)
