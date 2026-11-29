@@ -1,0 +1,281 @@
+"""Links each satellite to its own Music Assistant player (spec 2026-11-29-satellite-music-link).
+
+The voice reads `player` from the satellite catalog; without it the model invents player ids. Sendspin's client id is
+the MAC of whichever interface it picks, and only the Music Assistant client inside Home Assistant knows it (the
+`up…` id of the HA device is random), so the satellite reports its MACs and they are matched here. A working recorded
+player is never replaced or touched. Nothing here is a provisioning step and no failure leaves this module.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+import json
+import logging
+
+from homeassistant.components import persistent_notification
+from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.util import slugify
+
+from . import provisioning
+from .const import DEVICE_KIND_SATELLITE, DOMAIN
+from .entity import SETTINGS_AREA
+
+_LOGGER = logging.getLogger(__name__)
+
+MA_DOMAIN = "music_assistant"
+SATELLITE_PLAYER_MODEL = "sendspin-cli"
+ENTITY_PREFIX = "media_player.friday_"
+PASS_EVERY = timedelta(minutes=10)
+NEW_PLAYER_SETTLE_S = 10  # a new entity has no state yet, and Music Assistant is still linking its protocols
+
+
+def _read_catalog() -> dict:
+    try:
+        with open(provisioning.SATELLITES_JSON, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+async def _catalog_entry(hass: HomeAssistant, sat_id: str) -> dict | None:
+    entry = (await hass.async_add_executor_job(_read_catalog)).get(sat_id)
+    return entry if isinstance(entry, dict) else None
+
+
+async def _record(hass: HomeAssistant, sat_id: str, entity_id: str) -> None:
+    await hass.async_add_executor_job(
+        provisioning.write_registry, provisioning.SATELLITES_JSON, sat_id, {"player": entity_id})
+
+
+def _mac(value) -> str:
+    return str(value).strip().lower().replace("-", ":")
+
+
+def _matching_player_ids(hass: HomeAssistant, macs: set[str]) -> list[str] | None:
+    """Music Assistant players whose Sendspin output is one of `macs`; None without a usable Music Assistant."""
+    entries = hass.config_entries.async_loaded_entries(MA_DOMAIN)
+    if not entries:
+        return None
+    try:  # the MA integration's client: not a public contract, so any change there only stops the linking
+        return sorted(
+            player.player_id
+            for entry in entries for player in entry.runtime_data.mass.players
+            if any(o.protocol_domain == "sendspin" and _mac(o.output_protocol_id) in macs
+                   for o in player.output_protocols))
+    except (AttributeError, TypeError) as err:
+        _LOGGER.warning("Music Assistant players cannot be read (%s): satellite players are not linked", err)
+        return None
+
+
+def _usable(hass: HomeAssistant, entity_id: str) -> bool:
+    state = hass.states.get(entity_id)
+    return state is not None and state.state != STATE_UNAVAILABLE
+
+
+def _satellite_area(hass: HomeAssistant, entry, sat_id: str):
+    for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id):
+        if provisioning.satellite_id(device) == sat_id:
+            area = ar.async_get(hass).async_get_area(device.area_id) if device.area_id else None
+            return area if area is not None and area.name != SETTINGS_AREA else None
+    return None
+
+
+def _connection(entry, sat_id: str):
+    for connection in entry.runtime_data.values():
+        hello = connection.hello
+        if (connection.connected and hello is not None and hello.device.get("kind") == DEVICE_KIND_SATELLITE
+                and hello.device.get("id") == sat_id):
+            return connection
+    return None
+
+
+def _free_entity_id(hass: HomeAssistant, wanted: str) -> str:
+    registry, candidate, n = er.async_get(hass), wanted, 1
+    while registry.async_get(candidate) is not None or hass.states.get(candidate) is not None:
+        n += 1
+        candidate = f"{wanted}_{n}"
+    return candidate
+
+
+def _adopt(hass: HomeAssistant, entity_id: str, area) -> str:
+    """Name, place and expose a player that is being linked. Returns its (possibly new) entity id."""
+    registry, devices = er.async_get(hass), dr.async_get(hass)
+    entity = registry.async_get(entity_id)
+    device = devices.async_get(entity.device_id) if entity.device_id else None
+    named_by_a_person = device is not None and bool(device.name_by_user)
+    if not entity_id.startswith(ENTITY_PREFIX) and not named_by_a_person:
+        new_id = _free_entity_id(hass, f"{ENTITY_PREFIX}{slugify(area.name)}")
+        registry.async_update_entity(entity_id, new_entity_id=new_id)
+        entity_id = new_id
+    if device is not None:
+        changes = {"area_id": area.id}
+        if not named_by_a_person:
+            changes["name_by_user"] = f"F.R.I.D.A.Y. {area.name}"
+        devices.async_update_device(device.id, **changes)
+    async_expose_entity(hass, "conversation", entity_id, True)
+    return entity_id
+
+
+def _notify(hass: HomeAssistant, sat_id: str, message: str) -> None:
+    persistent_notification.async_create(
+        hass, f"Satellite {sat_id}: {message}", title="F.R.I.D.A.Y. satellite music",
+        notification_id=f"friday_music_{sat_id}")
+
+
+def _lock(hass: HomeAssistant, sat_id: str) -> asyncio.Lock:
+    return hass.data.setdefault(DOMAIN, {}).setdefault("music_locks", {}).setdefault(sat_id, asyncio.Lock())
+
+
+async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
+    """Makes the catalog's `player` point to this satellite's player when it points to nothing that works."""
+    async with _lock(hass, sat_id):
+        catalog = await _catalog_entry(hass, sat_id)
+        if catalog is None:
+            return "no_registry"
+        current = catalog.get("player")
+        if current and _usable(hass, current):
+            return "kept"
+        if not hass.config_entries.async_loaded_entries(MA_DOMAIN):
+            return "no_ma"
+        area = _satellite_area(hass, entry, sat_id)
+        if area is None:
+            return "no_area"  # the names come from the room: the area change starts another try
+        connection = _connection(entry, sat_id)
+        if connection is None:
+            return "offline"
+        try:
+            info = await connection.send("provision_info", timeout=15)
+        except HomeAssistantError:
+            return "offline"
+        macs = {_mac(m) for m in (info or {}).get("macs") or []}
+        if not macs:
+            return "no_macs"  # an agent older than this
+        player_ids = _matching_player_ids(hass, macs)
+        if player_ids is None:
+            return "no_ma"
+        registry = er.async_get(hass)
+        found = [eid for pid in player_ids
+                 if (eid := registry.async_get_entity_id("media_player", MA_DOMAIN, pid)) and _usable(hass, eid)]
+        if not found:
+            told = hass.data[DOMAIN].setdefault("music_not_found", set())
+            if not current and sat_id not in told:
+                told.add(sat_id)
+                _notify(hass, sat_id, "its Music Assistant player was not found yet (is the speaker plugged in and "
+                                      "Music Assistant running?). It is linked as soon as it shows up.")
+            return "not_found"
+        entity_id = _adopt(hass, found[0], area)
+        await _record(hass, sat_id, entity_id)
+        _LOGGER.info("Satellite %s plays music on %s", sat_id, entity_id)
+        _notify(hass, sat_id, f"music now plays on {entity_id}. One step is manual: in Music Assistant, open this "
+                              "player's settings and set Volume control to the satellite's volume number (or to the "
+                              "house mirror of it).")
+        return "linked"
+
+
+async def async_follow_area(hass: HomeAssistant, entry, sat_id: str) -> None:
+    """The satellite changed area: its player goes along. Names and entity ids stay."""
+    catalog = await _catalog_entry(hass, sat_id)
+    entity = er.async_get(hass).async_get((catalog or {}).get("player") or "")
+    if entity is None or entity.platform != MA_DOMAIN or not entity.device_id:
+        return
+    devices = dr.async_get(hass)
+    player = devices.async_get(entity.device_id)
+    area = _satellite_area(hass, entry, sat_id)
+    # a catalog pointed by hand at the TV (or any other player) must not move that device around
+    if area is not None and player is not None and player.model == SATELLITE_PLAYER_MODEL:
+        devices.async_update_device(player.id, area_id=area.id)
+
+
+async def async_player_renamed(hass: HomeAssistant, old: str, new: str) -> None:
+    """The recorded player was renamed in Home Assistant: the catalog keeps the person's choice."""
+    for sat_id, catalog in (await hass.async_add_executor_job(_read_catalog)).items():
+        if isinstance(catalog, dict) and catalog.get("player") == old:
+            await _record(hass, sat_id, new)
+
+
+def _satellite_ids(hass: HomeAssistant, entry) -> list[str]:
+    return [sat_id for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+            if (sat_id := provisioning.satellite_id(device))]
+
+
+async def _safely(coro, what: str) -> None:
+    try:
+        await coro
+    except Exception:  # noqa: BLE001 - music is optional: nothing here may reach the rest of the integration
+        _LOGGER.exception("Satellite music link failed: %s", what)
+
+
+async def async_link_all(hass: HomeAssistant, entry) -> None:
+    for sat_id in _satellite_ids(hass, entry):
+        await _safely(async_link(hass, entry, sat_id), sat_id)
+
+
+@callback
+def async_setup(hass: HomeAssistant, entry) -> None:
+    """Tries again whenever something that was missing may have shown up: no deadline during onboarding."""
+    def _task(coro, what: str) -> None:
+        entry.async_create_background_task(hass, _safely(coro, what), f"friday music link {what}")
+
+    @callback
+    def _pass(_now=None) -> None:
+        _task(async_link_all(hass, entry), "pass")
+
+    def _on_connection(connection):
+        @callback
+        def _on_up(up: bool) -> None:
+            hello = connection.hello
+            if up and hello is not None and hello.device.get("kind") == DEVICE_KIND_SATELLITE:
+                _task(async_link(hass, entry, hello.device.get("id")), "connected")
+        return _on_up
+
+    for connection in entry.runtime_data.values():
+        if hasattr(connection, "add_availability_listener"):
+            entry.async_on_unload(connection.add_availability_listener(_on_connection(connection)))
+
+    @callback
+    def _on_device(event) -> None:
+        if event.data.get("action") != "update" or "area_id" not in (event.data.get("changes") or {}):
+            return
+        device = dr.async_get(hass).async_get(event.data.get("device_id"))
+        sat_id = provisioning.satellite_id(device) if device else None
+        if sat_id is None:
+            return
+
+        async def _moved() -> None:
+            await async_follow_area(hass, entry, sat_id)
+            await async_link(hass, entry, sat_id)
+
+        _task(_moved(), "area")
+
+    pending: list = []
+
+    @callback
+    def _on_entity(event) -> None:
+        action, entity_id = event.data.get("action"), event.data.get("entity_id", "")
+        if not entity_id.startswith("media_player."):
+            return
+        entity = er.async_get(hass).async_get(entity_id)
+        if entity is None or entity.platform != MA_DOMAIN:
+            return
+        if action == "create":
+            _cancel_pending()
+            pending.append(async_call_later(hass, NEW_PLAYER_SETTLE_S, _pass))
+        elif action == "update" and (old := event.data.get("old_entity_id")):
+            _task(async_player_renamed(hass, old, entity_id), "renamed")
+
+    @callback
+    def _cancel_pending() -> None:
+        while pending:
+            pending.pop()()
+
+    entry.async_on_unload(hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, _on_device))
+    entry.async_on_unload(hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _on_entity))
+    entry.async_on_unload(async_track_time_interval(hass, _pass, PASS_EVERY))
+    entry.async_on_unload(_cancel_pending)

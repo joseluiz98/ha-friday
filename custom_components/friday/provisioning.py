@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import functools
 import json
 import logging
 import os
 import re
+import threading
 import time
 from typing import Any
 
@@ -49,10 +51,23 @@ CONNECT_WAIT_S = 90
 DONE, FAILED = "done", "failed"
 
 
+# Every change is a read-modify-write from an executor thread; an area change writes the room and the player at once.
+_REGISTRY_LOCK = threading.RLock()
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _REGISTRY_LOCK:
+            return fn(*args, **kwargs)
+    return wrapper
+
+
 class StepError(Exception):
     """A step failed; the message is a short reason for the log."""
 
 
+@_locked
 def write_registry(path: str, sat_id: str, fields: dict[str, Any], defaults: dict[str, Any] | None = None) -> None:
     """Merge `fields` into the satellite's entry of satellites.json; other entries untouched. Atomic, 600, and a
     `.bak.<date>` copy the first time the file is changed each day."""
@@ -125,6 +140,7 @@ def sync_registry_rooms(hass: HomeAssistant, entry) -> None:
             _write_room(hass, sat_id, area.name if area else "")
 
 
+@_locked
 def remove_from_registry(path: str, sat_id: str) -> None:
     """The satellite left the house: its line (with the port password) goes away; other entries untouched."""
     try:

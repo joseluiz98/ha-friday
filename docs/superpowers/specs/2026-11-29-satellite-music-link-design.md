@@ -24,7 +24,7 @@ cadastro dos satélites: a voz inventava ids (`media_player.echo_da_sala`) ou us
 ## Comportamento (decisões do dono, 29/11)
 1. Ao ligar um player novo, quando o satélite já tem área: `entity_id` vira `media_player.friday_<cômodo>`
    (`_2` se ocupado) e o aparelho `F.R.I.D.A.Y. <cômodo>`, se não houver nome dado pela pessoa. Um `entity_id` que já
-   começa com `media_player.friday_` não é renomeado. O player vai para a área do satélite, é exposto ao Assist e
+   começa com `media_player.friday_`, ou de um aparelho a que a pessoa já deu nome, não é renomeado. O player vai para a área do satélite, é exposto ao Assist e
    gravado em `player`.
 2. Mudou a área do satélite no HA, o player muda junto (também MK1/MK2). Nomes e `entity_id` não mudam depois.
 3. `player` gravado ausente ou `unavailable` e há outro disponível com um MAC do satélite: troca sozinho. Player
@@ -37,6 +37,8 @@ cadastro dos satélites: a voz inventava ids (`media_player.echo_da_sala`) ou us
 - Notificação no HA: ao ligar (lembra o "Volume control") e, uma vez por execução do HA, quando um satélite sem
   `player` e com área não acha o seu.
 - Agente antigo (sem `macs` no `provision_info`): nada acontece.
+- A área só é seguida por um aparelho do MA com modelo `sendspin-cli` (um `player` apontado à mão para a TV não é
+  movido).
 - Imagem: `sendspin-cli.conf` sem `name` fixo (o player nasce com o hostname). Satélites atuais não mudam.
 
 ## Fora do escopo

@@ -1,0 +1,268 @@
+"""Satellite <-> Music Assistant player link (spec 2026-11-29-satellite-music-link)."""
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+
+from custom_components.friday import music_link as ml
+from custom_components.friday import provisioning as pv
+from custom_components.friday.const import DOMAIN
+
+from .test_provisioning import SAT, Conn, good_server, make, notes, reg  # noqa: F401
+
+CABLE, WIFI, OTHER = (":".join(["02", "00", "5e", "00", "00", last]) for last in ("01", "02", "99"))
+MACS = {"macs": [CABLE, WIFI]}
+
+
+def ma_player(player_id, mac):
+    return SimpleNamespace(player_id=player_id, provider="universal_player", output_protocols=[
+        SimpleNamespace(output_protocol_id=mac, protocol_domain="sendspin")])
+
+
+@pytest.fixture
+async def house(hass, reg, notes):
+    """A paired satellite in the Living Room, registered without a player, and a loaded Music Assistant."""
+    assert await async_setup_component(hass, "homeassistant", {})
+    data = json.loads(reg.read_text())
+    data[SAT] = {"comodo": "Living Room", "senha": "x", "ip": "192.0.2.60"}
+    reg.write_text(json.dumps(data))
+    sat = Conn("satellite", {"provision_info": MACS})
+    entry, _, _ = make(hass, sat, good_server(), provisioned=True)
+    area = ar.async_get(hass).async_create("Living Room")
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, config_subentry_id="s1", identifiers={(DOMAIN, SAT)})
+    dr.async_get(hass).async_update_device(device.id, area_id=area.id)
+    players = []
+    ma = MockConfigEntry(domain="music_assistant", title="Music Assistant")
+    ma.add_to_hass(hass)
+    ma.runtime_data = SimpleNamespace(mass=SimpleNamespace(players=players))
+    ma.mock_state(hass, ConfigEntryState.LOADED)
+
+    @callback
+    def _move_state(event):  # a real entity takes its state along when renamed
+        old = event.data.get("old_entity_id")
+        if old and (state := hass.states.get(old)) is not None:
+            hass.states.async_remove(old)
+            hass.states.async_set(event.data["entity_id"], state.state)
+
+    hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _move_state)
+
+    def add(player_id, mac, object_id, state="idle", name="Kitchen Pi"):
+        players.append(ma_player(player_id, mac))
+        dev = dr.async_get(hass).async_get_or_create(
+            config_entry_id=ma.entry_id, identifiers={("music_assistant", player_id)}, name=name, model="sendspin-cli")
+        ent = er.async_get(hass).async_get_or_create(
+            "media_player", "music_assistant", player_id, config_entry=ma, device_id=dev.id,
+            suggested_object_id=object_id)
+        if state is not None:
+            hass.states.async_set(ent.entity_id, state)
+        return ent.entity_id, dev.id
+
+    def recorded():
+        return json.loads(reg.read_text())[SAT].get("player")
+
+    def record(entity_id):
+        d = json.loads(reg.read_text())
+        d[SAT]["player"] = entity_id
+        reg.write_text(json.dumps(d))
+
+    yield SimpleNamespace(entry=entry, sat=sat, area=area, device=device, ma=ma, add=add, recorded=recorded,
+                          record=record, reg=reg, notes=notes)
+    ma.mock_state(hass, ConfigEntryState.NOT_LOADED)  # or teardown would import the real Music Assistant client
+
+
+def exposed_on_purpose(hass, entity_id):
+    """An explicit choice in the registry (a test Home Assistant exposes new entities by itself; the house does not)."""
+    return er.async_get(hass).async_get(entity_id).options.get("conversation", {}).get("should_expose") is True
+
+
+async def link(hass, house, sat_id=SAT):
+    return await ml.async_link(hass, house.entry, sat_id)
+
+
+async def test_new_satellite_gets_its_player_named_placed_and_exposed(hass, house):
+    house.add("upother", OTHER, "office")
+    old, ma_dev = house.add("upmine", CABLE, "escritorio_3")
+    assert await link(hass, house) == "linked"
+    new = "media_player.friday_living_room"
+    assert house.recorded() == new
+    assert er.async_get(hass).async_get(new).unique_id == "upmine"
+    assert er.async_get(hass).async_get(old) is None
+    dev = dr.async_get(hass).async_get(ma_dev)
+    assert dev.area_id == house.area.id and dev.name_by_user == "F.R.I.D.A.Y. Living Room"
+    assert exposed_on_purpose(hass, new)
+    assert "Volume control" in house.notes.create.call_args.args[1]
+    assert json.loads(house.reg.read_text())["sat-0a1b2c"]["player"] == "media_player.escritorio"
+
+
+async def test_taken_entity_id_gets_a_suffix(hass, house):
+    er.async_get(hass).async_get_or_create("media_player", "test", "x", suggested_object_id="friday_living_room")
+    house.add("upmine", WIFI, "pi")
+    assert await link(hass, house) == "linked"
+    assert house.recorded() == "media_player.friday_living_room_2"
+
+
+async def test_friday_entity_id_is_kept(hass, house):
+    house.add("upmine", CABLE, "friday_kitchen")
+    assert await link(hass, house) == "linked"
+    assert house.recorded() == "media_player.friday_kitchen"
+
+
+async def test_a_name_given_by_a_person_is_kept(hass, house):
+    eid, ma_dev = house.add("upmine", CABLE, "jukebox")
+    dr.async_get(hass).async_update_device(ma_dev, name_by_user="Jukebox")
+    assert await link(hass, house) == "linked"
+    assert house.recorded() == eid
+    assert dr.async_get(hass).async_get(ma_dev).name_by_user == "Jukebox"
+
+
+async def test_working_player_is_never_touched_nor_the_satellite_asked(hass, house):
+    eid, _ = house.add("uptv", OTHER, "tv")
+    house.add("upmine", CABLE, "pi")
+    house.record(eid)
+    assert await link(hass, house) == "kept"
+    assert house.recorded() == eid and house.sat.calls == []
+    assert not exposed_on_purpose(hass, eid) and not house.notes.create.called
+
+
+@pytest.mark.parametrize("old_state", ["unavailable", None])
+async def test_dangling_player_is_replaced_by_the_available_one(hass, house, old_state):
+    old, _ = house.add("upold", CABLE, "friday_living_room", state=old_state)
+    house.add("upnew", WIFI, "pi")
+    house.record(old)
+    assert await link(hass, house) == "linked"
+    assert house.recorded() == "media_player.friday_living_room_2"
+
+
+@pytest.mark.parametrize("candidate", [None, "unavailable"])
+async def test_dangling_player_without_an_available_candidate_is_left(hass, house, candidate):
+    house.record("media_player.gone")
+    if candidate:
+        house.add("upnew", WIFI, "pi", state=candidate)
+    assert await link(hass, house) == "not_found"
+    assert house.recorded() == "media_player.gone"
+    assert not house.notes.create.called
+
+
+async def test_offline_satellite_changes_nothing(hass, house):
+    house.add("upmine", CABLE, "pi")
+    house.sat.connected = False
+    assert await link(hass, house) == "offline"
+    house.sat.connected = True
+    house.sat.responses["provision_info"] = HomeAssistantError("timeout")
+    assert await link(hass, house) == "offline"
+    assert house.recorded() is None
+
+
+async def test_old_agent_no_area_unknown_satellite_and_no_music_assistant(hass, house):
+    house.add("upmine", CABLE, "pi")
+    house.sat.responses["provision_info"] = {}
+    assert await link(hass, house) == "no_macs"
+    dr.async_get(hass).async_update_device(house.device.id, area_id=None)
+    assert await link(hass, house) == "no_area"
+    assert await link(hass, house, "sat-ffffff") == "no_registry"
+    assert "sat-ffffff" not in json.loads(house.reg.read_text())
+    house.ma.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    assert await link(hass, house) == "no_ma"
+    assert house.recorded() is None
+
+
+async def test_changed_music_assistant_internals_fail_soft(hass, house):
+    house.ma.runtime_data = SimpleNamespace()
+    assert await link(hass, house) == "no_ma"
+
+
+async def test_not_found_notifies_once(hass, house):
+    assert await link(hass, house) == "not_found"
+    assert await link(hass, house) == "not_found"
+    assert house.notes.create.call_count == 1
+
+
+async def test_concurrent_triggers_rename_once(hass, house):
+    house.add("upmine", CABLE, "pi")
+
+    async def slow_info(*_, **__):
+        await asyncio.sleep(0)
+        return MACS
+
+    house.sat.send = slow_info
+    results = await asyncio.gather(link(hass, house), link(hass, house))
+    assert sorted(results) == ["kept", "linked"]
+    assert house.recorded() == "media_player.friday_living_room"
+
+
+async def test_player_follows_the_satellite_area_without_renaming(hass, house):
+    eid, ma_dev = house.add("upmine", CABLE, "escritorio")
+    house.record(eid)
+    office = ar.async_get(hass).async_create("Office")
+    dr.async_get(hass).async_update_device(house.device.id, area_id=office.id)
+    await ml.async_follow_area(hass, house.entry, SAT)
+    assert dr.async_get(hass).async_get(ma_dev).area_id == office.id
+    assert house.recorded() == eid and dr.async_get(hass).async_get(ma_dev).name_by_user is None
+
+
+async def test_follow_area_never_moves_a_player_that_is_not_a_satellite(hass, house):
+    eid, ma_dev = house.add("uptv", OTHER, "tv")
+    dr.async_get(hass).async_update_device(ma_dev, model="UAU7700")
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=house.ma.entry_id, identifiers={("music_assistant", "uptv")}, model="UAU7700")
+    house.record(eid)
+    await ml.async_follow_area(hass, house.entry, SAT)
+    assert dr.async_get(hass).async_get(ma_dev).area_id is None
+
+
+async def test_setup_follows_renames_new_players_and_area_changes(hass, house):
+    ml.async_setup(hass, house.entry)
+    _, ma_dev = house.add("upmine", CABLE, "pi")  # the entity-created event starts a delayed pass
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=ml.NEW_PLAYER_SETTLE_S + 1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert house.recorded() == "media_player.friday_living_room"
+
+    er.async_get(hass).async_update_entity("media_player.friday_living_room", new_entity_id="media_player.sofa")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert house.recorded() == "media_player.sofa"
+
+    office = ar.async_get(hass).async_create("Office")
+    dr.async_get(hass).async_update_device(house.device.id, area_id=office.id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert dr.async_get(hass).async_get(ma_dev).area_id == office.id
+    await house.entry._async_process_on_unload(hass)
+
+
+async def test_setup_runs_a_periodic_pass(hass, house):
+    house.add("upmine", CABLE, "pi")
+    ml.async_setup(hass, house.entry)
+    async_fire_time_changed(hass, dt_util.utcnow() + ml.PASS_EVERY + timedelta(seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert house.recorded() == "media_player.friday_living_room"
+    await house.entry._async_process_on_unload(hass)  # unload leaves no timer behind
+
+
+def test_concurrent_catalog_writes_lose_nothing(tmp_path, monkeypatch):
+    """The area change writes `comodo` and the link writes `player` from two executor threads."""
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({SAT: {}}))
+    real_load = json.load
+
+    def slow_load(f):
+        data = real_load(f)
+        time.sleep(0.02)
+        return data
+
+    monkeypatch.setattr(pv.json, "load", slow_load)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda n: pv.write_registry(str(path), SAT, {f"k{n}": n}), range(8)))
+    assert json.loads(path.read_text())[SAT] == {f"k{n}": n for n in range(8)}
