@@ -457,3 +457,99 @@ class TestAprenderTv(unittest.TestCase):
         regra.ocupada = True
         self.assertIsNone(regra.palavra(1.0))
         self.assertFalse(trava.travado)
+
+
+class TestAprenderTvRastreio(TestAprenderTv):
+    CHAVES = ("polls", "read_failures", "zero_energy", "nan_azimuth", "azimuth_phase_s", "azimuth_histogram",
+              "caller_distance_deg")
+
+    def invariante(self, r):
+        self.assertEqual(r["polls"], r["frames"] + r["read_failures"] + r["zero_energy"] + r["nan_azimuth"])
+
+    def test_stored_counts_and_invariant(self):
+        r = self.rodar(self.Placa(az_deg=12.0))
+        self.invariante(r)
+        self.assertEqual(r["polls"], r["frames"])
+        self.assertEqual((r["read_failures"], r["zero_energy"], r["nan_azimuth"]), (0, 0, 0))
+        self.assertAlmostEqual(r["azimuth_phase_s"], doa.CALIB_AZIMUTE_S, delta=0.5)
+        self.assertEqual(sum(r["azimuth_histogram"]), r["frames"])
+        self.assertEqual(r["azimuth_histogram"][0], r["frames"])
+
+    def test_read_failures_counted(self):
+        p = self.Placa()
+        orig = p.read_bounded
+        p.read_bounded = lambda nome: None if int(p.t * 8) % 2 else orig(nome)
+        r = self.rodar(p)
+        self.invariante(r)
+        self.assertGreater(r["read_failures"], 0)
+        self.assertGreater(r["frames"], 0)
+
+    def test_short_list_is_a_read_failure(self):
+        p = self.Placa()
+        p.read_bounded = lambda nome: [1.0]
+        r = self.rodar(p)
+        self.assertEqual((r["reason"], r["frames"], r["read_failures"]), ("too_few_frames", 0, r["polls"]))
+        self.invariante(r)
+
+    def test_zero_energy_counted(self):
+        p = self.Placa()
+        p.read_bounded = lambda nome: [0.0, 0.0, 0.0, 0.0]
+        r = self.rodar(p)
+        self.assertEqual((r["zero_energy"], r["frames"], r["nan_azimuth"]), (r["polls"], 0, 0))
+        self.assertGreater(r["polls"], 0)
+        self.invariante(r)
+
+    def test_nan_azimuth_counted(self):
+        p = self.Placa()
+        p.read_bounded = lambda nome: [1.0, 1.0, 1.0, 0.0] if nome == "AEC_SPENERGY_VALUES" else [0, 0, math.nan, 0]
+        r = self.rodar(p)
+        self.assertEqual((r["nan_azimuth"], r["frames"], r["zero_energy"]), (r["polls"], 0, 0))
+        self.invariante(r)
+
+    def test_histogram_wrap_and_sector_boundaries(self):
+        p = self.Placa()
+        graus = [359.9, 0.1, 29.9, 30.01, 330.0, 180.0]
+        seq = iter(range(10 ** 6))
+        def rb(nome):
+            if nome == "AEC_SPENERGY_VALUES":
+                return [1.0, 1.0, 1.0, 0.0]
+            return [0, 0, math.radians(graus[next(seq) % len(graus)]), 0]
+        p.read_bounded = rb
+        r = self.rodar(p)
+        h = r["azimuth_histogram"]
+        self.assertEqual(len(h), 12)
+        self.assertEqual(sum(h), r["frames"])
+        esperado = [0] * 12
+        for i in range(r["frames"]):
+            esperado[int(graus[i % 6] // 30)] += 1  # 359.9/330.0 -> 11, 0.1/29.9 -> 0, 30.01 -> 1, 180.0 -> 6
+        self.assertEqual(h, esperado)
+        self.assertGreater(h[11], 0)
+        self.assertGreater(h[1], 0)
+
+    def test_caller_distance_with_and_without_history(self):
+        self.assertIsNone(self.rodar(self.Placa(az_deg=12.0))["caller_distance_deg"])
+        r = self.rodar(self.Placa(az_deg=12.0), hist=rad(200))
+        self.assertAlmostEqual(r["caller_distance_deg"], 172.0, delta=1.5)
+        self.assertEqual(r["result"], "stored")
+
+    def test_refused_paths_carry_the_keys(self):
+        p = self.Placa()
+        p.read_bounded = lambda nome: [0.0, 0.0, 0.0, 0.0]
+        casos = [self.rodar(p), self.rodar(self.Placa(espalhado=True)), self.rodar(self.Placa(), hist=rad(40)),
+                 self.rodar(self.Placa(parar_na_elev=3))]
+        q = self.Placa(); q.falha = 1 + 3 * 3 + 1
+        casos.append(self.rodar(q))
+        r0 = self.Placa(); r0.parar = lambda: True
+        casos.append(self.rodar(r0))
+        self.assertEqual([c["reason"] for c in casos],
+                         ["too_few_frames", "spread", "near_caller", "aborted", "error", "aborted"])
+        for c in casos:
+            for k in self.CHAVES:
+                self.assertIn(k, c)
+            self.invariante(c)
+        self.assertEqual(casos[2]["caller_distance_deg"], round(casos[2]["caller_distance_deg"], 1))
+        self.assertEqual(casos[5]["polls"], 0)
+
+    def test_empty_result_helper(self):
+        r = doa.resultado_tv_vazio()
+        self.assertEqual((r["azimuth_histogram"], r["polls"], r["caller_distance_deg"]), ([0] * 12, 0, None))

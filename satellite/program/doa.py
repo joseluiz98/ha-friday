@@ -323,24 +323,40 @@ def _percentil90(valores):
     return v[max(0, math.ceil(0.9 * len(v)) - 1)]
 
 
+def resultado_tv_vazio():
+    """The neutral result dict of aprender_tv (also the fallback of the caller when the routine itself crashes)."""
+    return {"result": "refused", "reason": None, "azimuth_deg": None, "elevation_deg": None, "spread_deg": None,
+            "frames": 0, "energy_by_elevation": [], "polls": 0, "read_failures": 0, "zero_energy": 0,
+            "nan_azimuth": 0, "azimuth_phase_s": 0.0, "azimuth_histogram": [0] * 12, "caller_distance_deg": None}
+
+
 def aprender_tv(link, agora, dormir, parar, historico_rad):
     """Learn where the TV is (spec D5). Blocking: the program runs it in a thread. Free beam azimuth for 20 s (circular
     median of the frames with energy), then a sweep of the fixed beam's elevation (3 s each, highest mean energy wins).
     Always releases the board at the end. Returns result/reason/azimuth_deg/elevation_deg/spread_deg/frames and
     energy_by_elevation (the means, rounded; empty if the sweep did not run)."""
-    r = {"result": "refused", "reason": None, "azimuth_deg": None, "elevation_deg": None, "spread_deg": None,
-         "frames": 0, "energy_by_elevation": []}
+    r = resultado_tv_vazio()
     try:
         link.write("AEC_FIXEDBEAMSONOFF", [0])
         azimutes, t0 = [], agora()
         while agora() - t0 < CALIB_AZIMUTE_S:
             if parar():
                 r["reason"] = "aborted"
+                r["azimuth_phase_s"] = round(agora() - t0, 1)
                 return r
             e, az = link.read_bounded("AEC_SPENERGY_VALUES"), link.read_bounded("AEC_AZIMUTH_VALUES")
-            if e and az and len(e) > 2 and len(az) > 2 and e[2] > 0 and not math.isnan(az[2]):
+            r["polls"] += 1
+            if not (e and az and len(e) > 2 and len(az) > 2):
+                r["read_failures"] += 1
+            elif not e[2] > 0:
+                r["zero_energy"] += 1
+            elif math.isnan(az[2]):
+                r["nan_azimuth"] += 1
+            else:
                 azimutes.append(az[2] % (2 * math.pi))
+                r["azimuth_histogram"][int((math.degrees(azimutes[-1]) % 360) // 30) % 12] += 1
             dormir(PERIODO_LEITURA_S)
+        r["azimuth_phase_s"] = round(agora() - t0, 1)
         r["frames"] = len(azimutes)
         if len(azimutes) < CALIB_MIN_QUADROS:
             r["reason"] = "too_few_frames"
@@ -348,6 +364,8 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
         theta = _mediana_circular(azimutes)
         dispersao = _percentil90([_dif_graus(a, theta) for a in azimutes])
         r["azimuth_deg"], r["spread_deg"] = round(math.degrees(theta) % 360, 1) % 360, round(dispersao, 1)
+        if historico_rad is not None:
+            r["caller_distance_deg"] = round(_dif_graus(theta, historico_rad), 1)
         if dispersao > CALIB_DISPERSAO_MAX_GRAUS:
             r["reason"] = "spread"
             return r
