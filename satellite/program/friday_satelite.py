@@ -157,7 +157,8 @@ class Satelite:
                 inicial = escala.pct_de_db(niveis[nivel], camada["escala"])
         else:
             inicial = self.cfg["volume_pct"]
-        self.volume = vol.ControleVolume(self.mixer_fino, self._gravar_volume, inicial, self.cfg["volume_alertas"])
+        self.volume = vol.ControleVolume(self.mixer_fino, self._gravar_volume, inicial, self.cfg["volume_alertas"],
+                                         ao_mudar=self._barra_volume)
         if fabrica and inicial is not None:
             self._gravar_volume(inicial)
         self.timers = tm.Timers(self._gravar_timers)
@@ -184,6 +185,10 @@ class Satelite:
         except Exception as e:
             print(json.dumps({"volume_ilegivel": f"{type(e).__name__}: {e}"}), flush=True)
             return None
+
+    def _barra_volume(self, pct):
+        """28/11: a barra do anel (só o XVF3800 desenha) a cada mudança de volume pedida."""
+        self.anel.mostrar_volume(pct)
 
     def _gravar_volume(self, pct):
         self.cfg = cfgmod.validar_mudancas(self.cfg, {"volume_pct": pct})

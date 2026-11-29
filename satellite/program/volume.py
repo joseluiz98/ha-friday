@@ -38,7 +38,7 @@ def descrever(pct: int) -> dict:
 
 
 class ControleVolume:
-    def __init__(self, mixer, gravar, pct_inicial, alertas_numero=6):
+    def __init__(self, mixer, gravar, pct_inicial, alertas_numero=6, ao_mudar=None):
         self._mixer = mixer  # mixer_fino.MixerFino
         self._gravar = gravar  # fn(pct): grava o volume no config.json
         self.normal = pct_inicial  # volume da casa em % (None = ainda não se sabe)
@@ -48,6 +48,7 @@ class ControleVolume:
         self._pendente = False
         self._ultima_mudanca = None  # instante da última mudança; None = gravar no próximo tique
         self._rampa = None  # (início, duração_s, posição alvo): alarme crescente (spec 2026-10-21 §11, alarm_ramp_s)
+        self._ao_mudar = ao_mudar  # fn(pct): aviso visual de uma mudança pedida (voz, HA, MA); nunca na rampa nem no alerta
 
     @property
     def posicao(self):
@@ -71,6 +72,11 @@ class ControleVolume:
         self._rampa = None
         self._mixer.escrever(pct)
         self._mudou_normal(pct, agora)
+        if self._ao_mudar is not None:
+            try:
+                self._ao_mudar(pct)
+            except Exception:  # noqa: BLE001 - a luz nunca atrapalha o volume
+                pass
         return pct
 
     def passo(self, delta: int) -> int:
