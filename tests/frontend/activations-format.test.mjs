@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { causeText, rowsFromHistory, fmt, activationEntities, satelliteLabel, playNote, contextName, recordingDay, contextState, label } from "../../custom_components/friday/frontend/activations-format.js";
+import { causeText, rowsFromHistory, fmt, activationEntities, satelliteLabel, playNote, contextName, recordingDay, contextState, tr, daysToList, localDay, CONTEXT_RETRY_MS } from "../../custom_components/friday/frontend/activations-format.js";
 
 test("rows from history, newest first, old events keep only word/score", () => {
   const resp = { "event.friday_sat_8295e1_activation": [
@@ -72,8 +72,21 @@ test("context state: ready only when listed; unknown when the day could not be l
   assert.equal(contextState("quase_20261121_101010.wav", known), "none");
   assert.equal(contextState(null, known), "none");
 });
-test("labels: integration translation first, English fallback", () => {
-  assert.equal(label({ localize: (k) => (k === "component.friday.common.activation_context" ? "Contexto" : "") }, "activation_context", "Context"), "Contexto");
-  assert.equal(label({ localize: () => "" }, "activation_context", "Context"), "Context");
-  assert.equal(label(undefined, "activation_context", "Context"), "Context");
+test("inline strings follow the user's language", () => {
+  assert.equal(tr({ language: "pt-BR" }, "activation_context"), "Contexto");
+  assert.equal(tr({ locale: { language: "pt" } }, "activation_context_missing"), "sem áudio de contexto");
+  assert.equal(tr({ language: "en" }, "activation_context"), "Context");
+  assert.equal(tr(undefined, "activation_context_missing"), "no context recording");
+});
+const rowOf = (entityId, recording) => ({ entityId, recording });
+test("days to list: new days, today again, past days cached, failures not retried for a minute", () => {
+  const rows = [rowOf("e1", "20261121_101010.wav"), rowOf("e1", "sem_voz_20261121_111010.wav"),
+    rowOf("e1", "20261122_101010.wav"), rowOf("e2", "quase_20261122_101010.wav"), rowOf("e2", null)];
+  const todo = (known, failed, now = 1e6) => daysToList(rows, known, failed, now, "20261122");
+  assert.deepEqual(todo({}, {}), [["e1", "20261121"], ["e1", "20261122"]]);
+  const known = { e1: { "20261121": new Set(), "20261122": new Set() } };
+  assert.deepEqual(todo(known, {}), [["e1", "20261122"]]);  // the past day is cached, today is listed again
+  assert.deepEqual(todo(known, { "e1|20261122": 1e6 - 1 }), []);
+  assert.deepEqual(todo(known, { "e1|20261122": 1e6 - CONTEXT_RETRY_MS }), [["e1", "20261122"]]);
+  assert.equal(localDay(new Date(2026, 10, 2)), "20261102");
 });

@@ -1,4 +1,4 @@
-import { causeText, rowsFromHistory, fmt, activationEntities, satelliteLabel, playNote, contextName, contextState, recordingDay, label } from "./activations-format.js";
+import { causeText, rowsFromHistory, fmt, activationEntities, satelliteLabel, playNote, contextName, contextState, tr, daysToList, localDay } from "./activations-format.js";
 
 const PERIODS = [[24, "24 h"], [72, "3 d"], [168, "7 d"]];
 const ALL_TYPES = ["conversation", "rejected", "shadow"];
@@ -18,6 +18,7 @@ class FridayActivationsCard extends HTMLElement {
     this._rows = [];
     this._error = "";
     this._notes = {};
+    this._ctxFailed = {};
     this._ctx = {};  // {entityId: {day: Set(file names)}} of the days listed through the Media source
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     this._render();
@@ -60,25 +61,26 @@ class FridayActivationsCard extends HTMLElement {
     await this._loadContext();
   }
 
-  // Which context files exist: one Media source listing per satellite and day, only for days not listed yet.
+  // Which context files exist: one Media source listing per satellite and day (today's again on every load).
   async _loadContext() {
-    const wanted = new Map();  // `${entityId}|${day}` -> [entityId, day]
-    for (const r of this._rows) {
-      const day = recordingDay(r.recording);
-      if (day && contextName(r.recording) && !this._ctx[r.entityId]?.[day]) wanted.set(`${r.entityId}|${day}`, [r.entityId, day]);
-    }
-    let changed = false;
-    for (const [entityId, day] of wanted.values()) {
-      const dev = this._deviceId(entityId);
-      if (!dev) continue;
+    const now = Date.now();
+    const todo = daysToList(this._rows, this._ctx, this._ctxFailed, now, localDay(new Date(now)))
+      .filter(([entityId]) => this._deviceId(entityId));
+    if (!todo.length) return;
+    const results = await Promise.all(todo.map(async ([entityId, day]) => {
       try {
-        const res = await this._hass.callWS({ type: "media_source/browse_media", media_content_id: `media-source://friday/${dev}/${day}` });
+        const res = await this._hass.callWS({ type: "media_source/browse_media",
+          media_content_id: `media-source://friday/${this._deviceId(entityId)}/${day}` });
         const names = new Set((res?.children ?? []).map((c) => String(c.media_content_id).split("/").pop()));
         (this._ctx[entityId] = this._ctx[entityId] ?? {})[day] = names;
-        changed = true;
-      } catch (err) { /* satellite offline: the day stays unknown and the button stays enabled */ }
-    }
-    if (changed) this._render();
+        delete this._ctxFailed[`${entityId}|${day}`];
+        return true;
+      } catch (err) {  // satellite offline: the day stays unknown (button enabled); not retried for a minute
+        this._ctxFailed[`${entityId}|${day}`] = now;
+        return false;
+      }
+    }));
+    if (results.some(Boolean)) this._render();
   }
 
   _deviceId(entityId) { return this._hass.entities?.[entityId]?.device_id; }
@@ -95,7 +97,7 @@ class FridayActivationsCard extends HTMLElement {
         type: "auth/sign_path", path: `/api/friday/recording/${dev}/${encodeURIComponent(name)}`,
       });
       const res = await fetch(path);
-      if (!res.ok) this._notes[key] = res.status === 404 && name.startsWith("contexto_") ? label(this._hass, "activation_context_missing", "no context recording") : playNote(res.status);
+      if (!res.ok) this._notes[key] = res.status === 404 && name.startsWith("contexto_") ? tr(this._hass, "activation_context_missing") : playNote(res.status);
       else {
         this._src = this._src ?? new Audio();
         this._src.src = URL.createObjectURL(await res.blob());
@@ -141,7 +143,7 @@ class FridayActivationsCard extends HTMLElement {
       const play = r.recording
         ? `<button class="play" data-key="${esc(key)}" data-entity="${esc(r.entityId)}" data-rec="${esc(r.recording)}">&#9654;</button>` : "";
       const state = contextState(r.recording, this._ctx[r.entityId]);
-      const ctxLabel = label(this._hass, "activation_context", "Context");
+      const ctxLabel = tr(this._hass, "activation_context");
       const ctx = state === "none" ? "" : `<button class="ctx" data-key="${esc(key)}" data-entity="${esc(r.entityId)}" data-rec="${esc(contextName(r.recording))}" title="${esc(ctxLabel)}">${esc(ctxLabel)}</button>`;
       return `<div class="row"><span class="t">${r.when.toLocaleTimeString([], { hour12: false })}</span>
         <span class="s">${esc(label(r.entityId))}</span>

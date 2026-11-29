@@ -89,7 +89,36 @@ export function contextState(recording, known) {
   return files.has(ctx) ? "ready" : "none";
 }
 
-// Label from the integration's translations (`common` section), English when the frontend has none.
-export function label(hass, key, fallback) {
-  return hass?.localize?.(`component.friday.common.${key}`) || fallback;
+// Inline strings by the user's language (a custom card does not get the integration's translations).
+const TEXT = {
+  en: { activation_context: "Context", activation_context_missing: "no context recording" },
+  pt: { activation_context: "Contexto", activation_context_missing: "sem áudio de contexto" },
+};
+
+export function tr(hass, key) {
+  const lang = String(hass?.locale?.language ?? hass?.language ?? "en").toLowerCase();
+  return (TEXT[lang.startsWith("pt") ? "pt" : "en"])[key];
+}
+
+export const CONTEXT_RETRY_MS = 60e3;
+
+// Which [entityId, day] listings to fetch now. A day is listed when never listed or when it is today (new clips keep
+// arriving); a failed listing is not retried for CONTEXT_RETRY_MS. known: {entityId: {day: Set}}, failedAt: {"entity|day": ms}.
+export function daysToList(rows, known, failedAt, now, today) {
+  const out = new Map();
+  for (const r of rows) {
+    const day = recordingDay(r.recording);
+    if (!day || !contextName(r.recording)) continue;
+    const key = `${r.entityId}|${day}`;
+    const listed = Boolean(known?.[r.entityId]?.[day]);
+    if (listed && day !== today) continue;
+    if (now - (failedAt?.[key] ?? -Infinity) < CONTEXT_RETRY_MS) continue;
+    out.set(key, [r.entityId, day]);
+  }
+  return [...out.values()];
+}
+
+export function localDay(date) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}`;
 }
