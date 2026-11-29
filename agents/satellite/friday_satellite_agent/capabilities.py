@@ -6,6 +6,7 @@ program's local events into protocol state, events and counters (idempotent).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -54,8 +55,14 @@ def percent_from_position(pos) -> int:
     return round(int(pos) * 100 / 11)
 
 
-def position_from_percent(pct) -> int:
-    return max(1, round(float(pct) * 11 / 100))
+def serialized(fn):
+    """One run at a time, in call order: a read that started before a change can never publish after it."""
+    lock = asyncio.Lock()
+
+    async def run(*args, **kwargs):
+        async with lock:
+            return await fn(*args, **kwargs)
+    return run
 
 
 def _d(key, platform, name, **kw) -> dict:
@@ -108,6 +115,9 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
         # the recordings reach the VM (mtime of the local stamp the sync script writes after a whole upload)
         _d("record_ambient", "switch", "Record ambient audio", category=c, icon="mdi:waveform", hidden=True),
         _d("record_activations", "switch", "Record activations", category=c, icon="mdi:record-rec", hidden=True),
+        # 27/11: music-tolerant wake word (program music_wake.py); Advanced step only. Auto = on with the Jabra
+        _d("music_tolerant_wake", "switch", "Wake word tolerant to music", category=c, icon="mdi:music-note",
+           hidden=True),
         _d("recordings_sync_last_ok", "sensor", "Recordings sync last OK", device_class="timestamp",
            category="diagnostic"),
     ]
@@ -182,6 +192,15 @@ def timers_state(timers) -> dict:
                                       "duration_s": t.get("duracao_s"), "total_active": len(valid)}}
 
 
+def music_tolerant(cfg: dict, board: str | None) -> bool:
+    """27/11: the effective state (program music_wake.enabled): an explicit bool wins; None = on with the Jabra
+    (an unknown board is the Jabra, as in the program's placa.ler_placa)."""
+    v = cfg.get("music_relaxed_wake")
+    if isinstance(v, bool):
+        return v
+    return board in (None, "jabra")
+
+
 class Mapper:
     def __init__(self, board: str | None = None) -> None:
         self.board = board  # the XVF-only keys exist only on the XVF3800
@@ -206,9 +225,14 @@ class Mapper:
         follow = cfg.get("continuacao_s")
         if isinstance(follow, int) and not isinstance(follow, bool) and follow > 0:
             self.last_follow_up = follow
-        pos = cfg.get("volume")
-        if pos is None and status:
-            pos = status.get("volume")
+        pct = status.get("volume_pct") if status else None  # the live value: the file lags a button press by 3 s
+        if pct is None:
+            pct = cfg.get("volume_pct")
+        if pct is None:
+            pos = cfg.get("volume")
+            if pos is None and status:
+                pos = status.get("volume")
+            pct = None if pos is None else percent_from_position(pos)
         st = {
             "do_not_disturb": bool(cfg.get("nao_perturbe")),
             # software mute (HA) OR the Jabra's own mute button (detected by the program, `mudo` in /status)
@@ -230,6 +254,7 @@ class Mapper:
             "ducking": bool(duck),
             "ducking_level": duck if duck else self.last_duck,
             "ducking_restore": cfg.get("music_restore_s"),
+            "music_tolerant_wake": music_tolerant(cfg, self.board),
             "program_state": "idle",
         }
         ambient = bool(cfg.get("gravar_ambiente_janela"))  # any window counts: a custom one is still "on"
@@ -252,8 +277,8 @@ class Mapper:
             st["tv_margin"] = cfg.get("tv_margin_db", 6.0)
             st["caller_silence"] = cfg.get("caller_silence_s", 1.5)
             st["turn_ceiling"] = cfg.get("turn_max_s", 60)
-        if pos is not None:
-            st["volume"] = percent_from_position(pos)
+        if pct is not None:
+            st["volume"] = pct
         for w in wakewords:
             st[f"wakeword_{w['nome']}_mode"] = MODES.get(w.get("modo"))
             st[f"wakeword_{w['nome']}_sensitivity"] = w.get("limiar")
@@ -277,7 +302,8 @@ class Mapper:
                   "xvf_sys_delay": "xvf_sys_delay", "beam_lock": "beam_lock",
                   "two_beam_listening": "two_beam_listening", "tv_elevation": "tv_elevation_deg",
                   "caller_margin": "caller_margin_db", "tv_margin": "tv_margin_db",
-                  "caller_silence": "caller_silence_s", "turn_ceiling": "turn_max_s"}
+                  "caller_silence": "caller_silence_s", "turn_ceiling": "turn_max_s",
+                  "music_tolerant_wake": "music_relaxed_wake"}
         if key == "tv_azimuth":
             value = None if value is None or value < 0 else value
             if isinstance(value, float) and value.is_integer():
@@ -297,7 +323,7 @@ class Mapper:
         if key == "follow_up_mode":
             return {"config": {"continuacao_s": int(self.last_follow_up) if value else 0}}
         if key == "volume":
-            return {"config": {"volume": position_from_percent(value)}}
+            return {"config": {"volume_pct": int(round(float(value)))}}
         if key == "whisper_mode":
             return {"config": {"whisper_min_ratio_db": WHISPER_DEFAULT_DB if value else None}}
         if key == "ducking":
@@ -319,7 +345,8 @@ _CAUSES = {"verificador": "verifier", "sem_voz": "no_voice", "paciencia": "patie
 _MODES = {"ativa": "active", "sombra": "shadow"}
 _PLAIN = {"limiar": "threshold", "voz": "voice", "limiar_voz": "voice_threshold",
           "nota_verificador": "verifier_score", "limiar_verificador": "verifier_threshold",
-          "razao_sussurro_db": "whisper_ratio_db", "sussurro": "whisper", "paciencia": "patience"}
+          "razao_sussurro_db": "whisper_ratio_db", "sussurro": "whisper", "paciencia": "patience",
+          "music_relaxed": "music_relaxed"}
 _REC = re.compile(r"^[A-Za-z0-9_-]+\.wav$")
 
 
@@ -386,6 +413,9 @@ class Tracker:
 
     def mark_ha(self, keys) -> None:
         """Keys the agent just wrote for HA: their echo from the program is origin `ha`."""
+        keys = set(keys)
+        if "volume_pct" in keys:
+            keys.add("volume")  # the program echoes the pair
         now = self._clock()
         for k in keys:
             self._pending[k] = now + self.PENDING_S

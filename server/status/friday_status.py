@@ -21,7 +21,6 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-OPENCLAW_VERSION = "2026.9.9"
 COMPOSE = "/opt/friday/image/docker-compose.yml"
 
 
@@ -89,6 +88,16 @@ def busy_from_activity(activity, now):
     if idade > ACTIVITY_STALE_S:
         return False
     return sessoes > 0 or cerebro > 0
+
+
+def openclaw_version(path):
+    """Versão do OpenClaw que o gateway_loop anotou na última partida, ou None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            versao = f.read().strip()
+    except OSError:
+        return None
+    return versao if re.fullmatch(r"\d{4}\.\d+\.\d+(-[\w.]+)?", versao) else None
 
 
 def warm_brain(path):
@@ -254,7 +263,7 @@ def make_server(port, token, deps):
                     "restarted_in_process": bool(deps.restarted()),
                     "warm_brain": deps.warm_brain(),
                     "memory": memory_from_meminfo(deps.meminfo()),
-                    "openclaw_version": OPENCLAW_VERSION,
+                    "openclaw_version": deps.openclaw_version(),
                     "lucid": deps.lucid(),
                     "memory_views": deps.memory_views(),
                     "memory_watcher": deps.memory_watcher(),
@@ -287,6 +296,7 @@ class RealDeps:
         self.db = os.environ.get("FRIDAY_STATE_DB", "/srv/friday/home/.openclaw/state/openclaw.sqlite")
         self.mark = os.environ.get("FRIDAY_RESTART_MARK", "/srv/friday/state/restarted-in-process")
         self.warm = os.environ.get("FRIDAY_WARM_BRAIN", "/srv/friday/state/warm-brain.json")
+        self.version_path = os.environ.get("FRIDAY_OPENCLAW_VERSION_FILE", "/srv/friday/state/openclaw.version")
         self.lucid_runs = os.environ.get("FRIDAY_LUCID_RUNS", "/srv/friday/state/cataloger/state/runs.ndjson")
         self.views_ab = os.environ.get("FRIDAY_MEMORY_VIEWS_AB", "/srv/friday/state/memory-views-ab.ndjson")
         self.views_mode = os.environ.get("FRIDAY_MEMORY_VIEWS_MODE", "/srv/friday/state/memory-views-mode")
@@ -316,6 +326,9 @@ class RealDeps:
 
     def warm_brain(self):
         return warm_brain(self.warm)
+
+    def openclaw_version(self):
+        return openclaw_version(self.version_path)
 
     def lucid(self):
         return lucid_last(self.lucid_runs)

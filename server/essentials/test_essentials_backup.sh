@@ -23,6 +23,10 @@ sqlite3 "$O/state/openclaw.sqlite" "create table cron_jobs(id text); insert into
   create table config_revision_keys(id int, hmac_key text); insert into config_revision_keys values(1,'SEGREDO_HMAC');
   create table secret_store_entries(scope_kind text, name text, value text);
   insert into secret_store_entries values('global','TELEGRAM_BOT_TOKEN','SEGREDO_TELEGRAMBOTVALUE');"
+# OpenClaw 2026.11.6 (28/11): as credenciais do cliente passaram para um banco novo, com uma coluna que não existia
+mkdir -p "$O/client"
+sqlite3 "$O/client/credentials.sqlite" "create table native_exec_socket_credentials(socket_key text, socket_path text, socket_token text);
+  insert into native_exec_socket_credentials values('k','/tmp/s.sock','SEGREDO_SOCKET');"
 sqlite3 "$O/agents/friday/agent/openclaw-agent.sqlite" "create table chunks(text text); insert into chunks values('lembranca');"
 # o banco real do agente tem tabela virtual vec0 (sqlite-vec), módulo que o sqlite3 da VM não tem, ANTES do
 # auth_profile_store (19/10: a listagem das tabelas parava no erro e o auth_profile_store ia junto sem apagar)

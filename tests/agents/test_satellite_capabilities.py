@@ -1,5 +1,6 @@
 """Satellite agent: control mapping, program-down state, local event route."""
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -16,13 +17,31 @@ WW = [{"nome": "friday", "modo": "ativa", "limiar": 0.5, "principal": True, "tre
       {"nome": "sexta_feira", "modo": "sombra", "limiar": 0.35, "principal": False, "treinada": True}]
 
 
-def test_volume_percent_position_roundtrip():
-    assert cap.position_from_percent(0) == 1
-    assert cap.position_from_percent(100) == 11
-    assert cap.position_from_percent(50) == 6
-    assert cap.percent_from_position(11) == 100
-    assert cap.percent_from_position(6) == 55
-    assert cap.percent_from_position(0) == 0
+def test_volume_state_is_the_exact_percent():
+    cfg = dict(CFG, volume=8, volume_pct=70)
+    assert cap.Mapper().state(cfg, WW, None)["volume"] == 70
+    assert cap.Mapper().state(cfg, WW, {"estado": "parada", "volume_pct": 75})["volume"] == 75  # live wins
+    assert cap.Mapper().state(dict(CFG, volume=8), WW, None)["volume"] == 73  # old program
+    assert cap.Mapper().state(dict(CFG, volume=None), WW, {"estado": "parada", "volume": 11})["volume"] == 100
+
+
+def test_ha_volume_echo_with_both_keys_is_ha():
+    t = cap.Tracker(clock=lambda: 100.0)
+    t.mark_ha({"volume_pct": 70})
+    echo = {"mudancas": {"volume_pct": 70, "volume": 8}, "origem": "porta"}
+    assert t.on_event("config", echo)["origin"] == "ha"
+
+
+async def test_serialized_never_lets_a_slow_older_run_finish_last():
+    seen = []
+
+    async def work(delay, value):
+        await asyncio.sleep(delay)
+        seen.append(value)
+
+    run = cap.serialized(work)
+    await asyncio.gather(run(0.05, "old"), run(0, "new"))
+    assert seen == ["old", "new"]
 
 
 def _nums(c):
@@ -77,7 +96,7 @@ def test_ducking_switch_restores_last_level():
 
 def test_volume_set_and_unknown():
     m = cap.Mapper()
-    assert m.to_program(CFG, "volume", 100) == {"config": {"volume": 11}}
+    assert m.to_program(CFG, "volume", 70.0) == {"config": {"volume_pct": 70}}
     assert m.to_program(CFG, "do_not_disturb", True) == {"config": {"nao_perturbe": True}}
     assert m.to_program(CFG, "bogus", 1) is None
 
@@ -543,3 +562,30 @@ def test_learn_tv_direction_press_forwards_command():
     src = (Path(__file__).resolve().parents[2] / "agents/satellite/friday_satellite_agent/__main__.py").read_text()
     assert 'key == "learn_tv_direction"' in src
     assert 'program.command({"acao": "learn_tv_direction"})' in src
+
+
+# 27/11: music-tolerant wake word (satellite/program/music_wake.py)
+def test_music_tolerant_wake_is_a_hidden_config_switch():
+    keys = {c["key"]: c for c in cap.controls_from_config(CFG, WW)}
+    d = keys["music_tolerant_wake"]
+    assert (d["platform"], d["name"], d["category"], d["hidden"]) == (
+        "switch", "Wake word tolerant to music", "config", True)
+
+
+def test_music_tolerant_wake_state_follows_the_board_when_auto():
+    assert cap.Mapper(board="jabra").state(dict(CFG), WW, None)["music_tolerant_wake"] is True
+    assert cap.Mapper().state(dict(CFG), WW, None)["music_tolerant_wake"] is True
+    assert cap.Mapper(board="xvf3800").state(dict(CFG), WW, None)["music_tolerant_wake"] is False
+    assert cap.Mapper(board="xvf3800").state(dict(CFG, music_relaxed_wake=True), WW, None)["music_tolerant_wake"] is True
+    assert cap.Mapper(board="jabra").state(dict(CFG, music_relaxed_wake=False), WW, None)["music_tolerant_wake"] is False
+
+
+def test_music_tolerant_wake_to_program():
+    m = cap.Mapper(board="jabra")
+    assert m.to_program(CFG, "music_tolerant_wake", False) == {"config": {"music_relaxed_wake": False}}
+    assert m.to_program(CFG, "music_tolerant_wake", True) == {"config": {"music_relaxed_wake": True}}
+
+
+def test_activation_data_carries_music_relaxed():
+    assert cap.activation_data({"palavra": "friday", "nota": 0.6, "music_relaxed": True})["music_relaxed"] is True
+    assert "music_relaxed" not in cap.activation_data({"palavra": "friday", "nota": 0.6})

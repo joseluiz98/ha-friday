@@ -6,8 +6,9 @@
 # ainda aposenta as threads paradas. Só o pool da raiz de dist/ (o do motor de memória).
 # Assinatura exata ou nada: numa versão nova do OpenClaw, sai com código != 0 e o arquivo fica intacto.
 # Formas conhecidas da linha (spec 2026-10-12 D10): a da 2026.9.6 (`this.options…`), a da 2026.9.9 (`options…`,
-# pool reescrito com uma janela quente de 5 min) e a da 2026.11.3 (o pool foi para src-*.mjs e ganhou slots de
-# rajada: só o temporizador normal vira `?? 0`; o da rajada fica em 60 s, senão as threads extras nunca fechariam).
+# pool reescrito com uma janela quente de 5 min), a da 2026.11.3 (o pool foi para src-*.mjs e ganhou slots de
+# rajada: só o temporizador normal vira `?? 0`; o da rajada fica em 60 s, senão as threads extras nunca fechariam) e
+# a da 2026.11.6 (a mesma, com as variáveis minificadas).
 # O alvo é o único chunk com hash no nome (`nome-<hash>.mjs`, hash com maiúscula ou dígito) da raiz de dist/ que contém uma forma conhecida
 # (original ou remendada). Na 2026.11.3 há cópias do pool em pacotes autônomos sem hash
 # (managed-handoff-runtime.mjs, package-update-activation-recovery.mjs): não são o gateway e ficam intactas.
@@ -16,10 +17,12 @@
 set -uo pipefail
 FORMAS=('const idleMs = this.options.idleTimeoutMs ?? 6e4;'
         'const idleMs = options.idleTimeoutMs ?? 6e4;'
-        'const idleMs = (burst ? options.burstIdleTimeoutMs : options.idleTimeoutMs) ?? 6e4;')
+        'const idleMs = (burst ? options.burstIdleTimeoutMs : options.idleTimeoutMs) ?? 6e4;'
+        'const i = (r ? t.burstIdleTimeoutMs : t.idleTimeoutMs) ?? 6e4;')
 REMENDOS=('const idleMs = this.options.idleTimeoutMs ?? 0;'
           'const idleMs = options.idleTimeoutMs ?? 0;'
-          'const idleMs = burst ? options.burstIdleTimeoutMs ?? 6e4 : options.idleTimeoutMs ?? 0;')
+          'const idleMs = burst ? options.burstIdleTimeoutMs ?? 6e4 : options.idleTimeoutMs ?? 0;'
+          'const i = r ? t.burstIdleTimeoutMs ?? 6e4 : t.idleTimeoutMs ?? 0;')
 INSCRICAO='(this.options.idleTimeoutMs ?? 6e4) > 0'
 
 falhar() { echo "$*"; exit 1; }

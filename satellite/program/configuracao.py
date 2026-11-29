@@ -1,6 +1,8 @@
 """Identificador e configuração do satélite (spec §2.1). Um arquivo só, nada fixo no código."""
 import datetime, json, os, secrets, tempfile
 
+import escala
+
 PADROES = {
     "espera_inicial_s": 4, "continuacao_s": 5, "cerebro_fim_s": 8, "espera_resposta_s": 8, "limiar_palavra": 0.5,
     "limiar_voz_palavra": 0.6,  # a palavra só vale com voz humana junto (VAD); 0 desliga
@@ -8,11 +10,11 @@ PADROES = {
     # do modelo sobe no fim da palavra, quando a voz já passou (ensaio vad_gate_trial.py: 10 = 0,8 s recupera "Friday"
     # com música)
     "janela_voz_palavra": 6,
-    # volume = posição do Jabra (0–11; None = usar o que o aparelho tem); volume_alertas = escala falada 1–10
-    # (spec 2026-10-12 §1 e §2)
+    # volume_pct = o volume (0–100; None = usar o que o aparelho tem); volume = a posição dele, 1–11 (guardada para o
+    # rollback). volume_alertas = escala falada 1–10 (spec 2026-10-12 §1 e §2)
     # volume_sons: previsto na spec de 05/10 (sons de turno −12 dB abaixo da voz), NUNCA aplicado: os sons tocam no
     # volume geral. Fora da página do HA desde 10/11; a chave segue aceita só para não quebrar config antiga.
-    "volume": None, "volume_alertas": 6, "volume_sons": -12, "nao_perturbe": False,
+    "volume": None, "volume_pct": None, "volume_alertas": 6, "volume_sons": -12, "nao_perturbe": False,
     # 17/11: tons de fábrica = conjunto ElevenLabs escolhido pelo dono em 20/10 (migração 0003 troca os antigos)
     "sons": {"inicio": "inicio_elevenlabs.wav", "fim": "fim_elevenlabs_20261020.wav", "erro": "erro_b.wav",
              "volume": "volume_a.wav", "alarme": "alarme_elevenlabs.wav", "lembrete": "lembrete_elevenlabs.wav", "anuncio": "anuncio_elevenlabs.wav",
@@ -31,9 +33,6 @@ PADROES = {
     # spec 2026-10-21 §6.2/§11: ducking da música (% do controle `Music` enquanto se fala; 0–25) e quanto
     # esperar depois do fim da conversa/alerta para a música voltar a 100%
     "music_duck_percent": 15, "music_restore_s": 1.0,
-    # spec 2026-10-21 §6.2: webhook do HA que recebe cada mudança do volume normal (espelho usado pelo Music
-    # Assistant); None = sem ponte. Fica fora das _REGRAS: a URL é segredo, não muda pela porta.
-    "volume_webhook_url": None,
     # spec 2026-10-29: agente local que recebe eventos (ativação, config, conversa); None desliga
     "agente_url": "http://127.0.0.1:8701",
     # spec 2026-10-29 (integração HA): mudo = corta a captura do Jabra por software (padrão: microfone aberto);
@@ -53,6 +52,9 @@ PADROES = {
     # 04/11: continuação no estilo Alexa. Sem continuação com música tocando nem depois de comando da casa; pausa de fim
     # de fala (s) que o DetectorFala e o VAD do Gemini esperam (0,8 = o de sempre)
     "no_follow_up_while_music": True, "no_follow_up_after_home_commands": True, "end_of_speech_pause_s": 0.8,
+    # 27/11 (music_wake.py): with music playing, every word's verifier is set aside and the voice gate drops to
+    # music_voice_threshold, until music_hold_s after it stops. None = auto (Jabra only); bool = forced on any board
+    "music_relaxed_wake": None, "music_voice_threshold": 0.35, "music_hold_s": 5.0,
     # 21/11: com ela falando nada vai ao Gemini; só a palavra a interrompe (a resposta vira recado)
     "only_wake_word_interrupts": True,
     "alarm_ramp_s": 0,  # alarme crescente (0 = desligado): segundos para o alarme subir ao volume de alertas
@@ -79,7 +81,7 @@ _REGRAS = {
     "cerebro_fim_s": ((int, float), 0, 60),
     "limiar_palavra": ((int, float), 0.05, 0.99), "limiar_voz_palavra": ((int, float), 0, 0.99),
     "janela_voz_palavra": ((int,), 1, 25),
-    "volume": ((int,), 0, 11), "volume_alertas": ((int,), 1, 10),
+    "volume": ((int,), 0, 11), "volume_pct": ((int,), 0, 100), "volume_alertas": ((int,), 1, 10),
     "volume_sons": ((int, float), -40, 0), "nao_perturbe": ((bool,), None, None),
     "pre_gravacao_s": ((int, float), 0, PRE_GRAVACAO_MAX_S), "gravar_ativacoes": ((bool,), None, None),
     "comodo": ((str,), 1, 40),  # texto: mínimo e máximo valem para o tamanho
@@ -94,6 +96,8 @@ _REGRAS = {
     "eco_portao_db": ((int, float, type(None)), -90, 0),
     "close_mic_awaiting_reply": ((bool,), None, None), "keep_listening_while_speaking": ((bool,), None, None),
     "no_follow_up_while_music": ((bool,), None, None), "no_follow_up_after_home_commands": ((bool,), None, None),
+    "music_relaxed_wake": ((bool, type(None)), None, None), "music_voice_threshold": ((int, float), 0, 0.99),
+    "music_hold_s": ((int, float), 0, 30),
     "only_wake_word_interrupts": ((bool,), None, None),
     "end_of_speech_pause_s": ((int, float), 0.5, 2.0),
     "two_beam_listening": ((bool,), None, None),
@@ -152,6 +156,28 @@ def validar_palavras_extras(lista) -> list:
             item["verificador"] = v
         saida.append(item)
     return saida
+
+
+def _posicao_gravada(pct: int) -> int:
+    """A chave `volume` do config.json, nunca abaixo de 1: após um rollback, a versão anterior deixa o XVF3800 quase
+    mudo na posição 0. Só o que é gravado; a posição falada e a das respostas continuam podendo ser 0."""
+    return max(1, escala.posicao_de_pct(pct))
+
+
+def pct_efetivo(cfg: dict):
+    """O volume em %. `volume_pct` vale enquanto combina com `volume`; se não combina, um programa antigo (rollback)
+    mudou `volume`, que é a mudança mais nova. None = nenhum dos dois."""
+    pct, pos = cfg.get("volume_pct"), cfg.get("volume")
+    if pct is None:
+        return None if pos is None else escala.grade(pos)
+    if pos is not None and _posicao_gravada(pct) != pos:
+        return escala.grade(pos)
+    return pct
+
+
+def _par_volume(cfg: dict, pct) -> None:
+    if pct is not None:
+        cfg["volume_pct"], cfg["volume"] = pct, _posicao_gravada(pct)
 
 
 def ler_ou_criar_id(caminho: str) -> str:
@@ -215,6 +241,7 @@ def carregar(caminho: str, casa: str = CASA) -> dict:
         cfg.update({k: v for k, v in gravado.items() if not (v is None and da_casa.get(k) is not None)})
         # sons: mescla, senão um config.json antigo (só inicio/fim/erro) apagaria os sons novos
         cfg["sons"] = dict(PADROES["sons"], **(gravado.get("sons") or {}))
+    _par_volume(cfg, pct_efetivo(cfg))
     if not cfg.get("senha_porta_local"):
         cfg["senha_porta_local"] = secrets.token_urlsafe(32)
         gravar(caminho, cfg)
@@ -309,4 +336,8 @@ def validar_mudancas(atual: dict, mudancas: dict) -> dict:
         if minimo is not None and not (minimo <= medida <= maximo):
             raise ValueError(f"{k}: fora de {minimo}..{maximo}")
         novo[k] = v
+    if mudancas.get("volume_pct") is not None:
+        _par_volume(novo, novo["volume_pct"])
+    elif mudancas.get("volume") is not None:
+        _par_volume(novo, escala.grade(novo["volume"]))
     return novo
