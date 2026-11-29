@@ -385,6 +385,24 @@ class TestContextoDaGravacao(Base):
         self.assertTrue(os.path.exists(ctx))
         self.assertGreater(os.path.getsize(ctx), 44)
 
+    async def test_falha_ao_gravar_o_contexto_nao_deixa_arquivo_parcial(self):
+        pasta = os.path.join(self.d, "ativacoes")
+        nome = os.path.join(pasta, "sem_voz_20261121_101010.wav")
+        ctx = os.path.join(pasta, "contexto_sem_voz_20261121_101010.wav")
+        real = fs.Satelite._gravar_ativacao
+
+        def disco_cheio(s_, antes, depois, caminho):
+            if os.path.basename(caminho).startswith("contexto_"):
+                os.makedirs(os.path.dirname(caminho), exist_ok=True)
+                open(caminho, "wb").write(b"RIFF-partial")
+                raise OSError(28, "No space left on device")
+            return real(s_, antes, depois, caminho)
+
+        with mock.patch.object(fs.Satelite, "_gravar_ativacao", disco_cheio):
+            self._grava(nome)  # must not raise
+        self.assertTrue(os.path.exists(nome))  # the clip itself is kept
+        self.assertFalse(os.path.exists(ctx))
+
     async def test_quase_so_o_clipe(self):
         nome = os.path.join(self.d, "ativacoes", "quase_20261121_101010.wav")
         self._grava(nome)

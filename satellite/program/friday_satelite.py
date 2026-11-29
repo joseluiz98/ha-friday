@@ -1274,11 +1274,16 @@ class Satelite:
         sem "quase"). Ficam sob a mesma chave `gravar_ativacoes` (só chega aqui com ela ligada). Falha no contexto nunca
         derruba o clipe."""
         self._gravar_ativacao(antes, depois, nome)
+        ctx = ctxmod.nome_contexto(nome)
         try:
             if ctxmod.pode_gravar(nome):
-                self._gravar_ativacao(quadros_contexto, [], ctxmod.nome_contexto(nome))
+                self._gravar_ativacao(quadros_contexto, [], ctx)
         except Exception as e:
             print(json.dumps({"contexto_erro": type(e).__name__}), flush=True)
+            try:  # a half-written file would later look like a ready context
+                os.remove(ctx)
+            except OSError:
+                pass
 
     # ---- threads de hardware
     def captura(self):

@@ -42,6 +42,15 @@ class TestContexto(unittest.TestCase):
         self.p("contexto_20261121_000001.wav", 1000)
         self.assertTrue(c.pode_gravar(os.path.join(self.d, "sem_voz_20261121_101010.wav"), cap_bytes=10))
 
+    def test_varredura_em_cache_e_estimativa_por_clipe(self):
+        """The folder is scanned once per interval; each approval adds an estimate so the cap still binds."""
+        n = os.path.join(self.d, "sem_voz_20261121_101010.wav")
+        self.assertTrue(c.pode_gravar(n, cap_bytes=int(c.TAMANHO_ESTIMADO * 1.5), agora=0))
+        self.p("contexto_sem_voz_20261121_000001.wav", 5 * c.TAMANHO_ESTIMADO)  # appears later: not seen yet
+        self.assertTrue(c.pode_gravar(n, cap_bytes=int(c.TAMANHO_ESTIMADO * 1.5), agora=10))
+        self.assertFalse(c.pode_gravar(n, cap_bytes=int(c.TAMANHO_ESTIMADO * 1.5), agora=11))  # 2 approvals counted
+        self.assertFalse(c.pode_gravar(n, cap_bytes=int(c.TAMANHO_ESTIMADO * 1.5), agora=c.RESCAN_S + 20))  # rescanned
+
     def test_pasta_inexistente(self):
         self.assertFalse(c.pode_gravar("/nonexistent-dir/sem_voz_20261121_101010.wav"))
 
