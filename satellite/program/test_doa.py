@@ -59,6 +59,17 @@ class TestDirecao(unittest.TestCase):
         self.assertIsNone(d.decidir(10.0))
 
 
+    def test_min_amostras_raises_the_bar_per_call(self):
+        d = doa.Direcao()
+        for i in range(3):
+            d.alimentar(9.0 + i * 0.1, rad(140))
+        self.assertIsNotNone(d.decidir(10.0))
+        self.assertIsNone(d.decidir(10.0, min_amostras=2 * doa.MIN_AMOSTRAS))
+        for i in range(3, 6):
+            d.alimentar(9.0 + i * 0.1, rad(140))
+        self.assertIsNotNone(d.decidir(10.0, min_amostras=2 * doa.MIN_AMOSTRAS))
+
+
 class TestTrava(unittest.TestCase):
     def test_lock_sequence(self):
         link = Link()
@@ -579,7 +590,7 @@ class TestTvPertoDoFalante(unittest.TestCase):
     would hear the same sound). The decision depends only on this conversation's direction, not on habit."""
     class Fixo:
         def __init__(self, theta): self.theta = theta
-        def decidir(self, agora, excluir=None): return self.theta
+        def decidir(self, agora, excluir=None, min_amostras=None): return self.theta
 
     def test_near_tv_locks_only_the_caller_beam(self):
         link = Link()
@@ -688,8 +699,6 @@ class TestAprenderTvMinoria(CenarioAprenderTv, unittest.TestCase):
         self.assertAlmostEqual(r["caller_distance_deg"], 9.0, delta=1.5)
 
 
-
-
 def _feixes(a0, a1):
     """AEC_AZIMUTH_VALUES as the board reports it: the two fixed beams (degrees) and the free beam."""
     return [math.radians(a0), math.radians(a1), 0.0, 0.0]
@@ -778,6 +787,29 @@ class TestAprenderTvFeixeParado(CenarioAprenderTv, unittest.TestCase):
             self.assertEqual((r["result"], r["stale_beam"], r["frames"], r["read_failures"]), ("stored", 0, 60, 0))
             self.invariante(r)
 
+    def test_start_read_is_retried_once_before_disabling_the_guard(self):
+        p = self.Quadros([199.3] * 60, lambda n: _feixes(199.3, 199.3))
+        LeituraFeixe, falhas = p.read_bounded, []
+
+        def primeira_falha(nome):
+            if nome == "AEC_AZIMUTH_VALUES" and not falhas:
+                falhas.append(nome)
+                return None
+            return LeituraFeixe(nome)
+        p.read_bounded = primeira_falha
+        r = self.rodar(p)
+        self.assertEqual((r["result"], r["reason"], r["stale_beam"], r["frames"]), ("refused", "stale_beam", 60, 0))
+        self.invariante(r)
+
+    def test_nan_beam_in_a_poll_counts_as_a_read_failure(self):
+        def feixes(n):
+            return _feixes(199.3, 199.3) if n == 0 else [math.nan, math.radians(199.3), 0.0, 0.0]
+        p = self.Quadros([89.0] * 200, feixes)
+        r = self.rodar(p)
+        self.assertGreater(r["polls"], 0)
+        self.assertEqual((r["read_failures"], r["frames"], r["stale_beam"], r["nan_azimuth"]), (r["polls"], 0, 0, 0))
+        self.invariante(r)
+
     def test_stale_beam_is_in_the_empty_result(self):
         self.assertEqual(doa.resultado_tv_vazio()["stale_beam"], 0)
 
@@ -809,13 +841,26 @@ class TestTvDominaJanela(unittest.TestCase):
         d = doa.Direcao()
         for i in range(20):
             d.alimentar(8.6 + i * 0.05, rad(88))
-        for i in range(3):
+        for i in range(6):
             d.alimentar(9.7 + i * 0.05, rad(208))
         r, trava = self._regra(d)
         self.assertAlmostEqual(r.palavra(10.0), 208, delta=0.5)
         self.assertEqual(r.ultima_decisao, "locked_tv_excluded")
         self.assertTrue(r.dois_feixes_ativo)
         self.assertAlmostEqual(trava.theta_t, rad(88), places=3)
+
+    def test_three_caller_samples_do_not_win_the_retry_against_a_loud_tv(self):
+        d = doa.Direcao()
+        for i in range(20):
+            d.alimentar(8.6 + i * 0.05, rad(88))
+        for i in range(3):
+            d.alimentar(9.7 + i * 0.05, rad(208))
+        r, trava = self._regra(d)
+        r.palavra(10.0)
+        self.assertEqual(r.ultima_decisao, "tv_near_caller")
+        self.assertFalse(r.dois_feixes_ativo)
+        self.assertTrue(trava.travado)
+        self.assertIsNone(trava.theta_t)
 
     def test_loud_tv_without_a_caller_is_tv_near_caller(self):
         d = doa.Direcao()
@@ -834,7 +879,7 @@ class _Decide:
     def __init__(self, plain, excluida):
         self.plain, self.excluida = plain, excluida
 
-    def decidir(self, agora, excluir=None):
+    def decidir(self, agora, excluir=None, min_amostras=None):
         return self.excluida if excluir is not None else self.plain
 
 

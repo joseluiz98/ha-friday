@@ -54,14 +54,15 @@ class Direcao:
             while self._amostras and self._amostras[0][0] < t - self._janela:
                 self._amostras.popleft()
 
-    def decidir(self, agora: float, janela_s: float = JANELA_DECISAO_S, excluir=None):
-        """`excluir` = (theta_rad, meia_largura_graus): amostras dentro desse setor (a TV) são descartadas antes das regras."""
+    def decidir(self, agora: float, janela_s: float = JANELA_DECISAO_S, excluir=None, min_amostras: int = MIN_AMOSTRAS):
+        """`excluir` = (theta_rad, meia_largura_graus): amostras dentro desse setor (a TV) são descartadas antes das regras.
+        `min_amostras`: quantas amostras (depois do `excluir`) a decisão exige; o default é o mínimo de sempre."""
         with self._lock:
             az = [a for t, a in self._amostras if a is not None and agora - janela_s <= t <= agora]
         if excluir is not None:
             centro, meia = excluir
             az = [a for a in az if _dif_graus(a, centro) > meia]
-        if len(az) < MIN_AMOSTRAS:
+        if len(az) < min_amostras:
             return None
         theta = math.atan2(sum(math.sin(a) for a in az), sum(math.cos(a) for a in az))
         perto = sum(1 for a in az if _dif_graus(a, theta) <= TOLERANCIA_GRAUS)
@@ -208,7 +209,8 @@ class Regra:
         theta = self.direcao.decidir(agora)
         if tv is not None and theta is not None and _dif_graus(theta, tv[0]) < TV_PERTO_DO_FALANTE_GRAUS:
             # A loud TV won the plain decision: the caller may still be in the window, with the TV sector left out.
-            theta_x = self.direcao.decidir(agora, excluir=(tv[0], TV_SETOR_GRAUS))
+            # The retry needs twice the usual evidence: a TV-side reflection must not pass as the caller.
+            theta_x = self.direcao.decidir(agora, excluir=(tv[0], TV_SETOR_GRAUS), min_amostras=2 * MIN_AMOSTRAS)
             if theta_x is not None and _dif_graus(theta_x, tv[0]) >= TV_PERTO_DO_FALANTE_GRAUS:
                 return self._travar_dois(theta_x, tv, "locked_tv_excluded")
             return self._palavra_tv_perto(theta_x if theta_x is not None else theta)
@@ -384,6 +386,8 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
         # Right after a conversation the fixed beams still point where the caller was: those frames are not the TV.
         # The guard is only on when the start read shows both beams; a beam that moves is live for the rest of the phase.
         parado = _feixes_parados(link.read_bounded("AEC_AZIMUTH_VALUES"))
+        if parado is None:  # one retry: a single bad start read must not silently switch the guard off
+            parado = _feixes_parados(link.read_bounded("AEC_AZIMUTH_VALUES"))
         vivo = set()
         azimutes, t0 = [], agora()
         while agora() - t0 < CALIB_AZIMUTE_S:
@@ -402,7 +406,8 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
                 r["read_failures"] += 1
             elif math.isnan(v[0]):
                 r["nan_azimuth"] += 1
-            elif parado is not None and not _dois_feixes_lidos(feixes):
+            elif parado is not None and (not _dois_feixes_lidos(feixes)
+                                         or math.isnan(feixes[0]) or math.isnan(feixes[1])):
                 r["read_failures"] += 1
             elif parado is not None and any(
                     i not in vivo and _dif_graus(feixes[i], parado[i]) <= CALIB_FEIXE_PARADO_GRAUS
