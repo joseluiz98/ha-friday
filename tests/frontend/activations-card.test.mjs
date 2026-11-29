@@ -118,3 +118,18 @@ test("at most 2 day listings at once per satellite", async () => {
   assert.equal(total, 5);
   assert.equal(peak, 2);
 });
+
+test("Context button behaves the same for the principal word and an extra word", async () => {
+  for (const [word, prefix] of [["friday", ""], ["sexta_feira", "sexta_feira_"]]) {
+    const rec = `${prefix}${stamp(now - 5e3)}.wav`;
+    const history = { [ENT]: [{ s: iso(now - 5e3), a: { event_type: "conversation", word, recording: rec }, lu: 1 }] };
+    const a = make({ history, browse: () => listing([`contexto_${rec}`]) });
+    await settle();
+    assert.match(a.html(), /class="play"/, word);
+    assert.match(a.html(), /class="ctx"[^>]*>Context</, word);
+    const b = make({ history, browse: () => listing([]) });
+    b.card._recheckMs = 1e9;
+    await settle();
+    assert.match(b.html(), /class="ctx pending"/, word);
+  }
+});

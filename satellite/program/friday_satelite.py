@@ -1269,6 +1269,14 @@ class Satelite:
             w.writeframes(b"".join(antes + depois))
         print(json.dumps({"ativacao_gravada": nome}), flush=True)
 
+    def _contexto_da_ativacao(self, nome):
+        """Context of an activation of ANY word: the buffered ~30 s, written now by its own thread (same rule for every
+        word, uncapped). Returns the started thread (tests join it)."""
+        ctx = ctxmod.nome_contexto(nome)
+        t = threading.Thread(target=self._gravar_ativacao, args=(list(self.contexto), [], ctx), daemon=True)
+        t.start()
+        return t
+
     def _gravar_com_contexto(self, antes, depois, nome, quadros_contexto):
         """O clipe e, junto, o áudio de contexto (~30 s) de todo clipe, ativado ou rejeitado (contexto.py: com teto e
         sem "quase"). Ficam sob a mesma chave `gravar_ativacoes` (só chega aqui com ela ligada). Falha no contexto nunca
@@ -1424,9 +1432,7 @@ class Satelite:
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao()
                             gravando = (self._janela_palavra(), [], nome)
-                            ctx = os.path.join(os.path.dirname(nome), "contexto_" + os.path.basename(nome))
-                            threading.Thread(target=self._gravar_ativacao, args=(list(self.contexto), [], ctx),
-                                             daemon=True).start()
+                            self._contexto_da_ativacao(nome)
                         sussurro = dp.ultimo_sussurro
                         self.piso_conversa = piso_ep
                         reg.escrever(_linha("sussurro" if sussurro else "ativou", pont, max(vozes),
@@ -1509,6 +1515,7 @@ class Satelite:
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao(f"{nome_e}_")  # prefixo próprio: não mistura com as da Friday
                             gravando = (self._janela_palavra(), [], nome)
+                            self._contexto_da_ativacao(nome)
                         nomes_e.append(nome)
                         reg.escrever(_linha("ativou", nota_e, max(vozes), nome, palavra=nome_e))
                         self.emissor.emitir("ativacao", _payload(

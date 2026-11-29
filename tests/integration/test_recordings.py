@@ -162,3 +162,10 @@ def test_title_of_a_context_recording():
     attrs = {"word": "friday", "cause": "verifier", "score": 0.9, "threshold": 0.35}
     assert title_for("contexto_barrada_20261103_094130.wav", attrs) == \
         "09:41:30 · friday · rejected (verifier) · 0.9/0.35 · context"
+
+
+def test_context_title_is_the_same_rule_for_any_word():
+    from custom_components.friday.recordings import title_for
+    assert title_for("contexto_sexta_feira_20261103_100215.wav", None).endswith("· context")
+    assert title_for("contexto_sombra_sexta_feira_20261102_221000.wav", None) == "22:10:00 · shadow · sexta_feira · context"
+    assert title_for("contexto_sombra_friday_20261102_221000.wav", None) == "22:10:00 · shadow · friday · context"

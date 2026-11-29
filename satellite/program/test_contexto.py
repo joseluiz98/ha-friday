@@ -23,13 +23,29 @@ class TestContexto(unittest.TestCase):
     def test_nome(self):
         self.assertEqual(c.nome_contexto("/a/b/sem_voz_20261121_101010.wav"), "/a/b/contexto_sem_voz_20261121_101010.wav")
 
-    def test_cada_tipo_com_clipe_ganha_contexto_menos_a_ativada_da_friday(self):
+    def test_cada_tipo_rejeitado_ou_sombra_de_qualquer_palavra_ganha_contexto(self):
         for n in ("sem_voz_20261121_101010.wav", "barrada_20261121_101010.wav",
-                  "sombra_sexta_feira_20261121_101010.wav", "sexta_feira_paciencia_20261121_101010.wav",
-                  "sexta_feira_sem_voz_20261121_101010.wav", "sexta_feira_20261121_101010.wav"):
+                  "sombra_friday_20261121_101010.wav", "sombra_sexta_feira_20261121_101010.wav",
+                  "sombra_qualquer_20261121_101010.wav", "sexta_feira_paciencia_20261121_101010.wav",
+                  "qualquer_paciencia_20261121_101010.wav", "sexta_feira_sem_voz_20261121_101010.wav",
+                  "qualquer_sem_voz_20261121_101010.wav"):
             self.assertTrue(self.ok(n), n)
-        # the detection branch already writes the Friday activation's context
-        self.assertFalse(self.ok("20261121_101010.wav"))
+
+    def test_ativacao_de_qualquer_palavra_nao_passa_por_aqui(self):
+        """Activations (any word) get their context at detection; this rule never handles or evicts them."""
+        for n in ("20261121_101010.wav", "sexta_feira_20261121_101010.wav", "qualquer_20261121_101010.wav"):
+            self.assertFalse(self.ok(n), n)
+
+    def test_mesma_regra_para_duas_palavras(self):
+        z = c.TAMANHO_ESTIMADO
+        for palavra in ("friday", "sexta_feira"):
+            d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+            for n in (f"contexto_{palavra}_20261120_000000.wav", f"contexto_sombra_{palavra}_20261120_000001.wav"):
+                open(os.path.join(d, n), "wb").write(b"x" * z)
+            novo = os.path.join(d, f"sombra_{palavra}_20261125_000000.wav")
+            self.assertTrue(c.pode_gravar(novo, cap_bytes=z, livre=lambda p: GRANDE))
+            # the activated word context is kept, the old shadow one goes
+            self.assertEqual(sorted(os.listdir(d)), [f"contexto_{palavra}_20261120_000000.wav"])
 
     def test_quase_nunca(self):
         self.assertFalse(self.ok("quase_20261121_101010.wav"))
@@ -39,12 +55,6 @@ class TestContexto(unittest.TestCase):
         self.p("contexto_sem_voz_20261121_101010.wav")
         self.assertFalse(self.ok("sem_voz_20261121_101010.wav"))
         self.assertFalse(self.ok("contexto_x_20261121_101010.wav"))
-
-    def test_ativada_de_palavra_extra_nao_tem_teto_nem_piso(self):
-        self.p("contexto_sem_voz_20261121_000001.wav", 5000)
-        self.assertTrue(self.ok("sexta_feira_20261121_101010.wav", cap_bytes=1))
-        self.assertTrue(self.ok("sexta_feira_20261121_101011.wav", cap_bytes=1, livre=lambda p: 0))
-        self.assertEqual(sorted(os.listdir(self.d)), ["contexto_sem_voz_20261121_000001.wav"])  # nothing deleted for it
 
     def test_teto_rolante_apaga_os_mais_antigos_das_nao_ativadas(self):
         z = c.TAMANHO_ESTIMADO
@@ -58,7 +68,8 @@ class TestContexto(unittest.TestCase):
     def test_teto_rolante_nunca_toca_ativadas_nem_clipes(self):
         z = c.TAMANHO_ESTIMADO
         keep = ["contexto_20261120_000000.wav", "20261120_000000.wav", "sem_voz_20261120_000000.wav",
-                "contexto_sexta_feira_20261120_000000.wav", "sexta_feira_20261120_000000.wav"]
+                "contexto_sexta_feira_20261120_000000.wav", "sexta_feira_20261120_000000.wav",
+                "contexto_qualquer_20261120_000000.wav"]
         for n in keep:
             self.p(n, z)
         self.p("contexto_sem_voz_20261121_000000.wav", z)

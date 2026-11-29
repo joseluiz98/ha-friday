@@ -409,12 +409,30 @@ class TestContextoDaGravacao(Base):
         self.assertTrue(os.path.exists(nome))  # the clip itself is kept
         self.assertFalse(os.path.exists(ctx))
 
-    async def test_ativada_da_friday_nao_ganha_contexto_aqui(self):
-        """The detection branch writes it; the central writer must not race it."""
-        nome = os.path.join(self.d, "ativacoes", "20261121_101010.wav")
-        self._grava(nome)
-        self.assertTrue(os.path.exists(nome))
-        self.assertFalse(os.path.exists(os.path.join(self.d, "ativacoes", "contexto_20261121_101010.wav")))
+    async def test_ativada_de_qualquer_palavra_nao_ganha_contexto_no_escritor_central(self):
+        """The detection branch writes it; the central writer must not race it, whatever the word."""
+        for base in ("20261121_101010.wav", "sexta_feira_20261121_101010.wav", "qualquer_20261121_101010.wav"):
+            nome = os.path.join(self.d, "ativacoes", base)
+            self._grava(nome)
+            self.assertTrue(os.path.exists(nome))
+            self.assertFalse(os.path.exists(os.path.join(self.d, "ativacoes", "contexto_" + base)))
+
+    async def test_contexto_na_deteccao_e_igual_para_toda_palavra(self):
+        """Same call, same result for the principal word and an extra one: a context of the buffered audio, uncapped."""
+        pasta = os.path.join(self.d, "ativacoes")
+        self.s.contexto.extend([b"\x01\x00" * 8] * 3)
+        for base in ("20261121_101010.wav", "sexta_feira_20261121_101011.wav", "qualquer_20261121_101012.wav"):
+            self.s._contexto_da_ativacao(os.path.join(pasta, base)).join()
+        got = sorted(os.listdir(pasta))
+        self.assertEqual(got, ["contexto_20261121_101010.wav", "contexto_qualquer_20261121_101012.wav",
+                               "contexto_sexta_feira_20261121_101011.wav"])
+        sizes = {os.path.getsize(os.path.join(pasta, n)) for n in got}
+        self.assertEqual(len(sizes), 1)
+
+    async def test_os_dois_ramos_de_ativacao_usam_o_mesmo_ajudante(self):
+        src = open(fs.__file__).read()
+        self.assertEqual(src.count("self._contexto_da_ativacao("), 2)  # Friday branch + extra-word branch
+        self.assertNotIn('"contexto_" + os.path.basename', src)  # no inline copy left
 
     async def test_erro_antes_da_escrita_nao_apaga_contexto_existente(self):
         pasta = os.path.join(self.d, "ativacoes")

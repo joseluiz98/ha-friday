@@ -103,3 +103,16 @@ test("pending strings in both languages", () => {
   assert.equal(tr({ language: "en" }, "activation_context_pending"), "context not ready yet");
   assert.equal(tr({ language: "pt-BR" }, "activation_context_pending"), "contexto ainda não está pronto");
 });
+
+test("context rules are the same for every word", () => {
+  for (const w of ["", "sexta_feira_", "qualquer_"]) {
+    const act = `${w}20261121_101010.wav`;
+    assert.equal(contextName(act), `contexto_${act}`);
+    assert.equal(contextState(act, { "20261121": new Set([`contexto_${act}`]) }, 0, 1e9), "ready");
+    assert.equal(contextState(act, { "20261121": new Set() }, 0, 1e9), "none");
+    assert.equal(contextState(act, { "20261121": new Set() }, 1000, 1000 + 5e3), "pending");
+    assert.equal(contextName(`${w}quase_20261121_101010.wav`), null);
+    const sh = `sombra_${w}20261121_101010.wav`;
+    assert.equal(contextName(sh), `contexto_${sh}`);
+  }
+});

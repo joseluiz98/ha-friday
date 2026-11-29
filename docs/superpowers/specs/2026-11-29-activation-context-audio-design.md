@@ -35,3 +35,14 @@ The agent already serves/lists any `[A-Za-z0-9_-]+.wav` in the folder, so `conte
 4. Day unlistable (satellite offline) -> button stays enabled and the click explains; listed and absent -> no button.
 5. Labels inline in the card by `hass.language` (replaced the `common` translation keys after review).
 6. Old rejected clips have no context; nothing is backfilled.
+
+## Owner rule: no word is special
+Every wake word follows the same rules; only the mode (active/shadow) and the result (activated/rejected) differ.
+- Activation of ANY word: context written at detection by `Satelite._contexto_da_ativacao(nome)` (one helper, called by
+  the Friday branch and the extra-word branch), uncapped, never evicted, no floor.
+- Rejected / verifier / no-voice / patience / shadow of ANY word: central writer, rolling 2 GB cap, 3 GB floor. Classified by
+  kind markers in the clip name (`sombra_`, `barrada_`, `sem_voz_`, `_paciencia_`), never by word. Near-misses: none.
+- `contexto.pode_gravar` no longer recognises "Friday naming" (`_ativada`/digit heuristic) nor an "extra word" case.
+- Card and Media titles key off the clip name's kind only (`quase_`, `contexto_`), identical for every word.
+- Not changed, outside scope (naming/format legacy): plain `AAAAMMDD_HHMMSS.wav` is the principal word's activation name;
+  `recordings.title_for` falls back to "friday" for a plain name when there are no event attributes.
