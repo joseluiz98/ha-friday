@@ -370,5 +370,9 @@
       "out_of_range": "The value is outside the allowed range.",
       "bad_type": "The value has the wrong type."
     }
+  },
+  "common": {
+    "activation_context": "Context",
+    "activation_context_missing": "no context recording"
   }
 }

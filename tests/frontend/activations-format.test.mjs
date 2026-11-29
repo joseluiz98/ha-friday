@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { causeText, rowsFromHistory, fmt, activationEntities, satelliteLabel, playNote } from "../../custom_components/friday/frontend/activations-format.js";
+import { causeText, rowsFromHistory, fmt, activationEntities, satelliteLabel, playNote, contextName, recordingDay, contextState, label } from "../../custom_components/friday/frontend/activations-format.js";
 
 test("rows from history, newest first, old events keep only word/score", () => {
   const resp = { "event.friday_sat_8295e1_activation": [
@@ -53,4 +53,27 @@ test("playNote names what the proxy answered", () => {
   assert.equal(playNote(502), "satellite offline");
   assert.equal(playNote(500), "error 500");
   assert.equal(playNote(200), "");
+});
+
+test("context name and day come from the recording name", () => {
+  assert.equal(contextName("sem_voz_20261121_101010.wav"), "contexto_sem_voz_20261121_101010.wav");
+  assert.equal(contextName("quase_20261121_101010.wav"), null);
+  assert.equal(contextName("sexta_feira_quase_20261121_101010.wav"), null);
+  assert.equal(contextName("contexto_20261121_101010.wav"), null);
+  assert.equal(contextName(null), null);
+  assert.equal(recordingDay("sem_voz_20261121_101010.wav"), "20261121");
+  assert.equal(recordingDay("weird.wav"), null);
+});
+test("context state: ready only when listed; unknown when the day could not be listed", () => {
+  const known = { "20261121": new Set(["contexto_20261121_101010.wav"]) };
+  assert.equal(contextState("20261121_101010.wav", known), "ready");
+  assert.equal(contextState("sem_voz_20261121_101010.wav", known), "none");
+  assert.equal(contextState("sem_voz_20261122_101010.wav", known), "unknown");
+  assert.equal(contextState("quase_20261121_101010.wav", known), "none");
+  assert.equal(contextState(null, known), "none");
+});
+test("labels: integration translation first, English fallback", () => {
+  assert.equal(label({ localize: (k) => (k === "component.friday.common.activation_context" ? "Contexto" : "") }, "activation_context", "Context"), "Contexto");
+  assert.equal(label({ localize: () => "" }, "activation_context", "Context"), "Context");
+  assert.equal(label(undefined, "activation_context", "Context"), "Context");
 });

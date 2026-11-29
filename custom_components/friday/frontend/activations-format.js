@@ -65,3 +65,31 @@ export function rowsFromHistory(resp, entityIds) {
   }
   return rows.sort((x, y) => y.when - x.when);
 }
+
+// --- Context audio (the ~30 s before a clip, `contexto_<clip>`; the satellite writes it next to every kept clip
+// except near-misses). The name is derived; whether the file exists comes from the day listing.
+const STAMP = /(\d{8})_\d{6}\.wav$/;
+
+export function contextName(recording) {
+  if (!recording || recording.startsWith("contexto_") || recording.includes("quase_")) return null;
+  return `contexto_${recording}`;
+}
+
+export function recordingDay(recording) {
+  return STAMP.exec(recording ?? "")?.[1] ?? null;
+}
+
+// known: {day: Set(file names)} of the days that could be listed. "unknown" = day not listed (satellite offline):
+// the button stays enabled and the click reports the real reason.
+export function contextState(recording, known) {
+  const ctx = contextName(recording);
+  if (!ctx) return "none";
+  const files = known?.[recordingDay(recording)];
+  if (!files) return "unknown";
+  return files.has(ctx) ? "ready" : "none";
+}
+
+// Label from the integration's translations (`common` section), English when the frontend has none.
+export function label(hass, key, fallback) {
+  return hass?.localize?.(`component.friday.common.${key}`) || fallback;
+}

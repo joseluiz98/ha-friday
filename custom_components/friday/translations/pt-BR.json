@@ -356,5 +356,9 @@
       "out_of_range": "O valor está fora da faixa permitida.",
       "bad_type": "O valor tem o tipo errado."
     }
+  },
+  "common": {
+    "activation_context": "Contexto",
+    "activation_context_missing": "sem áudio de contexto"
   }
 }
