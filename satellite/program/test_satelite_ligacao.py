@@ -374,6 +374,12 @@ class TestCampainha(Base):
 class TestContextoDaGravacao(Base):
     """Feature activation-context-audio: every kept clip gets a `contexto_` file next to it (contexto.py rules)."""
 
+    async def asyncSetUp(self):
+        await super().asyncSetUp()  # the free-space floor reads the real filesystem: pin it
+        livre = mock.patch.object(fs.ctxmod.shutil, "disk_usage", return_value=types.SimpleNamespace(free=10 ** 13))
+        livre.start()
+        self.addCleanup(livre.stop)
+
     def _grava(self, nome):
         self.s._gravar_com_contexto([b"\x01\x00" * 8], [b"\x02\x00" * 8], nome, [b"\x03\x00" * 16])
 
@@ -402,6 +408,22 @@ class TestContextoDaGravacao(Base):
             self._grava(nome)  # must not raise
         self.assertTrue(os.path.exists(nome))  # the clip itself is kept
         self.assertFalse(os.path.exists(ctx))
+
+    async def test_ativada_da_friday_nao_ganha_contexto_aqui(self):
+        """The detection branch writes it; the central writer must not race it."""
+        nome = os.path.join(self.d, "ativacoes", "20261121_101010.wav")
+        self._grava(nome)
+        self.assertTrue(os.path.exists(nome))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "ativacoes", "contexto_20261121_101010.wav")))
+
+    async def test_erro_antes_da_escrita_nao_apaga_contexto_existente(self):
+        pasta = os.path.join(self.d, "ativacoes")
+        os.makedirs(pasta)
+        ctx = os.path.join(pasta, "contexto_sem_voz_20261121_101010.wav")
+        open(ctx, "wb").write(b"orig")
+        with mock.patch.object(fs.ctxmod, "pode_gravar", side_effect=RuntimeError("boom")):
+            self._grava(os.path.join(pasta, "sem_voz_20261121_101010.wav"))
+        self.assertEqual(open(ctx, "rb").read(), b"orig")
 
     async def test_quase_so_o_clipe(self):
         nome = os.path.join(self.d, "ativacoes", "quase_20261121_101010.wav")

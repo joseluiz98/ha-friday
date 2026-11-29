@@ -1,16 +1,19 @@
 """Context audio next to an activation clip: `contexto_<clip>.wav`, the ~30 s that came before (and around) it.
 
-An activated clip always gets one (written at detection). Every other clip that keeps a recording (rejected by the
-verifier, no voice, patience, shadow, extra words) gets one too, under the same `gravar_ativacoes` switch, but only
-while the non-activated context files stay under CAP_BYTES. Near-misses ("quase") never get one: the activations
-card does not show them and they are the most frequent clip."""
+A Friday-word activation gets one at detection (friday_satelite.py, uncapped). Every other kept clip gets one when it
+is saved, under the same `gravar_ativacoes` switch:
+- extra-word activations: always (they are activations; uncapped, no floor);
+- rejected / shadow clips ("non-activated"): a rolling cap, the oldest non-activated context files are deleted to make
+  room, and nothing is written while the filesystem has less than MIN_LIVRE free;
+- near-misses ("quase") never: the activations card does not show them and they are the most frequent clip.
+Activated contexts and the clips themselves are never deleted here."""
 import os
-import time
+import shutil
 
 PREFIXO = "contexto_"
 TAMANHO_ESTIMADO = 960044  # one 30 s clip
-RESCAN_S = 300  # the folder is scanned at most this often; approvals in between add an estimate
-CAP_BYTES = 500 * 1024 * 1024  # ~520 clips of 30 s; the 90 d tmpfiles age rule on the folder prunes the old ones
+CAP_BYTES = 2 * 1024 ** 3  # rolling cap of the non-activated context files
+MIN_LIVRE = 3 * 1024 ** 3  # no non-activated context while the filesystem has less free than this
 
 
 def nome_contexto(nome: str) -> str:
@@ -18,44 +21,63 @@ def nome_contexto(nome: str) -> str:
     return os.path.join(os.path.dirname(nome), PREFIXO + os.path.basename(nome))
 
 
-def _ativada(base: str) -> bool:
-    """A plain activation clip is named `AAAAMMDD_HHMMSS.wav` (no word prefix)."""
+def _friday(base: str) -> bool:
+    """A plain Friday activation clip is named `AAAAMMDD_HHMMSS.wav` (no word prefix)."""
     return base[:1].isdigit()
 
 
-_cache = {}  # folder -> [scanned_at, bytes used by non-activated context files]
+def _nao_ativada(base: str) -> bool:
+    return base.startswith(("sombra_", "barrada_", "sem_voz_")) or "_paciencia_" in base or "_sem_voz_" in base
 
 
-def _usado(pasta: str, agora: float):
-    c = _cache.get(pasta)
-    if c is not None and agora - c[0] < RESCAN_S:
-        return c
-    usado = 0
+
+def _stamp(nome: str) -> str:
+    return nome[-19:]  # AAAAMMDD_HHMMSS.wav
+
+
+def _contextos_nao_ativados(pasta: str):
+    """[(stamp, name, size)] of the non-activated context files, oldest first; None when the folder is unreadable."""
+    out = []
     try:
         with os.scandir(pasta) as it:
             for e in it:
-                if e.name.startswith(PREFIXO) and not _ativada(e.name[len(PREFIXO):]):
+                if e.name.startswith(PREFIXO) and _nao_ativada(e.name[len(PREFIXO):]):
                     try:
-                        usado += e.stat().st_size
+                        out.append((_stamp(e.name), e.name, e.stat().st_size))
                     except OSError:
                         pass
     except OSError:
         return None
-    c = _cache[pasta] = [agora, usado]
-    return c
+    return sorted(out)
 
 
-def pode_gravar(nome: str, cap_bytes: int = CAP_BYTES, agora=None) -> bool:
-    """True when `nome` should get a context file now (it has none yet, and the extras are under the cap)."""
+def pode_gravar(nome: str, cap_bytes: int = CAP_BYTES, minimo_livre: int = MIN_LIVRE, livre=None) -> bool:
+    """True when `nome` should get a context file now. For a non-activated clip this may delete the oldest
+    non-activated context files to stay under the cap."""
     base = os.path.basename(nome)
-    if base.startswith(PREFIXO) or "quase_" in base:
+    if base.startswith(PREFIXO) or "quase_" in base or _friday(base):
         return False
     if os.path.exists(nome_contexto(nome)):
         return False
-    if _ativada(base):
+    if not _nao_ativada(base):  # extra-word activation
         return True
-    c = _usado(os.path.dirname(nome), time.monotonic() if agora is None else agora)
-    if c is None or c[1] >= cap_bytes:
+    pasta = os.path.dirname(nome)
+    try:
+        sobra = (livre or (lambda p: shutil.disk_usage(p).free))(pasta)
+    except OSError:
         return False
-    c[1] += TAMANHO_ESTIMADO
-    return True
+    if sobra < minimo_livre:
+        return False
+    arquivos = _contextos_nao_ativados(pasta)
+    if arquivos is None:
+        return False
+    usado = sum(z for _, _, z in arquivos)
+    for _, n, z in arquivos:
+        if usado + TAMANHO_ESTIMADO <= cap_bytes:
+            break
+        try:
+            os.remove(os.path.join(pasta, n))
+            usado -= z
+        except OSError:
+            return False
+    return usado + TAMANHO_ESTIMADO <= cap_bytes
