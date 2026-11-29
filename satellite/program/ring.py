@@ -78,6 +78,25 @@ def quadro_giro(i: int) -> list:
     return q
 
 
+# 28/11 (spec 2026-11-28-xvf-volume-ring): barra de volume do XVF3800, 10 níveis nos LEDs 1..10 (abertura embaixo: 11 e 0)
+VOLUME_BAR_S = 1.5
+VOLUME_NIVEIS = 10
+COR_BARRA_VOLUME = COR_GIRO_BASE  # o azul da resposta
+BARRA_BLOQUEADA = ("alarm", "updating", "error", "setup")  # luzes que a barra nunca cobre
+
+
+def niveis_de_pct(pct) -> int:
+    """LEDs da barra: ⌈pct/10⌉ de 1 a 10 (o volume nunca é mudo, então nunca zero)."""
+    return max(1, min(VOLUME_NIVEIS, -(-int(pct) // 10)))
+
+
+def quadro_volume(n: int) -> list:
+    q = [0] * 12
+    for i in range(1, max(1, min(VOLUME_NIVEIS, int(n))) + 1):
+        q[i] = COR_BARRA_VOLUME
+    return q
+
+
 class RingState:
     """Camadas -> (base, mudo). Puro: `resolve()` é a única regra de quem aparece."""
     CAMADAS = ("maestro", "externo")

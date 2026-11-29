@@ -665,5 +665,27 @@ class TestPreviaJabraComMudo(unittest.TestCase):
         self.assertEqual((j.nomes[-1], j.mudos[-1]), ("alarme", True))
 
 
+class TestBarraVolumePura(unittest.TestCase):
+    def test_levels_are_ceil_of_percent_over_ten_and_never_zero(self):
+        casos = {0: 1, 1: 1, 9: 1, 10: 1, 11: 2, 18: 2, 20: 2, 21: 3, 27: 3, 36: 4, 45: 5, 55: 6, 64: 7, 73: 8, 82: 9,
+                 91: 10, 100: 10}
+        for pct, n in casos.items():
+            self.assertEqual(ring.niveis_de_pct(pct), n, pct)
+
+    def test_spoken_scale_equals_the_bar(self):  # the grid percents of the spoken scale 1-10
+        grade = [9, 18, 27, 36, 45, 55, 64, 73, 82, 100]
+        self.assertEqual([ring.niveis_de_pct(p) for p in grade], list(range(1, 11)))
+
+    def test_frame_lights_leds_one_to_n_and_leaves_the_bottom_gap(self):
+        b = ring.COR_BARRA_VOLUME
+        self.assertEqual(ring.quadro_volume(3), [0, b, b, b] + [0] * 8)
+        self.assertEqual(ring.quadro_volume(10), [0] + [b] * 10 + [0])
+        self.assertEqual(len(ring.quadro_volume(1)), 12)
+
+    def test_frame_clamps_out_of_range_levels(self):
+        self.assertEqual(ring.quadro_volume(0), ring.quadro_volume(1))
+        self.assertEqual(ring.quadro_volume(99), ring.quadro_volume(10))
+
+
 if __name__ == "__main__":
     unittest.main()
