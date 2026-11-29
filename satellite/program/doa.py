@@ -206,18 +206,29 @@ class Regra:
     def _palavra_dois_feixes(self, agora: float):
         tv = self._tv()
         theta = self.direcao.decidir(agora)
+        if tv is not None and theta is not None and _dif_graus(theta, tv[0]) < TV_PERTO_DO_FALANTE_GRAUS:
+            # A loud TV won the plain decision: the caller may still be in the window, with the TV sector left out.
+            theta_x = self.direcao.decidir(agora, excluir=(tv[0], TV_SETOR_GRAUS))
+            if theta_x is not None and _dif_graus(theta_x, tv[0]) >= TV_PERTO_DO_FALANTE_GRAUS:
+                return self._travar_dois(theta_x, tv, "locked_tv_excluded")
+            return self._palavra_tv_perto(theta_x if theta_x is not None else theta)
         excluida = False
         if theta is None and tv is not None:
             theta = self.direcao.decidir(agora, excluir=(tv[0], TV_SETOR_GRAUS))
             excluida = theta is not None
-        if tv is not None and theta is not None and _dif_graus(theta, tv[0]) < TV_PERTO_DO_FALANTE_GRAUS:
-            return self._palavra_tv_perto(theta)
-        ok = theta is not None and (self.trava.travar(theta, tv[0], tv[1]) if tv is not None
-                                    else self.trava.travar(theta))
+            if theta is not None and _dif_graus(theta, tv[0]) < TV_PERTO_DO_FALANTE_GRAUS:
+                return self._palavra_tv_perto(theta)
+        if theta is None:
+            self.ultima_decisao = "lock_failed"
+            return None
+        return self._travar_dois(theta, tv, "locked_tv_excluded" if excluida else "locked")
+
+    def _travar_dois(self, theta: float, tv, motivo: str):
+        ok = self.trava.travar(theta, tv[0], tv[1]) if tv is not None else self.trava.travar(theta)
         if not ok:
             self.ultima_decisao = "lock_failed"
             return None
-        self.ultima_decisao = "locked_tv_excluded" if excluida else "locked"
+        self.ultima_decisao = motivo
         self.dois_feixes_ativo = True
         return math.degrees(theta) % 360
 
@@ -326,7 +337,8 @@ CALIB_ELEVACAO_S = 3.0
 CALIB_MIN_QUADROS = 40
 CALIB_DISPERSAO_MAX_GRAUS = 30.0
 CALIB_DISPERSAO_PERCENTIL = 0.75
-CALIB_PERTO_DO_FALANTE_GRAUS = 45.0
+CALIB_FEIXE_PARADO_GRAUS = 1.0
+CALIB_PARADO_MAX_FRACAO = 0.5
 CALIB_ELEVACOES = (0, 15, 30, 45, 60, 75)
 
 
@@ -340,10 +352,21 @@ def _percentil(valores, q: float):
     return v[max(0, math.ceil(q * len(v)) - 1)]
 
 
+def _feixes_parados(az):
+    """The two fixed beams' azimuths (mod 2π) when the board reports them, else None (the guard is then off)."""
+    if not az or len(az) < 2 or math.isnan(az[0]) or math.isnan(az[1]):
+        return None
+    return (az[0] % (2 * math.pi), az[1] % (2 * math.pi))
+
+
+def _dois_feixes_lidos(az) -> bool:
+    return bool(az) and len(az) >= 2
+
+
 def resultado_tv_vazio():
     """The neutral result dict of aprender_tv (also the fallback of the caller when the routine itself crashes)."""
     return {"result": "refused", "reason": None, "azimuth_deg": None, "elevation_deg": None, "spread_deg": None,
-            "frames": 0, "energy_by_elevation": [], "polls": 0, "read_failures": 0, "nan_azimuth": 0,
+            "frames": 0, "energy_by_elevation": [], "polls": 0, "read_failures": 0, "nan_azimuth": 0, "stale_beam": 0,
             "azimuth_phase_s": 0.0, "azimuth_histogram": [0] * 12, "caller_distance_deg": None, "near_caller": False}
 
 
@@ -351,13 +374,17 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
     """Learn where the TV is (spec D5). Blocking: the program runs it in a thread. The signal is the board's selected
     azimuth (AUDIO_MGR_SELECTED_AZIMUTHS[0], NaN when no beam has speech) for 20 s: the circular median of those
     frames is the TV direction. Then a sweep of the fixed beam's elevation (3 s each, highest mean energy wins).
-    near_caller is a warning, not a refusal: it is True when the TV lies within CALIB_PERTO_DO_FALANTE_GRAUS of the
+    near_caller is a warning, not a refusal: it is True when the TV lies within TV_PERTO_DO_FALANTE_GRAUS of the
     caller's usual direction, and the result is still stored. Always releases the board at the end. Returns
     result/reason/azimuth_deg/elevation_deg/spread_deg/frames, near_caller and energy_by_elevation (the means, rounded;
     empty if the sweep did not run)."""
     r = resultado_tv_vazio()
     try:
         link.write("AEC_FIXEDBEAMSONOFF", [0])
+        # Right after a conversation the fixed beams still point where the caller was: those frames are not the TV.
+        # The guard is only on when the start read shows both beams; a beam that moves is live for the rest of the phase.
+        parado = _feixes_parados(link.read_bounded("AEC_AZIMUTH_VALUES"))
+        vivo = set()
         azimutes, t0 = [], agora()
         while agora() - t0 < CALIB_AZIMUTE_S:
             if parar():
@@ -365,17 +392,31 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
                 r["azimuth_phase_s"] = round(agora() - t0, 1)
                 return r
             v = link.read_bounded("AUDIO_MGR_SELECTED_AZIMUTHS")
+            feixes = link.read_bounded("AEC_AZIMUTH_VALUES")
             r["polls"] += 1
+            if parado is not None and _dois_feixes_lidos(feixes):
+                for i in (0, 1):
+                    if _dif_graus(feixes[i], parado[i]) > CALIB_FEIXE_PARADO_GRAUS:
+                        vivo.add(i)
             if not v:
                 r["read_failures"] += 1
             elif math.isnan(v[0]):
                 r["nan_azimuth"] += 1
+            elif parado is not None and not _dois_feixes_lidos(feixes):
+                r["read_failures"] += 1
+            elif parado is not None and any(
+                    i not in vivo and _dif_graus(feixes[i], parado[i]) <= CALIB_FEIXE_PARADO_GRAUS
+                    and _dif_graus(v[0], feixes[i]) <= CALIB_FEIXE_PARADO_GRAUS for i in (0, 1)):
+                r["stale_beam"] += 1
             else:
                 azimutes.append(v[0] % (2 * math.pi))
                 r["azimuth_histogram"][int((math.degrees(azimutes[-1]) % 360) // 30) % 12] += 1
             dormir(PERIODO_LEITURA_S)
         r["azimuth_phase_s"] = round(agora() - t0, 1)
         r["frames"] = len(azimutes)
+        if r["stale_beam"] > 0 and r["stale_beam"] > CALIB_PARADO_MAX_FRACAO * (r["frames"] + r["stale_beam"]):
+            r["reason"] = "stale_beam"
+            return r
         if len(azimutes) < CALIB_MIN_QUADROS:
             r["reason"] = "too_few_frames"
             return r
@@ -384,7 +425,7 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
         r["azimuth_deg"], r["spread_deg"] = round(math.degrees(theta) % 360, 1) % 360, round(dispersao, 1)
         if historico_rad is not None:
             r["caller_distance_deg"] = round(_dif_graus(theta, historico_rad), 1)
-            r["near_caller"] = _dif_graus(theta, historico_rad) <= CALIB_PERTO_DO_FALANTE_GRAUS
+            r["near_caller"] = _dif_graus(theta, historico_rad) < TV_PERTO_DO_FALANTE_GRAUS
         if dispersao > CALIB_DISPERSAO_MAX_GRAUS:
             r["reason"] = "spread"
             return r

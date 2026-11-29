@@ -1,5 +1,6 @@
 """DOA v0 / trava de feixe (spec 2026-11-17-xvf3800-support). python3 -m unittest -q test_doa"""
 import math
+import os
 import unittest
 
 import doa
@@ -399,6 +400,8 @@ class CenarioAprenderTv:
             if nome == "AUDIO_MGR_SELECTED_AZIMUTHS":
                 off = (int(self.t * 8) % 5 - 2) * (30 if self.espalhado else 1)
                 return [math.radians(self.az + off) % (2 * math.pi)]
+            if nome == "AEC_AZIMUTH_VALUES":  # both fixed beams parked at 200 deg, the free beam anywhere
+                return [math.radians(200), math.radians(200), 0.0, 0.0]
             return [1.0 - abs(self.phi - self.pico) / 100, 1.0, 1.0, 0.0]
 
         def parar(self):
@@ -465,11 +468,11 @@ class TestAprenderTv(CenarioAprenderTv, unittest.TestCase):
 
 
 class TestAprenderTvRastreio(CenarioAprenderTv, unittest.TestCase):
-    CHAVES = ("polls", "read_failures", "nan_azimuth", "azimuth_phase_s", "azimuth_histogram",
+    CHAVES = ("polls", "read_failures", "nan_azimuth", "stale_beam", "azimuth_phase_s", "azimuth_histogram",
               "caller_distance_deg", "near_caller")
 
     def invariante(self, r):
-        self.assertEqual(r["polls"], r["frames"] + r["read_failures"] + r["nan_azimuth"])
+        self.assertEqual(r["polls"], r["frames"] + r["read_failures"] + r["nan_azimuth"] + r["stale_beam"])
 
     def test_stored_counts_and_invariant(self):
         r = self.rodar(self.Placa(az_deg=12.0))
@@ -685,3 +688,194 @@ class TestAprenderTvMinoria(CenarioAprenderTv, unittest.TestCase):
         self.assertAlmostEqual(r["caller_distance_deg"], 9.0, delta=1.5)
 
 
+
+
+def _feixes(a0, a1):
+    """AEC_AZIMUTH_VALUES as the board reports it: the two fixed beams (degrees) and the free beam."""
+    return [math.radians(a0), math.radians(a1), 0.0, 0.0]
+
+
+class TestAprenderTvFeixeParado(CenarioAprenderTv, unittest.TestCase):
+    """Stale-beam guard: after a conversation the board's focused beams keep pointing where the caller was (live: 199.3
+    deg while the TV was at ~89). Those frames are not the TV and must not be stored as if they were."""
+    class Quadros(CenarioAprenderTv.Placa):
+        """Selected azimuth per poll (degrees; None = failed read; NaN after the list ends). Beam positions come from
+        `feixes(n)`, n = selected reads so far: the start read sees 0 and poll j's beam read sees j + 1."""
+        def __init__(self, selecionado, feixes, **kw):
+            super().__init__(**kw)
+            self.selecionado, self.feixes, self.k = selecionado, feixes, 0
+
+        def read_bounded(self, nome):
+            if nome == "AUDIO_MGR_SELECTED_AZIMUTHS":
+                v = self.selecionado[self.k] if self.k < len(self.selecionado) else math.nan
+                self.k += 1
+                return None if v is None else [math.radians(v)]
+            if nome == "AEC_AZIMUTH_VALUES":
+                return self.feixes(self.k)
+            return super().read_bounded(nome)
+
+    def invariante(self, r):
+        self.assertEqual(r["polls"], r["frames"] + r["read_failures"] + r["nan_azimuth"] + r["stale_beam"])
+
+    def test_parked_beams_refuse_the_phase(self):
+        p = self.Quadros([199.3] * 60, lambda n: _feixes(199.3, 199.3))
+        r = self.rodar(p)
+        self.assertEqual((r["result"], r["reason"], r["stale_beam"], r["frames"]), ("refused", "stale_beam", 60, 0))
+        self.invariante(r)
+        self.fim_liberado(p)
+
+    def test_stale_frames_do_not_hide_the_tv(self):
+        p = self.Quadros([89.0] * 60 + [199.3] * 30, lambda n: _feixes(199.3, 199.3))
+        r = self.rodar(p)
+        self.assertEqual((r["result"], r["reason"], r["stale_beam"], r["frames"]), ("stored", None, 30, 60))
+        self.assertAlmostEqual(r["azimuth_deg"], 89, delta=1)
+        self.invariante(r)
+        self.fim_liberado(p)
+
+    def test_stale_ratio_boundary(self):
+        # 41 stale of 81 readings is over half: refused. 39 of 79 is under half: the phase goes on and stores.
+        refusada = self.rodar(self.Quadros([89.0] * 40 + [199.3] * 41, lambda n: _feixes(199.3, 199.3)))
+        self.assertEqual((refusada["reason"], refusada["stale_beam"]), ("stale_beam", 41))
+        guardada = self.rodar(self.Quadros([89.0] * 40 + [199.3] * 39, lambda n: _feixes(199.3, 199.3)))
+        self.assertEqual((guardada["result"], guardada["stale_beam"]), ("stored", 39))
+
+    def test_beam_that_moved_is_live_for_the_rest_of_the_phase(self):
+        def feixes(n):
+            if n <= 5:
+                return _feixes(199.3, 199.3)
+            if n <= 45:
+                return _feixes(89.0, 199.3)
+            return _feixes(199.3, 60.0)  # beam 0 back at 199.3, but it moved before: its frames count
+        p = self.Quadros([199.3] * 5 + [89.0] * 40 + [199.3] * 10, feixes)
+        r = self.rodar(p)
+        self.assertEqual((r["result"], r["stale_beam"], r["frames"]), ("stored", 5, 50))
+        self.assertAlmostEqual(r["azimuth_deg"], 89, delta=1)
+        self.invariante(r)
+
+    def test_frame_on_a_still_parked_beam_is_stale_even_if_the_other_moved(self):
+        def feixes(n):
+            return _feixes(199.3, 199.3) if n <= 5 else _feixes(89.0, 199.3)
+        p = self.Quadros([199.3] * 5 + [89.0] * 40 + [199.3] * 10, feixes)
+        r = self.rodar(p)
+        self.assertEqual((r["result"], r["stale_beam"], r["frames"]), ("stored", 15, 40))
+        self.invariante(r)
+
+    def test_beam_read_failures_are_counted_and_do_not_crash(self):
+        def feixes(n):
+            return None if n > 0 and n % 2 == 0 else _feixes(199.3, 199.3)
+        p = self.Quadros([89.0] * 90, feixes)
+        r = self.rodar(p)
+        self.assertEqual(r["result"], "stored")
+        self.assertGreater(r["read_failures"], 0)
+        self.assertEqual(r["stale_beam"], 0)
+        self.invariante(r)
+        self.fim_liberado(p)
+
+    def test_start_read_without_two_beams_disables_the_guard(self):
+        for inicio in (None, [], [math.radians(199.3)], [math.nan, math.nan, 0.0, 0.0]):
+            p = self.Quadros([199.3] * 60, lambda n, i=inicio: i if n == 0 else _feixes(199.3, 199.3))
+            r = self.rodar(p)
+            self.assertEqual((r["result"], r["stale_beam"], r["frames"], r["read_failures"]), ("stored", 0, 60, 0))
+            self.invariante(r)
+
+    def test_stale_beam_is_in_the_empty_result(self):
+        self.assertEqual(doa.resultado_tv_vazio()["stale_beam"], 0)
+
+
+class TestCalibracaoPerto(CenarioAprenderTv, unittest.TestCase):
+    """One 45-degree constant: the calibration flag near_caller uses the runtime rule (strictly under 45)."""
+    def test_exactly_45_degrees_is_not_near(self):
+        self.assertFalse(hasattr(doa, "CALIB_PERTO_DO_FALANTE_GRAUS"))
+        p = self.Placa()
+        p.read_bounded = lambda nome: [0.0] if nome == "AUDIO_MGR_SELECTED_AZIMUTHS" else [1.0, 1.0, 1.0, 0.0]
+        r = self.rodar(p, hist=rad(45))
+        self.assertEqual((r["caller_distance_deg"], r["near_caller"]), (45.0, False))
+
+    def test_just_under_45_degrees_is_near(self):
+        p = self.Placa()
+        p.read_bounded = lambda nome: [0.0] if nome == "AUDIO_MGR_SELECTED_AZIMUTHS" else [1.0, 1.0, 1.0, 0.0]
+        r = self.rodar(p, hist=rad(44.9))
+        self.assertTrue(r["near_caller"])
+
+
+class TestTvDominaJanela(unittest.TestCase):
+    """A loud TV wins the plain decision of the wake-word window: the caller is still looked for with the TV sector out."""
+    def _regra(self, d, link=None):
+        trava = doa.TravaFeixe(link or Link(), log=lambda m: None, relogio=lambda: 10.0)
+        r = doa.Regra(d, trava, ligada=lambda: True, dois_feixes=lambda: True, tv=lambda: (rad(88), rad(45)))
+        return r, trava
+
+    def test_loud_tv_still_finds_the_caller(self):
+        d = doa.Direcao()
+        for i in range(20):
+            d.alimentar(8.6 + i * 0.05, rad(88))
+        for i in range(3):
+            d.alimentar(9.7 + i * 0.05, rad(208))
+        r, trava = self._regra(d)
+        self.assertAlmostEqual(r.palavra(10.0), 208, delta=0.5)
+        self.assertEqual(r.ultima_decisao, "locked_tv_excluded")
+        self.assertTrue(r.dois_feixes_ativo)
+        self.assertAlmostEqual(trava.theta_t, rad(88), places=3)
+
+    def test_loud_tv_without_a_caller_is_tv_near_caller(self):
+        d = doa.Direcao()
+        for i in range(20):
+            d.alimentar(8.6 + i * 0.05, rad(88))
+        r, trava = self._regra(d)
+        self.assertAlmostEqual(r.palavra(10.0), 88, delta=0.5)
+        self.assertEqual(r.ultima_decisao, "tv_near_caller")
+        self.assertFalse(r.dois_feixes_ativo)
+        self.assertTrue(trava.travado)
+        self.assertIsNone(trava.theta_t)
+
+
+class _Decide:
+    """Direcao stand-in: the plain decision and the one with the TV sector excluded are given separately (None allowed)."""
+    def __init__(self, plain, excluida):
+        self.plain, self.excluida = plain, excluida
+
+    def decidir(self, agora, excluir=None):
+        return self.excluida if excluir is not None else self.plain
+
+
+class TestTvDominaJanelaRegras(unittest.TestCase):
+    def _regra(self, d):
+        link = Link()
+        trava = doa.TravaFeixe(link, log=lambda m: None, relogio=lambda: 10.0)
+        return doa.Regra(d, trava, ligada=lambda: True, dois_feixes=lambda: True, tv=lambda: (rad(88), rad(45))), trava
+
+    def test_no_plain_decision_and_excluded_near_the_tv_is_tv_near_caller(self):
+        r, trava = self._regra(_Decide(None, rad(100)))
+        self.assertIsNotNone(r.palavra(10.0))
+        self.assertEqual(r.ultima_decisao, "tv_near_caller")
+        self.assertFalse(r.dois_feixes_ativo)
+
+    def test_near_plain_decision_without_excluded_one_locks_the_plain_direction(self):
+        r, trava = self._regra(_Decide(rad(88), None))
+        self.assertAlmostEqual(r.palavra(10.0), 88, delta=0.5)
+        self.assertEqual(r.ultima_decisao, "tv_near_caller")
+        self.assertIsNone(trava.theta_t)
+
+    def test_no_decision_at_all_is_lock_failed(self):
+        r, _ = self._regra(_Decide(None, None))
+        self.assertIsNone(r.palavra(10.0))
+        self.assertEqual(r.ultima_decisao, "lock_failed")
+
+
+class TestDocsTvAprender(unittest.TestCase):
+    def _secao(self):
+        caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "satellite-settings.md")
+        with open(caminho) as f:
+            texto = f.read()
+        return texto, [ln for ln in texto.splitlines() if ln.startswith("**Learn TV direction.**")][0]
+
+    def test_learn_tv_lists_every_refusal_reason(self):
+        _, learn = self._secao()
+        for motivo in ("too_few_frames", "spread", "aborted", "error", "stale_beam"):
+            self.assertIn("`%s`" % motivo, learn)
+
+    def test_tv_near_caller_sentence_follows_the_journal_sentence(self):
+        texto, _ = self._secao()
+        fim = "not shown in the entity's attributes."
+        paragrafo = [ln for ln in texto.splitlines() if ln.startswith("**When it falls back")][0]
+        self.assertLess(paragrafo.index(fim), paragrafo.index("`tv_near_caller`"))
