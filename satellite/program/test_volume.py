@@ -275,5 +275,43 @@ class TestVolumeFino(unittest.TestCase):
         self.assertEqual(f.gravados, [60])
 
 
+class TestAvisoDeMudanca(unittest.TestCase):
+    def novo(self, **kw):
+        self.avisos = []
+        f = Falso()
+        c = v.ControleVolume(mixer_falso(f.escritas), f.gravados.append, e.grade(4), 6,
+                             ao_mudar=self.avisos.append, **kw)
+        return c
+
+    def test_definir_and_passo_fire_the_callback_with_the_new_percent(self):
+        c = self.novo()
+        c.definir(55)
+        self.assertEqual(self.avisos, [55])
+        novo = c.passo(+1)
+        self.assertEqual(self.avisos, [55, novo])
+
+    def test_alarm_ramp_and_alert_do_not_fire_the_callback(self):
+        c = self.novo()
+        c.entrar_alerta(rampa_s=10, agora=0.0)
+        c.tique(5.0)
+        c.tique(10.0)
+        c.sair_alerta()
+        self.assertEqual(self.avisos, [])
+
+    def test_a_failing_callback_never_breaks_the_volume(self):
+        f = Falso()
+
+        def quebra(pct):
+            raise RuntimeError("anel")
+        c = v.ControleVolume(mixer_falso(f.escritas), f.gravados.append, e.grade(4), 6, ao_mudar=quebra)
+        self.assertEqual(c.definir(55), 55)
+        self.assertEqual(c.normal, 55)
+
+    def test_no_callback_is_the_old_behavior(self):
+        f = Falso()
+        c = v.ControleVolume(mixer_falso(f.escritas), f.gravados.append, e.grade(4), 6)
+        self.assertEqual(c.definir(55), 55)
+
+
 if __name__ == "__main__":
     unittest.main()

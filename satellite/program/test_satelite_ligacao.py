@@ -253,6 +253,13 @@ class TestComandos(Base):
         self.s._de_fora("comando", {"evento": "comando", "id": "c9", "acao": "volume", "numero": 7})
         self.assertIn(("config", {"mudancas": {"volume_pct": 64}, "origem": "voz"}), self.s.emissor.eventos)
 
+    async def test_volume_change_shows_the_ring_bar(self):  # spec 2026-11-28
+        vistos = []
+        self.s.anel = types.SimpleNamespace(mostrar_volume=vistos.append, show_maestro=lambda *a, **k: None)
+        self.s.emissor = EmissorFalso()
+        self.s._de_fora("comando", {"evento": "comando", "id": "c9", "acao": "volume", "numero": 7})
+        self.assertEqual(vistos, [64])
+
     async def test_volume_pela_conversa_escreve_toca_bip_e_responde_com_o_id(self):
         self.s.maestro.evento("palavra", 0.0)
         self.s._agir("conectar", None)
