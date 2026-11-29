@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import callback
+from homeassistant.core import CoreState, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -325,3 +325,15 @@ def test_player_is_never_written_for_an_unknown_satellite(tmp_path):
     pv.set_registry_player(str(path), SAT, "media_player.x")
     pv.set_registry_player(str(tmp_path / "missing.json"), SAT, "media_player.x")
     assert json.loads(path.read_text()) == {} and not (tmp_path / "missing.json").exists()
+
+
+async def test_a_recorded_player_is_kept_while_home_assistant_starts(hass, house):
+    """Another integration's player (an Echo) reads unavailable until it loads: that is not a dangling player."""
+    house.add("upmine", CABLE, "pi")
+    house.record("media_player.loading_late")
+    hass.states.async_set("media_player.loading_late", "unavailable")
+    hass.set_state(CoreState.starting)
+    assert await link(hass, house) == "kept"
+    assert house.recorded() == "media_player.loading_late"
+    hass.set_state(CoreState.running)
+    assert await link(hass, house) == "linked"

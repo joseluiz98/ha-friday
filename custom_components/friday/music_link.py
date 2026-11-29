@@ -16,7 +16,7 @@ import logging
 from homeassistant.components import persistent_notification
 from homeassistant.components.homeassistant.exposed_entities import async_expose_entity
 from homeassistant.const import STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
@@ -141,7 +141,8 @@ async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
         if catalog is None:
             return "no_registry"
         current = catalog.get("player")
-        if current and _usable(hass, current):
+        # while Home Assistant starts, a player that has not loaded yet looks exactly like one that is gone
+        if current and (hass.state is not CoreState.running or _usable(hass, current)):
             return "kept"
         if not hass.config_entries.async_loaded_entries(MA_DOMAIN):
             return "no_ma"

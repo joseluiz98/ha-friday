@@ -31,6 +31,7 @@ cadastro dos satélites: a voz inventava ids (`media_player.echo_da_sala`) ou us
    disponível nunca é substituído, e não é tocado (nem exposição, nem nome).
 
 ## Regras
+- Enquanto o HA inicia, um `player` gravado nunca é trocado (o que ainda não carregou parece `unavailable`).
 - Sem prazo no onboarding: tenta quando o satélite conecta, quando a área muda, quando nasce uma entidade do MA e a
   cada 10 min. Nunca é passo do provisionamento, nunca `step_failed`.
 - Renomear o `entity_id` do player no HA atualiza `player` no cadastro.
