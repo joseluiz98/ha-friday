@@ -81,18 +81,23 @@ export function recordingDay(recording) {
 
 // known: {day: Set(file names)} of the days that could be listed. "unknown" = day not listed (satellite offline):
 // the button stays enabled and the click reports the real reason.
-export function contextState(recording, known) {
+export const CONTEXT_YOUNG_MS = 60e3;
+
+// "pending": the clip and its context are written ~1.5 s after the event, so a young row whose day was listed
+// without its context is not missing yet (same idea as the "recording not ready" note of Play).
+export function contextState(recording, known, whenMs, nowMs) {
   const ctx = contextName(recording);
   if (!ctx) return "none";
   const files = known?.[recordingDay(recording)];
   if (!files) return "unknown";
-  return files.has(ctx) ? "ready" : "none";
+  if (files.has(ctx)) return "ready";
+  return whenMs !== undefined && nowMs - whenMs < CONTEXT_YOUNG_MS ? "pending" : "none";
 }
 
 // Inline strings by the user's language (a custom card does not get the integration's translations).
 const TEXT = {
-  en: { activation_context: "Context", activation_context_missing: "no context recording" },
-  pt: { activation_context: "Contexto", activation_context_missing: "sem áudio de contexto" },
+  en: { activation_context: "Context", activation_context_missing: "no context recording", activation_context_pending: "context not ready yet" },
+  pt: { activation_context: "Contexto", activation_context_missing: "sem áudio de contexto", activation_context_pending: "contexto ainda não está pronto" },
 };
 
 export function tr(hass, key) {
@@ -121,4 +126,16 @@ export function daysToList(rows, known, failedAt, now, today) {
 export function localDay(date) {
   const p = (n) => String(n).padStart(2, "0");
   return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}`;
+}
+
+export const CONTEXT_PER_SATELLITE = 2;
+
+// Runs `worker(item)` over items with at most `limit` in flight.
+export async function pooled(items, limit, worker) {
+  const out = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await worker(items[i]); }
+  }));
+  return out;
 }

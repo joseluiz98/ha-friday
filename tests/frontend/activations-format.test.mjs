@@ -90,3 +90,16 @@ test("days to list: new days, today again, past days cached, failures not retrie
   assert.deepEqual(todo(known, { "e1|20261122": 1e6 - CONTEXT_RETRY_MS }), [["e1", "20261122"]]);
   assert.equal(localDay(new Date(2026, 10, 2)), "20261102");
 });
+
+test("context state: a young row whose context is not listed yet is pending", () => {
+  const known = { "20261121": new Set() };
+  const rec = "sem_voz_20261121_101010.wav";
+  assert.equal(contextState(rec, known, 1000, 1000 + 30e3), "pending");
+  assert.equal(contextState(rec, known, 1000, 1000 + 61e3), "none");
+  assert.equal(contextState(rec, { "20261121": new Set(["contexto_" + rec]) }, 1000, 1000 + 1e3), "ready");
+  assert.equal(contextState(rec, {}, 1000, 1000 + 1e3), "unknown");
+});
+test("pending strings in both languages", () => {
+  assert.equal(tr({ language: "en" }, "activation_context_pending"), "context not ready yet");
+  assert.equal(tr({ language: "pt-BR" }, "activation_context_pending"), "contexto ainda não está pronto");
+});

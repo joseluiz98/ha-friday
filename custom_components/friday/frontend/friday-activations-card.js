@@ -1,4 +1,4 @@
-import { causeText, rowsFromHistory, fmt, activationEntities, satelliteLabel, playNote, contextName, contextState, tr, daysToList, localDay } from "./activations-format.js";
+import { causeText, rowsFromHistory, fmt, activationEntities, satelliteLabel, playNote, contextName, contextState, tr, daysToList, localDay, pooled, CONTEXT_PER_SATELLITE, CONTEXT_YOUNG_MS } from "./activations-format.js";
 
 const PERIODS = [[24, "24 h"], [72, "3 d"], [168, "7 d"]];
 const ALL_TYPES = ["conversation", "rejected", "shadow"];
@@ -67,7 +67,9 @@ class FridayActivationsCard extends HTMLElement {
     const todo = daysToList(this._rows, this._ctx, this._ctxFailed, now, localDay(new Date(now)))
       .filter(([entityId]) => this._deviceId(entityId));
     if (!todo.length) return;
-    const results = await Promise.all(todo.map(async ([entityId, day]) => {
+    const bySat = new Map();
+    for (const item of todo) bySat.set(item[0], [...(bySat.get(item[0]) ?? []), item]);
+    const results = (await Promise.all([...bySat.values()].map((items) => pooled(items, CONTEXT_PER_SATELLITE, async ([entityId, day]) => {
       try {
         const res = await this._hass.callWS({ type: "media_source/browse_media",
           media_content_id: `media-source://friday/${this._deviceId(entityId)}/${day}` });
@@ -79,8 +81,18 @@ class FridayActivationsCard extends HTMLElement {
         this._ctxFailed[`${entityId}|${day}`] = now;
         return false;
       }
-    }));
+    })))).flat();
     if (results.some(Boolean)) this._render();
+    this._recheckYoung();
+  }
+
+  // A row younger than a minute whose context is not listed yet: list today again shortly (once at a time).
+  _recheckYoung() {
+    const now = Date.now();
+    const young = this._rows.some((r) => contextState(r.recording, this._ctx[r.entityId], r.when.getTime(), now) === "pending");
+    if (!young || this._ctxTimer) return;
+    this._ctxTimer = setTimeout(() => { this._ctxTimer = null; this._loadContext(); }, this._recheckMs ?? 5000);
+    this._ctxTimer.unref?.();  // never keeps a process alive
   }
 
   _deviceId(entityId) { return this._hass.entities?.[entityId]?.device_id; }
@@ -97,7 +109,7 @@ class FridayActivationsCard extends HTMLElement {
         type: "auth/sign_path", path: `/api/friday/recording/${dev}/${encodeURIComponent(name)}`,
       });
       const res = await fetch(path);
-      if (!res.ok) this._notes[key] = res.status === 404 && name.startsWith("contexto_") ? tr(this._hass, "activation_context_missing") : playNote(res.status);
+      if (!res.ok) this._notes[key] = res.status === 404 && name.startsWith("contexto_") ? tr(this._hass, btn.dataset.pending ? "activation_context_pending" : "activation_context_missing") : playNote(res.status);
       else {
         this._src = this._src ?? new Audio();
         this._src.src = URL.createObjectURL(await res.blob());
@@ -142,9 +154,9 @@ class FridayActivationsCard extends HTMLElement {
       ].filter(Boolean).join(" · ");
       const play = r.recording
         ? `<button class="play" data-key="${esc(key)}" data-entity="${esc(r.entityId)}" data-rec="${esc(r.recording)}">&#9654;</button>` : "";
-      const state = contextState(r.recording, this._ctx[r.entityId]);
+      const state = contextState(r.recording, this._ctx[r.entityId], r.when.getTime(), Date.now());
       const ctxLabel = tr(this._hass, "activation_context");
-      const ctx = state === "none" ? "" : `<button class="ctx" data-key="${esc(key)}" data-entity="${esc(r.entityId)}" data-rec="${esc(contextName(r.recording))}" title="${esc(ctxLabel)}">${esc(ctxLabel)}</button>`;
+      const ctx = state === "none" ? "" : `<button class="ctx${state === "pending" ? " pending" : ""}"${state === "pending" ? ' data-pending="1"' : ""} data-key="${esc(key)}" data-entity="${esc(r.entityId)}" data-rec="${esc(contextName(r.recording))}" title="${esc(ctxLabel)}">${esc(ctxLabel)}</button>`;
       return `<div class="row"><span class="t">${r.when.toLocaleTimeString([], { hour12: false })}</span>
         <span class="s">${esc(label(r.entityId))}</span>
         <span class="w">${esc(r.word ?? "—")}</span><span class="b ${esc(r.type)}">${esc(r.type)}</span>
@@ -166,6 +178,7 @@ class FridayActivationsCard extends HTMLElement {
       .c,.x,.note{color:var(--secondary-text-color)}.note{color:var(--error-color)}
       .play{border:none;background:var(--primary-color);color:var(--text-primary-color,#fff);border-radius:50%;width:28px;height:28px;cursor:pointer}
       .ctx{border:1px solid var(--primary-color);background:none;color:var(--primary-color);border-radius:14px;padding:3px 10px;cursor:pointer}
+      .ctx.pending{opacity:.6;border-style:dashed}
       .empty,.err{padding:12px;color:var(--secondary-text-color)}.err{color:var(--error-color)}
     </style><div class="card">${sats}<div class="bar">${chips}<span style="flex:1"></span>${periods}</div>
       ${this._error ? `<div class="err">${esc(this._error)}</div>` : ""}${body}</div>`;
