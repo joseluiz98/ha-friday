@@ -50,12 +50,24 @@ EOF
 chmod +x "$TMP/bin/remendo_falso" "$TMP/bin/curl"
 export GW_REMENDO="$TMP/bin/remendo_falso" REMENDO_LOG="$TMP/remendo.log" GW_DIST="$TMP/dist"
 
+# 0. A versão em execução é anotada para a porta de status; ilegível = sem arquivo (nunca uma versão velha).
+export GW_VERSAO_ARQ="$TMP/openclaw.version"
+mkdir -p "$TMP/v/dist"; echo '{"version":"2026.11.6"}' > "$TMP/v/package.json"
+( . "$DIR/gateway_loop.sh"; GW_DIST="$TMP/v/dist" anotar_versao )
+[ "$(cat "$GW_VERSAO_ARQ" 2>/dev/null)" = 2026.11.6 ] && ok "versão anotada" || erro "versão não anotada"
+( . "$DIR/gateway_loop.sh"; GW_DIST="$TMP/sem/dist" anotar_versao )
+[ ! -e "$GW_VERSAO_ARQ" ] && ok "versão ilegível apaga a anotação" || erro "ficou uma versão velha"
+
 # 1. Religa o gateway depois que ele sai.
 ( . "$DIR/gateway_loop.sh"; manter_gateway ) &
 LOOP=$!
 sleep 1.5
 kill "$LOOP" 2>/dev/null; wait "$LOOP" 2>/dev/null
 n=$(wc -l < "$TMP/partidas" 2>/dev/null || echo 0)
+mkdir -p "$TMP/dist"; echo '{"version":"2026.11.6"}' > "$TMP/package.json"
+( . "$DIR/gateway_loop.sh"; manter_gateway ) &
+LOOPV=$!; sleep 0.5; kill "$LOOPV" 2>/dev/null; wait "$LOOPV" 2>/dev/null
+[ "$(cat "$GW_VERSAO_ARQ" 2>/dev/null)" = 2026.11.6 ] && ok "o laço anota a versão a cada partida" || erro "o laço não anotou a versão"
 [ "$n" -ge 3 ] && ok "religou o gateway ($n partidas em 1,5 s)" || erro "esperava >= 3 partidas, teve $n"
 
 # 2. Registra o motivo no log.

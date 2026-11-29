@@ -117,6 +117,26 @@ if command -v node > /dev/null; then
   [ "$r" = "0 60000" ] && ok "2026.11.3: precedência do JS remendado" || erro "2026.11.3: JS deu '$r'"
 fi
 
+# ---- 2026.11.6: o pool do src-*.mjs veio minificado (`const i = (r ? t.…)`).
+novo_dist_2616() {
+  mkdir -p "$1"
+  cat > "$1/src-Dkfkl2Oz.mjs" <<'EOF4'
+	function idle(e, n = 0) {
+		const r = isBurstSlot(e);
+		const i = (r ? t.burstIdleTimeoutMs : t.idleTimeoutMs) ?? 6e4;
+		if (i <= 0) return;
+	}
+		if ((this.options.idleTimeoutMs ?? 6e4) > 0) {
+EOF4
+  printf '\t\tconst idleMs = (burst ? options.burstIdleTimeoutMs : options.idleTimeoutMs) ?? 6e4;\n' > "$1/managed-handoff-runtime.mjs"
+}
+D10="$TMP/d10"; novo_dist_2616 "$D10"; F10="$D10/src-Dkfkl2Oz.mjs"; ORIG10="$(cat "$F10")"; B10="$(cat "$D10/managed-handoff-runtime.mjs")"
+saida="$(bash "$R" "$D10" aplicar)"; rc=$?
+if [ $rc -eq 0 ] && grep -qF 'const i = r ? t.burstIdleTimeoutMs ?? 6e4 : t.idleTimeoutMs ?? 0;' "$F10" \
+   && grep -qF '(this.options.idleTimeoutMs ?? 6e4) > 0' "$F10" && [ "$(cat "$D10/managed-handoff-runtime.mjs")" = "$B10" ]; then ok "2026.11.6: remenda só o temporizador normal"; else erro "2026.11.6: falhou (rc=$rc: $saida)"; fi
+antes="$(cat "$F10")"; bash "$R" "$D10" aplicar > /dev/null && [ "$(cat "$F10")" = "$antes" ] && ok "2026.11.6: idempotente" || erro "2026.11.6: aplicar de novo mudou"
+bash "$R" "$D10" reverter > /dev/null && [ "$(cat "$F10")" = "$ORIG10" ] && ok "2026.11.6: reverter restaura" || erro "2026.11.6: reverter falhou"
+
 # 14. arquivo real da 2026.9.9, se informado (OC_DIST_REAL=<pasta dist do pacote>): aplica e reverte numa cópia.
 if [ -n "${OC_DIST_REAL:-}" ]; then
   D7="$TMP/d7"; mkdir -p "$D7"; cp "$OC_DIST_REAL"/*.mjs "$D7/"

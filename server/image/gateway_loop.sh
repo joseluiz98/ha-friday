@@ -68,6 +68,16 @@ preparar_remendo() {
     > "$GW_ESTADO_QUENTE" 2>/dev/null || true
 }
 
+# Versão em execução, para a porta de status (28/11: lá ela era fixa no código). Ilegível = sem arquivo.
+GW_VERSAO_ARQ="${GW_VERSAO_ARQ:-/srv/friday/state/openclaw.version}"
+anotar_versao() {
+  local versao
+  versao="$(jq -r '.version // empty' "$GW_DIST/../package.json" 2>/dev/null)"
+  if [ -n "$versao" ]; then printf '%s\n' "$versao" > "$GW_VERSAO_ARQ" 2>/dev/null || true
+  else rm -f "$GW_VERSAO_ARQ" 2>/dev/null || true
+  fi
+}
+
 # Prefixa o log do gateway e anota o reinício no mesmo processo. Laço do bash, linha a linha: o awk da
 # imagem é o mawk, que segura a entrada de um pipe até encher o buffer (01/10: o log parou e a anotação
 # não saiu depois de um reinício no mesmo processo).
@@ -84,6 +94,7 @@ prefixar_gateway() {
 manter_gateway() {
   local falhas=0 ini pid rc espera
   while :; do
+    anotar_versao
     preparar_remendo
     ini=$(date +%s)
     NODE_OPTIONS="--max-old-space-size=1024" openclaw gateway --port "$GW_PORT" \
