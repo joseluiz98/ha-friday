@@ -562,6 +562,8 @@ class TestAprenderTvRastreio(CenarioAprenderTv, unittest.TestCase):
         self.assertEqual((r["azimuth_histogram"], r["polls"], r["caller_distance_deg"], r["near_caller"]),
                          ([0] * 12, 0, None, False))
         self.assertNotIn("zero_energy", r)
+
+
 def _direcao_fixa(graus):
     d = doa.Direcao()
     for t in (9.0, 9.2, 9.4):
