@@ -373,9 +373,11 @@ class TestDirecaoDaPalavraReaponta(unittest.TestCase):
         self.assertEqual(trava.soltada_em, 191.0)
 
 
-class TestAprenderTv(unittest.TestCase):
+class CenarioAprenderTv:
+    """Shared fixtures of the two TV learn test classes (a mixin: it is not a TestCase, so nothing runs twice)."""
     class Placa:
-        """Fake board: a clock the sleeps advance; azimuth/energy by phase; optional failure on the Nth write."""
+        """Fake board: a clock the sleeps advance. The azimuth phase reads AUDIO_MGR_SELECTED_AZIMUTHS; the sweep reads
+        AEC_SPENERGY_VALUES (energy peaks at elevation `pico`). Optional failure on the Nth write."""
         def __init__(self, az_deg=12.0, espalhado=False, pico=45, falha_na_escrita=None, parar_na_elev=None):
             self.t, self.az, self.espalhado, self.pico = 0.0, az_deg, espalhado, pico
             self.escritas, self.falha, self.phi = [], falha_na_escrita, 0
@@ -394,9 +396,9 @@ class TestAprenderTv(unittest.TestCase):
             return True
 
         def read_bounded(self, nome):
-            if nome == "AEC_AZIMUTH_VALUES":
+            if nome == "AUDIO_MGR_SELECTED_AZIMUTHS":
                 off = (int(self.t * 8) % 5 - 2) * (30 if self.espalhado else 1)
-                return [0.0, 0.0, math.radians(self.az + off) % (2 * math.pi), 0.0]
+                return [math.radians(self.az + off) % (2 * math.pi)]
             return [1.0 - abs(self.phi - self.pico) / 100, 1.0, 1.0, 0.0]
 
         def parar(self):
@@ -409,6 +411,8 @@ class TestAprenderTv(unittest.TestCase):
         self.assertEqual(p.escritas[-4:], [("AEC_FIXEDBEAMSONOFF", [0]), ("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0]),
                                            ("AUDIO_MGR_OP_R", [7, 3]), ("AUDIO_MGR_OP_L", [8, 0])])
 
+
+class TestAprenderTv(CenarioAprenderTv, unittest.TestCase):
     def test_calibration_stores_median_and_best_elevation(self):
         p = self.Placa()
         r = self.rodar(p)
@@ -417,6 +421,12 @@ class TestAprenderTv(unittest.TestCase):
         self.assertGreaterEqual(r["frames"], 150)
         self.assertEqual(len(r["energy_by_elevation"]), 6)
         self.fim_liberado(p)
+
+    def test_stable_selected_azimuth_is_stored_as_is(self):
+        p = self.Placa()
+        p.read_bounded = lambda nome: [rad(87.6)] if nome == "AUDIO_MGR_SELECTED_AZIMUTHS" else [1.0, 1.0, 1.0, 0.0]
+        r = self.rodar(p)
+        self.assertEqual((r["result"], r["reason"], r["azimuth_deg"], r["spread_deg"]), ("stored", None, 87.6, 0.0))
 
     def test_calibration_azimuth_near_360_stays_below_360(self):
         r = self.rodar(self.Placa(az_deg=359.97))
@@ -428,14 +438,9 @@ class TestAprenderTv(unittest.TestCase):
         r = self.rodar(self.Placa(espalhado=True))
         self.assertEqual((r["result"], r["reason"]), ("refused", "spread"))
 
-    def test_calibration_refuses_near_caller(self):
-        r = self.rodar(self.Placa(), hist=rad(40))
-        self.assertEqual((r["result"], r["reason"]), ("refused", "near_caller"))
-        self.assertEqual(self.rodar(self.Placa(), hist=rad(200))["result"], "stored")
-
     def test_calibration_refuses_too_few_frames(self):
         p = self.Placa()
-        p.read_bounded = lambda nome: [0.0, 0.0, 0.0, 0.0]  # no energy on the free beam
+        p.read_bounded = lambda nome: [math.nan]  # no speech in any beam, every poll
         self.assertEqual(self.rodar(p)["reason"], "too_few_frames")
 
     def test_calibration_abort_releases(self):
@@ -459,18 +464,18 @@ class TestAprenderTv(unittest.TestCase):
         self.assertFalse(trava.travado)
 
 
-class TestAprenderTvRastreio(TestAprenderTv):
-    CHAVES = ("polls", "read_failures", "zero_energy", "nan_azimuth", "azimuth_phase_s", "azimuth_histogram",
-              "caller_distance_deg")
+class TestAprenderTvRastreio(CenarioAprenderTv, unittest.TestCase):
+    CHAVES = ("polls", "read_failures", "nan_azimuth", "azimuth_phase_s", "azimuth_histogram",
+              "caller_distance_deg", "near_caller")
 
     def invariante(self, r):
-        self.assertEqual(r["polls"], r["frames"] + r["read_failures"] + r["zero_energy"] + r["nan_azimuth"])
+        self.assertEqual(r["polls"], r["frames"] + r["read_failures"] + r["nan_azimuth"])
 
     def test_stored_counts_and_invariant(self):
         r = self.rodar(self.Placa(az_deg=12.0))
         self.invariante(r)
         self.assertEqual(r["polls"], r["frames"])
-        self.assertEqual((r["read_failures"], r["zero_energy"], r["nan_azimuth"]), (0, 0, 0))
+        self.assertEqual((r["read_failures"], r["nan_azimuth"]), (0, 0))
         self.assertAlmostEqual(r["azimuth_phase_s"], doa.CALIB_AZIMUTE_S, delta=0.5)
         self.assertEqual(sum(r["azimuth_histogram"]), r["frames"])
         self.assertEqual(r["azimuth_histogram"][0], r["frames"])
@@ -484,26 +489,21 @@ class TestAprenderTvRastreio(TestAprenderTv):
         self.assertGreater(r["read_failures"], 0)
         self.assertGreater(r["frames"], 0)
 
-    def test_short_list_is_a_read_failure(self):
-        p = self.Placa()
-        p.read_bounded = lambda nome: [1.0]
-        r = self.rodar(p)
-        self.assertEqual((r["reason"], r["frames"], r["read_failures"]), ("too_few_frames", 0, r["polls"]))
-        self.invariante(r)
-
-    def test_zero_energy_counted(self):
-        p = self.Placa()
-        p.read_bounded = lambda nome: [0.0, 0.0, 0.0, 0.0]
-        r = self.rodar(p)
-        self.assertEqual((r["zero_energy"], r["frames"], r["nan_azimuth"]), (r["polls"], 0, 0))
-        self.assertGreater(r["polls"], 0)
-        self.invariante(r)
+    def test_none_and_empty_reads_are_read_failures(self):
+        for vazio in (None, []):
+            p = self.Placa()
+            p.read_bounded = lambda nome, v=vazio: v
+            r = self.rodar(p)
+            self.assertEqual((r["reason"], r["frames"], r["read_failures"], r["nan_azimuth"]),
+                             ("too_few_frames", 0, r["polls"], 0))
+            self.invariante(r)
 
     def test_nan_azimuth_counted(self):
         p = self.Placa()
-        p.read_bounded = lambda nome: [1.0, 1.0, 1.0, 0.0] if nome == "AEC_SPENERGY_VALUES" else [0, 0, math.nan, 0]
+        p.read_bounded = lambda nome: [math.nan] if nome == "AUDIO_MGR_SELECTED_AZIMUTHS" else [1.0, 1.0, 1.0, 0.0]
         r = self.rodar(p)
-        self.assertEqual((r["nan_azimuth"], r["frames"], r["zero_energy"]), (r["polls"], 0, 0))
+        self.assertEqual((r["nan_azimuth"], r["frames"], r["read_failures"]), (r["polls"], 0, 0))
+        self.assertGreater(r["polls"], 0)
         self.invariante(r)
 
     def test_histogram_wrap_and_sector_boundaries(self):
@@ -511,9 +511,9 @@ class TestAprenderTvRastreio(TestAprenderTv):
         graus = [359.9, 0.1, 29.9, 30.01, 330.0, 180.0]
         seq = iter(range(10 ** 6))
         def rb(nome):
-            if nome == "AEC_SPENERGY_VALUES":
-                return [1.0, 1.0, 1.0, 0.0]
-            return [0, 0, math.radians(graus[next(seq) % len(graus)]), 0]
+            if nome == "AUDIO_MGR_SELECTED_AZIMUTHS":
+                return [math.radians(graus[next(seq) % len(graus)])]
+            return [1.0, 1.0, 1.0, 0.0]
         p.read_bounded = rb
         r = self.rodar(p)
         h = r["azimuth_histogram"]
@@ -526,30 +526,39 @@ class TestAprenderTvRastreio(TestAprenderTv):
         self.assertGreater(h[11], 0)
         self.assertGreater(h[1], 0)
 
-    def test_caller_distance_with_and_without_history(self):
-        self.assertIsNone(self.rodar(self.Placa(az_deg=12.0))["caller_distance_deg"])
-        r = self.rodar(self.Placa(az_deg=12.0), hist=rad(200))
-        self.assertAlmostEqual(r["caller_distance_deg"], 172.0, delta=1.5)
-        self.assertEqual(r["result"], "stored")
+    def test_caller_distance_and_near_caller_flag(self):
+        sem = self.rodar(self.Placa(az_deg=12.0))
+        self.assertEqual((sem["caller_distance_deg"], sem["near_caller"]), (None, False))
+        longe = self.rodar(self.Placa(az_deg=12.0), hist=rad(200))
+        self.assertAlmostEqual(longe["caller_distance_deg"], 172.0, delta=1.5)
+        self.assertEqual((longe["result"], longe["near_caller"]), ("stored", False))
+        perto = self.rodar(self.Placa(az_deg=12.0), hist=rad(40))
+        self.assertEqual((perto["result"], perto["reason"], perto["near_caller"]), ("stored", None, True))
+        self.assertAlmostEqual(perto["caller_distance_deg"], 28.0, delta=1.5)
+        p = self.Placa()
+        self.rodar(p, hist=rad(40))
+        self.fim_liberado(p)
 
     def test_refused_paths_carry_the_keys(self):
-        p = self.Placa()
-        p.read_bounded = lambda nome: [0.0, 0.0, 0.0, 0.0]
-        casos = [self.rodar(p), self.rodar(self.Placa(espalhado=True)), self.rodar(self.Placa(), hist=rad(40)),
+        nan = self.Placa()
+        nan.read_bounded = lambda nome: [math.nan]
+        casos = [self.rodar(nan), self.rodar(self.Placa(espalhado=True)), self.rodar(self.Placa(), hist=rad(40)),
                  self.rodar(self.Placa(parar_na_elev=3))]
         q = self.Placa(); q.falha = 1 + 3 * 3 + 1
         casos.append(self.rodar(q))
         r0 = self.Placa(); r0.parar = lambda: True
         casos.append(self.rodar(r0))
         self.assertEqual([c["reason"] for c in casos],
-                         ["too_few_frames", "spread", "near_caller", "aborted", "error", "aborted"])
+                         ["too_few_frames", "spread", None, "aborted", "error", "aborted"])
+        self.assertTrue(casos[2]["near_caller"])
         for c in casos:
             for k in self.CHAVES:
                 self.assertIn(k, c)
             self.invariante(c)
-        self.assertEqual(casos[2]["caller_distance_deg"], round(casos[2]["caller_distance_deg"], 1))
         self.assertEqual(casos[5]["polls"], 0)
 
     def test_empty_result_helper(self):
         r = doa.resultado_tv_vazio()
-        self.assertEqual((r["azimuth_histogram"], r["polls"], r["caller_distance_deg"]), ([0] * 12, 0, None))
+        self.assertEqual((r["azimuth_histogram"], r["polls"], r["caller_distance_deg"], r["near_caller"]),
+                         ([0] * 12, 0, None, False))
+        self.assertNotIn("zero_energy", r)

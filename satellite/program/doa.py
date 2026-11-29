@@ -326,15 +326,18 @@ def _percentil90(valores):
 def resultado_tv_vazio():
     """The neutral result dict of aprender_tv (also the fallback of the caller when the routine itself crashes)."""
     return {"result": "refused", "reason": None, "azimuth_deg": None, "elevation_deg": None, "spread_deg": None,
-            "frames": 0, "energy_by_elevation": [], "polls": 0, "read_failures": 0, "zero_energy": 0,
-            "nan_azimuth": 0, "azimuth_phase_s": 0.0, "azimuth_histogram": [0] * 12, "caller_distance_deg": None}
+            "frames": 0, "energy_by_elevation": [], "polls": 0, "read_failures": 0, "nan_azimuth": 0,
+            "azimuth_phase_s": 0.0, "azimuth_histogram": [0] * 12, "caller_distance_deg": None, "near_caller": False}
 
 
 def aprender_tv(link, agora, dormir, parar, historico_rad):
-    """Learn where the TV is (spec D5). Blocking: the program runs it in a thread. Free beam azimuth for 20 s (circular
-    median of the frames with energy), then a sweep of the fixed beam's elevation (3 s each, highest mean energy wins).
-    Always releases the board at the end. Returns result/reason/azimuth_deg/elevation_deg/spread_deg/frames and
-    energy_by_elevation (the means, rounded; empty if the sweep did not run)."""
+    """Learn where the TV is (spec D5). Blocking: the program runs it in a thread. The signal is the board's selected
+    azimuth (AUDIO_MGR_SELECTED_AZIMUTHS[0], NaN when no beam has speech) for 20 s: the circular median of those
+    frames is the TV direction. Then a sweep of the fixed beam's elevation (3 s each, highest mean energy wins).
+    near_caller is a warning, not a refusal: it is True when the TV lies within CALIB_PERTO_DO_FALANTE_GRAUS of the
+    caller's usual direction, and the result is still stored. Always releases the board at the end. Returns
+    result/reason/azimuth_deg/elevation_deg/spread_deg/frames, near_caller and energy_by_elevation (the means, rounded;
+    empty if the sweep did not run)."""
     r = resultado_tv_vazio()
     try:
         link.write("AEC_FIXEDBEAMSONOFF", [0])
@@ -344,16 +347,14 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
                 r["reason"] = "aborted"
                 r["azimuth_phase_s"] = round(agora() - t0, 1)
                 return r
-            e, az = link.read_bounded("AEC_SPENERGY_VALUES"), link.read_bounded("AEC_AZIMUTH_VALUES")
+            v = link.read_bounded("AUDIO_MGR_SELECTED_AZIMUTHS")
             r["polls"] += 1
-            if not (e and az and len(e) > 2 and len(az) > 2):
+            if not v:
                 r["read_failures"] += 1
-            elif not e[2] > 0:
-                r["zero_energy"] += 1
-            elif math.isnan(az[2]):
+            elif math.isnan(v[0]):
                 r["nan_azimuth"] += 1
             else:
-                azimutes.append(az[2] % (2 * math.pi))
+                azimutes.append(v[0] % (2 * math.pi))
                 r["azimuth_histogram"][int((math.degrees(azimutes[-1]) % 360) // 30) % 12] += 1
             dormir(PERIODO_LEITURA_S)
         r["azimuth_phase_s"] = round(agora() - t0, 1)
@@ -370,8 +371,7 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
             r["reason"] = "spread"
             return r
         if historico_rad is not None and _dif_graus(theta, historico_rad) <= CALIB_PERTO_DO_FALANTE_GRAUS:
-            r["reason"] = "near_caller"
-            return r
+            r["near_caller"] = True
         medias = []
         for fi in CALIB_ELEVACOES:
             if parar():
