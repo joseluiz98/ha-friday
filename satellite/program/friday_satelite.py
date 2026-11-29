@@ -7,6 +7,7 @@ from openwakeword.model import Model
 from openwakeword.vad import VAD
 import ambiente
 import cadastro
+import contexto as ctxmod
 import volume_inicial
 from ducking import MusicDucker, SENDSPIN_STATUS, sendspin_playing, should_duck
 import comandos
@@ -1268,6 +1269,17 @@ class Satelite:
             w.writeframes(b"".join(antes + depois))
         print(json.dumps({"ativacao_gravada": nome}), flush=True)
 
+    def _gravar_com_contexto(self, antes, depois, nome, quadros_contexto):
+        """O clipe e, junto, o áudio de contexto (~30 s) de todo clipe, ativado ou rejeitado (contexto.py: com teto e
+        sem "quase"). Ficam sob a mesma chave `gravar_ativacoes` (só chega aqui com ela ligada). Falha no contexto nunca
+        derruba o clipe."""
+        self._gravar_ativacao(antes, depois, nome)
+        try:
+            if ctxmod.pode_gravar(nome):
+                self._gravar_ativacao(quadros_contexto, [], ctxmod.nome_contexto(nome))
+        except Exception as e:
+            print(json.dumps({"contexto_erro": type(e).__name__}), flush=True)
+
     # ---- threads de hardware
     def captura(self):
         # 18/11 (dono, opção b): no XVF lê os dois canais; a conversa vai pelo canal 0 (`cap.conversa`)
@@ -1353,7 +1365,8 @@ class Satelite:
             if gravando is not None:
                 gravando[1].append(pcm)
                 if len(gravando[1]) >= 19:  # ~1,5 s depois da detecção
-                    threading.Thread(target=self._gravar_ativacao, args=gravando, daemon=True).start()
+                    threading.Thread(target=self._gravar_com_contexto, args=(*gravando, list(self.contexto)),
+                                     daemon=True).start()
                     gravando = None
             # 06/10: com o microfone aberto a palavra é ignorada; pular a inferência libera CPU para a voz dela
             # (a falta dela dava "underrun" e voz robótica). Ao voltar, zera o modelo para não pegar o salto.

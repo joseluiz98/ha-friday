@@ -371,6 +371,35 @@ class TestCampainha(Base):
         self.assertIn(("atendida", {}), F.mensagens)
 
 
+class TestContextoDaGravacao(Base):
+    """Feature activation-context-audio: every kept clip gets a `contexto_` file next to it (contexto.py rules)."""
+
+    def _grava(self, nome):
+        self.s._gravar_com_contexto([b"\x01\x00" * 8], [b"\x02\x00" * 8], nome, [b"\x03\x00" * 16])
+
+    async def test_rejeitada_ganha_contexto_ao_lado(self):
+        nome = os.path.join(self.d, "ativacoes", "sem_voz_20261121_101010.wav")
+        self._grava(nome)
+        self.assertTrue(os.path.exists(nome))
+        ctx = os.path.join(self.d, "ativacoes", "contexto_sem_voz_20261121_101010.wav")
+        self.assertTrue(os.path.exists(ctx))
+        self.assertGreater(os.path.getsize(ctx), 44)
+
+    async def test_quase_so_o_clipe(self):
+        nome = os.path.join(self.d, "ativacoes", "quase_20261121_101010.wav")
+        self._grava(nome)
+        self.assertTrue(os.path.exists(nome))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "ativacoes", "contexto_quase_20261121_101010.wav")))
+
+    async def test_contexto_existente_da_ativada_nao_e_regravado(self):
+        pasta = os.path.join(self.d, "ativacoes")
+        os.makedirs(pasta)
+        ctx = os.path.join(pasta, "contexto_20261121_101010.wav")
+        open(ctx, "wb").write(b"orig")
+        self._grava(os.path.join(pasta, "20261121_101010.wav"))
+        self.assertEqual(open(ctx, "rb").read(), b"orig")
+
+
 def _wav(caminho, segundos=0.02):
     import wave
     with wave.open(caminho, "wb") as w:
