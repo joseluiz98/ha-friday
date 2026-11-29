@@ -33,6 +33,7 @@ SATELLITE_PLAYER_MODEL = "sendspin-cli"
 ENTITY_PREFIX = "media_player.friday_"
 PASS_EVERY = timedelta(minutes=10)
 NEW_PLAYER_SETTLE_S = 10  # a new entity has no state yet, and Music Assistant is still linking its protocols
+FIRST_PASS_S = 60  # after a restart Music Assistant may load after us, without creating any entity
 
 
 def _read_catalog() -> dict:
@@ -51,7 +52,7 @@ async def _catalog_entry(hass: HomeAssistant, sat_id: str) -> dict | None:
 
 async def _record(hass: HomeAssistant, sat_id: str, entity_id: str) -> None:
     await hass.async_add_executor_job(
-        provisioning.write_registry, provisioning.SATELLITES_JSON, sat_id, {"player": entity_id})
+        provisioning.set_registry_player, provisioning.SATELLITES_JSON, sat_id, entity_id)
 
 
 def _mac(value) -> str:
@@ -236,8 +237,7 @@ def async_setup(hass: HomeAssistant, entry) -> None:
         return _on_up
 
     for connection in entry.runtime_data.values():
-        if hasattr(connection, "add_availability_listener"):
-            entry.async_on_unload(connection.add_availability_listener(_on_connection(connection)))
+        entry.async_on_unload(connection.add_availability_listener(_on_connection(connection)))
 
     @callback
     def _on_device(event) -> None:
@@ -279,3 +279,4 @@ def async_setup(hass: HomeAssistant, entry) -> None:
     entry.async_on_unload(hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _on_entity))
     entry.async_on_unload(async_track_time_interval(hass, _pass, PASS_EVERY))
     entry.async_on_unload(_cancel_pending)
+    entry.async_on_unload(async_call_later(hass, FIRST_PASS_S, _pass))

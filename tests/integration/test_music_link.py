@@ -26,6 +26,22 @@ CABLE, WIFI, OTHER = (":".join(["02", "00", "5e", "00", "00", last]) for last in
 MACS = {"macs": [CABLE, WIFI]}
 
 
+class LiveConn(Conn):
+    """The availability side of FridayConnection."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.listeners = []
+
+    def add_availability_listener(self, listener):
+        self.listeners.append(listener)
+        return lambda: self.listeners.remove(listener)
+
+    def up(self):
+        for listener in list(self.listeners):
+            listener(True)
+
+
 def ma_player(player_id, mac):
     return SimpleNamespace(player_id=player_id, provider="universal_player", output_protocols=[
         SimpleNamespace(output_protocol_id=mac, protocol_domain="sendspin")])
@@ -38,8 +54,11 @@ async def house(hass, reg, notes):
     data = json.loads(reg.read_text())
     data[SAT] = {"comodo": "Living Room", "senha": "x", "ip": "192.0.2.60"}
     reg.write_text(json.dumps(data))
-    sat = Conn("satellite", {"provision_info": MACS})
-    entry, _, _ = make(hass, sat, good_server(), provisioned=True)
+    sat = LiveConn("satellite", {"provision_info": MACS})
+    server = good_server()
+    server.__class__ = LiveConn
+    server.listeners = []
+    entry, _, _ = make(hass, sat, server, provisioned=True)
     area = ar.async_get(hass).async_create("Living Room")
     device = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id, config_subentry_id="s1", identifiers={(DOMAIN, SAT)})
@@ -266,3 +285,43 @@ def test_concurrent_catalog_writes_lose_nothing(tmp_path, monkeypatch):
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda n: pv.write_registry(str(path), SAT, {f"k{n}": n}), range(8)))
     assert json.loads(path.read_text())[SAT] == {f"k{n}": n for n in range(8)}
+
+
+async def test_a_reconnecting_satellite_is_linked(hass, house):
+    """Onboarding relies on this: the agent restarts after its update and comes back."""
+    ml.async_setup(hass, house.entry)
+    house.add("upmine", CABLE, "pi")  # its delayed pass never fires: the clock stands still
+    house.sat.up()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert house.recorded() == "media_player.friday_living_room"
+    await house.entry._async_process_on_unload(hass)
+    assert house.sat.listeners == []
+
+
+async def test_setup_runs_a_first_pass_soon(hass, house):
+    house.add("upmine", CABLE, "pi")
+    ml.async_setup(hass, house.entry)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=ml.FIRST_PASS_S + 1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert house.recorded() == "media_player.friday_living_room"
+    await house.entry._async_process_on_unload(hass)
+
+
+async def test_a_satellite_removed_during_the_link_stays_removed(hass, house):
+    house.add("upmine", CABLE, "pi")
+
+    async def reset_meanwhile(*_, **__):
+        pv.remove_from_registry(str(house.reg), SAT)
+        return MACS
+
+    house.sat.send = reset_meanwhile
+    await link(hass, house)
+    assert SAT not in json.loads(house.reg.read_text())
+
+
+def test_player_is_never_written_for_an_unknown_satellite(tmp_path):
+    path = tmp_path / "catalog.json"
+    path.write_text("{}")
+    pv.set_registry_player(str(path), SAT, "media_player.x")
+    pv.set_registry_player(str(tmp_path / "missing.json"), SAT, "media_player.x")
+    assert json.loads(path.read_text()) == {} and not (tmp_path / "missing.json").exists()

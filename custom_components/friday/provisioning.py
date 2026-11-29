@@ -86,16 +86,27 @@ def write_registry(path: str, sat_id: str, fields: dict[str, Any], defaults: dic
     _save_registry(path, data)
 
 
-def set_registry_room(path: str, sat_id: str, room: str) -> None:
-    """The room the voice reads follows the device's area in HA. Only a satellite already registered (it has the port
-    password) is touched: an unknown id never creates a line."""
+@_locked
+def set_registry_field(path: str, sat_id: str, field: str, value: str) -> None:
+    """Changes one field of a satellite already registered (it has the port password): an unknown id never creates a
+    line, so a satellite removed meanwhile stays removed."""
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except FileNotFoundError:
         return
     if isinstance(data, dict) and isinstance(data.get(sat_id), dict):
-        write_registry(path, sat_id, {"comodo": room})
+        write_registry(path, sat_id, {field: value})
+
+
+def set_registry_room(path: str, sat_id: str, room: str) -> None:
+    """The room the voice reads follows the device's area in HA."""
+    set_registry_field(path, sat_id, "comodo", room)
+
+
+def set_registry_player(path: str, sat_id: str, player: str) -> None:
+    """The player the voice plays music on for this satellite."""
+    set_registry_field(path, sat_id, "player", player)
 
 
 def satellite_id(device) -> str | None:
