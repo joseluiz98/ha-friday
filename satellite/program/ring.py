@@ -212,6 +212,10 @@ class _Composto:
     def set_pending(self, on: bool) -> None:
         self._mudar(lambda: self._estado.set_pending(on))
 
+    def mostrar_volume(self, pct) -> None:
+        """Barra de volume momentânea (28/11): só o XVF3800 desenha. O anel do Jabra é do firmware (um LED por posição)."""
+        pass
+
     def _redesenhar(self):
         self._iniciado = True
         if self._cru is not None:  # prévia: um estado cru; no Jabra o bit do mudo vai junto (sem ele, desmutaria)
@@ -319,6 +323,8 @@ class Xvf3800Ring(_Composto):
         self._timer_dnd = None  # pulso do não perturbe
         self._timer_giro = None  # passo do anel do pensando
         self._giro_i = 0
+        self._timer_vol = None   # fim da barra de volume
+        self._vol_n = None       # LEDs da barra ativa (None = sem barra)
         self._trava = threading.RLock()
         self._log = log or (lambda *a: print(*a, file=sys.stderr, flush=True))
         self._ultimo = None     # chave do quadro já aplicado com sucesso
@@ -418,6 +424,25 @@ class Xvf3800Ring(_Composto):
             self._aplicar(("dnd", "baixo"), [("LED_COLOR", [escalar(_XVF["dnd"][1], DND_LOW)]), ("LED_EFFECT", [3])])
             self._timer_dnd = self._agendar_proprio(DND_PULSE_EVERY_S, self._pulso, "_timer_dnd")
 
+    # ---- barra de volume (28/11)
+    def mostrar_volume(self, pct):
+        with self._trava:
+            if not self._iniciado:
+                return  # nada desenha antes do primeiro show
+            if self._timer_vol is not None:
+                self._timer_vol.cancel()
+            self._vol_n = niveis_de_pct(pct)
+            self._timer_vol = self._agendar_proprio(VOLUME_BAR_S, self._fim_barra, "_timer_vol")
+            self._redesenhar()
+
+    def _fim_barra(self, meu=None):
+        with self._trava:
+            if meu is not None and meu is not self._timer_vol:
+                return
+            self._timer_vol = None
+            self._vol_n = None
+            self._redesenhar()
+
     # ---- desenho
     @staticmethod
     def _quadro(direction):
@@ -451,6 +476,12 @@ class Xvf3800Ring(_Composto):
         return _XVF[base][1]
 
     def _draw(self, base, mudo, direction):
+        if self._vol_n is not None and self._cru is None and base not in BARRA_BLOQUEADA:
+            self._parar_animacoes()
+            chave = ("volume", self._vol_n)
+            if chave != self._ultimo:
+                self._aplicar(chave, [("LED_RING_COLOR", quadro_volume(self._vol_n)), ("LED_EFFECT", [5])])
+            return
         if mudo:
             self._parar_animacoes()
             q = [self._cor_da_base(base)] * 12
@@ -508,6 +539,10 @@ class Xvf3800Ring(_Composto):
     def close(self):
         with self._trava:
             self._fim_do_erro()
+            if self._timer_vol is not None:
+                self._timer_vol.cancel()
+                self._timer_vol = None
+            self._vol_n = None
             self._parar_animacoes()
             self._init_composto()
             self._ultimo = None

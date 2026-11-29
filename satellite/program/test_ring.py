@@ -687,5 +687,114 @@ class TestBarraVolumePura(unittest.TestCase):
         self.assertEqual(ring.quadro_volume(99), ring.quadro_volume(10))
 
 
+class TestBarraVolumeXvf(unittest.TestCase):
+    def setUp(self):
+        for nome, valor in (("LED_OFFSET", 0), ("MUTE_LEDS", (0,))):
+            p = mock.patch.object(ring, nome, valor); p.start(); self.addCleanup(p.stop)
+        self.t = Falso()
+        self.timers = []
+        self.r = ring.Xvf3800Ring(self.t, timer_factory=lambda a, f: TimerFalso(a, f, self.timers))
+
+    def quadro(self, pct):
+        return [W("LED_RING_COLOR", *ring.quadro_volume(ring.niveis_de_pct(pct))), W("LED_EFFECT", 5)]
+
+    def test_bar_is_drawn_and_a_1_5_s_timer_is_armed(self):
+        self.r.show("off")
+        self.t.chamadas.clear()
+        self.r.mostrar_volume(45)
+        self.assertEqual(self.t.chamadas, self.quadro(45))
+        self.assertEqual(self.timers[-1].atraso, ring.VOLUME_BAR_S)
+
+    def test_bar_expiry_returns_to_the_base_light(self):
+        self.r.show_maestro("listen")
+        self.r.mostrar_volume(45)
+        self.t.chamadas.clear()
+        self.timers[-1].fn()
+        self.assertEqual(self.t.chamadas, [W("LED_DOA_COLOR", 0x000010, 0x0000FF), W("LED_EFFECT", 4)])
+
+    def test_a_new_change_renews_the_timer_and_redraws(self):
+        self.r.show("off")
+        self.r.mostrar_volume(45)
+        primeiro = self.timers[-1]
+        self.t.chamadas.clear()
+        self.r.mostrar_volume(82)
+        self.assertTrue(primeiro.cancelado)
+        self.assertEqual(self.t.chamadas, self.quadro(82))
+        self.t.chamadas.clear()
+        primeiro.fn()  # a stale timer does nothing
+        self.assertEqual(self.t.chamadas, [])
+
+    def test_the_same_level_is_not_rewritten_but_the_timer_is_renewed(self):
+        self.r.show("off")
+        self.r.mostrar_volume(45)
+        self.t.chamadas.clear()
+        self.r.mostrar_volume(41)  # 41-50 -> 5 LEDs
+        self.assertEqual(self.t.chamadas, [])
+        self.assertTrue(self.timers[-2].cancelado)
+
+    def test_blocked_bases_draw_no_bar(self):
+        for estado in ("alarm", "updating", "error", "setup"):
+            r = ring.Xvf3800Ring(Falso(), timer_factory=lambda a, f: TimerFalso(a, f, []))
+            r.show(estado)
+            r._t.chamadas.clear()
+            r.mostrar_volume(45)
+            self.assertEqual(r._t.chamadas, [], estado)
+
+    def test_nothing_is_drawn_before_the_first_show(self):
+        self.r.mostrar_volume(45)
+        self.assertEqual(self.t.chamadas, [])
+        self.assertEqual(self.timers, [])
+
+    def test_think_spin_resumes_after_the_bar(self):
+        self.r.show_maestro("think")
+        giro = self.timers[-1]
+        self.r.mostrar_volume(45)
+        self.assertTrue(giro.cancelado)
+        self.t.chamadas.clear()
+        self.timers[-1].fn()  # the bar timer
+        self.assertEqual(self.t.chamadas, [W("LED_RING_COLOR", *ring.quadro_giro(0)), W("LED_EFFECT", 5)])
+        self.assertEqual(self.timers[-1].atraso, ring.GIRO_PASSO_S)
+
+    def test_bar_over_mute_returns_to_mute(self):
+        self.r.show("off")
+        self.r.set_muted(True)
+        self.t.chamadas.clear()
+        self.r.mostrar_volume(45)
+        self.assertEqual(self.t.chamadas, self.quadro(45))
+        self.t.chamadas.clear()
+        self.timers[-1].fn()
+        self.assertEqual(self.t.chamadas[0], W("LED_RING_COLOR", 0xFF0000, *[0] * 11))
+
+    def test_preview_wins_over_the_bar(self):
+        self.r.show("off")
+        self.r.preview("speak")
+        self.t.chamadas.clear()
+        self.r.mostrar_volume(45)
+        self.assertEqual(self.t.chamadas, [])
+
+    def test_a_base_change_during_the_bar_keeps_the_bar(self):
+        self.r.show("off")
+        self.r.mostrar_volume(45)
+        self.t.chamadas.clear()
+        self.r.show_maestro("listen")
+        self.assertEqual(self.t.chamadas, [])  # same bar frame, not rewritten
+
+    def test_close_cancels_the_bar_timer(self):
+        self.r.show("off")
+        self.r.mostrar_volume(45)
+        barra = self.timers[-1]
+        self.r.close()
+        self.assertTrue(barra.cancelado)
+
+    def test_jabra_and_null_ring_ignore_the_bar(self):
+        j = Jabra()
+        jr = ring.JabraRing(j)
+        jr.show("off")
+        antes = list(j.nomes)
+        jr.mostrar_volume(45)
+        self.assertEqual(j.nomes, antes)
+        ring.NullRing().mostrar_volume(45)  # must not raise
+
+
 if __name__ == "__main__":
     unittest.main()
