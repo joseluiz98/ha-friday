@@ -562,3 +562,124 @@ class TestAprenderTvRastreio(CenarioAprenderTv, unittest.TestCase):
         self.assertEqual((r["azimuth_histogram"], r["polls"], r["caller_distance_deg"], r["near_caller"]),
                          ([0] * 12, 0, None, False))
         self.assertNotIn("zero_energy", r)
+def _direcao_fixa(graus):
+    d = doa.Direcao()
+    for t in (9.0, 9.2, 9.4):
+        d.alimentar(t, rad(graus))
+    return d
+
+
+class TestTvPertoDoFalante(unittest.TestCase):
+    """Fix A: a conversation whose caller is within TV_PERTO_DO_FALANTE_GRAUS of the TV runs as v0.4.6 (the two beams
+    would hear the same sound). The decision depends only on this conversation's direction, not on habit."""
+    class Fixo:
+        def __init__(self, theta): self.theta = theta
+        def decidir(self, agora, excluir=None): return self.theta
+
+    def test_near_tv_locks_only_the_caller_beam(self):
+        link = Link()
+        trava = doa.TravaFeixe(link, log=lambda m: None, relogio=lambda: 10.0)
+        r = doa.Regra(_direcao_fixa(120), trava, ligada=lambda: True, dois_feixes=lambda: True,
+                      tv=lambda: (rad(88), rad(45)))
+        self.assertAlmostEqual(r.palavra(10.0), 120, delta=0.5)
+        self.assertEqual(r.ultima_decisao, "tv_near_caller")
+        self.assertFalse(r.dois_feixes_ativo)
+        self.assertTrue(trava.travado)
+        self.assertIsNone(trava.theta_t)
+        self.assertEqual(link.escritas[0][0], "AEC_FIXEDBEAMSAZIMUTH_VALUES")
+        self.assertAlmostEqual(link.escritas[0][1][0], rad(120), places=3)
+        self.assertAlmostEqual(link.escritas[0][1][1], rad(120), places=3)
+        self.assertNotIn("AEC_FIXEDBEAMSELEVATION_VALUES", [e[0] for e in link.escritas])
+
+    def test_near_tv_with_beam_lock_off_writes_nothing(self):
+        link = Link()
+        trava = doa.TravaFeixe(link, log=lambda m: None, relogio=lambda: 10.0)
+        r = doa.Regra(_direcao_fixa(120), trava, ligada=lambda: False, dois_feixes=lambda: True,
+                      tv=lambda: (rad(88), rad(45)))
+        self.assertIsNone(r.palavra(10.0))
+        self.assertEqual(r.ultima_decisao, "tv_near_caller")
+        self.assertEqual(link.escritas, [])
+        self.assertFalse(trava.travado)
+
+    def test_near_tv_lock_failed_reason(self):
+        trava = doa.TravaFeixe(Link(ok=False), log=lambda m: None, relogio=lambda: 10.0)
+        r = doa.Regra(_direcao_fixa(120), trava, ligada=lambda: True, dois_feixes=lambda: True,
+                      tv=lambda: (rad(88), rad(45)))
+        self.assertIsNone(r.palavra(10.0))
+        self.assertEqual(r.ultima_decisao, "lock_failed")
+        self.assertFalse(r.dois_feixes_ativo)
+
+    def test_far_tv_keeps_the_two_beam_lock(self):
+        trava = doa.TravaFeixe(Link(), log=lambda m: None, relogio=lambda: 10.0)
+        r = doa.Regra(_direcao_fixa(150), trava, ligada=lambda: True, dois_feixes=lambda: True,
+                      tv=lambda: (rad(88), rad(45)))
+        self.assertAlmostEqual(r.palavra(10.0), 150, delta=0.5)
+        self.assertEqual(r.ultima_decisao, "locked")
+        self.assertTrue(r.dois_feixes_ativo)
+        self.assertAlmostEqual(trava.theta_t, rad(88), places=3)
+
+    def test_no_tv_keeps_the_single_beam_lock(self):
+        trava = doa.TravaFeixe(Link(), log=lambda m: None, relogio=lambda: 10.0)
+        r = doa.Regra(_direcao_fixa(120), trava, ligada=lambda: False, dois_feixes=lambda: True, tv=lambda: None)
+        self.assertAlmostEqual(r.palavra(10.0), 120, delta=0.5)
+        self.assertEqual(r.ultima_decisao, "locked")
+        self.assertTrue(r.dois_feixes_ativo)
+        self.assertIsNone(trava.theta_t)
+
+    def test_exactly_45_degrees_keeps_the_two_beam_path(self):
+        trava = doa.TravaFeixe(Link(), log=lambda m: None, relogio=lambda: 10.0)
+        r = doa.Regra(self.Fixo(rad(45)), trava, ligada=lambda: True, dois_feixes=lambda: True, tv=lambda: (0.0, rad(45)))
+        self.assertIsNotNone(r.palavra(10.0))
+        self.assertEqual(r.ultima_decisao, "locked")
+        self.assertTrue(r.dois_feixes_ativo)
+        self.assertEqual(trava.theta_t, 0.0)
+
+    def test_just_under_45_degrees_is_near(self):
+        trava = doa.TravaFeixe(Link(), log=lambda m: None, relogio=lambda: 10.0)
+        r = doa.Regra(self.Fixo(rad(44.9)), trava, ligada=lambda: True, dois_feixes=lambda: True, tv=lambda: (0.0, rad(45)))
+        self.assertIsNotNone(r.palavra(10.0))
+        self.assertEqual(r.ultima_decisao, "tv_near_caller")
+        self.assertFalse(r.dois_feixes_ativo)
+
+
+class TestPercentil(unittest.TestCase):
+    def test_percentil_is_nearest_rank(self):
+        self.assertEqual(doa._percentil(list(range(1, 11)), 0.9), 9)
+        self.assertEqual(doa._percentil([0, 0, 0, 30], 0.75), 0)
+        self.assertEqual(doa._percentil([0, 0, 30, 30], 0.75), 30)
+
+
+class TestAprenderTvMinoria(CenarioAprenderTv, unittest.TestCase):
+    """Fix B: the spread is the 75th percentile of the distances to the median, so a minority of frames from a beam stuck
+    elsewhere (live: 11 of 125 at 199 deg, TV at ~89 deg) does not refuse a learn that agrees on the TV."""
+    class Serie(CenarioAprenderTv.Placa):
+        """Fake board whose azimuth readings are the given degrees, in order (NaN after the list ends)."""
+        def __init__(self, graus, **kw):
+            super().__init__(**kw)
+            self.graus, self.k = graus, 0
+
+        def read_bounded(self, nome):
+            if nome != "AUDIO_MGR_SELECTED_AZIMUTHS":
+                return [1.0, 1.0, 1.0, 0.0]
+            v = self.graus[self.k] if self.k < len(self.graus) else math.nan
+            self.k += 1
+            return [math.radians(v)]
+
+    def test_minority_stuck_beam_is_tolerated(self):
+        p = self.Serie([89.0] * 111 + [199.0] * 11 + [20.0, 150.0, 300.0])
+        r = self.rodar(p)
+        self.assertEqual((r["result"], r["reason"], r["frames"]), ("stored", None, 125))
+        self.assertAlmostEqual(r["azimuth_deg"], 89, delta=1)
+        self.assertLessEqual(r["spread_deg"], 30.0)
+        self.fim_liberado(p)
+
+    def test_thirty_percent_off_axis_is_refused(self):
+        r = self.rodar(self.Serie([89.0] * 70 + [199.0] * 30))
+        self.assertEqual((r["result"], r["reason"]), ("refused", "spread"))
+
+    def test_spread_refusal_near_the_caller_still_flags_it(self):
+        r = self.rodar(self.Serie([89.0] * 70 + [199.0] * 30), hist=rad(80))
+        self.assertEqual((r["reason"], r["near_caller"]), ("spread", True))
+        self.assertAlmostEqual(r["caller_distance_deg"], 9.0, delta=1.5)
+
+

@@ -31,6 +31,7 @@ JANELA_REAPONTA_S = 0.6
 REAPONTA_ESTAVEL_GRAUS = 20.0
 REAPONTA_DISTANCIA_GRAUS = 30.0
 TV_SETOR_GRAUS = 30.0
+TV_PERTO_DO_FALANTE_GRAUS = 45.0
 HISTORICO_S = 7 * 86400.0
 MIN_HISTORICO = 10
 
@@ -209,6 +210,8 @@ class Regra:
         if theta is None and tv is not None:
             theta = self.direcao.decidir(agora, excluir=(tv[0], TV_SETOR_GRAUS))
             excluida = theta is not None
+        if tv is not None and theta is not None and _dif_graus(theta, tv[0]) < TV_PERTO_DO_FALANTE_GRAUS:
+            return self._palavra_tv_perto(theta)
         ok = theta is not None and (self.trava.travar(theta, tv[0], tv[1]) if tv is not None
                                     else self.trava.travar(theta))
         if not ok:
@@ -216,6 +219,18 @@ class Regra:
             return None
         self.ultima_decisao = "locked_tv_excluded" if excluida else "locked"
         self.dois_feixes_ativo = True
+        return math.degrees(theta) % 360
+
+    def _palavra_tv_perto(self, theta: float):
+        """The caller sits within TV_PERTO_DO_FALANTE_GRAUS of the TV: the two beams would hear the same sound, so this
+        conversation runs as v0.4.6 (beam A alone, or no lock with Beam lock off). Decided per conversation."""
+        if not self._ligada():
+            self.ultima_decisao = "tv_near_caller"
+            return None
+        if not self.trava.travar(theta):
+            self.ultima_decisao = "lock_failed"
+            return None
+        self.ultima_decisao = "tv_near_caller"
         return math.degrees(theta) % 360
 
     def resposta_acabou(self) -> None:
@@ -310,6 +325,7 @@ CALIB_AZIMUTE_S = 20.0
 CALIB_ELEVACAO_S = 3.0
 CALIB_MIN_QUADROS = 40
 CALIB_DISPERSAO_MAX_GRAUS = 30.0
+CALIB_DISPERSAO_PERCENTIL = 0.75
 CALIB_PERTO_DO_FALANTE_GRAUS = 45.0
 CALIB_ELEVACOES = (0, 15, 30, 45, 60, 75)
 
@@ -318,9 +334,10 @@ def _mediana_circular(rads):
     return min(rads, key=lambda c: sum(_dif_graus(c, r) for r in rads)) % (2 * math.pi)
 
 
-def _percentil90(valores):
+def _percentil(valores, q: float):
+    """Nearest-rank percentile: the value below which a fraction q of the sorted values lie."""
     v = sorted(valores)
-    return v[max(0, math.ceil(0.9 * len(v)) - 1)]
+    return v[max(0, math.ceil(q * len(v)) - 1)]
 
 
 def resultado_tv_vazio():
@@ -363,15 +380,14 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
             r["reason"] = "too_few_frames"
             return r
         theta = _mediana_circular(azimutes)
-        dispersao = _percentil90([_dif_graus(a, theta) for a in azimutes])
+        dispersao = _percentil([_dif_graus(a, theta) for a in azimutes], CALIB_DISPERSAO_PERCENTIL)
         r["azimuth_deg"], r["spread_deg"] = round(math.degrees(theta) % 360, 1) % 360, round(dispersao, 1)
         if historico_rad is not None:
             r["caller_distance_deg"] = round(_dif_graus(theta, historico_rad), 1)
+            r["near_caller"] = _dif_graus(theta, historico_rad) <= CALIB_PERTO_DO_FALANTE_GRAUS
         if dispersao > CALIB_DISPERSAO_MAX_GRAUS:
             r["reason"] = "spread"
             return r
-        if historico_rad is not None and _dif_graus(theta, historico_rad) <= CALIB_PERTO_DO_FALANTE_GRAUS:
-            r["near_caller"] = True
         medias = []
         for fi in CALIB_ELEVACOES:
             if parar():
