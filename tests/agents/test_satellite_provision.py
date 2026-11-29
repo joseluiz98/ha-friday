@@ -590,3 +590,26 @@ async def test_set_sync_host_key_creates_the_ssh_folder(env):
     p, *_ = make(env)
     assert await p.set_sync_host_key("vm.test", VM_KEY) == {"ok": True}
     assert (env / "ssh").stat().st_mode & 0o777 == 0o700
+
+
+def fake_mac(last, first="02"):
+    return ":".join([first, "00", "5E", "11", "22", last])
+
+
+def test_interface_macs_lists_only_physical_interfaces(tmp_path):
+    zero = ":".join(["00"] * 6)
+    for name, mac, physical in (("wlan0", fake_mac("42"), True), ("eth0", fake_mac("17"), True),
+                                ("lo", zero, False), ("docker0", fake_mac("99"), False), ("usb0", zero, True)):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "address").write_text(mac + "\n")
+        if physical:
+            (d / "device").mkdir()
+    assert pv.interface_macs(str(tmp_path)) == [fake_mac("17").lower(), fake_mac("42").lower()]
+    assert pv.interface_macs(str(tmp_path / "missing")) == []
+
+
+async def test_provision_info_reports_the_macs(env):
+    p, *_ = make(env)
+    p._macs = lambda: [fake_mac("17")]
+    assert (await p.info())["data"]["macs"] == [fake_mac("17")]
