@@ -1,4 +1,4 @@
-"""cd /homeassistant/tools/satelite/wakeword-training && python3 -m unittest -q test_gate"""
+"""cd /config/dev/ha-friday/tools/wakeword/training && python3 -m unittest -q test_gate"""
 import json, os, subprocess, sys, tempfile, unittest
 import gate
 
