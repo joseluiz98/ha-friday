@@ -371,6 +371,93 @@ class TestCampainha(Base):
         self.assertIn(("atendida", {}), F.mensagens)
 
 
+class TestContextoDaGravacao(Base):
+    """Feature activation-context-audio: every kept clip gets a `contexto_` file next to it (contexto.py rules)."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()  # the free-space floor reads the real filesystem: pin it
+        livre = mock.patch.object(fs.ctxmod.shutil, "disk_usage", return_value=types.SimpleNamespace(free=10 ** 13))
+        livre.start()
+        self.addCleanup(livre.stop)
+
+    def _grava(self, nome):
+        self.s._gravar_com_contexto([b"\x01\x00" * 8], [b"\x02\x00" * 8], nome, [b"\x03\x00" * 16])
+
+    async def test_rejeitada_ganha_contexto_ao_lado(self):
+        nome = os.path.join(self.d, "ativacoes", "sem_voz_20261121_101010.wav")
+        self._grava(nome)
+        self.assertTrue(os.path.exists(nome))
+        ctx = os.path.join(self.d, "ativacoes", "contexto_sem_voz_20261121_101010.wav")
+        self.assertTrue(os.path.exists(ctx))
+        self.assertGreater(os.path.getsize(ctx), 44)
+
+    async def test_falha_ao_gravar_o_contexto_nao_deixa_arquivo_parcial(self):
+        pasta = os.path.join(self.d, "ativacoes")
+        nome = os.path.join(pasta, "sem_voz_20261121_101010.wav")
+        ctx = os.path.join(pasta, "contexto_sem_voz_20261121_101010.wav")
+        real = fs.Satelite._gravar_ativacao
+
+        def disco_cheio(s_, antes, depois, caminho):
+            if os.path.basename(caminho).startswith("contexto_"):
+                os.makedirs(os.path.dirname(caminho), exist_ok=True)
+                open(caminho, "wb").write(b"RIFF-partial")
+                raise OSError(28, "No space left on device")
+            return real(s_, antes, depois, caminho)
+
+        with mock.patch.object(fs.Satelite, "_gravar_ativacao", disco_cheio):
+            self._grava(nome)  # must not raise
+        self.assertTrue(os.path.exists(nome))  # the clip itself is kept
+        self.assertFalse(os.path.exists(ctx))
+
+    async def test_ativada_de_qualquer_palavra_nao_ganha_contexto_no_escritor_central(self):
+        """The detection branch writes it; the central writer must not race it, whatever the word."""
+        for base in ("20261121_101010.wav", "sexta_feira_20261121_101010.wav", "qualquer_20261121_101010.wav"):
+            nome = os.path.join(self.d, "ativacoes", base)
+            self._grava(nome)
+            self.assertTrue(os.path.exists(nome))
+            self.assertFalse(os.path.exists(os.path.join(self.d, "ativacoes", "contexto_" + base)))
+
+    async def test_contexto_na_deteccao_e_igual_para_toda_palavra(self):
+        """Same call, same result for the principal word and an extra one: a context of the buffered audio, uncapped."""
+        pasta = os.path.join(self.d, "ativacoes")
+        self.s.contexto.extend([b"\x01\x00" * 8] * 3)
+        for base in ("20261121_101010.wav", "sexta_feira_20261121_101011.wav", "qualquer_20261121_101012.wav"):
+            self.s._contexto_da_ativacao(os.path.join(pasta, base)).join()
+        got = sorted(os.listdir(pasta))
+        self.assertEqual(got, ["contexto_20261121_101010.wav", "contexto_qualquer_20261121_101012.wav",
+                               "contexto_sexta_feira_20261121_101011.wav"])
+        sizes = {os.path.getsize(os.path.join(pasta, n)) for n in got}
+        self.assertEqual(len(sizes), 1)
+
+    async def test_os_dois_ramos_de_ativacao_usam_o_mesmo_ajudante(self):
+        src = open(fs.__file__).read()
+        self.assertEqual(src.count("self._contexto_da_ativacao("), 2)  # Friday branch + extra-word branch
+        self.assertNotIn('"contexto_" + os.path.basename', src)  # no inline copy left
+
+    async def test_erro_antes_da_escrita_nao_apaga_contexto_existente(self):
+        pasta = os.path.join(self.d, "ativacoes")
+        os.makedirs(pasta)
+        ctx = os.path.join(pasta, "contexto_sem_voz_20261121_101010.wav")
+        open(ctx, "wb").write(b"orig")
+        with mock.patch.object(fs.ctxmod, "pode_gravar", side_effect=RuntimeError("boom")):
+            self._grava(os.path.join(pasta, "sem_voz_20261121_101010.wav"))
+        self.assertEqual(open(ctx, "rb").read(), b"orig")
+
+    async def test_quase_so_o_clipe(self):
+        nome = os.path.join(self.d, "ativacoes", "quase_20261121_101010.wav")
+        self._grava(nome)
+        self.assertTrue(os.path.exists(nome))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "ativacoes", "contexto_quase_20261121_101010.wav")))
+
+    async def test_contexto_existente_da_ativada_nao_e_regravado(self):
+        pasta = os.path.join(self.d, "ativacoes")
+        os.makedirs(pasta)
+        ctx = os.path.join(pasta, "contexto_20261121_101010.wav")
+        open(ctx, "wb").write(b"orig")
+        self._grava(os.path.join(pasta, "20261121_101010.wav"))
+        self.assertEqual(open(ctx, "rb").read(), b"orig")
+
+
 def _wav(caminho, segundos=0.02):
     import wave
     with wave.open(caminho, "wb") as w:
