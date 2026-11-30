@@ -88,7 +88,7 @@ class FridayMediaSource(MediaSource):
             if not valid_name(name):
                 continue
             kids.append(self._node(
-                f"{device_id}/{day}/{name}", title_for(name, details.get(name)),
+                f"{device_id}/{day}/{name}", title_for(name, details.get(name) or details.get(name.removeprefix("contexto_"))),
                 can_play=True, can_expand=False, media_class=MediaClass.MUSIC,
                 content_type="audio/wav"))
         return self._node(f"{device_id}/{day}", _day_title(day), children=kids)

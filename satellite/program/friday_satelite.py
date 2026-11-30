@@ -7,6 +7,7 @@ from openwakeword.model import Model
 from openwakeword.vad import VAD
 import ambiente
 import cadastro
+import contexto as ctxmod
 import volume_inicial
 from ducking import MusicDucker, SENDSPIN_STATUS, sendspin_playing, should_duck
 import comandos
@@ -1268,6 +1269,35 @@ class Satelite:
             w.writeframes(b"".join(antes + depois))
         print(json.dumps({"ativacao_gravada": nome}), flush=True)
 
+    def _contexto_da_ativacao(self, nome):
+        """Context of an activation of ANY word: the buffered ~30 s, written now by its own thread (same rule for every
+        word, uncapped). Returns the started thread (tests join it)."""
+        ctx = ctxmod.nome_contexto(nome)
+        t = threading.Thread(target=self._gravar_ativacao, args=(list(self.contexto), [], ctx), daemon=True)
+        t.start()
+        return t
+
+    def _gravar_com_contexto(self, antes, depois, nome, quadros_contexto):
+        """O clipe e, junto, o áudio de contexto (~30 s) de todo clipe, ativado ou rejeitado (contexto.py: com teto e
+        sem "quase"). Ficam sob a mesma chave `gravar_ativacoes` (só chega aqui com ela ligada). Falha no contexto nunca
+        derruba o clipe."""
+        self._gravar_ativacao(antes, depois, nome)
+        ctx = ctxmod.nome_contexto(nome)
+        try:
+            if not ctxmod.pode_gravar(nome):
+                return
+        except Exception as e:  # nothing was written: never touch an existing file
+            print(json.dumps({"contexto_erro": type(e).__name__}), flush=True)
+            return
+        try:
+            self._gravar_ativacao(quadros_contexto, [], ctx)
+        except Exception as e:
+            print(json.dumps({"contexto_erro": type(e).__name__}), flush=True)
+            try:  # a half-written file would later look like a ready context
+                os.remove(ctx)
+            except OSError:
+                pass
+
     # ---- threads de hardware
     def captura(self):
         # 18/11 (dono, opção b): no XVF lê os dois canais; a conversa vai pelo canal 0 (`cap.conversa`)
@@ -1353,7 +1383,8 @@ class Satelite:
             if gravando is not None:
                 gravando[1].append(pcm)
                 if len(gravando[1]) >= 19:  # ~1,5 s depois da detecção
-                    threading.Thread(target=self._gravar_ativacao, args=gravando, daemon=True).start()
+                    threading.Thread(target=self._gravar_com_contexto, args=(*gravando, list(self.contexto)),
+                                     daemon=True).start()
                     gravando = None
             # 06/10: com o microfone aberto a palavra é ignorada; pular a inferência libera CPU para a voz dela
             # (a falta dela dava "underrun" e voz robótica). Ao voltar, zera o modelo para não pegar o salto.
@@ -1401,9 +1432,7 @@ class Satelite:
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao()
                             gravando = (self._janela_palavra(), [], nome)
-                            ctx = os.path.join(os.path.dirname(nome), "contexto_" + os.path.basename(nome))
-                            threading.Thread(target=self._gravar_ativacao, args=(list(self.contexto), [], ctx),
-                                             daemon=True).start()
+                            self._contexto_da_ativacao(nome)
                         sussurro = dp.ultimo_sussurro
                         self.piso_conversa = piso_ep
                         reg.escrever(_linha("sussurro" if sussurro else "ativou", pont, max(vozes),
@@ -1486,6 +1515,7 @@ class Satelite:
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao(f"{nome_e}_")  # prefixo próprio: não mistura com as da Friday
                             gravando = (self._janela_palavra(), [], nome)
+                            self._contexto_da_ativacao(nome)
                         nomes_e.append(nome)
                         reg.escrever(_linha("ativou", nota_e, max(vozes), nome, palavra=nome_e))
                         self.emissor.emitir("ativacao", _payload(
