@@ -18,7 +18,7 @@ from homeassistant.util import slugify
 
 from .connection import FridayConnection
 from .general import entity_id_for, general_listeners
-from . import image_view, provisioning, self_update
+from . import image_view, music_link, provisioning, self_update
 from .recordings import RecordingView
 from .services import async_register_services
 from .const import (
@@ -204,6 +204,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: FridayConfigEntry) -> bo
     # 18/11: the satellite's room (satellites.json, read by the voice) follows its device's area in HA
     entry.async_on_unload(hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, provisioning.device_area_listener(hass)))
     provisioning.sync_registry_rooms(hass, entry)
+    # 29/11: each satellite plays music on its own Music Assistant player, linked without any manual step
+    music_link.async_setup(hass, entry)
     hass.data.setdefault(DOMAIN, {}).setdefault("fingerprints", {})[entry.entry_id] = _reload_fingerprint(entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
