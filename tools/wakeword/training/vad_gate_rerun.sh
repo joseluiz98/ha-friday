@@ -20,7 +20,7 @@ else
 fi
 W=/srv/wakeword-data/work/vadgate-$SAT-$DIA
 I=/srv/wakeword-data/incoming/$SAT/gravacoes
-CODE=/mnt/haos/config/tools/satelite/wakeword-training
+CODE=/mnt/haos/config/dev/ha-friday/tools/wakeword/training
 T=${CLAUDE_JOB_DIR:-/tmp}/vadgate-$SAT-$DIA; mkdir -p "$T"
 ssh $VM "sudo mkdir -p $W && sudo sh -c 'ls $I/ambiente/ambiente_${DIA}_*.wav | sed s#$I#/in# > $W/list_amb.txt; wc -l < $W/list_amb.txt'"
 ssh $VM "sudo docker run --rm --name wwt-vadgate-$SAT-$DIA --cpus 2 --memory 2g -v $W:/d -v /opt/friday/wakeword-trainer/models:/m:ro \

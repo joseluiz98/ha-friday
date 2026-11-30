@@ -1,4 +1,4 @@
-"""cd /homeassistant/tools/satelite/wakeword-training && python3 -m unittest -q test_dataset_rules"""
+"""cd /config/dev/ha-friday/tools/wakeword/training && python3 -m unittest -q test_dataset_rules"""
 import unittest
 import dataset_rules as r
 
