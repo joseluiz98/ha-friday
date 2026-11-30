@@ -15,7 +15,7 @@ for v in "$@"; do
   ssh $VM "rm -rf $P/abl/$v; mkdir -p $P/abl/$v"
   scp -q "$B/$v/models/ckpts/"*.onnx "$B/$v/models/sexta_feira.onnx" $VM:$P/abl/$v/
   M=$(ls "$B/$v/models/ckpts/" | grep onnx | sed -E "s#ckpt_([0-9]+)\.onnx#${v}k\1=/p/abl/$v/ckpt_\1.onnx#" | tr '\n' ' ')
-  ssh $VM "sudo docker run --rm -v $C:/fc -v $P:/p:ro -v /mnt/haos/config/dev/ha-friday/tools/wakeword/training:/code:ro --entrypoint python wakeword-trainer:1 /code/featcache.py score /fc /fc/score_$v.json $S /p/sexta_feira_verificador.pkl ${v}final=/p/abl/$v/sexta_feira.onnx $M" > "$B/$v/score.log" 2>&1 || { echo "falha no score de $v"; exit 1; }
+  ssh $VM "sudo docker run --rm -v $C:/fc -v $P:/p:ro -v /opt/friday/wwt/training:/code:ro --entrypoint python wakeword-trainer:1 /code/featcache.py score /fc /fc/score_$v.json $S /p/sexta_feira_verificador.pkl ${v}final=/p/abl/$v/sexta_feira.onnx $M" > "$B/$v/score.log" 2>&1 || { echo "falha no score de $v"; exit 1; }
   scp -q $VM:$C/score_$v.json "$B/$v/score.json"
   python3 "$H/ablation_report.py" "$B/$v/score.json" > "$B/$v/report.tsv" && echo "   report: $B/$v/report.tsv"
 done

@@ -10,7 +10,7 @@ done
 : "${SAT:?set FRIDAY_SAT_OFFICE (local.env) or pass --sat}"
 C=/srv/wwt-featcache; P=/tmp/wwt-prova-c4
 CY=/srv/nobackup/wakeword-data/sexta_feira/cycle-20261106b
-R="sudo docker run --rm -v $C:/fc -v $P:/p:ro -v /srv/nobackup/wakeword-data:/s:ro -v $CY:/c:ro -v /srv/wakeword-data/incoming/$SAT/gravacoes/ambiente:/a:ro -v /mnt/haos/config/dev/ha-friday/tools/wakeword/training:/code:ro --entrypoint sh wakeword-trainer:1 -c"
+R="sudo docker run --rm -v $C:/fc -v $P:/p:ro -v /srv/nobackup/wakeword-data:/s:ro -v $CY:/c:ro -v /srv/wakeword-data/incoming/$SAT/gravacoes/ambiente:/a:ro -v /opt/friday/wwt/training:/code:ro --entrypoint sh wakeword-trainer:1 -c"
 for d in 20261103 20261104 20261105; do
   $R "python /code/featcache.py cache /fc amb${d}_$SAT ambiente /a/ambiente_${d}_*.wav" > "$C/amb${d}_$SAT.log" 2>&1 &
 done
