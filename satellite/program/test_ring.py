@@ -267,12 +267,12 @@ class TestXvf(unittest.TestCase):
 class TestJabra(unittest.TestCase):
     def test_nomes_de_hoje(self):
         j = Jabra()
-        r = ring.JabraRing(j)
+        r = ring.JabraRing(j, timer_factory=lambda a, f: TimerFalso(a, f, []))  # `error` não arma um timer de verdade
         for estado in ("off", "listen", "speak", "think", "dnd", "alarm", "setup", "updating", "error", "muted"):
             r.show(estado, 90)
+        # o `error` é momentâneo (não substitui o pedido de fora): o `updating` ainda pedido tem prioridade sobre ele
         self.assertEqual(j.nomes, ["parada", "ouvindo", "cerebro", "cerebro", "nao_perturbe", "alarme", "cerebro",
                                    "cerebro", "cerebro", "parada"])  # M4: speak (recado, mic fechado) = luz do cérebro
-        # o `error` é momentâneo (não substitui o pedido de fora): o `updating` ainda pedido tem prioridade sobre ele
 
     def test_delivery_light_from_the_maestro(self):  # M4
         self.assertEqual(ring.ESTADO_DO_MAESTRO["falando"], "speak")
@@ -718,6 +718,64 @@ class TestErrorClasses(unittest.TestCase):
         r.flash_error()
         t.chamadas.clear()
         r.flash_error()  # o segundo bipe recomeça o pulso
+        self.assertEqual(t.chamadas, [W("LED_COLOR", 0xCC0000), W("LED_SPEED", ring.SPEED_SLOW),
+                                      W("LED_BRIGHTNESS", ring.BRIGHTNESS), W("LED_EFFECT", 1)])
+
+
+class TestHeld(unittest.TestCase):
+    def test_held_jabra_writes_nothing_and_redraws_on_release(self):
+        timers, j = [], Jabra()
+        r = ring.JabraRing(j, timer_factory=lambda a, f: TimerFalso(a, f, timers))
+        r.show_maestro("off")
+        r.set_held(True)
+        n = len(j.nomes)
+        r.set_server_down(True); r.flash_error(); r.show("setup"); r.set_pending(True); r.preview("think")
+        r.preview(None)
+        [t for t in timers if t.atraso == ring.ERROR_TRANSIENT_S and not t.cancelado] and timers[-1].fn()
+        self.assertEqual(len(j.nomes), n)
+        r.show("off")
+        r.set_held(False)
+        self.assertEqual(j.nomes[n:], ["alarme"])
+
+    def test_held_jabra_stays_quiet_when_the_error_timer_expires(self):
+        timers, j = [], Jabra()
+        r = ring.JabraRing(j, timer_factory=lambda a, f: TimerFalso(a, f, timers))
+        r.show_maestro("off")
+        r.flash_error()
+        r.set_held(True)
+        n = len(j.nomes)
+        timers[-1].fn()
+        self.assertEqual(len(j.nomes), n)
+
+    def test_only_a_release_redraws(self):  # the program calls it on every tick; a redraw would deafen the phone button
+        for i in range(3):
+            j, t = Jabra(), Falso()
+            timer = lambda a, f: TimerFalso(a, f, [])
+            r = (ring.JabraRing(j, timer_factory=timer), ring.Xvf3800Ring(t, timer_factory=timer),
+                 ring.NullRing(timer_factory=timer))[i]
+            r.show_maestro("listen")
+            antes = (len(j.nomes), len(t.chamadas))
+            r.set_held(False); r.set_held(False)
+            self.assertEqual((len(j.nomes), len(t.chamadas)), antes)
+
+    def test_release_before_the_first_show_draws_nothing(self):
+        j = Jabra()
+        r = ring.JabraRing(j)
+        r.set_held(True)
+        r.set_muted(True)
+        r.set_held(False)
+        self.assertEqual(j.nomes, [])
+
+
+class TestPreviewRestartsTheDrawing(unittest.TestCase):
+    def test_previewing_the_lit_error_shows_the_pulse_again(self):
+        timers, t = [], Falso()
+        r = ring.Xvf3800Ring(t, timer_factory=lambda a, f: TimerFalso(a, f, timers))
+        r.show_maestro("off")
+        r.set_server_down(True)
+        timers[-1].fn()  # live net_error, low phase
+        t.chamadas.clear()
+        r.preview("net_error")
         self.assertEqual(t.chamadas, [W("LED_COLOR", 0xCC0000), W("LED_SPEED", ring.SPEED_SLOW),
                                       W("LED_BRIGHTNESS", ring.BRIGHTNESS), W("LED_EFFECT", 1)])
 

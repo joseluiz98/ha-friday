@@ -332,8 +332,8 @@ class Satelite:
         return True
 
     def _restaurar_luz(self):
-        """Volta à luz do estado, só se parada, e pelo filtro do maestro: com o mudo do botão a luz é do Jabra
-        (escrever nela religaria o microfone); ao desmutar, o maestro já refaz a luz."""
+        """Volta à luz do estado, só se parada. Com o mudo do botão do Jabra o próprio anel retém a escrita
+        (`_atualizar_retencao`) e redesenha ao desmutar."""
         if self.maestro.estado == "parada":
             for tipo, arg in self.maestro._filtrar([("luz", self.maestro._luz_do_estado())]):
                 self._agir(tipo, arg)
@@ -509,7 +509,9 @@ class Satelite:
             self.reaponta.zerar()
             self._reaim_ativo = False
             self.doa_trava.renovar()
-        for tipo, arg in self.maestro.evento(nome, time.monotonic(), valor):
+        acoes = self.maestro.evento(nome, time.monotonic(), valor)
+        self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
+        for tipo, arg in acoes:
             self._agir(tipo, arg)
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
             theta = doa.direcao_da_palavra(self.doa_livre, time.monotonic(), self._tv_cfg(), self.doa_trava.theta_a)
@@ -555,7 +557,7 @@ class Satelite:
 
     def _agir(self, tipo, arg):
         if tipo == "som":
-            if arg == "erro":  # spec 2026-11-21: todo bipe de erro pisca o anel de vermelho por 2 s (só no XVF)
+            if arg == "erro":  # spec 2026-11-21, 2026-12-01: todo bipe de erro acende a luz de erro por 5 s, nas duas placas
                 self.anel.flash_error()
             if cfgmod.som_permitido(self.cfg, arg):  # spec 2026-10-29: sons_turno falso pula inicio/fim
                 self.alto.tocar_wav(self._som(arg))
@@ -567,6 +569,7 @@ class Satelite:
                     self.controle_mudo.aplicar(False)
                 print(json.dumps({"undo_mute": "xvf3800"}), flush=True)
             else:  # Jabra: escrever a luz religa o microfone mudo (medido em 06/10)
+                self.anel.set_held(False)  # these writes are what unmutes it
                 self.anel.set_muted(self._mudo_visivel())
                 self.anel.show_maestro(ring.ESTADO_DO_MAESTRO[self.maestro._luz_do_estado()])
                 print(json.dumps({"undo_mute": "jabra"}), flush=True)
@@ -1233,9 +1236,14 @@ class Satelite:
 
     def _mudo_visivel(self) -> bool:
         """O indicador de mudo do anel (v0.3.7) segue só o mudo por software (config). O do botão é do próprio Jabra
-        (vermelho dele, luzes retidas pelo maestro); e os zeros que o próprio bit causa na captura não podem prendê-lo.
+        (vermelho dele, escritas retidas pelo anel); e os zeros que o próprio bit causa na captura não podem prendê-lo.
         No XVF3800 (17/11) o botão não tem luz própria: o mudo do botão (zeros exatos na captura) também acende o anel."""
         return bool(self.cfg.get("mudo")) or (self.placa == "xvf3800" and self.maestro.mudo is True)
+
+    def _atualizar_retencao(self):
+        """Jabra muted by its own button (or mute still unknown): any light report without the mute bit unmutes it, so
+        the ring holds every write. With the software mute the reports carry the bit; the XVF3800 ring is never held."""
+        self.anel.set_held(self.placa != "xvf3800" and self.maestro.mudo is not False and not self.maestro.mudo_software)
 
     def arranque_do_anel(self):
         """Arranque: o mudo gravado entra no anel ANTES da primeira luz (16/11: o não perturbe apagava o vermelho)."""
@@ -1251,6 +1259,7 @@ class Satelite:
         desligado não escreve nada, deixando a captura do aparelho como está (comportamento de antes)."""
         self.maestro.mudo_software = bool(self.cfg.get("mudo"))
         self.anel.set_muted(self._mudo_visivel())
+        self._atualizar_retencao()  # after set_muted: releasing first would write a report without the new mute bit
         if inicial and not self.cfg.get("mudo"):
             return
         try:

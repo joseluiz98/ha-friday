@@ -157,17 +157,13 @@ class _Composto:
         self._dir_fixa = None     # 17/11 (DOA v0): direção travada, desenhada na escuta enquanto a trava durar
         self._cru = None          # prévia / `muted` legado: desenhado como está
         self._iniciado = False    # nada desenha antes do primeiro show
+        self._held = False        # `set_held`: o estado segue, nada é desenhado
         self._transient_timer = None   # fim do erro momentâneo
 
     @staticmethod
     def _timer_padrao(atraso, fn):
         t = threading.Timer(atraso, fn)
         t.daemon = True
-        return t
-
-    def _agendar(self, atraso, fn):
-        t = self._timer_factory(atraso, fn)
-        t.start()
         return t
 
     def _agendar_proprio(self, atraso, fn, campo):
@@ -249,6 +245,7 @@ class _Composto:
                 self._validar(state)
                 self._fim_do_erro()
                 self._cru = state
+                self._restart_error_frame()
             self._redesenhar()
 
     def _mudar(self, fn):
@@ -275,8 +272,19 @@ class _Composto:
         """Barra de volume momentânea (28/11): só o XVF3800 desenha. O anel do Jabra é do firmware (um LED por posição)."""
         pass
 
+    def set_held(self, on: bool) -> None:
+        """Retido: o estado segue e os timers correm, mas `_draw` não é chamado (nem na prévia). Ao soltar, redesenha o
+        estado atual, se algo já foi desenhado. Repetir o mesmo valor não escreve nada: o programa chama a cada evento.
+        No Jabra com o mudo do botão, um relatório sem o bit do mudo religa o microfone."""
+        with self._trava:
+            antes, self._held = self._held, bool(on)
+            if antes and not self._held and self._iniciado:
+                self._redesenhar()
+
     def _redesenhar(self):
         self._iniciado = True
+        if self._held:
+            return
         if self._cru is not None:  # prévia: um estado cru; no Jabra o bit do mudo vai junto (sem ele, desmutaria)
             self._draw(self._cru, self.MUDO_NA_PREVIA and self._estado.muted,
                        self._direcao if self._cru == "listen" else None)

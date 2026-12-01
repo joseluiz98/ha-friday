@@ -871,12 +871,12 @@ class TestProvisionamento(Base):
     async def test_timers_parar_under_the_button_mute_leaves_the_ring_alone(self):  # review I3
         self.s.maestro.mudo = False
         self.s.maestro.evento("timer_venceu", 0.0, {"id": "t1", "nome": "arroz", "duracao_s": 60, "termino": 0.0})
-        self.s.maestro.mudo = True  # the button muted the mic: the ring belongs to the Jabra
-        feitos = []
-        self.s._agir = lambda tipo, arg=None: feitos.append(tipo)
-        self.s.comando_porta({"acao": "timers_parar"})
-        self.assertIn("alarme", feitos)
-        self.assertNotIn("luz", feitos)
+        self.s.arranque_do_anel()
+        self.s.evento("mudo", True)  # the button muted the mic: nothing may be written to the Jabra
+        n = len(F.luzes)
+        r = self.s.comando_porta({"acao": "timers_parar"})
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(F.luzes), n)
 
     def _voz(self, tid):
         os.makedirs(fs.TIMER_VOZ, exist_ok=True)
@@ -1066,6 +1066,35 @@ class TestAnelComMudo(Base):
         self.s.evento("mudo", True)
         self.assertTrue(all(not m for _, m in F.luzes[n:]))
         self.assertEqual(F.luzes[n:], [])
+
+    async def test_agent_commands_do_not_write_while_button_muted(self):
+        self.s.cfg["mudo"] = False
+        self.s.arranque_do_anel()
+        self.s.evento("mudo", True)
+        n = len(F.luzes)
+        self.s.comando_porta({"acao": "ring", "state": "setup"})
+        self.s.comando_porta({"acao": "update_pending", "ligado": True})
+        self.assertEqual(F.luzes[n:], [])
+        self.s.evento("mudo", False)
+        self.assertIn(False, [m for _, m in F.luzes[n:]])
+
+    async def test_unknown_mute_holds_the_lights_until_the_capture_decides(self):  # C1 (08/10)
+        self.s.cfg["mudo"] = False
+        self.s.arranque_do_anel()
+        self.s.maestro.mudo = None
+        n = len(F.luzes)
+        self.s.evento("nao_perturbe_inicial", True)
+        self.assertEqual(F.luzes[n:], [])
+        self.s.evento("mudo", False)
+        self.assertEqual(F.luzes[-1], ("nao_perturbe", False))
+
+    async def test_software_mute_from_ha_while_button_muted_never_writes_without_the_bit(self):
+        self.s.cfg["mudo"] = False
+        self.s.arranque_do_anel()
+        self.s.evento("mudo", True)
+        n = len(F.luzes)
+        self.s.ao_mudar_config(dict(self.s.cfg, mudo=True))
+        self.assertTrue(F.luzes[n:] and all(m for _, m in F.luzes[n:]), F.luzes[n:])
 
     async def test_unmute_from_ha_after_the_zeros_set_maestro_mudo(self):  # C1
         self.s.cfg["mudo"] = True
@@ -1297,15 +1326,17 @@ class TestDisputa(Base):
         self.assertFalse(self.s._claim_pendente)
 
     async def test_mute_during_the_wait_drops_the_word_and_never_touches_a_muted_ring(self):
+        del self.s.anel.show_maestro  # the real ring: the hold lives in it, so check the HID writes
         d = self.disputa(outros=1, veredito="go")
         self.s.evento("palavra", self.PALAVRA)
         await asyncio.sleep(0)
         self.s.evento("mudo", True)
+        n = len(F.luzes)
         await self.solta(d)
         self.assertEqual((F.sons, F.conexoes), ([], []))
-        self.assertEqual(self.luzes, ["listen"])  # mudo do botão: a luz é do Jabra, nada é escrito por cima
-        self.s.evento("mudo", False)  # ao desmutar o maestro refaz a luz
-        self.assertEqual(self.luzes[-1], "off")
+        self.assertEqual(F.luzes[n:], [])  # mudo do botão: a luz é do Jabra, nada é escrito por cima
+        self.s.evento("mudo", False)  # ao desmutar o anel redesenha e o maestro refaz a luz
+        self.assertEqual(F.luzes[-1], ("parada", False))
 
     async def test_software_mute_during_the_wait_restores_the_light(self):
         d = self.disputa(outros=1, veredito="go")
