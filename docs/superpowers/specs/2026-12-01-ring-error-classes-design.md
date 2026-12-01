@@ -62,9 +62,11 @@ Both satellites (v0.4.7) got `play_phrases no_server` + `ring` from the agent (M
 | XVF3800 muted | static frame: 20% red + mute LEDs, no pulse (as do-not-disturb) | same |
 | Jabra muted by button | nothing is written; the composed light is drawn when the mute ends | same |
 
+6. One pulse peak, 80%, for do-not-disturb and errors. The do-not-disturb pulse drops from 100% to 80% (its fixed
+   level stays 25%; the error one stays 20%). One shared constant, `PULSE_PEAK`.
+7. The Jabra transient keeps `0x10`, which looks like an open conversation: not ideal, but it makes the owner go look.
+
 ## Choices made while writing (owner may veto in the plan review)
-- Peak brightness is 80%: the same 4x contrast as the do-not-disturb light (25 to 100) over the 20% floor.
-  One constant (`ERROR_PEAK`), adjustable after the owner judges it by eye on the MK2.
 - The persistent cycle starts with a pulse every time it takes the ring (entry, or back after a conversation, a
   volume arc or a transient). So it can be seen at once, also in the preview.
 - A new error beep during a transient restarts its 5 s and its pulse.

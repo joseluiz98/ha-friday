@@ -16,7 +16,7 @@ one shared timer, and persistent faults with no timer. Drivers only render. The 
 - Work only in the worktree `/config/dev/ha-friday-wt-ringerr`, branch `fix/ring-error-parity`. Never touch other checkouts.
 - Never edit or deploy anything on a satellite or the VM by hand; code reaches devices only through an OTA release.
 - Do not edit `tests/contract/**` or `satellite/program/vendor/**`.
-- Exact values: `ERROR_TRANSIENT_S = 5.0`, `ERROR_LOW = 0.20`, `ERROR_PEAK = 0.8`, `ERROR_PULSE_S = 2.0`,
+- Exact values: `ERROR_TRANSIENT_S = 5.0`, `ERROR_LOW = 0.20`, `PULSE_PEAK = 0.8` (shared by do-not-disturb and errors), `ERROR_PULSE_S = 2.0`,
   `ERROR_PULSE_EVERY_S = 30.0`, `COR_ERRO = 0xFF0000`; Jabra pattern `alarme` (HID `0x10`).
 - `PRIORIDADE` does not change.
 - New names are in English; keep existing Portuguese names. Code comments follow the file's language.
@@ -25,7 +25,7 @@ one shared timer, and persistent faults with no timer. Drivers only render. The 
   run agent tests or parallel heavy jobs on HAOS.
 - Tests must leave nothing in `/tmp`.
 - Commit messages in English, ending with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.
-- Models: implementers Haiku, task reviewers Sonnet, final whole-branch review Opus; pass `model` explicitly.
+- Models: implementers Haiku, except Tasks 1 and 3 on Sonnet (owner, 01/12); task reviewers Sonnet, final whole-branch review Opus; pass `model` explicitly.
 - No paid-model trials. No merge, tag or release without the owner's OK.
 
 ## Review Focus
@@ -87,7 +87,7 @@ class TestErrorClasses(unittest.TestCase):
         return [t for t in timers if t.atraso == ring.ERROR_TRANSIENT_S and not t.cancelado]
 
     def test_values(self):
-        self.assertEqual((ring.ERROR_TRANSIENT_S, ring.ERROR_LOW, ring.ERROR_PEAK, ring.ERROR_PULSE_S,
+        self.assertEqual((ring.ERROR_TRANSIENT_S, ring.ERROR_LOW, ring.PULSE_PEAK, ring.ERROR_PULSE_S,
                           ring.ERROR_PULSE_EVERY_S, ring.COR_ERRO), (5.0, 0.20, 0.8, 2.0, 30.0, 0xFF0000))
         self.assertEqual(ring.ESTADOS_DE_FORA, ("off", "setup", "updating"))
 
@@ -173,13 +173,17 @@ class TestErrorClasses(unittest.TestCase):
 
 **Interfaces — Consumes:** Task 1. **Produces:** the drawing below, used both by the composed state and by `preview`.
 
-**Rules:** pulse writes `LED_COLOR [escalar(COR_ERRO, ERROR_PEAK)]`, `LED_SPEED [SPEED_SLOW]`,
+**Rules:** pulse writes `LED_COLOR [escalar(COR_ERRO, PULSE_PEAK)]`, `LED_SPEED [SPEED_SLOW]`,
 `LED_BRIGHTNESS [BRIGHTNESS]`, `LED_EFFECT [1]`; low writes `LED_COLOR [escalar(COR_ERRO, ERROR_LOW)]`,
 `LED_EFFECT [3]`. Whenever either error base takes the ring: pulse, then after `ERROR_PULSE_S` low. `net_error` then
 schedules the next pulse after `ERROR_PULSE_EVERY_S`; `error` schedules nothing more. Redrawing the same base while
 its cycle runs writes nothing and keeps the timers; a new `flash_error` restarts the pulse. `_parar_animacoes` cancels
 the cycle. Muted: the existing static mute frame at the low color, no timers. Follow the do-not-disturb code
-(`_pulso`/`_baixo`) as the pattern; its behavior and tests do not change.
+(`_pulso`/`_baixo`) as the pattern. Do-not-disturb changes in one thing only: its pulse color, and the color of its
+preview (`_sequencia("dnd", ...)`), become `escalar(0x8000FF, PULSE_PEAK)` = `0x6600CC`. `_XVF["dnd"][1]` stays
+`0x8000FF`, the base the 25% low level is scaled from. In `test_xvf_dnd_low_then_pulse` the pulse expects
+`W("LED_COLOR", 0x6600CC)`; add `self.assertEqual(ring.PULSE_PEAK, 0.8)` to `test_dnd_values` and a test that
+`preview("dnd")` writes `W("LED_COLOR", 0x6600CC)` first.
 
 - [ ] **Step 1: Failing tests**, added to `TestXvf`:
 
@@ -402,13 +406,14 @@ commit, never force-push); if PR #71 merged, keep all its text. Edit, do not rew
   evidence: 30/11 outage 19:55-23:33, both warned at ~19:58, the office one still lit on 01/12; (b) the Jabra ignored
   the error flash; (c) a light command from the agent could be written to a button-muted Jabra (found in the code, not
   reproduced).
-- **New features:** XVF3800 20% red with the pulse; preview holds.
+- **New features:** XVF3800 20% red with the pulse; the do-not-disturb pulse now peaks at 80% instead of 100%; preview holds.
 - **Changes by area:** add sub-bullets to the existing "Satellite program" and "Satellite agent" lines.
 - **Known limits:** the red brightness levels were not judged by eye before the release; the XVF3800 shows this only on promotion.
 - **Promotion gate:** "- [ ] Office satellite: with the brain server unreachable for more than 3 min the light stays
   on; it goes out within about 1 min after the server returns; a request made with it unreachable shows the light for
   about 5 s; muted by its button during the outage, the microphone stays muted and the light appears on unmute."
-  Under "After promotion": "- [ ] XVF3800: the same triggers and times; red is dim with a brighter pulse (once for a
+  Under "After promotion": "- [ ] XVF3800: do-not-disturb pulses dimmer than before and still stands out from its fixed level.
+  - [ ] XVF3800: the same triggers and times; red is dim with a brighter pulse (once for a
   failed request, every 30 s while the fault lasts); the ring preview shows both; the owner accepts the contrast."
 - **All changes:** `- Same error lights on both satellites: transient and persistent (#N)`; replace N after `gh pr create`.
 
