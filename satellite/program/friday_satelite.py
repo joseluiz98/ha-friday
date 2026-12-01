@@ -72,6 +72,7 @@ class Satelite:
 
     def __init__(self, loop):
         self.loop = loop
+        self._server_down_visto = None  # último on de server_down impresso (só imprime quando muda)
         self.sendspin_timeout_s = 2.0  # consulta de música (04/11); injetável nos testes
         self.reproducao = music_wake.Playback()  # 27/11: música tocando? (laco_musica; lido pela captura)
         self.sid = cfgmod.ler_ou_criar_id(ID)
@@ -805,6 +806,13 @@ class Satelite:
                 self.anel.preview(arg)
             elif nome == "update_pendente":
                 self.anel.set_pending(arg)
+            elif nome == "anel_flash":  # agente antigo: `ring: error` sem prévia é o erro momentâneo
+                self.anel.flash_error()
+            elif nome == "server_down":  # o agente manda a cada check (60 s); só imprime quando muda
+                self.anel.set_server_down(arg)
+                if arg != self._server_down_visto:
+                    self._server_down_visto = arg
+                    print(json.dumps({"server_down": arg}), flush=True)
             elif nome == "contagem":
                 self._contagem(*arg)
             elif nome == "timers_parar":
@@ -839,7 +847,8 @@ class Satelite:
         resposta = self._efeitos_provisionamento(efeitos, resposta)
         if cmd.get("acao") == "timer_cancelar":
             self._limpar_timer_voz()
-        print(json.dumps({"comando_porta": cmd.get("acao"), "ok": resposta.get("ok")}), flush=True)
+        if not (cmd.get("acao") == "server_down" and resposta.get("ok")):  # 60 s: não polui o log
+            print(json.dumps({"comando_porta": cmd.get("acao"), "ok": resposta.get("ok")}), flush=True)
         return resposta
 
     def _parar_alarme(self):

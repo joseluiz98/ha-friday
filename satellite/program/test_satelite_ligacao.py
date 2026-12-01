@@ -279,6 +279,18 @@ class TestComandos(Base):
         self.assertFalse(self.s.estado_publico()["update_pendente"])
         self.assertFalse(self.s.comando_porta({"acao": "update_pending", "ligado": "x"})["ok"])
 
+    async def test_server_down_reaches_the_ring(self):
+        import io, contextlib
+        vistos = []
+        self.s.anel = types.SimpleNamespace(set_server_down=vistos.append)
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            for on in (True, True, False):
+                self.s.comando_porta({"acao": "server_down", "on": on})
+        self.assertEqual(vistos, [True, True, False])
+        linhas = [l for l in saida.getvalue().splitlines() if "server_down" in l]
+        self.assertEqual(len(linhas), 2)
+
     async def test_status_publishes_the_capture_rate(self):
         """Task 5 (xvf3800-support): `captura_taxa` (3 casas) e `captura_idade_s` (monotônico, revisão I5) no /status; None até a 1ª janela."""
         e = self.s.estado_publico()
