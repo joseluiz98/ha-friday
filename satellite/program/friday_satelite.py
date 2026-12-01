@@ -1066,8 +1066,7 @@ class Satelite:
             try:
                 r = doa.aprender_tv(self.xvf, time.monotonic, time.sleep, lambda: self.maestro.estado != "parada", hist)
             except Exception as e:  # noqa: BLE001
-                r = {"result": "refused", "reason": "error", "azimuth_deg": None, "elevation_deg": None,
-                     "spread_deg": None, "frames": 0, "energy_by_elevation": []}
+                r = dict(doa.resultado_tv_vazio(), reason="error")
                 print(json.dumps({"tv_direction_error": f"{type(e).__name__}: {e}"}), flush=True)
             self.doa_regra.ocupada = False
             self.loop.call_soon_threadsafe(self._fim_aprender_tv, r)
