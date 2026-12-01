@@ -407,8 +407,30 @@ class TestRegraFeixeLivre(unittest.TestCase):
         self.assertAlmostEqual(r.palavra(10.0), 178, delta=0.5)
         self.assertAlmostEqual(tr.travas[0], 178, delta=0.5)
         self.assertEqual(r.ultima_direcao["n_free"], 4)
+        self.assertEqual(r.ultima_direcao["n_polls"], 4)
+        self.assertEqual(r.ultima_direcao["n_free_2s"], 4)
         self.assertAlmostEqual(r.ultima_direcao["free_deg"], 178, delta=0.5)
         self.assertAlmostEqual(r.ultima_direcao["processed_deg"], 359.7, delta=0.5)
+
+    def test_silent_polls_count_as_polls_but_not_as_speech(self):
+        livre, tr = doa.Direcao(), self.Trava()
+        for t in (9.9, 9.7, 9.5, 9.3):
+            livre.alimentar(t, math.radians(178))
+        for t in (9.1, 8.9, 8.7):
+            livre.alimentar(t, None)  # silent polls inside the same 1.5 s window
+        r = doa.Regra(livre, tr, ligada=lambda: True)
+        self.assertAlmostEqual(r.palavra(10.0), 178, delta=0.5)
+        self.assertEqual(r.ultima_direcao["n_polls"], 7)
+        self.assertEqual(r.ultima_direcao["n_free"], 4)
+
+    def test_busy_board_clears_the_log_of_the_previous_word(self):
+        livre, proc = self._buffers(178, 178)
+        r = doa.Regra(livre, self.Trava(), ligada=lambda: True, processada=proc)
+        r.palavra(10.0)
+        self.assertTrue(r.ultima_direcao)
+        r.ocupada = True
+        self.assertIsNone(r.palavra(10.0))
+        self.assertEqual(r.ultima_direcao, {})
 
     def test_too_few_free_samples_means_no_lock_even_if_processed_agrees(self):
         livre, proc = self._buffers(178, 178, n_livre=2)

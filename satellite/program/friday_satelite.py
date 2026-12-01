@@ -94,6 +94,8 @@ class Satelite:
         self.xvf = xvf_link.XvfLink() if self.placa == "xvf3800" else None
         if self.xvf is not None:
             xvf_link.apply_startup(self.xvf, self.cfg, mudo=bool(self.cfg.get("mudo")))
+        # USB read failures seen by the link at the last wake-word log line (the log reports the difference)
+        self._falhas_leitura_antes = getattr(self.xvf, "falhas_leitura", 0) if self.xvf is not None else 0
         # 17/11 (DOA v0): direção e trava de feixe só no XVF; a regra lê o switch Beam lock a cada palavra
         self.doa_dir = doa.Direcao() if self.xvf is not None else None
         # free-running beam azimuth: the wake-word source (decides the lock) and the two-beam re-aim source
@@ -427,15 +429,17 @@ class Satelite:
         if self.doa_regra is None:
             return False
         self._dois_feixes_pedido = dois_feixes
-        self.doa_regra.ultima_direcao = {}  # a palavra que não tenta decidir não herda o log da anterior
         graus = self.doa_regra.palavra(time.monotonic())
         self._dois_feixes_pedido = False
         if graus is not None:
             self.anel.fixar_direcao(graus)
         if self.doa_regra.ultima_direcao:
+            falhas = getattr(self.xvf, "falhas_leitura", 0)
             print(json.dumps({"wake_direction": {**self.doa_regra.ultima_direcao,
-                                                 "locked_deg": None if graus is None else round(graus, 1)}}),
+                                                 "locked_deg": None if graus is None else round(graus, 1),
+                                                 "read_failures": falhas - self._falhas_leitura_antes}}),
                   flush=True)
+            self._falhas_leitura_antes = falhas
         pi = bool(dois_feixes and graus is not None and self.doa_regra.dois_feixes_ativo)
         if pi:
             try:

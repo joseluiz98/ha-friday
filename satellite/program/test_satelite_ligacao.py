@@ -1646,6 +1646,20 @@ class TestXvf3800Trava(TestXvf3800):
         self.assertAlmostEqual(log["processed_deg"], 359.7, delta=1)
         self.assertAlmostEqual(log["locked_deg"], 178, delta=1)
         self.assertEqual(log["n_free"], 4)
+        self.assertIn("n_polls", log)
+        self.assertIn("n_free_2s", log)
+        self.assertIn("read_failures", log)
+        self.assertEqual(log["read_failures"], 0)
+
+    async def test_read_failures_count_the_usb_failures_since_the_last_word(self):
+        s = self._novo_satelite_xvf()
+        self.link.falhas_leitura = getattr(self.link, "falhas_leitura", 0) + 2  # after construction: 2 new failures
+        agora = fs.time.monotonic()
+        for dt in (0.8, 0.6, 0.4, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertEqual(log["read_failures"], 2)
 
     async def test_no_free_beam_speech_means_no_lock_and_no_ring_direction(self):
         s = self._novo_satelite_xvf()

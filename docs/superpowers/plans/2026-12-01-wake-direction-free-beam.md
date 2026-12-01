@@ -16,7 +16,7 @@
 - Free-beam sample = `AEC_AZIMUTH_VALUES[2]` when `AEC_SPENERGY_VALUES[2] > 0`, else `None` (no speech). Both read with `link.read_bounded`.
 - `energia.atualizar`, `reaponta.alimentar` and `ao_ciclo` run only when `ativo()` is true, as today. `AUDIO_MGR_SELECTED_AZIMUTHS` keeps feeding `direcao` (the processed buffer) every poll.
 - When the free beam has no decision: no lock, ring untouched (today's `lock_failed` path).
-- Log line, one per word on XVF: `{"wake_direction": {"free_deg": <float|None>, "n_free": <int>, "processed_deg": <float|None>, "locked_deg": <float|None>}}`, degrees rounded to 1 decimal, `% 360`.
+- Log line, one per word on XVF: `{"wake_direction": {"free_deg": <float|None>, "n_free": <int>, "n_free_2s": <int>, "n_polls": <int>, "processed_deg": <float|None>, "locked_deg": <float|None>, "read_failures": <int>}}`, degrees rounded to 1 decimal, `% 360`. `n_polls` = every poll in the 1.5 s window (speech or silence); `read_failures` = failed bounded USB reads since the previous logged word.
 - Jabra path (no XVF, `doa_regra is None`) untouched.
 - Code comments, test names and log keys in English; git messages in English. Run the whole satellite suite before each commit: `cd satellite/program && python3 -m unittest -q` → `OK`.
 - Never write test temp files to `/tmp` outside `tempfile` cleanup (disk pitfall); this plan needs none.

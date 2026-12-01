@@ -37,8 +37,11 @@ Effect: the request and the recording are taken from a beam pointed at where the
   TV-sector retry when a TV direction is stored. When the rule fails there is no lock (today's "lock_failed" path:
   channel 1 stays on auto-select), because a wrong lock is worse than none.
 - **The processed DoA stays read**, for one purpose: the log. Each wake writes one line with both decisions
-  (`{"wake_direction": {"free_deg", "n_free", "processed_deg", "locked_deg"}}`), so the alpha shows how often the
-  free beam has too few samples and how often the two disagree.
+  (`{"wake_direction": {"free_deg", "n_free", "n_free_2s", "n_polls", "processed_deg", "locked_deg", "read_failures"}}`),
+  so the alpha shows how often the free beam has too few samples and how often the two disagree. `n_polls` counts every
+  poll in the 1.5 s window (speech or silence) and `read_failures` counts the failed bounded USB reads since the last
+  word; n_polls well under ~12 per 1.5 s (polls run every 125 ms) or read_failures > 0 point to USB contention (lever 2),
+  and n_polls normal with n_free < 3 points to thresholds (lever 1; `n_free_2s` shows the 2.0 s window).
 - **Unchanged:** two-beam rules, re-aim, TV calibration, ring code (it receives the locked angle as today),
   `direcoes.ndjson` (it now records free-beam directions, which is what its consumers assume).
 - **Both XVF satellites** (MK1 and MK2) get it; the Jabra path has no DoA and is untouched.
@@ -62,7 +65,8 @@ Effect: the request and the recording are taken from a beam pointed at where the
 
 On the MK2, TV off: sofa → door → sofa → door, ~1 min apart. Pass: the ring LED and the `locked_deg` follow the
 caller each time (sofa ≈ 180°, door ≈ 120°), and no call locks on the previous position. Then 3 calls from the sofa
-with the TV on: none locks in 90–120° while the caller is on the sofa.
+with the TV on: none locks in 90–120° while the caller is on the sofa. Then 3 whispered calls from the sofa with the TV on: report
+where each one locked (the single-beam path has no TV exclusion; how it should behave is the owner's decision).
 
 ## Out of scope
 

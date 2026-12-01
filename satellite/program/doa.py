@@ -54,9 +54,14 @@ class Direcao:
                 self._amostras.popleft()
 
     def contar(self, agora: float, janela_s: float = JANELA_DECISAO_S) -> int:
-        """Amostras com fala (não None) em [agora - janela_s, agora]."""
+        """Speech samples (not None) in [agora - janela_s, agora]."""
         with self._lock:
             return sum(1 for t, a in self._amostras if a is not None and agora - janela_s <= t <= agora)
+
+    def contar_leituras(self, agora: float, janela_s: float = JANELA_DECISAO_S) -> int:
+        """All samples, speech or silence (None), in [agora - janela_s, agora]: the polls that ran in the window."""
+        with self._lock:
+            return sum(1 for t, _ in self._amostras if agora - janela_s <= t <= agora)
 
     def decidir(self, agora: float, janela_s: float = JANELA_DECISAO_S, excluir=None):
         """`excluir` = (theta_rad, meia_largura_graus): amostras dentro desse setor (a TV) são descartadas antes das regras."""
@@ -186,17 +191,18 @@ class Regra:
     durante a conversa inteira, e ignora o switch Beam lock (os feixes fazem parte do recurso)."""
     def __init__(self, direcao: Direcao, trava: TravaFeixe, ligada, dois_feixes=lambda: False, tv=lambda: None,
                  processada: Direcao | None = None):
-        """`direcao` é o buffer que a palavra decide (o feixe livre, em produção); `processada` só alimenta o log."""
+        """`direcao` is the buffer the word decides from (the free beam in production); `processada` only feeds the log."""
         self.direcao, self.trava, self._ligada = direcao, trava, ligada
         self._dois_feixes, self._tv = dois_feixes, tv
         self.processada = processada
         self.dois_feixes_ativo = False
         self.ultima_decisao = ""
-        self.ultima_direcao = {}  # {"free_deg", "n_free", "processed_deg"} da última palavra que tentou decidir
+        self.ultima_direcao = {}  # {"free_deg", "n_free", "n_free_2s", "n_polls", "processed_deg"} from the last word that tried to decide
         self.ocupada = False  # the TV calibration owns the board: no lock on a wake word meanwhile
 
     def palavra(self, agora: float):
         """Na palavra: trava se a direção for consistente; devolve os graus para o anel."""
+        self.ultima_direcao = {}  # reset first: a word that does not try to decide must not carry the previous log
         if self.ocupada:
             self.ultima_decisao = "board_busy"
             return None
@@ -218,6 +224,8 @@ class Regra:
         self.ultima_direcao = {
             "free_deg": None if livre is None else round(math.degrees(livre) % 360, 1),
             "n_free": self.direcao.contar(agora),
+            "n_free_2s": self.direcao.contar(agora, 2.0),
+            "n_polls": self.direcao.contar_leituras(agora),
             "processed_deg": None if proc is None else round(math.degrees(proc) % 360, 1),
         }
 
@@ -300,11 +308,11 @@ def direcao_da_palavra(direcao: Direcao, agora: float, tv=None, theta_a=None):
 
 def ler_continuo(link, direcao: Direcao, parar: threading.Event, relogio=time.monotonic,
                  periodo_s: float = PERIODO_LEITURA_S, energia=None, reaponta=None, ativo=None, ao_ciclo=None, livre=None) -> None:
-    """Thread de leitura (só com XVF): alimenta o buffer; falha de USB vira silêncio (o link já registra).
-    Toda leitura lê também as energias e o azimute livre, com leitura de prazo, e alimenta `livre` (o feixe livre
-    decide a palavra, spec 2026-12-01): a fonte que ainda segue um segundo falante.
-    Dois feixes (`ativo()` verdadeiro): alimenta `energia` e `reaponta`; `ao_ciclo(t)` roda a cada leitura nesse modo
-    (o programa decide o re-aim ali)."""
+    """Reader thread (XVF only): feeds the buffer; a USB failure becomes silence (the link already records it).
+    Every poll also reads the energies and the free azimuth, with bounded reads, and feeds `livre` (the free beam
+    decides the word, spec 2026-12-01): the source that still follows a second speaker.
+    Two beams (`ativo()` true): feeds `energia` and `reaponta`; `ao_ciclo(t)` runs on every poll in this mode
+    (the program decides the re-aim there)."""
     while not parar.wait(periodo_s):
         v = link.read("AUDIO_MGR_SELECTED_AZIMUTHS")
         t = relogio()
