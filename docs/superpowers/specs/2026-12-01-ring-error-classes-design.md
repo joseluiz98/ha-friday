@@ -1,6 +1,6 @@
 # Satellite error feedback: transient vs persistent, same triggers on every board (01/12/2026)
 
-Status: DRAFT, waiting for the owner on "Open decisions". No code yet.
+Status: owner decisions taken on 01/12. Plan: `docs/superpowers/plans/2026-12-01-ring-error-classes.md`.
 
 ## Evidence (server maintenance, VM down 30/11 19:55:43 - 23:33:39)
 Both satellites (v0.4.7) got `play_phrases no_server` + `ring` from the agent (MK2 19:58:17, MK1 19:58:24).
@@ -18,7 +18,7 @@ Both satellites (v0.4.7) got `play_phrases no_server` + `ring` from the agent (M
 
 | Class | Condition | Owner | Entry | Exit |
 |---|---|---|---|---|
-| transient | error beep (turn failed, any cause) | program | the `erro` sound | after 2 s |
+| transient | error beep (turn failed, any cause) | program | the `erro` sound | after 5 s |
 | persistent | no network | netwatch -> program | failing for 2 min | network back, or netwatch state stale |
 | persistent | F.R.I.D.A.Y. server unreachable | agent `ServerWatch` | 3 failed checks, 60 s apart | first successful check |
 
@@ -27,7 +27,8 @@ Both satellites (v0.4.7) got `play_phrases no_server` + `ring` from the agent (M
   and clearing it must not clear `updating` / `setup`.
 - Dedicated local command (on/off). `ServerWatch` re-sends the current value on every check (level, not edge), so an
   agent or program restart converges within 60 s. The spoken `no_server` stays once per outage.
-- `ring: error` stops being an external state (the preview stays). The 10 s external hold is removed.
+- `ring: error` stops being a held external state (the preview stays). From an older agent it is treated as one
+  transient error. The 10 s external hold is removed.
 - Mixed versions (rollback): an old program rejects the new command; the agent logs it and carries on.
 
 ## Parity audit (v0.4.7)
@@ -41,17 +42,38 @@ Both satellites (v0.4.7) got `play_phrases no_server` + `ring` from the agent (M
 | volume bar | drawn by the Jabra itself | drawn by the ring | render only, ok |
 | countdown, preview, pointer, DND pulse, think spinner | per hardware | per hardware | render only, ok |
 
-## Open decisions (owner)
-1. Priority of persistent errors. Proposed: the `net_error` tier (conversation, alarm and OTA lights win; it beats
-   do-not-disturb). Today the external `error` also covers listening and speaking.
-2. One light for both persistent causes (network, server). Proposed: one.
-3. Transient on both boards for 2 s. Jabra pattern: HID `0x10` (2 solid + 1 blinking), same as its persistent one;
-   only the duration tells them apart. Proposed: accept.
+## Owner decisions (01/12)
+1. Priority: persistent errors sit in the `net_error` tier (conversation, alarm and OTA lights win; they beat
+   do-not-disturb). The transient error keeps today's high tier (below alarm and updating).
+2. One light for both persistent causes.
+3. Transient lasts 5 s on both boards. The time is one shared constant.
+4. XVF3800: red at 20%, pulsing like the do-not-disturb light does.
+   - Pulse = do-not-disturb mechanism, as installed on the MK2 (v0.4.7): 2 s of the breathing effect, slow speed,
+     full color; between pulses a fixed ring at the low level.
+   - Persistent: pulse, then fixed 20% for 30 s, repeating.
+   - Transient: one pulse on entry, then fixed 20% for the remaining 3 s.
+5. The ring preview is adjusted to show both behaviors in full.
+
+## Rendering
+| | Transient (5 s) | Persistent |
+|---|---|---|
+| XVF3800 | 2 s pulse, 3 s fixed 20% | 2 s pulse, 30 s fixed 20%, repeat |
+| Jabra | HID `0x10` for 5 s | HID `0x10` until cleared |
+| XVF3800 muted | static frame: 20% red + mute LEDs, no pulse (as do-not-disturb) | same |
+| Jabra muted by button | nothing is written; the composed light is drawn when the mute ends | same |
+
+## Choices made while writing (owner may veto in the plan review)
+- Peak brightness is 100%, exactly the do-not-disturb pulse. The ratio is then 5x (20 to 100) against 4x there
+  (25 to 100). One constant (`ERROR_PEAK`); 0.8 would give 4x. To be judged by eye on the MK2.
+- The persistent cycle starts with a pulse every time it takes the ring (entry, or back after a conversation, a
+  volume arc or a transient). So it can be seen at once, also in the preview.
+- A new error beep during a transient restarts its 5 s and its pulse.
+- As today, the transient covers the listening light: a new request made within the 5 s shows red until they end.
 
 ## Tests
-`ServerWatch` has none today: entry, exit, re-assert, program refusing. Ring: every error case runs against both
-drivers with the same expectations on the resolved state; only the writes differ.
+`tests/agents/test_satellite_server_watch.py` covers speaking once per outage; it gains exit and re-assert. Ring:
+every error case runs against both drivers with the same expectations on timing; only the writes differ.
 
-## Merge gate (live, alpha, MK1 first, then MK2)
-Server unreachable > 3 min: both light and stay lit. Server back: both clear within ~1 min. One failed turn: both
-flash ~2 s. Jabra muted by button during an outage: mic stays muted.
+## Merge gate (promotion gate: alpha on MK1, MK2 after promotion)
+Server unreachable > 3 min: the light stays lit. Server back: it clears within ~1 min. One failed turn: ~5 s.
+Jabra muted by button during an outage: mic stays muted. MK2: same triggers; the owner judges the contrast.
