@@ -16,7 +16,7 @@ one shared timer, and persistent faults with no timer. Drivers only render. The 
 - Work only in the worktree `/config/dev/ha-friday-wt-ringerr`, branch `fix/ring-error-parity`. Never touch other checkouts.
 - Never edit or deploy anything on a satellite or the VM by hand; code reaches devices only through an OTA release.
 - Do not edit `tests/contract/**` or `satellite/program/vendor/**`.
-- Exact values: `ERROR_TRANSIENT_S = 5.0`, `ERROR_LOW = 0.20`, `ERROR_PEAK = 1.0`, `ERROR_PULSE_S = 2.0`,
+- Exact values: `ERROR_TRANSIENT_S = 5.0`, `ERROR_LOW = 0.20`, `ERROR_PEAK = 0.8`, `ERROR_PULSE_S = 2.0`,
   `ERROR_PULSE_EVERY_S = 30.0`, `COR_ERRO = 0xFF0000`; Jabra pattern `alarme` (HID `0x10`).
 - `PRIORIDADE` does not change.
 - New names are in English; keep existing Portuguese names. Code comments follow the file's language.
@@ -88,7 +88,7 @@ class TestErrorClasses(unittest.TestCase):
 
     def test_values(self):
         self.assertEqual((ring.ERROR_TRANSIENT_S, ring.ERROR_LOW, ring.ERROR_PEAK, ring.ERROR_PULSE_S,
-                          ring.ERROR_PULSE_EVERY_S, ring.COR_ERRO), (5.0, 0.20, 1.0, 2.0, 30.0, 0xFF0000))
+                          ring.ERROR_PULSE_EVERY_S, ring.COR_ERRO), (5.0, 0.20, 0.8, 2.0, 30.0, 0xFF0000))
         self.assertEqual(ring.ESTADOS_DE_FORA, ("off", "setup", "updating"))
 
     def test_transient_lasts_5s_on_every_board(self):
@@ -184,7 +184,7 @@ the cycle. Muted: the existing static mute frame at the low color, no timers. Fo
 - [ ] **Step 1: Failing tests**, added to `TestXvf`:
 
 ```python
-    PULSE = [W("LED_COLOR", 0xFF0000), W("LED_SPEED", ring.SPEED_SLOW), W("LED_BRIGHTNESS", ring.BRIGHTNESS),
+    PULSE = [W("LED_COLOR", 0xCC0000), W("LED_SPEED", ring.SPEED_SLOW), W("LED_BRIGHTNESS", ring.BRIGHTNESS),
              W("LED_EFFECT", 1)]
     LOW = [W("LED_COLOR", 0x330000), W("LED_EFFECT", 3)]
 
@@ -404,7 +404,7 @@ commit, never force-push); if PR #71 merged, keep all its text. Edit, do not rew
   reproduced).
 - **New features:** XVF3800 20% red with the pulse; preview holds.
 - **Changes by area:** add sub-bullets to the existing "Satellite program" and "Satellite agent" lines.
-- **Known limits:** the 100% peak was not judged by eye before the release; the XVF3800 shows this only on promotion.
+- **Known limits:** the red brightness levels were not judged by eye before the release; the XVF3800 shows this only on promotion.
 - **Promotion gate:** "- [ ] Office satellite: with the brain server unreachable for more than 3 min the light stays
   on; it goes out within about 1 min after the server returns; a request made with it unreachable shows the light for
   about 5 s; muted by its button during the outage, the microphone stays muted and the light appears on unmute."
@@ -417,7 +417,9 @@ commit, never force-push); if PR #71 merged, keep all its text. Edit, do not rew
 ### Task 7: Verification and PR (controller, not a subagent)
 
 - [ ] `FRIDAY_TEST_DIR=ha-friday-ringerr bash scripts/test-all.sh` -> `ALL GREEN`.
-- [ ] Final whole-branch review (Opus) against spec and Review Focus; fix findings.
+- [ ] Final whole-branch review (Opus) against spec and Review Focus; fix findings. The Task 1/3 reviews must also check
+  that `Anel.mostrar` -> `detector.comandou`, now reachable from a timer thread while the button thread runs
+  `relatorio`, is safe (the 06/10 phantom presses lived there); if not, run the ring timers on the asyncio loop.
 - [ ] `git push`; `gh pr create` as **ready** (delivery is by release), body with the "Merge gate" written as the
   stable promotion gate, ending with the Claude Code attribution; fill `(#N)` in the notes and push.
 - [ ] Check every CI job (not only the tail). Stop: merge, tag and alpha release need the owner's OK.

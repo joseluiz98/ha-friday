@@ -63,8 +63,8 @@ Both satellites (v0.4.7) got `play_phrases no_server` + `ring` from the agent (M
 | Jabra muted by button | nothing is written; the composed light is drawn when the mute ends | same |
 
 ## Choices made while writing (owner may veto in the plan review)
-- Peak brightness is 100%, exactly the do-not-disturb pulse. The ratio is then 5x (20 to 100) against 4x there
-  (25 to 100). One constant (`ERROR_PEAK`); 0.8 would give 4x. To be judged by eye on the MK2.
+- Peak brightness is 80%: the same 4x contrast as the do-not-disturb light (25 to 100) over the 20% floor.
+  One constant (`ERROR_PEAK`), adjustable after the owner judges it by eye on the MK2.
 - The persistent cycle starts with a pulse every time it takes the ring (entry, or back after a conversation, a
   volume arc or a transient). So it can be seen at once, also in the preview.
 - A new error beep during a transient restarts its 5 s and its pulse.
