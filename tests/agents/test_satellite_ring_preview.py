@@ -66,3 +66,14 @@ def test_a_program_error_still_ends_off():
     f = Boom()
     assert asyncio.run(rp.RingPreview(f.command, f.state, f.sleep).run()) == "error"
     assert f.sent[-1] == {"acao": "ring", "state": None, "preview": True}
+
+
+def test_error_states_are_held_long_enough_to_show_their_cycle():
+    f, slept = Fake(), []
+
+    async def sleep(s):
+        slept.append((f.sent[-1].get("state"), s))
+
+    asyncio.run(rp.RingPreview(f.command, f.state, sleep).run())
+    held = dict(slept[:len(rp.SEQUENCE)])
+    assert (held["error"], held["net_error"], held["dnd"]) == (5, 36, 10)
