@@ -96,15 +96,17 @@ class Satelite:
             xvf_link.apply_startup(self.xvf, self.cfg, mudo=bool(self.cfg.get("mudo")))
         # 17/11 (DOA v0): direção e trava de feixe só no XVF; a regra lê o switch Beam lock a cada palavra
         self.doa_dir = doa.Direcao() if self.xvf is not None else None
-        self.doa_livre = doa.Direcao() if self.xvf is not None else None  # free-running beam azimuth (two-beam re-aim)
+        # free-running beam azimuth: the wake-word source (decides the lock) and the two-beam re-aim source
+        self.doa_livre = doa.Direcao() if self.xvf is not None else None
         self.doa_trava = doa.TravaFeixe(self.xvf, log=self._log_doa) if self.xvf is not None else None
         # two-beam listening (spec 2026-11-26): decided per conversation at connect (`_travar_na_palavra`)
         self.dois_feixes, self._dois_feixes_pedido = False, False
         self.energia, self.reaponta = EnergiaFeixes(), doa.Reaponta()
         self.ouvido, self.janela_pi = None, JanelaPi()
         self._fim_payload, self._reaim_ativo = None, False
-        self.doa_regra = doa.Regra(self.doa_dir, self.doa_trava, ligada=lambda: bool(self.cfg.get("beam_lock", True)),
-                                   dois_feixes=lambda: self._dois_feixes_pedido, tv=self._tv_cfg) \
+        self.doa_regra = doa.Regra(self.doa_livre, self.doa_trava, ligada=lambda: bool(self.cfg.get("beam_lock", True)),
+                                   dois_feixes=lambda: self._dois_feixes_pedido, tv=self._tv_cfg,
+                                   processada=self.doa_dir) \
             if self.xvf is not None else None
         print(json.dumps({"two_beam_config": cfgmod.resumo_dois_feixes(self.cfg, self.placa)}), flush=True)
         camada = placa.montar(self.placa, link=self.xvf)
@@ -425,10 +427,15 @@ class Satelite:
         if self.doa_regra is None:
             return False
         self._dois_feixes_pedido = dois_feixes
+        self.doa_regra.ultima_direcao = {}  # a palavra que não tenta decidir não herda o log da anterior
         graus = self.doa_regra.palavra(time.monotonic())
         self._dois_feixes_pedido = False
         if graus is not None:
             self.anel.fixar_direcao(graus)
+        if self.doa_regra.ultima_direcao:
+            print(json.dumps({"wake_direction": {**self.doa_regra.ultima_direcao,
+                                                 "locked_deg": None if graus is None else round(graus, 1)}}),
+                  flush=True)
         pi = bool(dois_feixes and graus is not None and self.doa_regra.dois_feixes_ativo)
         if pi:
             try:
