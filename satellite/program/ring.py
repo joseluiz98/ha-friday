@@ -377,6 +377,7 @@ class Xvf3800Ring(_Composto):
         self._giro_i = 0
         self._timer_vol = None   # fim da barra de volume
         self._vol_n = None       # LEDs da barra ativa (None = sem barra)
+        self._timer_erro = None  # ciclo do erro: pulso, depois baixo (e, no persistente, o próximo pulso)
         self._trava = threading.RLock()
         self._log = log or (lambda *a: print(*a, file=sys.stderr, flush=True))
         self._ultimo = None     # chave do quadro já aplicado com sucesso
@@ -394,6 +395,9 @@ class Xvf3800Ring(_Composto):
         if self._timer_giro is not None:
             self._timer_giro.cancel()
             self._timer_giro = None
+        if self._timer_erro is not None:
+            self._timer_erro.cancel()
+            self._timer_erro = None
 
     def _giro_vale(self):
         return self._cru == "think" or (self._cru is None and self._estado.resolve() == ("think", False))
@@ -420,7 +424,7 @@ class Xvf3800Ring(_Composto):
             if not self._dnd_vale():
                 return
             efeito, cor, vel = _XVF["dnd"]
-            self._aplicar(("dnd", "pulso"), [("LED_COLOR", [cor]), ("LED_SPEED", [vel]),
+            self._aplicar(("dnd", "pulso"), [("LED_COLOR", [escalar(cor, PULSE_PEAK)]), ("LED_SPEED", [vel]),
                                              ("LED_BRIGHTNESS", [BRIGHTNESS]), ("LED_EFFECT", [1])])
             self._timer_dnd = self._agendar_proprio(DND_PULSE_S, self._baixo, "_timer_dnd")
 
@@ -433,6 +437,47 @@ class Xvf3800Ring(_Composto):
                 return
             self._aplicar(("dnd", "baixo"), [("LED_COLOR", [escalar(_XVF["dnd"][1], DND_LOW)]), ("LED_EFFECT", [3])])
             self._timer_dnd = self._agendar_proprio(DND_PULSE_EVERY_S, self._pulso, "_timer_dnd")
+
+    # ---- erro (spec 2026-12-01): pulso e, depois, baixo; no persistente, um novo pulso a cada ERROR_PULSE_EVERY_S
+    def _base_erro(self):
+        """A base de erro que está na luz agora (prévia ou composição, sem mudo), ou None."""
+        if self._cru is not None:
+            return self._cru if self._cru in _ERROR_BASES else None
+        base, mudo = self._estado.resolve()
+        return base if base in _ERROR_BASES and not mudo else None
+
+    def _draw_erro(self, base):
+        if self._ultimo is not None and self._ultimo[0] == "error" and self._ultimo[1] == base:
+            return  # o ciclo já roda (ou o baixo já está aceso): nada a reescrever, os timers ficam
+        self._parar_animacoes()
+        self._iniciar_pulso_erro(base)
+
+    def _iniciar_pulso_erro(self, base):
+        self._aplicar(("error", base, "pulso"), [("LED_COLOR", [escalar(COR_ERRO, PULSE_PEAK)]), ("LED_SPEED", [SPEED_SLOW]),
+                                                 ("LED_BRIGHTNESS", [BRIGHTNESS]), ("LED_EFFECT", [1])])
+        self._timer_erro = self._agendar_proprio(ERROR_PULSE_S, self._baixo_erro, "_timer_erro")
+
+    def _baixo_erro(self, meu=None):
+        with self._trava:
+            if meu is not None and meu is not self._timer_erro:
+                return
+            self._timer_erro = None
+            base = self._base_erro()
+            if base is None:
+                return
+            self._aplicar(("error", base, "baixo"), self._sequencia("error", None))
+            if base == "net_error":
+                self._timer_erro = self._agendar_proprio(ERROR_PULSE_EVERY_S, self._pulso_erro, "_timer_erro")
+
+    def _pulso_erro(self, meu=None):
+        with self._trava:
+            if meu is not None and meu is not self._timer_erro:
+                return
+            self._timer_erro = None
+            base = self._base_erro()
+            if base is None:
+                return
+            self._iniciar_pulso_erro(base)  # o timer sempre age: o guarda de `_draw_erro` não vale aqui
 
     # ---- barra de volume (28/11)
     def mostrar_volume(self, pct):
@@ -472,6 +517,8 @@ class Xvf3800Ring(_Composto):
         if state in _ERROR_BASES:
             return [("LED_COLOR", [escalar(COR_ERRO, ERROR_LOW)]), ("LED_EFFECT", [3])]
         efeito, cor, vel = _XVF[state]
+        if state == "dnd":
+            cor = escalar(cor, PULSE_PEAK)  # a prévia mostra o pulso; o baixo do ciclo sai de `_baixo`
         seq = [("LED_COLOR", [cor])]
         if efeito == 1:
             seq += [("LED_SPEED", [vel]), ("LED_BRIGHTNESS", [BRIGHTNESS])]
@@ -502,6 +549,9 @@ class Xvf3800Ring(_Composto):
             for i in MUTE_LEDS:
                 q[i % 12] = COR_MUDO
             self._aplicar(("mudo", tuple(q)), [("LED_RING_COLOR", q), ("LED_EFFECT", [5])])
+            return
+        if base in _ERROR_BASES:
+            self._draw_erro(base)
             return
         if base == "dnd" and self._cru is None:
             if self._ultimo in (("dnd", "baixo"), ("dnd", "pulso")) and self._timer_dnd is not None:

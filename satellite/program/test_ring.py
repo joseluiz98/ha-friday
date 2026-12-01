@@ -190,6 +190,79 @@ class TestXvf(unittest.TestCase):
         self.r.show("speak")  # o cache não guardou a falha: escreve de novo
         self.assertEqual(len(self.t.chamadas), 2)
 
+    PULSE = [W("LED_COLOR", 0xCC0000), W("LED_SPEED", ring.SPEED_SLOW), W("LED_BRIGHTNESS", ring.BRIGHTNESS),
+             W("LED_EFFECT", 1)]
+    LOW = [W("LED_COLOR", 0x330000), W("LED_EFFECT", 3)]
+
+    def fire(self, timer):
+        self.t.chamadas.clear()
+        timer.fn()
+        return self.t.chamadas
+
+    def test_persistent_error_pulses_every_30s_at_20_percent(self):
+        self.r.show_maestro("off")
+        self.t.chamadas.clear()
+        self.r.set_server_down(True)
+        self.assertEqual(self.t.chamadas, self.PULSE)
+        self.assertEqual(self.timers[-1].atraso, 2.0)
+        self.assertEqual(self.fire(self.timers[-1]), self.LOW)
+        self.assertEqual(self.timers[-1].atraso, 30.0)
+        self.assertEqual(self.fire(self.timers[-1]), self.PULSE)
+
+    def test_network_error_draws_like_the_server_fault(self):
+        self.r.show_maestro("net_error")
+        self.assertEqual(self.t.chamadas, self.PULSE)
+
+    def test_transient_pulses_once_then_stays_low(self):
+        self.r.show_maestro("off")
+        self.t.chamadas.clear()
+        self.r.flash_error()
+        self.assertEqual(self.t.chamadas, self.PULSE)
+        [pulse_end] = [t for t in self.timers if t.atraso == 2.0 and not t.cancelado]
+        before = len(self.timers)
+        self.assertEqual(self.fire(pulse_end), self.LOW)
+        self.assertEqual(len(self.timers), before)
+
+    def test_leaving_the_error_cancels_the_cycle(self):
+        self.r.set_server_down(True)
+        self.r.show_maestro("off")
+        pulse_end = self.timers[-1]
+        self.r.show_maestro("listen")
+        self.assertTrue(pulse_end.cancelado)
+        self.assertEqual(self.fire(pulse_end), [])
+
+    def test_muted_error_is_static(self):
+        self.r.set_muted(True)
+        self.r.show_maestro("off")
+        self.t.chamadas.clear()
+        self.r.set_server_down(True)
+        self.assertEqual(set(self.t.chamadas[0][1][1:]), {0x330000})
+        self.assertEqual(self.timers, [])
+
+    def test_preview_shows_the_full_cycle(self):
+        for state in ("error", "net_error"):
+            with self.subTest(state):
+                self.t.chamadas.clear()
+                self.r.preview(state)
+                self.assertEqual(self.t.chamadas, self.PULSE)
+                self.assertEqual(self.fire(self.timers[-1]), self.LOW)
+                self.r.preview(None)
+
+    def test_redrawing_the_same_error_keeps_the_timers(self):  # o maestro repete a luz: nada se reescreve
+        self.r.set_server_down(True)
+        self.r.show_maestro("off")
+        pulso = self.timers[-1]
+        self.t.chamadas.clear()
+        self.r.show_maestro("off")
+        self.assertEqual(self.t.chamadas, [])
+        self.assertFalse(pulso.cancelado)
+        self.assertEqual(self.fire(pulso), self.LOW)
+
+    def test_dnd_pulse_is_80_percent_of_the_dnd_colour(self):
+        self.assertEqual(ring.escalar(0x8000FF, ring.PULSE_PEAK), 0x6600CC)
+        self.r.preview("dnd")
+        self.assertEqual(self.t.chamadas[0], W("LED_COLOR", 0x6600CC))
+
 
 class TestJabra(unittest.TestCase):
     def test_nomes_de_hoje(self):
@@ -477,7 +550,7 @@ class TestComposicaoXvf(unittest.TestCase):
         self.assertEqual(pulso.atraso, ring.DND_PULSE_EVERY_S)
         self.t.chamadas.clear()
         pulso.fn()
-        self.assertEqual(self.t.chamadas, [W("LED_COLOR", 0x8000FF), W("LED_SPEED", ring.SPEED_SLOW),
+        self.assertEqual(self.t.chamadas, [W("LED_COLOR", 0x6600CC), W("LED_SPEED", ring.SPEED_SLOW),
                                            W("LED_BRIGHTNESS", ring.BRIGHTNESS), W("LED_EFFECT", 1)])
         volta = self.timers[-1]
         self.assertEqual(volta.atraso, ring.DND_PULSE_S)
@@ -498,6 +571,7 @@ class TestComposicaoXvf(unittest.TestCase):
     def test_dnd_values(self):
         self.assertEqual((ring.DND_LOW, ring.DND_PULSE_EVERY_S, ring.DND_PULSE_S), (0.25, 30.0, 2.0))
         self.assertEqual(ring.escalar(0x8000FF, 0.15), 0x130026)  # a escala em si
+        self.assertEqual(ring.PULSE_PEAK, 0.8)
 
     def test_preview_is_unitary_and_off_returns_to_the_composition(self):
         self.r.set_muted(True)
@@ -643,8 +717,9 @@ class TestErrorClasses(unittest.TestCase):
         r = ring.Xvf3800Ring(t, timer_factory=lambda a, f: TimerFalso(a, f, []))
         r.flash_error()
         t.chamadas.clear()
-        r.flash_error()
-        self.assertEqual(t.chamadas, [W("LED_COLOR", 0x330000), W("LED_EFFECT", 3)])
+        r.flash_error()  # o segundo bipe recomeça o pulso
+        self.assertEqual(t.chamadas, [W("LED_COLOR", 0xCC0000), W("LED_SPEED", ring.SPEED_SLOW),
+                                      W("LED_BRIGHTNESS", ring.BRIGHTNESS), W("LED_EFFECT", 1)])
 
 
 class TestPreviaJabraComMudo(unittest.TestCase):
