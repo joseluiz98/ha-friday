@@ -113,3 +113,48 @@ async def test_a_refused_phrase_still_lights_the_ring(tmp_path):
     for _ in range(3):
         await w.step()
     assert program.calls == [{"acao": "server_down", "on": True}]
+
+
+async def test_a_program_refusal_is_logged_once_per_outage(tmp_path, caplog):
+    class Old(Program):
+        async def command(self, body):
+            self.calls.append(body)
+            return {"ok": False, "erro": "acao desconhecida"}
+
+    async def probe(host, port):
+        return False
+
+    caplog.set_level("WARNING", logger="friday_satellite_agent")
+    w = sw.ServerWatch(cfg(tmp_path), Old(), probe=probe)
+    for _ in range(3):
+        await w.step()
+    refusals = [r for r in caplog.records if "refused" in r.getMessage()]
+    assert len(refusals) == 1
+    for _ in range(3):
+        await w.step()
+    assert len([r for r in caplog.records if "refused" in r.getMessage()]) == 1
+
+
+async def test_a_new_outage_after_a_good_check_logs_the_refusal_again(tmp_path, caplog):
+    class Old(Program):
+        async def command(self, body):
+            self.calls.append(body)
+            if body.get("on"):  # only the outage light is refused; the good-check "off" is accepted
+                return {"ok": False, "erro": "acao desconhecida"}
+            return {"ok": True}
+
+    up = [False]
+
+    async def probe(host, port):
+        return up[0]
+
+    caplog.set_level("WARNING", logger="friday_satellite_agent")
+    w = sw.ServerWatch(cfg(tmp_path), Old(), probe=probe)
+    for _ in range(3):
+        await w.step()
+    up[0] = True
+    await w.step()
+    up[0] = False
+    for _ in range(3):
+        await w.step()
+    assert len([r for r in caplog.records if "refused" in r.getMessage()]) == 2

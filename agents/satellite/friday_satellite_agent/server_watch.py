@@ -57,19 +57,25 @@ class ServerWatch:
         self._config_path, self._program, self._probe, self._sleep = config_path, program, probe, sleep
         self.fails = 0
         self.told = False
+        self.refusal_logged = False
 
     async def _send_down(self, on: bool) -> None:
         try:
-            await self._program.command({"acao": "server_down", "on": on})
+            reply = await self._program.command({"acao": "server_down", "on": on})
         except Exception as err:  # noqa: BLE001
             LOG.warning("server_down refused: %s", type(err).__name__)
+            return
+        # an older program (rollback) answers 200 {"ok": false} for the unknown action: say so once per outage
+        if isinstance(reply, dict) and reply.get("ok") is False and not self.refusal_logged:
+            self.refusal_logged = True
+            LOG.warning("server_down refused by the program: %s", str(reply.get("erro", ""))[:80])
 
     async def step(self) -> None:
         target = server_target(self._config_path)
         if target is None:
             return
         if await self._probe(*target):
-            self.fails, self.told = 0, False
+            self.fails, self.told, self.refusal_logged = 0, False, False
             await self._send_down(False)
             return
         self.fails += 1
