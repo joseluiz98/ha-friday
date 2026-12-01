@@ -333,10 +333,24 @@ class TestLerContinuoDoisFeixes(unittest.TestCase):
         doa.ler_continuo(link, doa.Direcao(), self.Parar(1), relogio=lambda: 6.0, ativo=lambda: True, livre=livre2)
         self.assertEqual([a for _, a in livre2._amostras], [None])  # no energy on the free beam: no direction
 
-    def test_inactive_does_not_touch_the_bounded_reads(self):
-        link = self.LinkLeitura()
-        doa.ler_continuo(link, doa.Direcao(), self.Parar(2), relogio=lambda: 5.0, ativo=lambda: False)
-        self.assertEqual(link.limitadas, [])
+    def test_inactive_still_feeds_the_free_beam_but_not_the_two_beam_hooks(self):
+        from detectores import EnergiaFeixes
+        link, livre, en, re, ciclos = self.LinkLeitura(), doa.Direcao(), EnergiaFeixes(), doa.Reaponta(), []
+        doa.ler_continuo(link, doa.Direcao(), self.Parar(2), relogio=lambda: 5.0, energia=en, reaponta=re,
+                         ativo=lambda: False, ao_ciclo=ciclos.append, livre=livre)
+        self.assertEqual(link.limitadas, ["AEC_SPENERGY_VALUES", "AEC_AZIMUTH_VALUES"] * 2)
+        self.assertEqual([a for _, a in livre._amostras], [0.3, 0.3])
+        self.assertEqual(en.ultimas(), (None, None))  # a fresh EnergiaFeixes: never fed
+        self.assertEqual(ciclos, [])
+        self.assertEqual(len(re._polls), 0)
+
+    def test_busy_or_short_free_beam_reads_become_silence(self):
+        link, livre = self.LinkLeitura(), doa.Direcao()
+        link.read_bounded = lambda nome: None
+        doa.ler_continuo(link, doa.Direcao(), self.Parar(1), relogio=lambda: 5.0, ativo=lambda: False, livre=livre)
+        link.read_bounded = lambda nome: [1.0, 1.0]  # fewer than 3 beams
+        doa.ler_continuo(link, doa.Direcao(), self.Parar(1), relogio=lambda: 5.1, ativo=lambda: False, livre=livre)
+        self.assertEqual([a for _, a in livre._amostras], [None, None])
 
     def test_wake_word_direction_excludes_the_tv_sector(self):
         d = doa.Direcao()
@@ -371,6 +385,53 @@ class TestDirecaoDaPalavraReaponta(unittest.TestCase):
         t[0] = 400.0
         trava.soltar("closed")  # already released: the first release time stands
         self.assertEqual(trava.soltada_em, 191.0)
+
+
+class TestRegraFeixeLivre(unittest.TestCase):
+    class Trava:
+        def __init__(self): self.travas = []
+        def travar(self, theta, *a): self.travas.append(math.degrees(theta) % 360); return True
+
+    def _buffers(self, livre_graus, proc_graus, n_livre=4):
+        livre, proc = doa.Direcao(), doa.Direcao()
+        for i in range(n_livre):
+            livre.alimentar(10.0 - 0.2 * i, None if livre_graus is None else math.radians(livre_graus))
+        for i in range(6):
+            proc.alimentar(10.0 - 0.2 * i, math.radians(proc_graus))
+        return livre, proc
+
+    def test_word_locks_on_the_free_beam_not_the_parked_processed_one(self):
+        livre, proc = self._buffers(178, 359.7)
+        tr = self.Trava()
+        r = doa.Regra(livre, tr, ligada=lambda: True, processada=proc)
+        self.assertAlmostEqual(r.palavra(10.0), 178, delta=0.5)
+        self.assertAlmostEqual(tr.travas[0], 178, delta=0.5)
+        self.assertEqual(r.ultima_direcao["n_free"], 4)
+        self.assertAlmostEqual(r.ultima_direcao["free_deg"], 178, delta=0.5)
+        self.assertAlmostEqual(r.ultima_direcao["processed_deg"], 359.7, delta=0.5)
+
+    def test_too_few_free_samples_means_no_lock_even_if_processed_agrees(self):
+        livre, proc = self._buffers(178, 178, n_livre=2)
+        tr = self.Trava()
+        r = doa.Regra(livre, tr, ligada=lambda: True, processada=proc)
+        self.assertIsNone(r.palavra(10.0))
+        self.assertEqual(tr.travas, [])
+        self.assertEqual(r.ultima_decisao, "lock_failed")
+        self.assertEqual(r.ultima_direcao["n_free"], 2)
+        self.assertIsNone(r.ultima_direcao["free_deg"])
+        self.assertAlmostEqual(r.ultima_direcao["processed_deg"], 178, delta=0.5)
+
+    def test_two_beam_word_also_records_both(self):
+        livre, proc = self._buffers(120, 179.4)
+        r = doa.Regra(livre, self.Trava(), ligada=lambda: True, dois_feixes=lambda: True, processada=proc)
+        self.assertAlmostEqual(r.palavra(10.0), 120, delta=0.5)
+        self.assertAlmostEqual(r.ultima_direcao["processed_deg"], 179.4, delta=0.5)
+
+    def test_without_processed_buffer_the_log_has_none(self):
+        livre, _ = self._buffers(178, 0)
+        r = doa.Regra(livre, self.Trava(), ligada=lambda: True)
+        r.palavra(10.0)
+        self.assertIsNone(r.ultima_direcao["processed_deg"])
 
 
 class TestAprenderTv(unittest.TestCase):
