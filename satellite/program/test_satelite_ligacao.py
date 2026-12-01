@@ -1078,15 +1078,45 @@ class TestAnelComMudo(Base):
         self.s.evento("mudo", False)
         self.assertIn(False, [m for _, m in F.luzes[n:]])
 
-    async def test_unknown_mute_holds_the_lights_until_the_capture_decides(self):  # C1 (08/10)
+    def _boot_with_unknown_mute(self):
         self.s.cfg["mudo"] = False
+        self.s.maestro.mudo = None  # as at boot: the capture has not decided yet
+        F.luzes.clear()
         self.s.arranque_do_anel()
-        self.s.maestro.mudo = None
-        n = len(F.luzes)
         self.s.evento("nao_perturbe_inicial", True)
-        self.assertEqual(F.luzes[n:], [])
+
+    async def test_boot_writes_nothing_while_the_mute_is_unknown(self):  # C1 (08/10): the button may be muted
+        self._boot_with_unknown_mute()
+        self.s.comando_porta({"acao": "update_pending", "ligado": True})
+        self.assertEqual(F.luzes, [])
+
+    async def test_first_mute_report_open_writes_the_composed_light(self):
+        self._boot_with_unknown_mute()
         self.s.evento("mudo", False)
-        self.assertEqual(F.luzes[-1], ("nao_perturbe", False))
+        self.assertTrue(F.luzes)
+        self.assertEqual(set(F.luzes), {("nao_perturbe", False)})
+
+    async def test_first_mute_report_open_writes_the_off_light_of_an_idle_boot(self):
+        self.s.cfg["mudo"] = False
+        self.s.maestro.mudo = None
+        F.luzes.clear()
+        self.s.arranque_do_anel()
+        self.assertEqual(F.luzes, [])
+        self.s.evento("mudo", False)
+        self.assertEqual(set(F.luzes), {("parada", False)})
+
+    async def test_first_mute_report_muted_writes_nothing(self):
+        self._boot_with_unknown_mute()
+        self.s.maestro.rede_esgotada = True  # adds the error beep, whose light must be held too
+        self.s.evento("mudo", True)
+        self.assertEqual(F.luzes, [])
+
+    async def test_boot_with_saved_software_mute_writes_with_the_bit_while_unknown(self):
+        self.s.cfg["mudo"] = True
+        self.s.maestro.mudo = None
+        F.luzes.clear()
+        self.s.arranque_do_anel()
+        self.assertEqual(F.luzes, [("parada", True)])
 
     async def test_software_mute_from_ha_while_button_muted_never_writes_without_the_bit(self):
         self.s.cfg["mudo"] = False

@@ -1246,9 +1246,12 @@ class Satelite:
         self.anel.set_held(self.placa != "xvf3800" and self.maestro.mudo is not False and not self.maestro.mudo_software)
 
     def arranque_do_anel(self):
-        """Arranque: o mudo gravado entra no anel ANTES da primeira luz (16/11: o não perturbe apagava o vermelho)."""
+        """Arranque: o mudo gravado entra no anel ANTES da primeira luz (16/11: o não perturbe apagava o vermelho).
+        A retenção vem antes dessa luz: o mudo ainda é desconhecido e o botão do Jabra pode estar mudo. O primeiro
+        veredito da captura (`DetectorMudo(desconhecido=True)`) a solta, se o microfone estiver aberto."""
         self.maestro.mudo_software = bool(self.cfg.get("mudo"))
         self.anel.set_muted(self._mudo_visivel())
+        self._atualizar_retencao()
         self.anel.show("off")
         self._aplicar_mudo(inicial=True)  # restaura o último mudo gravado; sem mudo, não força a captura
 
