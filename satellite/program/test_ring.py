@@ -636,6 +636,31 @@ class TestErrorClasses(unittest.TestCase):
             t.fn()
             self.assertEqual(r._estado.resolve()[0], "dnd")
 
+    def test_a_transient_over_a_server_fault_falls_back_to_net_error(self):
+        for i in range(3):
+            drivers, _, timers = self.make()
+            r = drivers[i]
+            r.show_maestro("off")
+            r.set_server_down(True)
+            r.flash_error()
+            self.assertEqual(r._estado.resolve()[0], "error")
+            [t] = self.transient_timers(timers)
+            t.fn()
+            self.assertEqual(r._estado.resolve()[0], "net_error")
+            r.set_server_down(False)
+            self.assertEqual(r._estado.resolve()[0], "off")
+
+    def test_xvf_pulses_again_when_net_error_comes_back_after_a_transient(self):
+        timers, t = [], Falso()
+        r = ring.Xvf3800Ring(t, timer_factory=lambda a, f: TimerFalso(a, f, timers))
+        r.show_maestro("off")
+        r.set_server_down(True)
+        r.flash_error()
+        [tr] = [x for x in timers if x.atraso == ring.ERROR_TRANSIENT_S and not x.cancelado]
+        t.chamadas.clear()
+        tr.fn()
+        self.assertIn(W("LED_COLOR", 0xCC0000), t.chamadas)  # the pulse colour, as in TestXvf PULSE
+
     def test_server_fault_has_no_timer_and_survives_external_off(self):
         for i in range(3):
             drivers, _, timers = self.make()
@@ -731,7 +756,6 @@ class TestHeld(unittest.TestCase):
         n = len(j.nomes)
         r.set_server_down(True); r.flash_error(); r.show("setup"); r.set_pending(True); r.preview("think")
         r.preview(None)
-        [t for t in timers if t.atraso == ring.ERROR_TRANSIENT_S and not t.cancelado] and timers[-1].fn()
         self.assertEqual(len(j.nomes), n)
         r.show("off")
         r.set_held(False)

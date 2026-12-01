@@ -333,11 +333,11 @@ class Satelite:
         return True
 
     def _restaurar_luz(self):
-        """Volta à luz do estado, só se parada. Com o mudo do botão do Jabra o próprio anel retém a escrita
-        (`_atualizar_retencao`) e redesenha ao desmutar."""
+        """Volta à luz do estado, só se parada. O mudo do botão do Jabra é coberto pela retenção do próprio anel
+        (`_atualizar_retencao`), que segura a escrita e redesenha ao desmutar; o filtro do maestro só tira sons de
+        início/fim no sussurro, irrelevante para uma ação de luz."""
         if self.maestro.estado == "parada":
-            for tipo, arg in self.maestro._filtrar([("luz", self.maestro._luz_do_estado())]):
-                self._agir(tipo, arg)
+            self._agir("luz", self.maestro._luz_do_estado())
 
     async def _disputar_e_agir(self, valor, claim):
         t0 = time.monotonic()
@@ -792,7 +792,8 @@ class Satelite:
                 print(json.dumps({"frase_ausente": os.path.basename(c)}), flush=True)
 
     def _efeitos_provisionamento(self, efeitos, resposta):
-        """Efeitos em tupla de `comandos.executar` (play_phrases, ring, wake_word_test, open_presentation, set_area).
+        """Efeitos em tupla de `comandos.executar` (play_phrases, ring, wake_word_test, open_presentation, set_area,
+        server_down, anel_flash).
         Devolve a resposta, corrigida se o maestro recusou (ex.: mudo)."""
         for ef in efeitos:
             if not isinstance(ef, tuple):

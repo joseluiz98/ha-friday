@@ -275,7 +275,9 @@ class _Composto:
     def set_held(self, on: bool) -> None:
         """Retido: o estado segue e os timers correm, mas `_draw` não é chamado (nem na prévia). Ao soltar, redesenha o
         estado atual, se algo já foi desenhado. Repetir o mesmo valor não escreve nada: o programa chama a cada evento.
-        No Jabra com o mudo do botão, um relatório sem o bit do mudo religa o microfone."""
+        No Jabra com o mudo do botão, um relatório sem o bit do mudo religa o microfone.
+        Atenção: os timers do XVF (`_pulso`, `_baixo`, `_baixo_erro`, `_pulso_erro`, `_passo_giro`) chamam `_aplicar`
+        direto e furariam a retenção; inofensivo hoje, porque o programa nunca retém o XVF."""
         with self._trava:
             antes, self._held = self._held, bool(on)
             if antes and not self._held and self._iniciado:
@@ -303,6 +305,10 @@ class RingDriver:
     def show(self, state: str, direction=None) -> None: ...
     def countdown(self, fraction: float) -> None: ...  # 1.0 cheio -> 0.0 vazio; quem encerra chama reapply
     def close(self) -> None: ...
+    def flash_error(self, hold_s: float = ERROR_TRANSIENT_S) -> None: ...  # erro momentâneo; novo bipe recomeça
+    def set_server_down(self, on: bool) -> None: ...  # falha persistente do servidor, sem timer
+    def set_held(self, on: bool) -> None: ...  # retém as escritas (mudo do botão do Jabra); soltar redesenha
+    def preview(self, state) -> None: ...  # prévia de um estado cru; None volta
 
 
 class Contagem:
