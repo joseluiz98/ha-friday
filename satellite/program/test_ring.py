@@ -83,94 +83,11 @@ class TestXvf(unittest.TestCase):
 
     def test_respirando(self):
         casos = {"alarm": (ring.COR_ALARME, ring.SPEED_FAST),
-                 "setup": (ring.COR_SISTEMA, ring.SPEED_SLOW), "updating": (ring.COR_SISTEMA, ring.SPEED_UPDATING),
-                 "error": (0xFF0000, ring.SPEED_SLOW)}
+                 "setup": (ring.COR_SISTEMA, ring.SPEED_SLOW), "updating": (ring.COR_SISTEMA, ring.SPEED_UPDATING)}
         for estado, (cor, vel) in casos.items():
             with self.subTest(estado):
                 self.assertEqual(self.mostrar(estado), [W("LED_COLOR", cor), W("LED_SPEED", vel),
                                                         W("LED_BRIGHTNESS", ring.BRIGHTNESS), W("LED_EFFECT", 1)])
-
-    def test_erro_dura_10s_e_volta_ao_estado_anterior(self):
-        self.r.show("speak")
-        self.mostrar("error")
-        self.assertEqual(self.timers[-1].atraso, ring.ERROR_HOLD_S)
-        self.assertEqual(ring.ERROR_HOLD_S, 10.0)
-        self.assertTrue(self.timers[-1].iniciado)
-        self.t.chamadas.clear()
-        self.timers[-1].fn()
-        self.assertEqual(self.t.chamadas, [W("LED_COLOR", 0x0000FF), W("LED_EFFECT", 3)])
-
-    def test_flash_error_lasts_flash_s_and_returns(self):
-        self.r.show("speak")
-        self.t.chamadas.clear()
-        self.r.flash_error()
-        self.assertEqual(self.t.chamadas, [W("LED_COLOR", 0xFF0000), W("LED_SPEED", ring.SPEED_SLOW),
-                                           W("LED_BRIGHTNESS", ring.BRIGHTNESS), W("LED_EFFECT", 1)])
-        self.assertEqual(self.timers[-1].atraso, ring.FLASH_ERROR_S)
-        self.assertEqual(ring.FLASH_ERROR_S, 2.0)
-        self.t.chamadas.clear()
-        self.timers[-1].fn()
-        self.assertEqual(self.t.chamadas, [W("LED_COLOR", 0x0000FF), W("LED_EFFECT", 3)])
-
-    def test_flash_error_returns_to_maestro_light(self):
-        fresh = Falso()
-        ring.Xvf3800Ring(fresh, timer_factory=lambda a, f: TimerFalso(a, f, [])).show_maestro("listen")
-        self.r.show_maestro("listen")
-        self.r.flash_error()
-        self.t.chamadas.clear()
-        self.timers[-1].fn()
-        self.assertEqual(self.t.chamadas, fresh.chamadas)
-
-    def test_new_external_state_during_flash_cancels_return(self):
-        self.r.show("speak")
-        self.r.flash_error()
-        t = self.timers[-1]
-        self.r.show("muted")
-        self.assertTrue(t.cancelado)
-        self.t.chamadas.clear()
-        t.fn()
-        self.assertEqual(self.t.chamadas, [])
-
-    def test_show_error_still_holds_10s(self):
-        self.r.show("error")
-        self.assertEqual(self.timers[-1].atraso, ring.ERROR_HOLD_S)
-
-    def test_erro_sem_estado_anterior_volta_a_apagar(self):
-        self.r.show("error")
-        self.t.chamadas.clear()
-        self.timers[-1].fn()
-        self.assertEqual(self.t.chamadas, [W("LED_EFFECT", 0)])
-
-    def test_estado_novo_durante_o_erro_cancela_a_volta(self):
-        self.r.show("speak")
-        self.r.show("error")
-        t = self.timers[-1]
-        self.r.show("muted")
-        self.assertTrue(t.cancelado)
-        self.t.chamadas.clear()
-        t.fn()  # mesmo que dispare atrasado, não desfaz o estado novo
-        self.assertEqual(self.t.chamadas, [])
-
-    def test_erro_repetido_volta_ao_estado_de_antes_do_primeiro(self):
-        self.r.show("speak")
-        self.r.show("error")
-        self.r.show("error")
-        self.t.chamadas.clear()
-        self.timers[-1].fn()
-        self.assertEqual(self.t.chamadas[-1], W("LED_EFFECT", 3))
-
-    def test_net_error_is_persistent_on_xvf(self):
-        self.r.show("speak")
-        self.t.chamadas.clear()
-        self.r.show("net_error")
-        self.assertEqual(self.timers, [])
-        persistent = list(self.t.chamadas)
-        self.assertEqual(persistent, [W("LED_COLOR", 0xFF0000), W("LED_SPEED", ring.SPEED_SLOW),
-                                      W("LED_BRIGHTNESS", ring.BRIGHTNESS), W("LED_EFFECT", 1)])
-        # same writes as "error"
-        r2 = ring.Xvf3800Ring(Falso(), timer_factory=lambda a, f: TimerFalso(a, f, self.timers))
-        r2.show("error")
-        self.assertEqual(r2._t.chamadas, persistent)
 
     def test_system_orange_is_dimmed_and_distinct_from_alarm(self):
         # 23/11 (dono): update e setup em laranja fraco; instalando pulsa mais rápido, mas não como o alarme
@@ -216,14 +133,6 @@ class TestXvf(unittest.TestCase):
     def test_set_pending_before_any_show_draws_nothing(self):
         self.r.set_pending(True)
         self.assertEqual(self.t.chamadas, [])
-
-    def test_error_returns_to_pending_background(self):
-        self.r.set_pending(True)
-        self.r.show("off")
-        self.r.show("error")
-        self.t.chamadas.clear()
-        self.timers[-1].fn()
-        self.assertEqual(self.t.chamadas[0], W("LED_COLOR", ring.COR_SISTEMA))
 
     def test_muted_fica_ate_mudar(self):
         self.r.show("muted")
@@ -289,14 +198,8 @@ class TestJabra(unittest.TestCase):
         for estado in ("off", "listen", "speak", "think", "dnd", "alarm", "setup", "updating", "error", "muted"):
             r.show(estado, 90)
         self.assertEqual(j.nomes, ["parada", "ouvindo", "cerebro", "cerebro", "nao_perturbe", "alarme", "cerebro",
-                                   "cerebro", "alarme", "parada"])  # M4: speak (recado, mic fechado) = luz do cérebro
-
-    def test_flash_error_is_noop_on_jabra(self):
-        j = Jabra()
-        r = ring.JabraRing(j)
-        r.flash_error()
-        self.assertEqual(j.nomes, [])
-        ring.NullRing().flash_error()
+                                   "cerebro", "cerebro", "parada"])  # M4: speak (recado, mic fechado) = luz do cérebro
+        # o `error` é momentâneo (não substitui o pedido de fora): o `updating` ainda pedido tem prioridade sobre ele
 
     def test_delivery_light_from_the_maestro(self):  # M4
         self.assertEqual(ring.ESTADO_DO_MAESTRO["falando"], "speak")
@@ -465,7 +368,7 @@ class TestRingState(unittest.TestCase):
     def test_priority_table(self):
         for i, a in enumerate(BASES):
             for b in BASES:
-                if a == "update_pending" or b == "update_pending":
+                if a == "update_pending" or b == "update_pending" or "error" in (a, b):  # o erro momentâneo não é camada
                     continue
                 with self.subTest(a=a, b=b):
                     s = ring.RingState()
@@ -480,6 +383,8 @@ class TestRingState(unittest.TestCase):
                 s = ring.RingState()
                 if base == "update_pending":
                     s.set_pending(True)
+                elif base == "error":
+                    s.set_transient(True)
                 else:
                     s.set_layer("maestro", base)
                 s.set_muted(True)
@@ -540,15 +445,6 @@ class TestComposicaoXvf(unittest.TestCase):
         self.t = Falso()
         self.timers = []
         self.r = ring.Xvf3800Ring(self.t, timer_factory=lambda a, f: TimerFalso(a, f, self.timers))
-
-    def test_error_expiry_returns_to_highest_remaining_layer(self):
-        self.r.show("updating")
-        self.r.show_maestro("listen")
-        self.r.show("error")
-        erro = [x for x in self.timers if x.atraso == ring.ERROR_HOLD_S][-1]
-        self.t.chamadas.clear()
-        erro.fn()
-        self.assertEqual(self.t.chamadas[0], W("LED_COLOR", ring.COR_SISTEMA))  # updating
 
     def test_xvf_mute_frame(self):
         self.r.show_maestro("think")
@@ -626,13 +522,6 @@ class TestRevisaoFinalRing(unittest.TestCase):
         self.r.set_muted(True)
         self.assertEqual(self.t.chamadas[-1], W("LED_EFFECT", 5))
 
-    def test_preview_during_error_does_not_leave_error_stuck(self):  # M2
-        self.r.show("speak")
-        self.r.show("error")
-        self.r.preview("think")
-        self.r.preview(None)
-        self.assertEqual(self.t.chamadas[-1], W("LED_EFFECT", 3))  # speak, não o erro
-
     def test_a_stale_dnd_timer_does_nothing(self):  # M1
         self.r.show_maestro("dnd")
         velho = self.timers[-1]
@@ -645,14 +534,117 @@ class TestRevisaoFinalRing(unittest.TestCase):
         novo.fn()
         self.assertEqual(self.t.chamadas[-1], W("LED_EFFECT", 1))
 
-    def test_a_stale_error_timer_does_nothing(self):  # M1
-        self.r.show("speak")
-        self.r.show("error")
-        velho = self.timers[-1]
-        self.r.show("error")
-        self.t.chamadas.clear()
-        velho.fn()
-        self.assertEqual(self.t.chamadas, [])
+class TestErrorClasses(unittest.TestCase):
+    """The same timing on both boards (spec 2026-12-01): only the writes differ."""
+    def make(self):
+        timers = []
+        factory = lambda a, f: TimerFalso(a, f, timers)
+        j = Jabra()
+        return (ring.Xvf3800Ring(Falso(), timer_factory=factory), ring.JabraRing(j, timer_factory=factory),
+                ring.NullRing(timer_factory=factory)), j, timers
+
+    def transient_timers(self, timers):
+        return [t for t in timers if t.atraso == ring.ERROR_TRANSIENT_S and not t.cancelado]
+
+    def test_values(self):
+        self.assertEqual((ring.ERROR_TRANSIENT_S, ring.ERROR_LOW, ring.PULSE_PEAK, ring.ERROR_PULSE_S,
+                          ring.ERROR_PULSE_EVERY_S, ring.COR_ERRO), (5.0, 0.20, 0.8, 2.0, 30.0, 0xFF0000))
+        self.assertEqual(ring.ESTADOS_DE_FORA, ("off", "setup", "updating"))
+
+    def test_transient_lasts_5s_on_every_board(self):
+        for i in range(3):
+            drivers, _, timers = self.make()
+            r = drivers[i]
+            r.show_maestro("dnd")
+            r.flash_error()
+            self.assertEqual(r._estado.resolve()[0], "error")
+            [t] = self.transient_timers(timers)
+            t.fn()
+            self.assertEqual(r._estado.resolve()[0], "dnd")
+
+    def test_server_fault_has_no_timer_and_survives_external_off(self):
+        for i in range(3):
+            drivers, _, timers = self.make()
+            r = drivers[i]
+            r.show("updating")
+            r.set_server_down(True)
+            self.assertEqual(r._estado.resolve()[0], "updating")
+            r.show("off")
+            self.assertEqual(r._estado.resolve()[0], "net_error")
+            self.assertEqual(self.transient_timers(timers), [])
+            r.show("updating")
+            r.set_server_down(False)
+            self.assertEqual(r._estado.resolve()[0], "updating")
+
+    def test_server_fault_sits_below_conversation_and_above_dnd(self):
+        r = self.make()[0][2]
+        r.set_server_down(True)
+        r.show_maestro("listen")
+        self.assertEqual(r._estado.resolve()[0], "listen")
+        r.show_maestro("dnd")
+        self.assertEqual(r._estado.resolve()[0], "net_error")
+
+    def test_jabra_writes(self):
+        (_, r, _), j, timers = self.make()
+        r.show_maestro("off")
+        r.flash_error()
+        self.assertEqual(j.nomes[-1], "alarme")
+        self.transient_timers(timers)[0].fn()
+        self.assertEqual(j.nomes[-1], "parada")
+        r.set_server_down(True)
+        self.assertEqual(j.nomes[-1], "alarme")
+        r.set_server_down(False)
+        self.assertEqual(j.nomes[-1], "parada")
+
+    def test_legacy_show_error_is_transient(self):
+        (_, r, _), _, timers = self.make()
+        r.show("error")
+        self.assertEqual(len(self.transient_timers(timers)), 1)
+
+    def test_second_beep_restarts_and_the_old_timer_is_ignored(self):
+        (_, r, _), _, timers = self.make()
+        r.flash_error()
+        old = self.transient_timers(timers)[0]
+        r.flash_error()
+        self.assertTrue(old.cancelado)
+        old.fn()
+        self.assertEqual(r._estado.resolve()[0], "error")
+
+    def test_new_lights_do_not_end_the_transient(self):
+        (_, r, _), _, timers = self.make()
+        r.flash_error()
+        r.show("setup")
+        r.show_maestro("listen")
+        self.assertEqual(r._estado.resolve()[0], "error")
+        self.transient_timers(timers)[0].fn()
+        self.assertEqual(r._estado.resolve()[0], "setup")
+
+    def test_preview_and_close_end_the_transient_on_every_board(self):
+        for i in range(3):
+            for end in (lambda r: r.preview("think"), lambda r: r.close()):
+                drivers, _, timers = self.make()
+                r = drivers[i]
+                r.flash_error()
+                [t] = self.transient_timers(timers)
+                end(r)
+                self.assertTrue(t.cancelado)
+                self.assertNotEqual(r._estado.resolve()[0], "error")
+
+    def test_a_jabra_expiry_that_changes_nothing_writes_nothing(self):
+        (_, r, _), j, timers = self.make()
+        r.show_maestro("alarm")
+        r.flash_error()
+        n = len(j.nomes)
+        self.transient_timers(timers)[0].fn()
+        self.assertEqual(len(j.nomes), n)
+
+    def test_a_new_beep_rewrites_the_xvf_error_light(self):
+        t = Falso()
+        r = ring.Xvf3800Ring(t, timer_factory=lambda a, f: TimerFalso(a, f, []))
+        r.flash_error()
+        t.chamadas.clear()
+        r.flash_error()
+        self.assertEqual(t.chamadas, [W("LED_COLOR", 0x330000), W("LED_EFFECT", 3)])
 
 
 class TestPreviaJabraComMudo(unittest.TestCase):

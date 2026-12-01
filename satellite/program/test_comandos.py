@@ -259,7 +259,7 @@ class TestProvisionamento(unittest.TestCase):
         for estado in ("listen", "think", "speak", "dnd", "alarm", "muted", "net_error", "update_pending"):
             r, ef = self.run_(acao="ring", state=estado)
             self.assertEqual((r["ok"], ef), (True, [("anel_previa", estado)]), estado)
-        for estado in ("off", "setup", "updating", "error"):
+        for estado in ("off", "setup", "updating"):
             r, ef = self.run_(acao="ring", state=estado)
             self.assertEqual(ef, [("anel", estado)], estado)
 

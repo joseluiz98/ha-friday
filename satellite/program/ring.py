@@ -2,12 +2,17 @@
 
 Estados (contrato): off, listen (conversa; com `direction` mostra a direção), respond (ela respondendo na conversa),
 think (cérebro), speak, dnd, alarm,
-setup, updating, error, muted, net_error (erro persistente de rede), update_pending (update achado e não instalado).
-Composição (spec 2026-11-16-ring-state-priority): o anel guarda CAMADAS (a luz do maestro, os comandos de fora, o erro
-momentâneo, o update pendente) e desenha a de maior prioridade (`PRIORIDADE`); o MUDO é um indicador à parte, por cima
-de qualquer base, nos dois aparelhos. `muted` como estado só existe na prévia (um estado por vez, sem composição).
-O erro momentâneo (só XVF3800) dura ERROR_HOLD_S (10 s) quando vem de fora (`show("error")`) e FLASH_ERROR_S (2 s)
-quando é a piscada do bipe de erro do programa (`flash_error`, spec 2026-11-21); no Jabra a piscada não faz nada.
+setup, updating, error (erro momentâneo), muted, net_error (erro persistente), update_pending (update achado e não
+instalado).
+Composição (spec 2026-11-16-ring-state-priority): o anel guarda CAMADAS (a luz do maestro, os comandos de fora) e dois
+sinais próprios (o erro momentâneo, o servidor fora do ar) mais o update pendente, e desenha o de maior prioridade
+(`PRIORIDADE`); o MUDO é um indicador à parte, por cima de qualquer base, nos dois aparelhos. `muted` como estado só
+existe na prévia (um estado por vez, sem composição).
+Duas classes de erro (spec 2026-12-01), decididas na camada comum; o driver só desenha:
+- momentâneo (`flash_error`; `show("error")`, de agentes antigos, é o mesmo): dura ERROR_TRANSIENT_S em qualquer placa.
+  Só o próprio timer, `preview` ou `close` o encerram; um novo recomeça a contagem. Nunca fica numa camada.
+- persistente (`set_server_down`, base `net_error`; a camada `net_error` do maestro segue valendo): sem timer, sai só
+  quando quem a ligou desliga.
 O programa nunca cai por causa do anel: falha de driver vira NullRing/registro.
 Módulo puro: usb/vendor só são importados dentro de `default_xvf_transport` / `default_usb_find`."""
 import contextlib, io, math, os, sys, threading
@@ -16,7 +21,7 @@ ESTADOS = ("off", "listen", "respond", "think", "speak", "dnd", "alarm", "setup"
            "update_pending")
 
 # o que os comandos de fora (agente: OTA, setup) põem na camada externa; o resto só como prévia (M7)
-ESTADOS_DE_FORA = ("off", "setup", "updating", "error")
+ESTADOS_DE_FORA = ("off", "setup", "updating")
 
 # a base de maior prioridade primeiro (spec 2026-11-16); o mudo não entra: é indicador por cima
 PRIORIDADE = ("alarm", "updating", "error", "setup", "speak", "respond", "listen", "think", "net_error", "dnd", "update_pending",
@@ -34,8 +39,13 @@ COR_RESPOSTA_FATOR = 0.7  # 18/11 (dono, visto no MK2): 30% mais fraca; o LED_BR
 BRIGHTNESS = 255
 LED_OFFSET = 5     # 17/11 (bancada): índice do LED 0 em relação a 0° do DOA (LED 0 às 7h, USB às 12h)
 LED_SENTIDO = 1    # 17/11 (bancada): sentido horário
-ERROR_HOLD_S = 10.0  # erro no XVF3800 é momentâneo: depois disso volta ao estado anterior
-FLASH_ERROR_S = 2.0  # 21/11: piscada vermelha a cada bipe de erro do programa (flash_error); só o XVF
+# spec 2026-12-01: classes de erro, os mesmos tempos em qualquer placa
+ERROR_TRANSIENT_S = 5.0     # quanto dura o erro momentâneo
+ERROR_LOW = 0.20            # nível fixo (baixo) da luz de erro
+PULSE_PEAK = 0.8            # pico do pulso
+ERROR_PULSE_S = 2.0         # duração do pulso da luz de erro
+ERROR_PULSE_EVERY_S = 30.0  # intervalo entre pulsos do erro persistente
+COR_ERRO = 0xFF0000
 COR_BASE_CONVERSA = 0x000010
 COR_PONTEIRO = 0x0000FF
 COR_PONTEIRO_VIZINHO = 0x000060
@@ -105,11 +115,13 @@ class RingState:
         self._camadas = dict.fromkeys(self.CAMADAS)
         self.muted = False
         self.pendente = False
+        self.transient = False
+        self.server_down = False
 
     def set_layer(self, nome: str, state) -> None:
         if state is not None and state not in ESTADOS:
             raise ValueError(f"estado de anel desconhecido: {state}")
-        self._camadas[nome] = None if state in (None, "off") else state
+        self._camadas[nome] = None if state in (None, "off", "error") else state  # `error` é só o sinal momentâneo
 
     def set_muted(self, on: bool) -> None:
         self.muted = bool(on)
@@ -117,8 +129,18 @@ class RingState:
     def set_pending(self, on: bool) -> None:
         self.pendente = bool(on)
 
+    def set_transient(self, on: bool) -> None:
+        self.transient = bool(on)
+
+    def set_server_down(self, on: bool) -> None:
+        self.server_down = bool(on)
+
     def resolve(self) -> tuple:
         cand = [v for v in self._camadas.values() if v in PRIORIDADE]
+        if self.transient:
+            cand.append("error")
+        if self.server_down:
+            cand.append("net_error")
         if self.pendente:
             cand.append("update_pending")
         return (min(cand, key=PRIORIDADE.index) if cand else "off"), self.muted
@@ -127,7 +149,6 @@ class RingState:
 class _Composto:
     """Entrada comum dos drivers. `show` = comandos de fora (OTA, porta local); `show_maestro` = a luz da conversa;
     `preview` = um estado cru, sem composição (botão de prévia). Cada driver só implementa `_draw(base, mudo, dir)`."""
-    ERRO_MOMENTANEO = False
     MUDO_NA_PREVIA = False
 
     def _init_composto(self):
@@ -136,6 +157,27 @@ class _Composto:
         self._dir_fixa = None     # 17/11 (DOA v0): direção travada, desenhada na escuta enquanto a trava durar
         self._cru = None          # prévia / `muted` legado: desenhado como está
         self._iniciado = False    # nada desenha antes do primeiro show
+        self._transient_timer = None   # fim do erro momentâneo
+
+    @staticmethod
+    def _timer_padrao(atraso, fn):
+        t = threading.Timer(atraso, fn)
+        t.daemon = True
+        return t
+
+    def _agendar(self, atraso, fn):
+        t = self._timer_factory(atraso, fn)
+        t.start()
+        return t
+
+    def _agendar_proprio(self, atraso, fn, campo):
+        """O callback só age se o seu timer ainda for o atual em `campo` (um callback velho pode estar parado na
+        trava enquanto o timer é trocado)."""
+        caixa = []
+        t = self._timer_factory(atraso, lambda: fn(caixa[0]))
+        caixa.append(t)
+        t.start()
+        return t
 
     @property
     def pendente(self):
@@ -147,31 +189,48 @@ class _Composto:
 
     def show(self, state, direction=None):
         self._validar(state)
+        if state == "error":  # agentes antigos: um erro momentâneo
+            self.flash_error()
+            return
         with self._trava:
-            if state != "error":
-                self._fim_do_erro()
             if state == "muted":  # só a prévia pede `muted` como estado
                 self._cru = "muted"
             else:
                 self._cru = None
-                if state == "error" and self.ERRO_MOMENTANEO:
-                    self._comecar_erro()  # o erro toma o lugar do pedido de fora e devolve-o depois de 10 s
                 self._estado.set_layer("externo", state)
                 if state == "listen":
                     self._direcao = direction
             self._redesenhar()
 
-    def flash_error(self, hold_s=FLASH_ERROR_S):
-        """21/11 (spec error-light): o erro momentâneo por `hold_s` s, igual a `show("error")` mas curto; o programa
-        chama a cada bipe de erro. No Jabra o `error` seria persistente e ele não tem vermelho fora do LED do mudo:
-        não faz nada."""
-        if not self.ERRO_MOMENTANEO:
-            return
+    # ---- erros (spec 2026-12-01)
+    def flash_error(self, hold_s: float = ERROR_TRANSIENT_S) -> None:
+        """O erro momentâneo, igual em qualquer placa; o programa chama a cada bipe de erro. Um novo recomeça."""
         with self._trava:
+            self._fim_do_erro()
+            self._transient_timer = self._agendar_proprio(hold_s, self._expire_transient, "_transient_timer")
+            self._estado.set_transient(True)
             self._cru = None
-            self._comecar_erro(hold_s)
-            self._estado.set_layer("externo", "error")
+            self._restart_error_frame()
             self._redesenhar()
+
+    def set_server_down(self, on: bool) -> None:
+        """Falha persistente: sem timer; só quem ligou desliga."""
+        self._mudar(lambda: self._estado.set_server_down(on))
+
+    def _fim_do_erro(self):
+        if self._transient_timer is not None:
+            self._transient_timer.cancel()
+            self._transient_timer = None
+        self._estado.set_transient(False)
+
+    def _expire_transient(self, meu):
+        with self._trava:
+            if meu is not self._transient_timer:
+                return  # cancelado ou trocado
+            self._mudar(self._fim_do_erro)
+
+    def _restart_error_frame(self):
+        """Para o driver com cache: o próximo desenho do erro recomeça do início."""
 
     def show_maestro(self, state, direction=None):
         self._validar(state)
@@ -188,7 +247,7 @@ class _Composto:
                 self._cru = None
             else:
                 self._validar(state)
-                self._fim_do_erro(devolver=True)  # o erro momentâneo não fica preso na camada
+                self._fim_do_erro()
                 self._cru = state
             self._redesenhar()
 
@@ -226,11 +285,9 @@ class _Composto:
         direcao = self._direcao if self._direcao is not None else self._dir_fixa
         self._draw(base, mudo, direcao if base == "listen" else None)
 
-    def _comecar_erro(self, hold=ERROR_HOLD_S):  # só no driver com erro momentâneo
-        pass
-
-    def _fim_do_erro(self, devolver=False):
-        pass
+    def close(self):
+        with self._trava:
+            self._fim_do_erro()
 
 
 class RingDriver:
@@ -275,8 +332,9 @@ class JabraRing(_Composto):
     Com mudo, todo relatório leva o bit do LED vermelho do próprio Jabra: uma luz nova nunca tira o mudo.
     A contagem usa os LEDs de volume (uma posição do PCM por LED): `posicao_fn(k)` escreve no mixer, sem gravar."""
     MUDO_NA_PREVIA = True
-    def __init__(self, anel, posicao_fn=None):
+    def __init__(self, anel, posicao_fn=None, timer_factory=None):
         self._anel = anel
+        self._timer_factory = timer_factory or self._timer_padrao
         self._posicao_fn = posicao_fn
         self._ultima = None
         self._trava = threading.RLock()
@@ -297,15 +355,12 @@ class JabraRing(_Composto):
     def reapply(self):
         self._ultima = None
 
-    def close(self):
-        pass
-
 
 # estado -> (efeito, cor, velocidade). velocidade None = sem respiração (cor fixa)
 _XVF = {"speak": (3, 0x0000FF, None), "respond": (1, escalar(0x00C8FF, COR_RESPOSTA_FATOR), SPEED_RESPOND), "think": (5, COR_GIRO_BASE, None), "dnd": (1, 0x8000FF, SPEED_SLOW),
         "alarm": (1, COR_ALARME, SPEED_FAST), "setup": (1, COR_SISTEMA, SPEED_SLOW), "updating": (1, COR_SISTEMA, SPEED_UPDATING),
-        "error": (1, 0xFF0000, SPEED_SLOW), "muted": (3, 0xFF0000, None),
-        "net_error": (1, 0xFF0000, SPEED_SLOW), "update_pending": (1, COR_SISTEMA, SPEED_SLOW)}
+        "muted": (3, 0xFF0000, None), "update_pending": (1, COR_SISTEMA, SPEED_SLOW)}
+_ERROR_BASES = ("error", "net_error")
 
 
 class Xvf3800Ring(_Composto):
@@ -313,13 +368,10 @@ class Xvf3800Ring(_Composto):
     Escreve a cor antes do efeito; não reenvia o mesmo quadro; falha de USB não levanta (reaplica no próximo show).
     Mudo: quadro parado (efeito 5) na cor da base com `MUTE_LEDS` em vermelho — os efeitos do firmware não sobrepõem
     LEDs isolados, então a animação congela enquanto durar o mudo (decisão de 16/11)."""
-    ERRO_MOMENTANEO = True
 
     def __init__(self, transport, log=None, timer_factory=None):
         self._t = transport
         self._timer_factory = timer_factory or self._timer_padrao
-        self._timer = None      # volta do erro
-        self._volta = None      # pedido de fora anterior ao erro
         self._timer_dnd = None  # pulso do não perturbe
         self._timer_giro = None  # passo do anel do pensando
         self._giro_i = 0
@@ -330,51 +382,9 @@ class Xvf3800Ring(_Composto):
         self._ultimo = None     # chave do quadro já aplicado com sucesso
         self._init_composto()
 
-    @staticmethod
-    def _timer_padrao(atraso, fn):
-        t = threading.Timer(atraso, fn)
-        t.daemon = True
-        return t
-
-    def _agendar(self, atraso, fn):
-        t = self._timer_factory(atraso, fn)
-        t.start()
-        return t
-
-    # ---- erro momentâneo
-    def _comecar_erro(self, hold=ERROR_HOLD_S):
-        if self._timer is not None:
-            self._timer.cancel()  # erro repetido: a volta continua sendo a de antes do primeiro
-        else:
-            self._volta = self._estado._camadas["externo"]
-        self._timer = self._agendar_proprio(hold, self._voltar, "_timer")
-
-    def _fim_do_erro(self, devolver=False):
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
-            if devolver:
-                self._estado.set_layer("externo", self._volta)
-        self._volta = None
-
-    def _agendar_proprio(self, atraso, fn, campo):
-        """O callback só age se o seu timer ainda for o atual em `campo` (um callback velho pode estar parado na
-        trava enquanto o timer é trocado)."""
-        caixa = []
-        t = self._timer_factory(atraso, lambda: fn(caixa[0]))
-        caixa.append(t)
-        t.start()
-        return t
-
-    def _voltar(self, meu=None):
-        with self._trava:
-            if self._timer is None or (meu is not None and meu is not self._timer):
-                return  # cancelado: um estado novo já ocupou o lugar
-            self._timer = None
-            self._estado.set_layer("externo", self._volta)
-            self._volta = None
-            if self._cru is None:
-                self._redesenhar()
+    def _restart_error_frame(self):
+        if self._ultimo is not None and self._ultimo[0] == "error":
+            self._ultimo = None
 
     # ---- não perturbe discreto
     def _parar_animacoes(self):
@@ -459,6 +469,8 @@ class Xvf3800Ring(_Composto):
             if direction is None:
                 return [("LED_DOA_COLOR", [COR_BASE_CONVERSA, COR_PONTEIRO]), ("LED_EFFECT", [4])]
             return [("LED_RING_COLOR", self._quadro(direction)), ("LED_EFFECT", [5])]
+        if state in _ERROR_BASES:
+            return [("LED_COLOR", [escalar(COR_ERRO, ERROR_LOW)]), ("LED_EFFECT", [3])]
         efeito, cor, vel = _XVF[state]
         seq = [("LED_COLOR", [cor])]
         if efeito == 1:
@@ -473,6 +485,8 @@ class Xvf3800Ring(_Composto):
             return COR_PONTEIRO
         if base == "dnd":  # M9: o mesmo brilho baixo do não perturbe sem mudo
             return escalar(_XVF["dnd"][1], DND_LOW)
+        if base in _ERROR_BASES:
+            return escalar(COR_ERRO, ERROR_LOW)
         return _XVF[base][1]
 
     def _draw(self, base, mudo, direction):
@@ -553,7 +567,8 @@ class Xvf3800Ring(_Composto):
 
 
 class NullRing(_Composto):
-    def __init__(self):
+    def __init__(self, timer_factory=None):
+        self._timer_factory = timer_factory or self._timer_padrao
         self._trava = threading.RLock()
         self._init_composto()
 
@@ -564,9 +579,6 @@ class NullRing(_Composto):
         pass
 
     def reapply(self):
-        pass
-
-    def close(self):
         pass
 
 
