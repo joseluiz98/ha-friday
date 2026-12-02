@@ -66,7 +66,7 @@ Release notes follow the Home Assistant style, in this order:
 A release whose diff touches `server/image/` or the OpenClaw pin changes the server container in a way that cannot be
 undone without the snapshot. Before publishing it as a pre-release:
 
-- `binary_sensor.friday_server_snapshot_ready` (**Snapshot available**) must be on, and
+- `binary_sensor.friday_server_snapshot_ready` (**Snapshot available**) must be on (for the first release that carries the sensor, read `hasFeature` and the token's permissions on the Proxmox host instead), and
 - the last `vzdump` of the VM must be less than 26 h old.
 
 The release's Promotion gate lists both. The server agent also holds such an update by itself when the snapshot is

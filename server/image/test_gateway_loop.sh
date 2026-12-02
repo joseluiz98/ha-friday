@@ -18,6 +18,7 @@ case "$1" in
   doctor) echo "$*" >> "$DOCTOR_LOG"; echo "doctor" >> "$ORDEM_LOG"; exit "${DOCTOR_RC:-0}" ;;
   gateway) if [ "$2" = recover-lock ]; then
       echo "recover $*" >> "$ORDEM_LOG"; echo "$*" >> "$RECOVER_LOG"
+      [ -n "$HANG_INSPECT" ] && [ "$3" = --json ] && exec sleep 5
       if [ "$3" = --json ]; then j="${LOCK_JSON:-}"; [ -n "$j" ] || j='{"present": false}'; echo "$j"; fi
       [ "$3" = --confirm ] && exit "${RECOVER_RC:-0}"; exit 0
     fi ;;
@@ -227,5 +228,8 @@ grep -q "recuperação da trava falhou" "$TMP/log" && grep -q doctor "$DOCTOR_LO
   && ok "recuperação falhou: registra e segue para o doctor" || erro "recuperação falhou: sem registro"
 limpa; echo 2026.11.6 > "$GW_DOCTOR_MARCA"; ( export LOCK_JSON="$LOCK"; . "$DIR/gateway_loop.sh"; migrar_openclaw )
 [ ! -e "$ORDEM_LOG" ] && ok "versão já migrada: nem inspeciona a trava" || erro "versão já migrada mexeu na trava"
+
+limpa; ( export LOCK_JSON="$LOCK" HANG_INSPECT=1 GW_RECOVER_MAX=1; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+grep -q doctor "$DOCTOR_LOG" 2>/dev/null && ok "inspeção travada: o timeout solta e o doctor roda" || erro "inspeção travada: doctor não rodou"
 
 exit $falhou

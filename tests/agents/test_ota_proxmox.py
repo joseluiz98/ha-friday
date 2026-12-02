@@ -106,6 +106,16 @@ def test_readiness_missing_privilege_names_the_absent_ones():
     assert _ready({"hasFeature": 1}, grants) == p.Readiness(False, "missing_privileges", ("VM.PowerMgmt",))
 
 
+def test_readiness_zero_propagate_flag_still_counts_as_granted():
+    grants = {"/vms/101": {priv: 0 for priv in p.REQUIRED_PRIVILEGES}}
+    assert _ready({"hasFeature": 1}, grants) == p.Readiness(True)
+
+
+def test_readiness_zero_flag_does_not_hide_an_absent_one():
+    grants = {"/vms/101": {priv: 0 for priv in p.REQUIRED_PRIVILEGES if priv != "VM.Snapshot"}}
+    assert _ready({"hasFeature": 1}, grants) == p.Readiness(False, "missing_privileges", ("VM.Snapshot",))
+
+
 def test_readiness_unreachable_is_none():
     boom = RuntimeError("no route")
     assert _ready(boom, GRANTS) == p.Readiness(None, "unreachable")

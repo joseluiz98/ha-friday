@@ -103,7 +103,8 @@ class ProxmoxSnapshots:
         granted = perms.get(f"/vms/{self.vmid}") if isinstance(perms, dict) else None
         if not isinstance(granted, dict):
             return Readiness(None, "unreachable")
-        missing = tuple(priv for priv in REQUIRED_PRIVILEGES if not granted.get(priv))
+        # Proxmox reports each granted privilege as its propagate flag (0 or 1): presence means granted.
+        missing = tuple(priv for priv in REQUIRED_PRIVILEGES if priv not in granted)
         return Readiness(False, "missing_privileges", missing) if missing else Readiness(True)
 
     def snapshot_name(self, tag: str) -> str:

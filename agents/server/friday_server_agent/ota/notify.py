@@ -33,7 +33,7 @@ def format_blocked(tag: str, reason: str, missing: list[str]) -> str:
     why = ("o acesso ao Proxmox perdeu permissões: " + ", ".join(missing)) if reason == "missing_privileges" \
         else "o Proxmox não consegue tirar snapshot da VM"
     return (f"F.R.I.D.A.Y.: a atualização {tag} do servidor não foi iniciada: {why}, e esta atualização não poderia "
-            "ser desfeita se falhasse. Ela espera o problema ser corrigido e tenta de novo sozinha.")
+            "ser desfeita se falhasse. Nada foi alterado no servidor; a atualização só segue depois que o problema for corrigido.")
 
 
 def format_first_failure(tag: str, stage: str, error: str, retry_at: float | None, now: float,

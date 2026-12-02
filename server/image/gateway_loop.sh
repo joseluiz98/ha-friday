@@ -43,12 +43,12 @@ recuperar_trava() {
     log "[doctor] gateway vivo neste container; não mexo na trava"
     return 0
   fi
-  json="$(openclaw gateway recover-lock --json 2>/dev/null)" || return 0
+  json="$(timeout "${GW_RECOVER_MAX:-30}" openclaw gateway recover-lock --json 2>/dev/null)" || return 0
   presente="$(printf '%s' "$json" | jq -r '.present // false' 2>/dev/null)"
   confirmacao="$(printf '%s' "$json" | jq -r '.confirmation // empty' 2>/dev/null)"
   if [ "$presente" = true ] && [ -n "$confirmacao" ]; then
     log "[doctor] trava de gateway antigo; recuperando"
-    openclaw gateway recover-lock --confirm "$confirmacao" >/dev/null 2>&1 || rc=$?
+    timeout "${GW_RECOVER_MAX:-30}" openclaw gateway recover-lock --confirm "$confirmacao" >/dev/null 2>&1 || rc=$?
     [ "$rc" = 0 ] || log "[doctor] recuperação da trava falhou (código $rc); sigo para o doctor"
   fi
   return 0
