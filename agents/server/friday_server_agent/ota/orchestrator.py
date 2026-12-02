@@ -458,6 +458,7 @@ class Orchestrator:
                 so.pop("blocked_reason", None)
             if result == "installed":
                 so.update(installed_tag=tag, attempts=None)
+                so.pop("failure_notified", None)
                 if man is not None:
                     self.store.data["server_protocol"] = int(man.protocol.get("server", 1))
             elif result == "blocked":  # not an attempt: nothing is counted, one notification per transition
@@ -484,6 +485,12 @@ class Orchestrator:
                 if a.exhausted and not was_exhausted:
                     self.notifier.queue(nt.format_exhausted("o servidor", tag, a.last_stage, error,
                                                             so.get("installed_tag")), self.store.data["pushes"])
+                elif out.get("heavy") and so.get("failure_notified") != f"{tag}:{stage}":
+                    retry_at = a.next_at if (self.store.auto_install and not a.exhausted) else None
+                    self.notifier.queue(nt.format_first_failure(tag, stage, error, retry_at, now,
+                                                                so.get("installed_tag")), self.store.data["pushes"])
+                if out.get("heavy"):
+                    so["failure_notified"] = f"{tag}:{stage}"
             try:
                 self.store.event("server", tag, str(result), stage, error)
             except OSError as err:

@@ -491,6 +491,10 @@ class ServerInstaller:
             self._published(tag)
             return {"result": "installed", "tag": tag, "installed": []}
         heavy = [c for c in comps if c in manifest.heavy]
+
+        def fin(out: dict) -> dict:  # every failure says whether it was a heavy update (the first one is pushed)
+            return {**out, "tag": tag, "heavy": bool(heavy)}
+
         if heavy and not manual and self.idle.idle_for(self._clock()) < HEAVY_IDLE_S:
             return {"result": "deferred", "stage": "heavy_idle"}
         if "container" in comps and self.snapshots is not None:
@@ -513,7 +517,7 @@ class ServerInstaller:
             self._save_run(None)
             shutil.rmtree(work, ignore_errors=True)
             e = err if isinstance(err, StepFailed) else StepFailed("prepare", type(err).__name__)
-            return {"result": "failed", "stage": e.stage, "error": e.error, "tag": tag}
+            return fin({"result": "failed", "stage": e.stage, "error": e.error})
         for comp in comps:
             if comp == "server-agent":
                 return self._hand_off(run, tree, line)
@@ -535,12 +539,12 @@ class ServerInstaller:
                 # earlier components stay (healthy, recorded; the next try skips them); only the one in progress,
                 # if it was touched, goes back — its files would otherwise load untested on the next restart
                 out = self._rollback(run, comp, StepFailed("busy", "busy"), [comp] if comp in run["done"] else [])
-                return {**out, "tag": tag} if out["result"] == "failed" else {"result": "deferred", "stage": "busy",
-                                                                             "tag": tag}
+                return fin(out) if out["result"] == "failed" else {"result": "deferred", "stage": "busy",
+                                                                   "tag": tag}
             except Exception as err:  # noqa: BLE001 - a timeout, a full disk: the run goes back like any failure
                 e = err if isinstance(err, StepFailed) else StepFailed(run.get("stage") or "install",
                                                                        type(err).__name__)
-                return {**self._rollback(run, comp, e), "tag": tag}
+                return fin(self._rollback(run, comp, e))
         self._save_run(None)
         shutil.rmtree(work, ignore_errors=True)
         self._published(tag)

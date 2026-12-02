@@ -702,3 +702,72 @@ def test_snapshot_readiness_is_cached_and_none_without_a_client(tmp_path):
     assert snaps.n == 2
     w.orch.snapshot_readiness(max_age_s=0)
     assert snaps.n == 3
+
+
+# ---- first-failure notification of a heavy server update (spec 2026-12-02 §3.3)
+HEAVY_FAIL = {"result": "failed", "component": "container", "stage": "snapshot", "error": "proxmox task failed",
+              "heavy": True}
+
+
+def test_failure_results_carry_the_heavy_flag(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile"], snapshots=False)
+    out = w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)
+    assert out["result"] == "failed" and out["heavy"] is True
+    (tmp_path / "b").mkdir()
+    w2 = World(tmp_path / "b", changed=["voice_gateway/bot.py"], fail_install=("voice-gateway",))
+    out2 = w2.inst.apply("v0.3.0", NEW, MANIFEST)
+    assert out2["result"] in ("failed", "rolled_back") and out2["heavy"] is False
+
+
+def test_first_heavy_failure_notifies_once(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[HEAVY_FAIL, HEAVY_FAIL])
+    w.orch.poll()
+    w.now += 90000
+    w.orch.poll()
+    assert len(w.pushed) == 1 and "v0.3.0" in w.pushed[0] and "snapshot" in w.pushed[0] and "de novo" in w.pushed[0]
+
+
+def test_another_stage_notifies_again(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[HEAVY_FAIL, {**HEAVY_FAIL, "stage": "health"}])
+    w.orch.poll()
+    w.now += 90000
+    w.orch.poll()
+    assert len(w.pushed) == 2
+
+
+def test_light_failure_is_silent(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[{**HEAVY_FAIL, "heavy": False}])
+    w.orch.poll()
+    assert w.pushed == []
+
+
+def test_rolled_back_heavy_notifies(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[{**HEAVY_FAIL, "result": "rolled_back", "stage": "health"}])
+    w.orch.poll()
+    assert len(w.pushed) == 1
+
+
+def test_the_exhausting_failure_sends_only_the_exhausted_message(tmp_path):
+    b = {**HEAVY_FAIL, "stage": "health"}
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[HEAVY_FAIL] * 4 + [b])
+    for _ in range(5):
+        w.now += 90000
+        w.orch.poll()
+    assert len(w.pushed) == 2 and "5 tentativas" in w.pushed[1] and "5 tentativas" not in w.pushed[0]
+
+
+def test_failure_with_auto_install_off_says_waiting_for_you(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[HEAVY_FAIL])
+    w.orch.set_auto(False)
+    w.orch.install_server()
+    w.orch.poll()
+    assert len(w.pushed) == 1 and "aguarda você" in w.pushed[0]
+
+
+def test_install_clears_the_failure_marker(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[HEAVY_FAIL, {"result": "installed", "installed": []}])
+    w.orch.poll()
+    assert w.store.data["server_ota"]["failure_notified"] == "v0.3.0:snapshot"
+    w.now += 90000
+    w.orch.poll()
+    assert "failure_notified" not in w.store.data["server_ota"]

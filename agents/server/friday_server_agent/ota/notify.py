@@ -36,6 +36,18 @@ def format_blocked(tag: str, reason: str, missing: list[str]) -> str:
             "ser desfeita se falhasse. Ela espera o problema ser corrigido e tenta de novo sozinha.")
 
 
+def format_first_failure(tag: str, stage: str, error: str, retry_at: float | None, now: float,
+                         staying_on: str | None) -> str:
+    stay = f"Segue na versão {staying_on}." if staying_on else "Segue na versão anterior."
+    if retry_at is None:
+        again = "Ela aguarda você para tentar de novo."
+    else:
+        minutes = max(1, round((retry_at - now) / 60))
+        when = f"~{minutes} min" if minutes < 90 else f"~{round(minutes / 60)} h"
+        again = f"Tenta de novo em {when}."
+    return f"F.R.I.D.A.Y.: a atualização {tag} do servidor falhou em {stage} ({error}). {again} {stay}"
+
+
 def format_promoted(tag: str) -> str:
     return f"F.R.I.D.A.Y. {tag} passou na prova do alpha e agora é a versão stable."
 

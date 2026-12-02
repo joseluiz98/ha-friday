@@ -52,3 +52,10 @@ def test_format_blocked_is_plain_and_names_the_cause():
     assert "v0.4.9" in msg and "não poderia ser desfeita" in msg
     msg = n.format_blocked("v0.4.9", "missing_privileges", ["VM.PowerMgmt"])
     assert "VM.PowerMgmt" in msg
+
+
+def test_format_first_failure():
+    msg = n.format_first_failure("v0.4.9", "snapshot", "boom", 1900.0, 1000.0, "v0.4.8")
+    assert "v0.4.9" in msg and "snapshot" in msg and "~15 min" in msg and "v0.4.8" in msg
+    msg = n.format_first_failure("v0.4.9", "snapshot", "boom", None, 1000.0, None)
+    assert "aguarda você" in msg and "versão anterior" in msg
