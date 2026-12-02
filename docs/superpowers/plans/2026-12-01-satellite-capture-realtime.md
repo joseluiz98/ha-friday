@@ -33,7 +33,7 @@
 
 ### Task 2: reader/inference split
 **Files:** Create `satellite/program/leitor_fila.py`, `satellite/program/test_leitor_fila.py`; Modify `satellite/program/friday_satelite.py` (`captura()` and the `/status` fields near `captura_taxa`).
-**Interfaces:** Produces `class LeitorFila(ler, ao_ler, maxlen=31)` with `iniciar()`, `get(timeout=None) -> (pcm: bytes, descartou: bool)` and `.descartes: int`. `ler()` returns bytes (may raise); `ao_ler(pcm)` runs in the reader thread for every frame (taxa + ambient).
+**Interfaces:** Produces `class LeitorFila(ler, ao_ler, maxlen=62)  # 62 frames of 80 ms = 5 s` with `iniciar()`, `get(timeout=None) -> (pcm: bytes, descartou: bool)` and `.descartes: int`. `ler()` returns bytes (may raise); `ao_ler(pcm)` runs in the reader thread for every frame (taxa + ambient).
 - [ ] Step 1: tests (fake `ler` fed from a list): order preserved; `ao_ler` sees every frame even when the consumer is slow; overflow past `maxlen` drops oldest, `descartes` counts, next `get` returns `descartou=True` once then False; exception from `ler` is re-raised by `get` only after queued frames are drained, and again on later calls; `get(timeout)` raises `queue.Empty`-like `TimeoutError` when nothing arrives; an exception inside `ao_ler` does not kill the reader (frame still queued).
 - [ ] Step 2: run, see fail.
 - [ ] Step 3: implement `LeitorFila` with `threading.Condition` and a `collections.deque`; daemon reader thread.

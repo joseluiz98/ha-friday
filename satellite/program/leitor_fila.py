@@ -1,7 +1,7 @@
 """Leitura do microfone numa thread própria, com fila limitada (spec 2026-12-01-satellite-capture-realtime, Task 2).
 A thread de leitura nunca espera a inferência: o arecord não estoura (overrun) e o arquivo do ambiente fica inteiro.
 A inferência consome `get()`. Fila cheia (inferência mais de ~5 s atrás): descarta o quadro MAIS ANTIGO, conta, e
-o próximo `get()` avisa para o chamador zerar o modelo. Os áudios de ambiente e de taxa veem todo quadro, em `ao_ler`.
+o próximo `get()` avisa para o chamador zerar o modelo (no máximo uma vez a cada 5 s: `LimitaReset`). Os áudios de ambiente e de taxa veem todo quadro, em `ao_ler`.
 `ler()` devolve (pcm, extra): o `extra` (ex.: o canal 0 do XVF3800) viaja pareado com o seu pcm até a inferência.
 Um erro de `ler` chega à inferência só depois da fila esvaziar, e se repete nas chamadas seguintes."""
 import collections
@@ -11,9 +11,9 @@ import time
 
 
 class LeitorFila:
-    def __init__(self, ler, ao_ler, maxlen=31, avisar=print):
+    def __init__(self, ler, ao_ler, maxlen=62, avisar=print):
         self._ler, self._ao_ler, self._avisar = ler, ao_ler, avisar
-        self.maxlen = maxlen  # 31 quadros de 160 ms ~ 5 s
+        self.maxlen = maxlen  # 62 quadros de 80 ms (1280 amostras) = 5 s
         self._fila = collections.deque()
         self._cond = threading.Condition()
         self._erro = None
@@ -60,3 +60,19 @@ class LeitorFila:
                 descartou, self._descartou = self._descartou, False
                 return pcm, extra, descartou
             raise self._erro
+
+
+class LimitaReset:
+    """Zera o modelo de palavra no máximo uma vez a cada `intervalo` s. O reset do openWakeWord recalcula ~40 embeddings
+    (trava a CPU); com a fila cheia cada `get()` avisaria descarte, e zerar a cada quadro nunca deixaria a fila esvaziar.
+    O primeiro descarte sempre zera."""
+
+    def __init__(self, intervalo=5.0):
+        self.intervalo = intervalo
+        self._ultimo = None
+
+    def deve_zerar(self, agora):
+        if self._ultimo is not None and agora - self._ultimo < self.intervalo:
+            return False
+        self._ultimo = agora
+        return True

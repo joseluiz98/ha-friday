@@ -2,7 +2,7 @@
 cd satellite/program && python3 -m unittest -q test_leitor_fila"""
 import unittest
 
-from leitor_fila import LeitorFila
+from leitor_fila import LeitorFila, LimitaReset
 
 
 def fonte(quadros, erro=None):
@@ -99,6 +99,29 @@ class TestLeitorFila(unittest.TestCase):
         self.assertEqual([leitor.get()[:2] for _ in pares], [(b"a", 1), (b"b", 2), (b"c", 3)])  # o quadro segue pareado
         self.assertEqual(len(avisos), 1)
         self.assertIn("taxa quebrou", avisos[0])
+
+
+class TestLimitaReset(unittest.TestCase):
+    def test_primeiro_descarte_sempre_zera(self):
+        self.assertTrue(LimitaReset(5.0).deve_zerar(100.0))
+
+    def test_dentro_do_intervalo_nao_zera_e_depois_zera(self):
+        lim = LimitaReset(5.0)
+        self.assertTrue(lim.deve_zerar(0.0))
+        self.assertFalse(lim.deve_zerar(4.9))
+        self.assertTrue(lim.deve_zerar(5.0))
+
+    def test_estouro_longo_zera_no_maximo_um_por_intervalo(self):
+        # 60 s de descarte a cada quadro de 80 ms (fila cheia o tempo todo): ~12 zeros, não 750
+        lim, zeros, t = LimitaReset(5.0), 0, 0.0
+        while t < 60.0:
+            zeros += lim.deve_zerar(t)
+            t += 0.08
+        self.assertLessEqual(zeros, 13)
+        self.assertGreaterEqual(zeros, 12)
+
+    def test_fila_padrao_tem_62_quadros_de_80_ms(self):
+        self.assertEqual(LeitorFila(lambda: None, lambda p: None).maxlen, 62)  # 62 x 80 ms = 5 s
 
 
 if __name__ == "__main__":

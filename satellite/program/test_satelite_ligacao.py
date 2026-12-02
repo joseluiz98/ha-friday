@@ -306,8 +306,9 @@ class TestComandos(Base):
         self.assertIn("saida = conversa or pcm", corpo)
         loop = corpo.split("leitor = LeitorFila(", 1)[1]
         self.assertNotIn('getattr(cap, "conversa"', loop)
-        ini = corpo.index("if descartou:")
-        self.assertIn("palavra.reset()", corpo[ini:ini + 200])
+        ini = corpo.index("if descartou and limita_reset.deve_zerar(time.monotonic()):")
+        self.assertIn("palavra.reset()", corpo[ini:ini + 200])  # zera só quando o limitador deixa
+        self.assertIn("limita_reset = LimitaReset(5.0)", corpo)
 
     async def test_estado_publico_lista_as_palavras_carregadas(self):
         # a saúde do OTA (friday-ota-apply) exige palavra carregada: lista vazia até a captura criar o modelo

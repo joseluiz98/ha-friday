@@ -23,7 +23,7 @@ from taxa_captura import TaxaCaptura
 import music_wake
 import palavra_modelo
 import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
-from leitor_fila import LeitorFila  # 01/12: leitura do microfone em thread própria (spec satellite-capture-realtime)
+from leitor_fila import LeitorFila, LimitaReset  # 01/12: leitura do microfone em thread própria (spec satellite-capture-realtime)
 import placa
 import sons
 import xvf_link
@@ -1362,13 +1362,14 @@ class Satelite:
                 self.cfg["gravar_ambiente_ate"] = self.cfg["gravar_ambiente_janela"] = None  # só na memória
 
         leitor = LeitorFila(ler, ao_ler, avisar=aviso)
+        limita_reset = LimitaReset(5.0)  # 01/12 (review): o reset custa ~40 embeddings; no máximo um a cada 5 s
         leitor.iniciar()
         while True:
             pcm, conversa, descartou = leitor.get()  # EOFError da leitura sai daqui, depois da fila (systemd religa)
             self.descartes_captura = leitor.descartes
             # 01/12: quadros esperando na fila são processados atrasados: o portão de eco e o microfone aberto usam o
             # momento do consumo, não o da captura. Depois de um descarte a gravação não é contígua (há um buraco).
-            if descartou:  # 01/12: quadros perdidos na fila: o modelo não pode pegar o salto (como o pulou)
+            if descartou and limita_reset.deve_zerar(time.monotonic()):  # 01/12: quadros perdidos: o modelo não pode pegar o salto
                 palavra.reset()
             x = np.frombuffer(pcm, dtype=np.int16)
             self.recentes.append(pcm)

@@ -15,7 +15,7 @@ Proof: VM, same ONNX, old vs patched on the guided ambient files: scores bit-ide
 core use ~100% -> ~60%.
 
 ## Step 2 — reader / inference split
-- Reader thread (new): `cap.ler()` -> `taxa_captura.alimentar` -> `ambiente.alimentar` -> bounded `queue` (5 s).
+- Reader thread (new): `cap.ler()` -> `taxa_captura.alimentar` -> `ambiente.alimentar` -> bounded `queue` (5 s = 62 frames of 80 ms, 1280 samples each).
   It never waits on inference, so arecord never overruns and the ambient file is complete.
 - Inference thread (today's loop body): consumes the queue; keeps `recentes`, `contexto`, `gravando`, VAD, detectors as
   now (frame offsets in recordings stay exact because only this thread owns them).
