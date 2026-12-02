@@ -18,6 +18,7 @@ from friday_agent_core.ota import channels as ch  # noqa: E402
 from friday_server_agent.ota import github as gh, orchestrator as orc, repo as vm  # noqa: E402
 from friday_server_agent.ota import server_install as si  # noqa: E402
 from friday_server_agent.ota import store as st  # noqa: E402
+from friday_server_agent.ota import proxmox as prx  # noqa: E402
 
 OLD = "a" * 40
 NEW = "b" * 40
@@ -53,6 +54,10 @@ class Repo:
 class Snaps:
     def __init__(self, world, refuse=False):
         self.w, self.refuse, self.calls, self.desc = world, refuse, [], ""
+        self.readiness_value = prx.Readiness(True)
+
+    def readiness(self):
+        return self.readiness_value
 
     def snapshot_name(self, tag):
         return f"friday-ota-{tag}"
@@ -416,6 +421,7 @@ from tests.agents.test_ota_orchestrator import World as OrchWorld, man, rel  # n
 class FakeInstaller:
     def __init__(self, results):
         self.results, self.calls, self.recovered = list(results), [], 0
+        self.snapshots = None
 
     def recover(self):
         self.recovered += 1
@@ -605,3 +611,94 @@ def test_changed_paths_lists_both_sides_of_a_rename(tmp_path):
 
     vm.VmRepo(str(tmp_path), run=run).changed_paths(OLD, NEW)
     assert "--no-renames" in seen[0]
+
+
+# ---- preflight: a heavy install that could not be undone is held before it starts (spec 2026-12-02 §3.2)
+BLOCKED = {"result": "blocked", "stage": "preflight", "error": "snapshot_unsupported", "missing": [], "tag": "v0.3.0"}
+
+
+class CountingSnaps:
+    def __init__(self, value):
+        self.value, self.n = value, 0
+
+    def readiness(self):
+        self.n += 1
+        return self.value
+
+
+def test_heavy_install_blocked_when_snapshot_impossible(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile"])
+    w.snaps.readiness_value = prx.Readiness(False, "snapshot_unsupported")
+    out = w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)
+    assert out == BLOCKED
+    assert w.installs() == [] and w.snaps.calls == []
+
+
+def test_blocked_names_the_missing_privileges(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile"])
+    w.snaps.readiness_value = prx.Readiness(False, "missing_privileges", ("VM.PowerMgmt",))
+    out = w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)
+    assert out["result"] == "blocked" and out["missing"] == ["VM.PowerMgmt"]
+
+
+def test_light_install_ignores_readiness(tmp_path):
+    w = World(tmp_path, changed=["voice_gateway/bot.py"])
+    w.snaps.readiness_value = prx.Readiness(False, "snapshot_unsupported")
+    assert w.inst.apply("v0.3.0", NEW, MANIFEST)["result"] == "installed"
+
+
+def test_unknown_readiness_does_not_block(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile"])
+    w.snaps.readiness_value = prx.Readiness(None, "unreachable")
+    assert w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)["result"] == "installed"
+
+
+def test_blocked_counts_no_attempt_and_notifies_once(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[BLOCKED] * 3)
+    for _ in range(3):
+        w.orch.poll()
+    assert not w.store.data["server_ota"].get("attempts")
+    assert len(w.orch.installer.calls) == 3
+    assert len(w.pushed) == 1 and "v0.3.0" in w.pushed[0] and "desfeita" in w.pushed[0]
+
+
+def test_blocked_notifies_again_after_the_gate_was_passed(tmp_path):
+    fail = {"result": "failed", "component": "container", "stage": "health", "error": "x"}
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[BLOCKED, fail, BLOCKED])
+    for _ in range(3):
+        w.orch.poll()
+        w.now += 90000
+    assert len([m for m in w.pushed if "desfeita" in m]) == 2
+
+
+def test_recovery_seen_by_the_probe_rearms_the_notification(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[BLOCKED, BLOCKED])
+    w.orch.poll()
+    w.orch.installer.snapshots = CountingSnaps(prx.Readiness(True))
+    w.orch.snapshot_readiness(max_age_s=0)
+    w.orch.poll()
+    assert len(w.pushed) == 2
+
+
+def test_manual_press_while_blocked_is_consumed_and_counts_nothing(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[BLOCKED])
+    w.orch.install_server()
+    w.orch.poll()
+    so = w.store.data["server_ota"]
+    assert w.orch.installer.calls == [("v0.3.0", True)]
+    assert so["install_requested"] is False and not so.get("attempts")
+
+
+def test_snapshot_readiness_is_cached_and_none_without_a_client(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")])
+    assert w.orch.snapshot_readiness() is None
+    snaps = CountingSnaps(prx.Readiness(True))
+    w.orch.installer.snapshots = snaps
+    assert w.orch.snapshot_readiness().ok is True
+    w.orch.snapshot_readiness()
+    assert snaps.n == 1
+    w.now += 301
+    w.orch.snapshot_readiness()
+    assert snaps.n == 2
+    w.orch.snapshot_readiness(max_age_s=0)
+    assert snaps.n == 3

@@ -105,6 +105,7 @@ class Orchestrator:
         self.meta: dict[str, dict] = {}  # tag -> package meta
         self._manifests: dict[str, object] = {}  # sha -> Manifest | None (immutable per sha)
         self._build_failed: dict[str, float] = {}
+        self._readiness: tuple[float, object] | None = None  # (clock, Readiness) of the snapshot probe
         self._build_lock = threading.Lock()
         self.installer = installer
         self.images = images
@@ -453,10 +454,17 @@ class Orchestrator:
             so = self.store.data["server_ota"]
             so["install_requested"] = False
             stage, error = str(out.get("stage") or ""), str(out.get("error") or "")
+            if result != "blocked":
+                so.pop("blocked_reason", None)
             if result == "installed":
                 so.update(installed_tag=tag, attempts=None)
                 if man is not None:
                     self.store.data["server_protocol"] = int(man.protocol.get("server", 1))
+            elif result == "blocked":  # not an attempt: nothing is counted, one notification per transition
+                if so.get("blocked_reason") != error:
+                    so["blocked_reason"] = error
+                    self.notifier.queue(nt.format_blocked(tag, error, list(out.get("missing") or [])),
+                                        self.store.data["pushes"])
             elif result == "failed" and stage == "rollback":  # the way back failed too: the server may be down
                 self.notifier.queue(nt.format_rollback_failed(tag, error), self.store.data["pushes"])
                 so["attempts"] = retry.Attempts(version=tag, failures=99, exhausted=True, last_stage=stage,
@@ -481,6 +489,23 @@ class Orchestrator:
             except OSError as err:
                 LOG.warning("OTA: event log failed: %s", type(err).__name__)
             self.store.save()
+
+    def snapshot_readiness(self, max_age_s: float = 300):
+        """The installer's snapshot client's readiness, cached for `max_age_s` (0 = ask now); None without a client."""
+        snaps = getattr(self.installer, "snapshots", None)
+        if snaps is None:
+            return None
+        now = self._clock()
+        if self._readiness is not None and now - self._readiness[0] < max_age_s:
+            return self._readiness[1]
+        value = snaps.readiness()
+        self._readiness = (now, value)
+        if value.ok is True:
+            with self.store.lock:
+                so = self.store.data["server_ota"]
+                if so.pop("blocked_reason", None) is not None:
+                    self.store.save()
+        return value
 
     # ---- provisioning image (spec §10): built once when a tag becomes the stable target; by hand at any time
     def _image_step(self) -> None:

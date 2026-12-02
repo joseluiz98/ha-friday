@@ -45,3 +45,10 @@ def test_format_promoted():
 def test_format_block_too_late():
     text = n.format_block_too_late("v0.4.3")
     assert "v0.4.3" in text and "tarde demais" in text
+
+
+def test_format_blocked_is_plain_and_names_the_cause():
+    msg = n.format_blocked("v0.4.9", "snapshot_unsupported", [])
+    assert "v0.4.9" in msg and "não poderia ser desfeita" in msg
+    msg = n.format_blocked("v0.4.9", "missing_privileges", ["VM.PowerMgmt"])
+    assert "VM.PowerMgmt" in msg

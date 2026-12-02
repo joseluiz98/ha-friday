@@ -493,6 +493,11 @@ class ServerInstaller:
         heavy = [c for c in comps if c in manifest.heavy]
         if heavy and not manual and self.idle.idle_for(self._clock()) < HEAVY_IDLE_S:
             return {"result": "deferred", "stage": "heavy_idle"}
+        if "container" in comps and self.snapshots is not None:
+            ready = self.snapshots.readiness()
+            if ready.ok is False:  # known impossible: do not start what could not be undone (spec §3.2)
+                return {"result": "blocked", "stage": "preflight", "error": ready.reason,
+                        "missing": list(ready.missing), "tag": tag}
         work = os.path.join(self.paths["root"], "work", f"{tag}-{int(self._clock())}")
         shutil.rmtree(os.path.join(self.paths["root"], "work"), ignore_errors=True)  # no run is pending here
         os.makedirs(work)

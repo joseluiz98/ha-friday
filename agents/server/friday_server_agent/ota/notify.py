@@ -29,6 +29,13 @@ def format_rollback_failed(tag: str, error: str) -> str:
             "O servidor pode estar fora do ar; as tentativas automáticas pararam.")
 
 
+def format_blocked(tag: str, reason: str, missing: list[str]) -> str:
+    why = ("o acesso ao Proxmox perdeu permissões: " + ", ".join(missing)) if reason == "missing_privileges" \
+        else "o Proxmox não consegue tirar snapshot da VM"
+    return (f"F.R.I.D.A.Y.: a atualização {tag} do servidor não foi iniciada: {why}, e esta atualização não poderia "
+            "ser desfeita se falhasse. Ela espera o problema ser corrigido e tenta de novo sozinha.")
+
+
 def format_promoted(tag: str) -> str:
     return f"F.R.I.D.A.Y. {tag} passou na prova do alpha e agora é a versão stable."
 
