@@ -15,7 +15,12 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/openclaw" <<'EOF'
 #!/bin/sh
 case "$1" in
-  doctor) echo "$*" >> "$DOCTOR_LOG"; exit "${DOCTOR_RC:-0}" ;;
+  doctor) echo "$*" >> "$DOCTOR_LOG"; echo "doctor" >> "$ORDEM_LOG"; exit "${DOCTOR_RC:-0}" ;;
+  gateway) if [ "$2" = recover-lock ]; then
+      echo "recover $*" >> "$ORDEM_LOG"; echo "$*" >> "$RECOVER_LOG"
+      if [ "$3" = --json ]; then j="${LOCK_JSON:-}"; [ -n "$j" ] || j='{"present": false}'; echo "$j"; fi
+      [ "$3" = --confirm ] && exit "${RECOVER_RC:-0}"; exit 0
+    fi ;;
 esac
 echo "partida" >> "$PARTIDAS"
 sleep 0.2
@@ -31,6 +36,8 @@ EOF
 chmod +x "$TMP/bin/sed"
 
 export PATH="$TMP/bin:$PATH" PARTIDAS="$TMP/partidas" GW_PORT=1 GW_PID_FILE="$TMP/gw.pid"
+export ORDEM_LOG="$TMP/ordem" RECOVER_LOG="$TMP/recover.log" GW_PROC="$TMP/proc"
+mkdir -p "$TMP/proc"
 export GW_ESPERA_BASE=0.1 GW_ESPERA_MAX=0.3 DOCTOR_LOG="$TMP/doctor.log" GW_DOCTOR_MARCA="$TMP/doctor.version"
 log() { echo "[teste] $*" >> "$TMP/log"; }
 export -f log
@@ -195,5 +202,26 @@ rm -f "$DOCTOR_LOG" "$GW_DOCTOR_MARCA"
   && ok "doctor falhou: sem marca, não derruba o laço, fica no log" || erro "doctor falhou: rc=$rc"
 rm -f "$TMP/oc/package.json" "$DOCTOR_LOG"; ( . "$DIR/gateway_loop.sh"; migrar_openclaw )
 [ ! -e "$DOCTOR_LOG" ] && grep -q "versão do OpenClaw ilegível" "$TMP/log" && ok "sem package.json: não roda o doctor" || erro "sem package.json: rodou"
+
+# ---- Trava velha do gateway (02/12): recuperar antes do doctor, só sem gateway vivo neste container.
+LOCK='{"present": true, "holders": ["x"], "confirmation": "abc123"}'
+limpa() { rm -f "$DOCTOR_LOG" "$GW_DOCTOR_MARCA" "$ORDEM_LOG" "$RECOVER_LOG"; rm -rf "$TMP/proc"; mkdir -p "$TMP/proc"; : > "$TMP/log"; }
+versao_oc 2026.11.6
+limpa; ( export LOCK_JSON="$LOCK"; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+[ "$(tr '\n' ' ' < "$ORDEM_LOG")" = "recover gateway recover-lock --json recover gateway recover-lock --confirm abc123 doctor " ] \
+  && ok "trava velha: recupera com a confirmação e só depois roda o doctor" || erro "ordem: $(cat "$ORDEM_LOG" 2>/dev/null)"
+grep -q "abc123" "$TMP/log" && erro "a confirmação apareceu no log" || ok "confirmação não vai para o log"
+limpa; ( export LOCK_JSON='{"present": false}'; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+[ ! -s "$RECOVER_LOG" ] || [ "$(wc -l < "$RECOVER_LOG")" = 1 ] && grep -qv -- "--confirm" "$RECOVER_LOG" && grep -q doctor "$DOCTOR_LOG" \
+  && ok "sem trava: só inspeciona, não recupera, doctor roda" || erro "sem trava: $(cat "$RECOVER_LOG")"
+limpa; mkdir -p "$TMP/proc/42"; echo openclaw-gateway > "$TMP/proc/42/comm"
+( export LOCK_JSON="$LOCK"; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+[ ! -e "$RECOVER_LOG" ] && grep -q doctor "$DOCTOR_LOG" && grep -q "gateway vivo" "$TMP/log" \
+  && ok "gateway vivo: não mexe na trava, doctor roda" || erro "gateway vivo: recuperou"
+limpa; ( export LOCK_JSON="$LOCK" RECOVER_RC=1; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+grep -q "recuperação da trava falhou" "$TMP/log" && grep -q doctor "$DOCTOR_LOG" \
+  && ok "recuperação falhou: registra e segue para o doctor" || erro "recuperação falhou: sem registro"
+limpa; echo 2026.11.6 > "$GW_DOCTOR_MARCA"; ( export LOCK_JSON="$LOCK"; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+[ ! -e "$ORDEM_LOG" ] && ok "versão já migrada: nem inspeciona a trava" || erro "versão já migrada mexeu na trava"
 
 exit $falhou

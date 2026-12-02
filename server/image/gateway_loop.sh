@@ -29,12 +29,36 @@ GW_ESTADO_QUENTE="${GW_ESTADO_QUENTE:-/srv/friday/state/warm-brain.json}"
 # a marca guarda a versão migrada. Se falhar, o gateway sobe mesmo assim e a saúde do OTA decide o rollback.
 GW_DOCTOR_MARCA="${GW_DOCTOR_MARCA:-/srv/friday/state/openclaw-doctor.version}"
 GW_DOCTOR_MAX="${GW_DOCTOR_MAX:-900}"
+# Trava velha (02/12): um gateway que morreu sem soltar o lock deixa o doctor esperando 95 s e falhar. Antes do
+# doctor, sem gateway vivo neste container, recupera a trava com a confirmação que o próprio openclaw devolve.
+# A confirmação nunca vai para o log. Sempre retorna 0.
+GW_PROC="${GW_PROC:-/proc}"
+gateway_vivo() {
+  grep -qsx openclaw-gateway "$GW_PROC"/[0-9]*/comm
+}
+recuperar_trava() {
+  local json presente confirmacao rc=0
+  if gateway_vivo; then
+    log "[doctor] gateway vivo neste container; não mexo na trava"
+    return 0
+  fi
+  json="$(openclaw gateway recover-lock --json 2>/dev/null)" || return 0
+  presente="$(printf '%s' "$json" | jq -r '.present // false' 2>/dev/null)"
+  confirmacao="$(printf '%s' "$json" | jq -r '.confirmation // empty' 2>/dev/null)"
+  if [ "$presente" = true ] && [ -n "$confirmacao" ]; then
+    log "[doctor] trava de gateway antigo; recuperando"
+    openclaw gateway recover-lock --confirm "$confirmacao" >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 0 ] || log "[doctor] recuperação da trava falhou (código $rc); sigo para o doctor"
+  fi
+  return 0
+}
 migrar_openclaw() {
   local versao
   versao="$(jq -r '.version // empty' "$GW_DIST/../package.json" 2>/dev/null)"  # sem rodar o openclaw
   [ -n "$versao" ] || { log "[doctor] versão do OpenClaw ilegível; sigo sem migrar"; return 0; }
   [ "$(cat "$GW_DOCTOR_MARCA" 2>/dev/null)" = "$versao" ] && return 0
   log "[doctor] migrando o estado para $versao"
+  recuperar_trava
   if timeout "$GW_DOCTOR_MAX" openclaw doctor --fix --non-interactive > >(prefixar_gateway) 2>&1; then
     printf '%s\n' "$versao" > "$GW_DOCTOR_MARCA" 2>/dev/null || true
     log "[doctor] estado migrado para $versao"
