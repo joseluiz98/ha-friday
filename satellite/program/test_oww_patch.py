@@ -3,7 +3,9 @@ cd satellite/program && python3 -m unittest -q test_oww_patch"""
 import collections
 import importlib.util
 import random
+import sys
 import unittest
+from unittest import mock
 
 import oww_patch
 
@@ -79,6 +81,20 @@ class TestAplicar(unittest.TestCase):
         c._streaming_melspectrogram(1280)
         self.assertEqual(c.melspectrogram_buffer.shape[0], c.melspectrogram_max_len)
 
+    @unittest.skipUnless(HAS_NUMPY, "sem numpy (o Pi e a VM têm)")
+    def test_buffer_menor_que_a_janela_igual_ao_original(self):
+        # n_samples + 480 (1760) > len(buf) (1000): a cauda é a deque inteira, como list(buf)[-1760:]
+        buf = [((i * 91) % 4001) - 2000 for i in range(1000)]
+        C = classe_upstream()
+        original = C(buf)
+        original._streaming_melspectrogram(1280)
+        oww_patch.aplicar(C, "0.6.0", avisar=lambda t: self.fail(t))
+        patched = C(buf)
+        patched._streaming_melspectrogram(1280)
+        np.testing.assert_array_equal(patched.melspectrogram_buffer, original.melspectrogram_buffer)
+        self.assertEqual(patched.chamadas[0], list(buf)[-1280 - 480:])
+        self.assertEqual(len(patched.chamadas[0]), 1000)
+
     def test_streaming_levanta_com_menos_de_400_amostras(self):
         C = classe_upstream()
         oww_patch.aplicar(C, "0.6.0", avisar=lambda t: self.fail(t))
@@ -95,8 +111,10 @@ class TestAplicar(unittest.TestCase):
         self.assertEqual(len(avisos), 1)
 
     def test_aplicar_nao_levanta_sem_a_biblioteca(self):
+        # sys.modules[...] = None faz o import falhar mesmo se openwakeword estiver instalado (Pi, VM)
         avisos = []
-        self.assertFalse(oww_patch.aplicar(None, "0.6.0", avisar=avisos.append))
+        with mock.patch.dict(sys.modules, {"openwakeword": None, "openwakeword.utils": None}):
+            self.assertFalse(oww_patch.aplicar(None, "0.6.0", avisar=avisos.append))
         self.assertEqual(len(avisos), 1)
 
     def test_aplicar_nao_levanta_sem_versao_instalada(self):
