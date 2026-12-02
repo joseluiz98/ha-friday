@@ -13,6 +13,7 @@ import ssl
 import time
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 
 from friday_agent_core.ota.constants import SNAPSHOT_KEEP_S
 
@@ -25,8 +26,22 @@ PREFIX = "friday-ota-"
 _ctx = None
 
 
+REQUIRED_PRIVILEGES = ("VM.Snapshot", "VM.Snapshot.Rollback", "VM.PowerMgmt", "VM.Audit")
+
+
 class ProxmoxError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class Readiness:
+    ok: bool | None          # True ready, False known broken, None cannot tell
+    reason: str = ""         # "" | "snapshot_unsupported" | "missing_privileges" | "unreachable"
+    missing: tuple[str, ...] = ()
+
+
+def _has_feature(value) -> bool:
+    return value in (1, True, "1", "true", "True")
 
 
 def load_token(path: str = TOKEN_PATH) -> str:
@@ -64,14 +79,32 @@ class ProxmoxSnapshots:
         self._clock = clock
         self._sleep = sleep
 
-    def _call(self, method: str, path: str, data: dict | None = None):
+    def _call(self, method: str, path: str, data: dict | None = None, root: bool = False):
+        base = self.api.split("/nodes/")[0] if root else self.api
         try:
-            return self._request(method, f"{self.api}/{path}", self._token, data=data)["data"]
+            return self._request(method, f"{base}/{path}", self._token, data=data)["data"]
         except Exception as e:
             # Only the exception type and the endpoint: the message could echo the token.
             code = getattr(e, "code", None)
             raise ProxmoxError(f"proxmox {method} {path.split('?')[0]}: {type(e).__name__}"
                                + (f" {code}" if isinstance(code, int) else "")) from None
+
+    def readiness(self) -> Readiness:
+        """Read-only: can this VM be snapshotted and rolled back by the token we hold? Never raises."""
+        try:
+            feature = self._call("GET", f"qemu/{self.vmid}/feature?feature=snapshot")
+            if not isinstance(feature, dict):
+                return Readiness(None, "unreachable")
+            if not _has_feature(feature.get("hasFeature")):
+                return Readiness(False, "snapshot_unsupported")
+            perms = self._call("GET", f"access/permissions?path=/vms/{self.vmid}", root=True)
+        except Exception:  # noqa: BLE001 - ProxmoxError or anything else: we cannot tell
+            return Readiness(None, "unreachable")
+        granted = perms.get(f"/vms/{self.vmid}") if isinstance(perms, dict) else None
+        if not isinstance(granted, dict):
+            return Readiness(None, "unreachable")
+        missing = tuple(priv for priv in REQUIRED_PRIVILEGES if not granted.get(priv))
+        return Readiness(False, "missing_privileges", missing) if missing else Readiness(True)
 
     def snapshot_name(self, tag: str) -> str:
         clean = re.sub(r"[^A-Za-z0-9_-]", "", tag.replace(".", ""))

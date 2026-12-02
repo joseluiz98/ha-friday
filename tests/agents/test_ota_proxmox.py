@@ -76,3 +76,44 @@ def test_token_never_in_error():
     with pytest.raises(p.ProxmoxError) as e:
         p.ProxmoxSnapshots(API, "101", TOKEN, request=request).list()
     assert TOKEN not in str(e.value) and "secret" not in str(e.value) and e.value.__cause__ is None
+
+
+FEATURE = f"{API}/qemu/101/feature?feature=snapshot"
+PERMS = "https://pve.example:8006/api2/json/access/permissions?path=/vms/101"
+GRANTS = {"/vms/101": {priv: 1 for priv in p.REQUIRED_PRIVILEGES}}
+
+
+def _ready(feature, perms):
+    request, _ = fake({("GET", FEATURE): feature, ("GET", PERMS): perms})
+    return p.ProxmoxSnapshots(API, "101", TOKEN, request=request).readiness()
+
+
+def test_readiness_ok():
+    assert _ready({"hasFeature": 1}, GRANTS) == p.Readiness(True)
+
+
+def test_readiness_no_feature():
+    assert _ready({"hasFeature": 0}, GRANTS) == p.Readiness(False, "snapshot_unsupported")
+
+
+@pytest.mark.parametrize("value,expected", [(1, True), (True, True), ("1", True), (0, False), (False, False), ("0", False)])
+def test_readiness_accepts_hasfeature_spellings(value, expected):
+    assert _ready({"hasFeature": value}, GRANTS).ok is expected
+
+
+def test_readiness_missing_privilege_names_the_absent_ones():
+    grants = {"/vms/101": {k: 1 for k in p.REQUIRED_PRIVILEGES if k != "VM.PowerMgmt"}}
+    assert _ready({"hasFeature": 1}, grants) == p.Readiness(False, "missing_privileges", ("VM.PowerMgmt",))
+
+
+def test_readiness_unreachable_is_none():
+    boom = RuntimeError("no route")
+    assert _ready(boom, GRANTS) == p.Readiness(None, "unreachable")
+    assert _ready({"hasFeature": 1}, boom) == p.Readiness(None, "unreachable")
+    assert _ready("not a dict", GRANTS) == p.Readiness(None, "unreachable")
+    assert _ready({"hasFeature": 1}, {"/vms/999": {}}) == p.Readiness(None, "unreachable")
+
+
+def test_readiness_never_leaks_the_token(caplog):
+    result = _ready(RuntimeError(f"401 {TOKEN}"), GRANTS)
+    assert TOKEN not in repr(result) and TOKEN not in caplog.text
