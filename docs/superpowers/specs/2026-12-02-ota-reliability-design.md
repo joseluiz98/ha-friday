@@ -73,14 +73,14 @@ discovering the problem at the snapshot step:
   failure would be noise.
 
 ### 3.4 Integration self-update (F3)
-The server publishes `ota_integration_target_kind` next to `ota_integration_target`: `install` or `rollback`.
-`_published(tag)` sets `rollback` only when `tag` is older than the previously installed server tag, `install`
-otherwise.
-- The integration installs a target **newer** than itself, as today.
-- It installs an **older** target only when `kind == "rollback"`. A missing key (older server) counts as `install`:
-  an integration ahead of the server stays put.
-- An older target ignored this way is logged once at info and exposed as an attribute of the restart-pending sensor
-  (`ahead_of_server`), so a manual install ahead of the server is visible, not silent.
+Decision of the owner (02/12): the simplest rule. The integration **never installs a version older than the one it
+runs**. It installs a target newer than itself, as today; an older target is ignored, logged once at info, and exposed
+as the attribute `ahead_of_server` of the restart-pending sensor, so a manual install ahead of the server is visible,
+not silent. No new state key and no change on the server side.
+
+Why not an explicit `rollback` marker (the first draft): no path of the orchestrator publishes an older
+`integration_target` today (the server never goes back by itself and a snapshot rollback happens before the target is
+published), so the marker would be dead code. If a deliberate server rollback is ever added, it brings its own marker.
 
 ### 3.5 Release gate for heavy releases (goal 4)
 `docs/releasing.md` gets a "Heavy release" step: before publishing a pre-release whose diff touches `server/image/`
@@ -97,8 +97,9 @@ Readiness probe
 - C. Check only at update time. That is what failed.
 
 Integration downgrade rule
-- A. Never downgrade. Simple, but drops the deliberate server rollback the 10/11 design relies on.
-- **B. Explicit `kind` marker (chosen).** Keeps rollback, kills the false positive, back-compatible with older servers.
+- **A. Never downgrade (chosen by the owner, 02/12).** Kills the false positive with no new state; nothing produces a
+  deliberate rollback today.
+- B. Explicit `kind` marker from the server. Keeps a rollback nobody can trigger; dead code until one exists.
 - C. Compare channels instead of versions. Larger change, same outcome.
 
 First-failure push
@@ -108,18 +109,17 @@ First-failure push
 
 ## 5. Constraints
 - Version: PATCH bump (additive entity, behaviour fix, no public API removed) → `0.4.9`, manifest and tag together.
-- State keys are additive; an older integration ignores them and an older server publishes without them.
+- State keys are additive (`snapshot_ready`, `snapshot_ready_attributes`); an older integration ignores them and an
+  older server publishes without them.
 - Text the owner reads (push, entity names) in plain terms: "the update can't be undone if it fails", not mechanism
   names. Push text in pt-BR like the existing ones in `ota/notify.py`.
 - Tests first, `scripts/test-all.sh` ALL GREEN before the PR. Never print or log the token.
 
 ## 6. Left to the builder
-Exact state key names, the sampling interval (follow the agent's Proxmox tick), the message wording, and where the
-`kind` is derived (`_published`). Tests: `tests/agents/test_ota_proxmox.py` (readiness: ok, no feature, missing
+The message wording and the sampling interval (the orchestrator's cache, 300 s). Tests: `tests/agents/test_ota_proxmox.py` (readiness: ok, no feature, missing
 privilege, unreachable → `None`), `test_ota_orchestrator.py` (blocked without counting, push once per transition,
 first-failure push, light failure silent), `tests/integration/test_self_update.py` (the existing "an older target is
-installed (rollback)" test becomes the `kind == "rollback"` case; add: older target with `install`/missing kind is
-ignored and flagged), `tests/integration` for the sensor.
+installed (rollback)" test becomes "an older target is never installed" and the target is flagged), `tests/integration` for the sensor.
 
 ## 7. Rollout and proof
 Alpha on master like any server change. Promotion gate for the owner: break the path on purpose is **not** asked
