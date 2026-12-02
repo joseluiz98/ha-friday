@@ -305,6 +305,9 @@ def test_ota_state_carries_the_alpha_promotion():
         def promotion_allowed(self):
             return True
 
+        def snapshot_readiness(self):
+            return None
+
     out = m.ota_entities(FakeOrch())
     assert out["ota_alpha_promotion"] == "2026-11-23T10:00:00+00:00"
     assert out["ota_alpha_promotion_attributes"]["tag"] == "v1.1.0"
@@ -317,3 +320,46 @@ def test_descriptor_alpha_promotion_switch():
     assert d["name"] == "Alpha promotion" and d["platform"] == "switch" and d["category"] == "config"
     assert d["icon"] == "mdi:rocket-launch"
     assert caps["ota_alpha_promotion"]["platform"] == "sensor"  # the clock sensor keeps the same name, as a sensor
+
+
+def test_snapshot_available_descriptor():
+    d = {x["key"]: x for x in c.capabilities(proxmox=True)}["snapshot_ready"]
+    assert d["platform"] == "binary_sensor" and d["name"] == "Snapshot available"
+    assert d["icon"] == "mdi:backup-restore" and d["category"] == "diagnostic"
+
+
+def test_ota_state_carries_the_snapshot_readiness():
+    from friday_server_agent import __main__ as m
+    from friday_server_agent.ota import proxmox as prx
+
+    class Orch:
+        def __init__(self, ready):
+            self.ready = ready
+
+        def image_status(self):
+            return {"tag": "v1.0.0"}
+
+        def server_entity(self):
+            return {"installed": "v1.0.0"}
+
+        def status(self):
+            return {"server": {"integration_target": "v1.0.0"}}
+
+        def waiting_server(self):
+            return {}
+
+        def alpha_promotion(self):
+            return None, {}
+
+        def promotion_allowed(self):
+            return True
+
+        def snapshot_readiness(self):
+            return self.ready
+
+    out = m.ota_entities(Orch(prx.Readiness(False, "missing_privileges", ("VM.PowerMgmt",))))
+    assert out["snapshot_ready"] is False
+    assert out["snapshot_ready_attributes"] == {"reason": "missing_privileges", "missing_privileges": ["VM.PowerMgmt"]}
+    assert m.ota_entities(Orch(prx.Readiness(True)))["snapshot_ready"] is True
+    out = m.ota_entities(Orch(None))
+    assert out["snapshot_ready"] is None and out["snapshot_ready_attributes"] == {"reason": "", "missing_privileges": []}
