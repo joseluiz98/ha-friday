@@ -61,6 +61,17 @@ Release notes follow the Home Assistant style, in this order:
 3. **Fixes**.
 4. **Promotion gate (stable)**, on a pre-release: what has to be proven in alpha before promotion.
 
+## Heavy release
+
+A release whose diff touches `server/image/` or the OpenClaw pin changes the server container in a way that cannot be
+undone without the snapshot. Before publishing it as a pre-release:
+
+- `binary_sensor.friday_server_snapshot_ready` (**Snapshot available**) must be on, and
+- the last `vzdump` of the VM must be less than 26 h old.
+
+The release's Promotion gate lists both. The server agent also holds such an update by itself when the snapshot is
+not ready, but that is the last line of defence, not the check.
+
 ## Why not CalVer
 
 Home Assistant uses CalVer (`YYYY.M.PATCH`) because it ships on a monthly train with a beta week and a six-month
@@ -77,7 +88,8 @@ By construction, every PR merged into `master` ships in the next release. Theref
   version (following the table above) and creates `docs/release-notes/vX.Y.Z.md`.
 - **Every later PR** for that version updates the same notes file with its delta: its line under New features or
   Fixes, its line under Changes by area, its Promotion gate item if any, its entry in All changes, always ending with
-  its own `(#N)`. A PR that changes behaviour without touching the notes is not ready to merge.
+  its own `(#N)`. CI enforces the file's presence: a PR that changes anything outside `docs/`, `tests/` and `.github/`
+  fails the `release-notes` job unless `docs/release-notes/v<manifest version>.md` is in its diff. A PR that changes behaviour without touching the notes is not ready to merge.
 - A change that turns out to need a bigger bump (for example a breaking change in a patch release) edits the
   manifest and the notes' title in that PR; it never opens a second notes file for the same unpublished version.
 - The release commit only publishes: it removes the draft comment and `(draft)` marks, checks `All changes` against
