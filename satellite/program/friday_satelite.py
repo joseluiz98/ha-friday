@@ -22,6 +22,7 @@ from maestro import Ajustes, Maestro
 from taxa_captura import TaxaCaptura
 import music_wake
 import palavra_modelo
+import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
 import placa
 import sons
 import xvf_link
@@ -1305,6 +1306,7 @@ class Satelite:
         cap = CapturaDupla() if dupla else Captura()
         print(json.dumps({"captura": "xvf canal 1 + conversa no canal 0" if dupla else "um canal"}), flush=True)
         aviso = lambda t: print(t, flush=True)
+        print(json.dumps({"oww_patch": oww_patch.aplicar(avisar=aviso)}), flush=True)  # 01/12: antes do primeiro Model
         chave_modelo = palavra_modelo.chave(self.cfg)
         palavra, com_verificador = palavra_modelo.criar(Model, self.cfg, aviso)
         self._modelo_palavra, dets_extras = palavra, self._detectores_extras(palavra)
