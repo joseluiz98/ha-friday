@@ -1,9 +1,10 @@
 """The integration updates itself through HACS when the server's release channel says so.
 
-The server agent publishes the state key `ota_integration_target` (a tag, or None). When it differs from the
-installed version (`manifest.json`; older = the server rolled back), the update entity HACS made for this repository is asked to install it. The
-Home Assistant restart that loads the new code is not done here: `binary_sensor.<server>_restart_pending` turns on and
-the nightly automation restarts the Core.
+The server agent publishes the state key `ota_integration_target` (a tag, or None). When it is newer than the
+installed version (`manifest.json`), the update entity HACS made for this repository is asked to install it. An older
+target is never installed: the integration stays on its newer version and `binary_sensor.<server>_restart_pending`
+exposes the target as `ahead_of_server`. The Home Assistant restart that loads the new code is not done here:
+`binary_sensor.<server>_restart_pending` turns on and the nightly automation restarts the Core.
 """
 
 from __future__ import annotations
@@ -67,16 +68,26 @@ def find_hacs_update_entity(hass: HomeAssistant) -> str | None:
 
 async def maybe_self_update(hass: HomeAssistant, target_tag: str | None, installed: str) -> str:
     """`none` (nothing to do, or HACS refused: may be tried again), `already` (the running version, what HACS already
-    has, or this tag was already requested since the start), `no_hacs_entity` (not found or not loaded yet) or
-    `installing`. A target OLDER than the installed version is installed too: the server rolled the channel back."""
+    has, or this tag was already requested since the start), `ahead` (the target is OLDER than the installed version:
+    never installed, `ahead_of_server` names it), `no_hacs_entity` (not found or not loaded yet) or `installing`."""
     if not target_tag:
         return "none"
     try:
-        if version_key(target_tag) == version_key(installed):
-            return "already"
+        target_key, installed_key = version_key(target_tag), version_key(installed)
     except ValueError:
         return "none"
-    tried: set[str] = hass.data.setdefault(DOMAIN, {}).setdefault("self_update_tried", set())
+    store = hass.data.setdefault(DOMAIN, {})
+    ahead = target_tag if target_key < installed_key else None
+    if store.get("ahead_of_server") != ahead:
+        store["ahead_of_server"] = ahead
+        if ahead:
+            _LOGGER.info("Integration %s is ahead of the server target %s; not replacing it", installed, ahead)
+        async_dispatcher_send(hass, SIGNAL_RESTART_PENDING)  # the sensor's attribute changed
+    if ahead:
+        return "ahead"
+    if target_key == installed_key:
+        return "already"
+    tried: set[str] = store.setdefault("self_update_tried", set())
     if target_tag in tried:
         return "already"
     entity_id = find_hacs_update_entity(hass)
@@ -157,6 +168,10 @@ class RestartPendingSensor(FridayEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         return restart_pending(self.hass)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"ahead_of_server": self.hass.data.get(DOMAIN, {}).get("ahead_of_server")}
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
