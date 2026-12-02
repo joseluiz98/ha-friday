@@ -292,6 +292,12 @@ class TestComandos(Base):
         self.assertAlmostEqual(e["captura_taxa"], 1.0, delta=0.01)
         self.assertIsInstance(e["captura_idade_s"], float)
 
+    async def test_status_publishes_capture_drops(self):
+        """01/12 (satellite-capture-realtime): `captura_descartes` no /status; 0 até a fila da captura descartar algo."""
+        self.assertEqual(self.s.estado_publico()["captura_descartes"], 0)
+        self.s.descartes_captura = 3
+        self.assertEqual(self.s.estado_publico()["captura_descartes"], 3)
+
     async def test_estado_publico_lista_as_palavras_carregadas(self):
         # a saúde do OTA (friday-ota-apply) exige palavra carregada: lista vazia até a captura criar o modelo
         self.assertEqual(self.s.estado_publico()["palavras_carregadas"], [])

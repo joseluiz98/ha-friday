@@ -23,6 +23,7 @@ from taxa_captura import TaxaCaptura
 import music_wake
 import palavra_modelo
 import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
+from leitor_fila import LeitorFila  # 01/12: leitura do microfone em thread própria (spec satellite-capture-realtime)
 import placa
 import sons
 import xvf_link
@@ -121,6 +122,7 @@ class Satelite:
         self.conexao = None
         self._modelo_palavra = None  # spec 2026-10-24: o Model atual (a captura o (re)cria); a porta lê os nomes
         self.taxa_captura = TaxaCaptura()  # spec 2026-11-17: o agente vigia a USB do XVF3800 por esta taxa (/status)
+        self.descartes_captura = 0  # 01/12: quadros do microfone descartados por fila cheia (/status)
         self.microfone_aberto = False
         # 21/11: pausa depois da fala dela com o microfone fechado: o áudio é guardado na conexão (não vai ao Gemini). Não
         # reaproveita `microfone_aberto`: com ele a inferência da palavra é pulada, e a palavra tem de ser ouvida na pausa.
@@ -224,6 +226,7 @@ class Satelite:
                     palavras_carregadas=sorted(self.palavras_carregadas()),  # saúde do OTA (spec 2026-11-10 §6.9)
                     captura_taxa=None if self.taxa_captura.atual() is None else round(self.taxa_captura.atual(), 3),
                     captura_idade_s=None if self.taxa_captura.idade() is None else round(self.taxa_captura.idade(), 1),
+                    captura_descartes=self.descartes_captura,
                     timers=[{"nome": t["nome"], "duracao_s": t["duracao_s"], "falta_s": t["falta_s"]}
                             for t in self.timers.consultar(agora)])
 
@@ -1331,7 +1334,8 @@ class Satelite:
         def _payload(*a, **k):
             return payload_ativacao(*a, music_relaxed=com_musica, **k)
         primeira = True
-        while True:
+        def ler():  # 01/12: roda na thread do leitor (leitor_fila), nunca espera a inferência
+            nonlocal cap, primeira
             try:
                 pcm = cap.ler()  # EOFError → sai do processo → systemd religa
             except EOFError:
@@ -1344,10 +1348,10 @@ class Satelite:
                 cap = Captura()
                 pcm = cap.ler()
             primeira = False
+            return pcm
+
+        def ao_ler(pcm):  # 01/12: taxa e ambiente veem todo quadro, na thread do leitor
             self.taxa_captura.alimentar(len(pcm) // 2, time.monotonic())
-            x = np.frombuffer(pcm, dtype=np.int16)
-            self.recentes.append(pcm)
-            self.contexto.append(pcm)
             try:  # 02/11: nunca derruba a escuta (disco cheio etc.): desliga a gravação e segue
                 self.ambiente.alimentar(pcm, datetime.datetime.now(), self.cfg.get("gravar_ambiente_ate"),
                                         self.cfg.get("gravar_ambiente_janela"))  # 09/11: janela diária local
@@ -1355,6 +1359,17 @@ class Satelite:
                 print(json.dumps({"ambiente_erro": str(e)}), flush=True)
                 self.ambiente.fechar()
                 self.cfg["gravar_ambiente_ate"] = self.cfg["gravar_ambiente_janela"] = None  # só na memória
+
+        leitor = LeitorFila(ler, ao_ler, avisar=aviso)
+        leitor.iniciar()
+        while True:
+            pcm, descartou = leitor.get()  # EOFError da leitura sai daqui, depois da fila (systemd religa)
+            self.descartes_captura = leitor.descartes
+            if descartou:  # 01/12: quadros perdidos na fila: o modelo não pode pegar o salto (como o pulou)
+                palavra.reset()
+            x = np.frombuffer(pcm, dtype=np.int16)
+            self.recentes.append(pcm)
+            self.contexto.append(pcm)
             quadro = (None, False, 0.0, 0.0, False)  # inferência pulada: não entra no pico
             extras_pred = {}  # spec 2026-10-24: nota de cada palavra extra não desligada neste quadro
             # 27/11: com música (Jabra), verificadores de lado e porta de voz mais baixa, para todas as palavras
