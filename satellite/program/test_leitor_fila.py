@@ -6,16 +6,18 @@ from leitor_fila import LeitorFila
 
 
 def fonte(quadros, erro=None):
-    """`ler` falso: devolve os quadros em ordem; depois levanta `erro` (ou EOFError)."""
+    """`ler` falso: devolve (quadro, extra) em ordem; depois levanta `erro` (ou EOFError).
+    Sem `extra` explícito, o par é (quadro, None)."""
     it = iter(quadros)
 
     def ler():
         try:
-            return next(it)
+            item = next(it)
         except StopIteration:
             if erro is not None:
                 raise erro
             raise EOFError("fim")
+        return item if isinstance(item, tuple) else (item, None)
     return ler
 
 
@@ -26,37 +28,54 @@ def rodar(leitor):
     assert not leitor._thread.is_alive()
 
 
+def par(i):
+    """Quadro i e o seu extra (o 'canal 0' do mesmo quadro)."""
+    return bytes([i]) * 4, b"conv" + bytes([i])
+
+
 class TestLeitorFila(unittest.TestCase):
     def test_ordem_preservada(self):
-        quadros = [bytes([i]) * 4 for i in range(6)]
-        leitor = LeitorFila(fonte(quadros), lambda p: None, maxlen=100)
+        pares = [par(i) for i in range(6)]
+        leitor = LeitorFila(fonte(pares), lambda p: None, maxlen=100)
         rodar(leitor)
-        for q in quadros:
-            self.assertEqual(leitor.get(), (q, False))
+        for pcm, extra in pares:
+            self.assertEqual(leitor.get(), (pcm, extra, False))
         with self.assertRaises(EOFError):
             leitor.get()
 
     def test_ao_ler_ve_todo_quadro_mesmo_com_consumidor_lento(self):
-        quadros = [bytes([i]) for i in range(10)]
+        pares = [par(i) for i in range(10)]
         visto = []
-        leitor = LeitorFila(fonte(quadros), visto.append, maxlen=100)
+        leitor = LeitorFila(fonte(pares), visto.append, maxlen=100)
         rodar(leitor)  # ninguém chamou get(): o consumidor está "atrasado" o tempo todo
-        self.assertEqual(visto, quadros)
+        self.assertEqual(visto, [pcm for pcm, _ in pares])  # ao_ler recebe só o pcm, nunca o par
 
     def test_estouro_descarta_o_mais_antigo_e_conta(self):
-        quadros = [bytes([i]) for i in range(5)]
-        leitor = LeitorFila(fonte(quadros), lambda p: None, maxlen=3)
+        pares = [par(i) for i in range(5)]
+        leitor = LeitorFila(fonte(pares), lambda p: None, maxlen=3)
         rodar(leitor)
         self.assertEqual(leitor.descartes, 2)
-        self.assertEqual(leitor.get(), (quadros[2], True))   # o primeiro get após o descarte traz a flag
-        self.assertEqual(leitor.get(), (quadros[3], False))  # e só esse
-        self.assertEqual(leitor.get(), (quadros[4], False))
+        self.assertEqual(leitor.get(), (*pares[2], True))   # o primeiro get após o descarte traz a flag
+        self.assertEqual(leitor.get(), (*pares[3], False))  # e só esse
+        self.assertEqual(leitor.get(), (*pares[4], False))
+
+    def test_extra_fica_pareado_com_o_pcm_apos_estouro_e_consumo_lento(self):
+        # cada extra tem de sair com o pcm do MESMO quadro, mesmo quando a fila descartou e o consumidor atrasou
+        pares = [par(i) for i in range(8)]
+        leitor = LeitorFila(fonte(pares), lambda p: None, maxlen=4)
+        rodar(leitor)
+        saida = [leitor.get() for _ in range(4)]
+        for pcm, extra, _ in saida:
+            i = pcm[0]
+            self.assertEqual(extra, b"conv" + bytes([i]))
+        self.assertEqual([p for p, _, _ in saida], [pares[i][0] for i in range(4, 8)])
+        self.assertTrue(saida[0][2])  # o descarte foi avisado uma vez
 
     def test_erro_da_leitura_sai_so_depois_da_fila_e_repete(self):
-        leitor = LeitorFila(fonte([b"a", b"b"], erro=ValueError("boom")), lambda p: None, maxlen=100)
+        leitor = LeitorFila(fonte([par(0), par(1)], erro=ValueError("boom")), lambda p: None, maxlen=100)
         rodar(leitor)
-        self.assertEqual(leitor.get(), (b"a", False))
-        self.assertEqual(leitor.get(), (b"b", False))
+        self.assertEqual(leitor.get(), (*par(0), False))
+        self.assertEqual(leitor.get(), (*par(1), False))
         with self.assertRaises(ValueError):
             leitor.get()
         with self.assertRaises(ValueError):
@@ -68,16 +87,16 @@ class TestLeitorFila(unittest.TestCase):
             leitor.get(timeout=0.05)
 
     def test_erro_em_ao_ler_nao_mata_o_leitor(self):
-        quadros = [b"a", b"b", b"c"]
+        pares = [(b"a", 1), (b"b", 2), (b"c", 3)]
         avisos = []
 
         def ao_ler(pcm):
             if pcm == b"a":
                 raise RuntimeError("taxa quebrou")
 
-        leitor = LeitorFila(fonte(quadros), ao_ler, maxlen=100, avisar=avisos.append)
+        leitor = LeitorFila(fonte(pares), ao_ler, maxlen=100, avisar=avisos.append)
         rodar(leitor)
-        self.assertEqual([leitor.get()[0] for _ in quadros], quadros)  # o quadro com erro segue na fila
+        self.assertEqual([leitor.get()[:2] for _ in pares], [(b"a", 1), (b"b", 2), (b"c", 3)])  # o quadro segue pareado
         self.assertEqual(len(avisos), 1)
         self.assertIn("taxa quebrou", avisos[0])
 

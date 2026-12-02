@@ -2,6 +2,7 @@
 A thread de leitura nunca espera a inferência: o arecord não estoura (overrun) e o arquivo do ambiente fica inteiro.
 A inferência consome `get()`. Fila cheia (inferência mais de ~5 s atrás): descarta o quadro MAIS ANTIGO, conta, e
 o próximo `get()` avisa para o chamador zerar o modelo. Os áudios de ambiente e de taxa veem todo quadro, em `ao_ler`.
+`ler()` devolve (pcm, extra): o `extra` (ex.: o canal 0 do XVF3800) viaja pareado com o seu pcm até a inferência.
 Um erro de `ler` chega à inferência só depois da fila esvaziar, e se repete nas chamadas seguintes."""
 import collections
 import json
@@ -27,8 +28,8 @@ class LeitorFila:
     def _laco(self):
         while True:
             try:
-                pcm = self._ler()
-            except BaseException as e:  # EOFError etc.: a inferência recebe depois de esvaziar a fila
+                pcm, extra = self._ler()
+            except Exception as e:  # EOFError etc.: a inferência recebe depois de esvaziar a fila
                 with self._cond:
                     self._erro = e
                     self._cond.notify_all()
@@ -42,11 +43,11 @@ class LeitorFila:
                     self._fila.popleft()
                     self.descartes += 1
                     self._descartou = True
-                self._fila.append(pcm)
+                self._fila.append((pcm, extra))
                 self._cond.notify()
 
     def get(self, timeout=None):
-        """Devolve (pcm, descartou). Espera até `timeout` s; levanta TimeoutError se nada chegar nesse tempo."""
+        """Devolve (pcm, extra, descartou). Espera até `timeout` s; levanta TimeoutError se nada chegar nesse tempo."""
         fim = None if timeout is None else time.monotonic() + timeout
         with self._cond:
             while not self._fila and self._erro is None:
@@ -55,7 +56,7 @@ class LeitorFila:
                     raise TimeoutError("nenhum quadro do microfone")
                 self._cond.wait(restante)
             if self._fila:
-                pcm = self._fila.popleft()
+                pcm, extra = self._fila.popleft()
                 descartou, self._descartou = self._descartou, False
-                return pcm, descartou
+                return pcm, extra, descartou
             raise self._erro

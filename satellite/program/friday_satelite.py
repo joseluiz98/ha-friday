@@ -1348,7 +1348,8 @@ class Satelite:
                 cap = Captura()
                 pcm = cap.ler()
             primeira = False
-            return pcm
+            # 01/12: o canal 0 deste quadro (XVF) viaja com o pcm pela fila; Captura de canal único não o tem (None)
+            return pcm, getattr(cap, "conversa", None)
 
         def ao_ler(pcm):  # 01/12: taxa e ambiente veem todo quadro, na thread do leitor
             self.taxa_captura.alimentar(len(pcm) // 2, time.monotonic())
@@ -1363,8 +1364,10 @@ class Satelite:
         leitor = LeitorFila(ler, ao_ler, avisar=aviso)
         leitor.iniciar()
         while True:
-            pcm, descartou = leitor.get()  # EOFError da leitura sai daqui, depois da fila (systemd religa)
+            pcm, conversa, descartou = leitor.get()  # EOFError da leitura sai daqui, depois da fila (systemd religa)
             self.descartes_captura = leitor.descartes
+            # 01/12: quadros esperando na fila são processados atrasados: o portão de eco e o microfone aberto usam o
+            # momento do consumo, não o da captura. Depois de um descarte a gravação não é contígua (há um buraco).
             if descartou:  # 01/12: quadros perdidos na fila: o modelo não pode pegar o salto (como o pulou)
                 palavra.reset()
             x = np.frombuffer(pcm, dtype=np.int16)
@@ -1623,7 +1626,7 @@ class Satelite:
                 # só zera o que está abaixo do limiar nesse intervalo; o medidor sempre vê o áudio cru.
                 ult = self.alto.ultimo_envio
                 ela_falando = ult is not None and time.monotonic() - ult < 0.3
-                saida = getattr(cap, "conversa", None) or pcm  # 18/11: XVF = canal 0; Jabra = o canal único
+                saida = conversa or pcm  # 18/11: XVF = canal 0 deste quadro; Jabra = o canal único (pareado na fila)
                 if ela_falando:  # 21/11: o medidor roda também com o microfone fechado (nada vai ao Gemini então)
                     self.medidor_eco.alimentar(saida)
                 if self.microfone_aberto or self.guardando_pausa:  # a pausa guarda o áudio na conexão

@@ -298,6 +298,17 @@ class TestComandos(Base):
         self.s.descartes_captura = 3
         self.assertEqual(self.s.estado_publico()["captura_descartes"], 3)
 
+    def test_captura_usa_o_canal_0_do_proprio_quadro_e_zera_o_modelo_no_descarte(self):
+        """01/12 (review): o canal 0 vai pareado na fila; a inferência não relê `cap.conversa` (corrida com a leitura)."""
+        src = open(fs.__file__).read()
+        corpo = src.split("    def captura(self):", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("pcm, conversa, descartou = leitor.get()", corpo)
+        self.assertIn("saida = conversa or pcm", corpo)
+        loop = corpo.split("leitor = LeitorFila(", 1)[1]
+        self.assertNotIn('getattr(cap, "conversa"', loop)
+        ini = corpo.index("if descartou:")
+        self.assertIn("palavra.reset()", corpo[ini:ini + 200])
+
     async def test_estado_publico_lista_as_palavras_carregadas(self):
         # a saúde do OTA (friday-ota-apply) exige palavra carregada: lista vazia até a captura criar o modelo
         self.assertEqual(self.s.estado_publico()["palavras_carregadas"], [])
