@@ -15,6 +15,7 @@ LOG = logging.getLogger("friday_satellite_agent.ring_preview")
 SEQUENCE = ("off", "update_pending", "listen", "respond", "think", "speak", "dnd", "muted", "alarm", "setup", "updating",
             "error", "net_error")
 STEP_S = 10
+HOLD_S = {"error": 5, "net_error": 36}  # error cycles need longer to show (36 s = first pulse, 30 s stretch, second pulse)
 COUNTDOWN_S = 10
 
 
@@ -46,7 +47,7 @@ class RingPreview:
                     result = "interrupted"
                     return result
                 await self._command({"acao": "ring", "state": state, "preview": True})
-                await self._sleep(STEP_S)
+                await self._sleep(HOLD_S.get(state, STEP_S))
             if self._state() != "idle":
                 result = "interrupted"
                 return result

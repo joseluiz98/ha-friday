@@ -72,6 +72,7 @@ class Satelite:
 
     def __init__(self, loop):
         self.loop = loop
+        self._server_down_visto = None  # último on de server_down impresso (só imprime quando muda)
         self.sendspin_timeout_s = 2.0  # consulta de música (04/11); injetável nos testes
         self.reproducao = music_wake.Playback()  # 27/11: música tocando? (laco_musica; lido pela captura)
         self.sid = cfgmod.ler_ou_criar_id(ID)
@@ -336,11 +337,11 @@ class Satelite:
         return True
 
     def _restaurar_luz(self):
-        """Volta à luz do estado, só se parada, e pelo filtro do maestro: com o mudo do botão a luz é do Jabra
-        (escrever nela religaria o microfone); ao desmutar, o maestro já refaz a luz."""
+        """Volta à luz do estado, só se parada. O mudo do botão do Jabra é coberto pela retenção do próprio anel
+        (`_atualizar_retencao`), que segura a escrita e redesenha ao desmutar; o filtro do maestro só tira sons de
+        início/fim no sussurro, irrelevante para uma ação de luz."""
         if self.maestro.estado == "parada":
-            for tipo, arg in self.maestro._filtrar([("luz", self.maestro._luz_do_estado())]):
-                self._agir(tipo, arg)
+            self._agir("luz", self.maestro._luz_do_estado())
 
     async def _disputar_e_agir(self, valor, claim):
         t0 = time.monotonic()
@@ -520,7 +521,9 @@ class Satelite:
             self.reaponta.zerar()
             self._reaim_ativo = False
             self.doa_trava.renovar()
-        for tipo, arg in self.maestro.evento(nome, time.monotonic(), valor):
+        acoes = self.maestro.evento(nome, time.monotonic(), valor)
+        self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
+        for tipo, arg in acoes:
             self._agir(tipo, arg)
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
             theta = doa.direcao_da_palavra(self.doa_livre, time.monotonic(), self._tv_cfg(), self.doa_trava.theta_a)
@@ -566,7 +569,7 @@ class Satelite:
 
     def _agir(self, tipo, arg):
         if tipo == "som":
-            if arg == "erro":  # spec 2026-11-21: todo bipe de erro pisca o anel de vermelho por 2 s (só no XVF)
+            if arg == "erro":  # spec 2026-11-21, 2026-12-01: todo bipe de erro acende a luz de erro por 5 s, nas duas placas
                 self.anel.flash_error()
             if cfgmod.som_permitido(self.cfg, arg):  # spec 2026-10-29: sons_turno falso pula inicio/fim
                 self.alto.tocar_wav(self._som(arg))
@@ -578,6 +581,7 @@ class Satelite:
                     self.controle_mudo.aplicar(False)
                 print(json.dumps({"undo_mute": "xvf3800"}), flush=True)
             else:  # Jabra: escrever a luz religa o microfone mudo (medido em 06/10)
+                self.anel.set_held(False)  # these writes are what unmutes it
                 self.anel.set_muted(self._mudo_visivel())
                 self.anel.show_maestro(ring.ESTADO_DO_MAESTRO[self.maestro._luz_do_estado()])
                 print(json.dumps({"undo_mute": "jabra"}), flush=True)
@@ -799,7 +803,8 @@ class Satelite:
                 print(json.dumps({"frase_ausente": os.path.basename(c)}), flush=True)
 
     def _efeitos_provisionamento(self, efeitos, resposta):
-        """Efeitos em tupla de `comandos.executar` (play_phrases, ring, wake_word_test, open_presentation, set_area).
+        """Efeitos em tupla de `comandos.executar` (play_phrases, ring, wake_word_test, open_presentation, set_area,
+        server_down, anel_flash).
         Devolve a resposta, corrigida se o maestro recusou (ex.: mudo)."""
         for ef in efeitos:
             if not isinstance(ef, tuple):
@@ -813,6 +818,13 @@ class Satelite:
                 self.anel.preview(arg)
             elif nome == "update_pendente":
                 self.anel.set_pending(arg)
+            elif nome == "anel_flash":  # agente antigo: `ring: error` sem prévia é o erro momentâneo
+                self.anel.flash_error()
+            elif nome == "server_down":  # o agente manda a cada check (60 s); só imprime quando muda
+                self.anel.set_server_down(arg)
+                if arg != self._server_down_visto:
+                    self._server_down_visto = arg
+                    print(json.dumps({"server_down": arg}), flush=True)
             elif nome == "contagem":
                 self._contagem(*arg)
             elif nome == "timers_parar":
@@ -847,7 +859,8 @@ class Satelite:
         resposta = self._efeitos_provisionamento(efeitos, resposta)
         if cmd.get("acao") == "timer_cancelar":
             self._limpar_timer_voz()
-        print(json.dumps({"comando_porta": cmd.get("acao"), "ok": resposta.get("ok")}), flush=True)
+        if not (cmd.get("acao") == "server_down" and resposta.get("ok")):  # 60 s: não polui o log
+            print(json.dumps({"comando_porta": cmd.get("acao"), "ok": resposta.get("ok")}), flush=True)
         return resposta
 
     def _parar_alarme(self):
@@ -1244,14 +1257,22 @@ class Satelite:
 
     def _mudo_visivel(self) -> bool:
         """O indicador de mudo do anel (v0.3.7) segue só o mudo por software (config). O do botão é do próprio Jabra
-        (vermelho dele, luzes retidas pelo maestro); e os zeros que o próprio bit causa na captura não podem prendê-lo.
+        (vermelho dele, escritas retidas pelo anel); e os zeros que o próprio bit causa na captura não podem prendê-lo.
         No XVF3800 (17/11) o botão não tem luz própria: o mudo do botão (zeros exatos na captura) também acende o anel."""
         return bool(self.cfg.get("mudo")) or (self.placa == "xvf3800" and self.maestro.mudo is True)
 
+    def _atualizar_retencao(self):
+        """Jabra muted by its own button (or mute still unknown): any light report without the mute bit unmutes it, so
+        the ring holds every write. With the software mute the reports carry the bit; the XVF3800 ring is never held."""
+        self.anel.set_held(self.placa != "xvf3800" and self.maestro.mudo is not False and not self.maestro.mudo_software)
+
     def arranque_do_anel(self):
-        """Arranque: o mudo gravado entra no anel ANTES da primeira luz (16/11: o não perturbe apagava o vermelho)."""
+        """Arranque: o mudo gravado entra no anel ANTES da primeira luz (16/11: o não perturbe apagava o vermelho).
+        A retenção vem antes dessa luz: o mudo ainda é desconhecido e o botão do Jabra pode estar mudo. O primeiro
+        veredito da captura (`DetectorMudo(desconhecido=True)`) a solta, se o microfone estiver aberto."""
         self.maestro.mudo_software = bool(self.cfg.get("mudo"))
         self.anel.set_muted(self._mudo_visivel())
+        self._atualizar_retencao()
         self.anel.show("off")
         self._aplicar_mudo(inicial=True)  # restaura o último mudo gravado; sem mudo, não força a captura
 
@@ -1262,6 +1283,7 @@ class Satelite:
         desligado não escreve nada, deixando a captura do aparelho como está (comportamento de antes)."""
         self.maestro.mudo_software = bool(self.cfg.get("mudo"))
         self.anel.set_muted(self._mudo_visivel())
+        self._atualizar_retencao()  # after set_muted: releasing first would write a report without the new mute bit
         if inicial and not self.cfg.get("mudo"):
             return
         try:

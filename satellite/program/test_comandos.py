@@ -259,7 +259,7 @@ class TestProvisionamento(unittest.TestCase):
         for estado in ("listen", "think", "speak", "dnd", "alarm", "muted", "net_error", "update_pending"):
             r, ef = self.run_(acao="ring", state=estado)
             self.assertEqual((r["ok"], ef), (True, [("anel_previa", estado)]), estado)
-        for estado in ("off", "setup", "updating", "error"):
+        for estado in ("off", "setup", "updating"):
             r, ef = self.run_(acao="ring", state=estado)
             self.assertEqual(ef, [("anel", estado)], estado)
 
@@ -268,6 +268,18 @@ class TestProvisionamento(unittest.TestCase):
             r, ef = self.run_(acao="update_pending", ligado=ligado)
             self.assertEqual((r["ok"], r["ligado"]), (True, ligado))
             self.assertEqual(ef, [("update_pendente", ligado)])
+
+    def test_server_down(self):
+        r, ef = self.run_(acao="server_down", on=True)
+        self.assertEqual((r["ok"], ef), (True, [("server_down", True)]))
+        r, ef = self.run_(acao="server_down", on="yes")
+        self.assertEqual((r["ok"], ef), (False, []))
+
+    def test_legacy_ring_error_is_a_flash(self):
+        r, ef = self.run_(acao="ring", state="error")
+        self.assertEqual((r["ok"], ef), (True, [("anel_flash", None)]))
+        r, ef = self.run_(acao="ring", state="error", preview=True)
+        self.assertEqual((r["ok"], ef), (True, [("anel_previa", "error")]))
 
     def test_update_pending_rejects_non_bool(self):
         for bad in (None, "true", 1, 0, [], "sim"):
