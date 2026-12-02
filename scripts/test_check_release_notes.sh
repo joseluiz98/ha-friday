@@ -17,4 +17,9 @@ check 0 "empty diff"
 check 1 "notes of another version do not count" agents/x.py docs/release-notes/v0.0.1.md
 out=$(printf 'agents/x.py\n' | bash scripts/check_release_notes.sh 2>&1)
 case "$out" in "Every PR updates the next release's notes (docs/releasing.md)"*) ;; *) echo "FAIL: message"; fail=1 ;; esac
+# unreadable manifest: exit 2 (fail-safe), tested on a copy of the script in a tree without the manifest
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/crn.XXXXXX"); mkdir "$tmp/scripts"; cp scripts/check_release_notes.sh "$tmp/scripts/"
+printf 'agents/x.py\n' | bash "$tmp/scripts/check_release_notes.sh" >/dev/null 2>&1; got=$?
+rm -rf "$tmp"
+[ "$got" = 2 ] || { echo "FAIL: unreadable manifest (exit $got, wanted 2)"; fail=1; }
 [ "$fail" = 0 ] && echo "OK"; exit $fail

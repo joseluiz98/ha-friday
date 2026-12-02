@@ -27,4 +27,4 @@ def test_tag_push_matches_manifest():
 def test_release_notes_exist_for_the_manifest_version():
     notes = MANIFEST.parents[2] / "docs" / "release-notes" / f"v{_version()}.md"
     assert notes.is_file(), f"every release needs its notes: {notes.name}"
-    assert notes.read_text(encoding="utf-8").lstrip().splitlines()[0].startswith(("#", "<!--"))
+    assert notes.read_text(encoding="utf-8").lstrip().splitlines()[0].startswith("# ")

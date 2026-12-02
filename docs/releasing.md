@@ -88,8 +88,9 @@ By construction, every PR merged into `master` ships in the next release. Theref
   version (following the table above) and creates `docs/release-notes/vX.Y.Z.md`.
 - **Every later PR** for that version updates the same notes file with its delta: its line under New features or
   Fixes, its line under Changes by area, its Promotion gate item if any, its entry in All changes, always ending with
-  its own `(#N)`. CI enforces the file's presence: a PR that changes anything outside `docs/`, `tests/` and `.github/`
-  fails the `release-notes` job unless `docs/release-notes/v<manifest version>.md` is in its diff. A PR that changes behaviour without touching the notes is not ready to merge.
+  its own `(#N)`. A PR that changes behaviour without touching the notes is not ready to merge.
+- CI enforces the file's presence: a PR that changes anything outside `docs/`, `tests/` and `.github/` fails the
+  `release-notes` job unless `docs/release-notes/v<manifest version>.md` is in its diff.
 - A change that turns out to need a bigger bump (for example a breaking change in a patch release) edits the
   manifest and the notes' title in that PR; it never opens a second notes file for the same unpublished version.
 - The release commit only publishes: it removes the draft comment and `(draft)` marks, checks `All changes` against
