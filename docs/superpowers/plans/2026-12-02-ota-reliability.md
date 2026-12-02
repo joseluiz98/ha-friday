@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task, with the model split in "Execution process" below. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The owner sees a broken snapshot/rollback path the day it breaks, hears about the first failure of a heavy server update, and the integration stops undoing a version it is ahead with.
+**Goal:** A heavy server update no longer dies on a stale OpenClaw lock (the real cause of the v0.4.8 rollback of 02/12), the owner sees a broken snapshot/rollback path the day it breaks, hears about the first failure of a heavy server update, and the integration stops undoing a version it is ahead with.
 
 **Architecture:** A read-only readiness probe on the Proxmox snapshot client feeds (a) a cached value the server agent publishes as a sensor, (b) a gate in `ServerInstaller._apply` before a heavy install, and (c) a new `blocked` result the orchestrator turns into one notification per transition. First-failure notifications hang on the existing `_server_result`. The integration's self-update ignores any target older than itself.
 
@@ -14,7 +14,7 @@
 
 - **Branch and PR:** everything lands in **PR #74** (`docs/v0.4.9-ota-reliability`, worktree `/config/dev/ha-friday-wt-v049`), which is already out of draft. The version is already `0.4.9`. Never push to master, never force-push; commit after every task, push after every group review.
 - **Models, always passed explicitly in each Agent call:** implementers **haiku** (one subagent per task); task and group reviewers **sonnet**; the final review of the whole branch **opus**. Task 6 needs judgment (CI workflow): implementer **sonnet**. A task a Haiku cannot finish after one retry is not silently escalated: stop and tell the owner first.
-- **Review groups** (a fresh Sonnet reviews each group's diff against its tasks and this plan before the next group starts): G1 = Tasks 1–3, G2 = Tasks 4–5, G3 = Task 6. After G3: one Opus review of `git diff origin/master...HEAD`, written to the ledger.
+- **Review groups** (a fresh Sonnet reviews each group's diff against its tasks and this plan before the next group starts): G1 = Tasks 0–3, G2 = Tasks 4–5, G3 = Task 6. After G3: one Opus review of `git diff origin/master...HEAD`, written to the ledger.
 - **Ledger:** `/config/docs/superpowers/sdd/2026-12-02-ota-reliability/` with `progress.md` (one line per task: status, commit, test counts), `task-N-report.md` (implementer reports) and `final-review.md`.
 - **Every implementer prompt** carries: the task text, "Global Constraints", the file contents it must edit, and these stop rules: (1) a test in this plan that fails for a reason that is a fixture detail, not behaviour: stop and report, never weaken an assertion; (2) anything the task does not pin: stop and ask, never guess; (3) never read or print a secret (`local.env`, tokens); (4) never run anything outside `scripts/test.sh` and git in the worktree.
 - **Every behaviour-changing task also edits `docs/release-notes/v0.4.9.md`** (its line plus its `(#74)`), as `docs/releasing.md` requires.
@@ -36,12 +36,14 @@
 4. A manual **Install** press while blocked is consumed and counts nothing (Task 2).
 5. Notification dedupe: blocked polled repeatedly = one; recovered then blocked again = two; same (tag, stage) failure repeated = one; the failure that exhausts the retries sends only the exhausted message (Tasks 2, 3).
 6. No snapshot client (`snapshots is None`): sensor `unavailable`, gate does not block, the existing `no proxmox token` failure at the snapshot step is unchanged (Tasks 2, 4).
-7. Integration older than, equal to and newer than the target; and a missing/garbage target (Task 5).
+7. A stale lock from a dead container is recovered; a live gateway's or a missing lock is never touched (Task 0).
+8. Integration older than, equal to and newer than the target; and a missing/garbage target (Task 5).
 
 ## File Structure
 
 | File | Responsibility |
 |---|---|
+| `server/image/gateway_loop.sh` | `recuperar_trava`, called by `migrar_openclaw` before the doctor |
 | `agents/server/friday_server_agent/ota/proxmox.py` | `Readiness`, `ProxmoxSnapshots.readiness()` |
 | `agents/server/friday_server_agent/ota/server_install.py` | preflight gate and `heavy` flag in `_apply` |
 | `agents/server/friday_server_agent/ota/orchestrator.py` | cached `snapshot_readiness()`, `blocked` result, first-failure notification |
@@ -50,6 +52,54 @@
 | `custom_components/friday/binary_sensor.py` | a binary sensor with no value is `unavailable` |
 | `custom_components/friday/self_update.py` | never install an older target, `ahead_of_server` |
 | `docs/releasing.md`, `docs/claude/friday-producao.md`, `tests/test_versioning.py`, `.github/workflows/tests.yml` | process |
+
+---
+
+### Task 0: Recover a stale OpenClaw lock before the doctor (root cause of 02/12)
+
+**Why (measured 02/12):** v0.4.8's container ran `openclaw doctor --fix`; it waited 95 s and failed with "holder 87 at unknown host, last renewed 4358693 s ago" (lock file `.openclaw/tmp/openclaw-0/gateway.f0c08177.lock`, written by the gateway of 13/10). Without the migration the 2026.11.6 gateway refuses the agent databases (schema 27) and never gets healthy, so the OTA rolled back after 600 s. Rehearsed on a copy of the state: `openclaw gateway recover-lock --json` returns `{present, holders, confirmation}`; `openclaw gateway recover-lock --confirm <confirmation>` then the doctor exits 0 and the databases go to schema 38.
+
+**Files:** Modify `server/image/gateway_loop.sh`; Test `server/image/test_gateway_loop.sh`; release notes.
+
+**Interfaces — produces:** shell function `recuperar_trava` (no arguments, always returns 0) called inside `migrar_openclaw` right before the `timeout ... openclaw doctor --fix` line (so only when the doctor is going to run); variable `GW_PROC="${GW_PROC:-/proc}"`; function `gateway_vivo` (true when some `$GW_PROC/<pid>/comm` equals `openclaw-gateway`).
+
+Behaviour of `recuperar_trava`: if `gateway_vivo` → log `[doctor] gateway vivo neste container; não mexo na trava` and return. Else run `openclaw gateway recover-lock --json`; if `jq -r '.present // false'` is `true` and `.confirmation` is non-empty, log `[doctor] trava de gateway antigo; recuperando` and run `openclaw gateway recover-lock --confirm "<confirmation>"`; on non-zero exit log `[doctor] recuperação da trava falhou (código N); sigo para o doctor`. Any other case: do nothing, silently. Never prints the confirmation.
+
+- [ ] **Step 1: Tests.** In `test_gateway_loop.sh` extend the fake `openclaw` (the `case "$1"` block) with a branch before `doctor)`:
+```sh
+  gateway) if [ "$2" = recover-lock ]; then
+      echo "recover $*" >> "$ORDEM_LOG"; echo "$*" >> "$RECOVER_LOG"
+      [ "$3" = --json ] && echo "${LOCK_JSON:-{\"present\": false}}"
+      [ "$3" = --confirm ] && exit "${RECOVER_RC:-0}"; exit 0
+    fi ;;
+```
+and make the existing `doctor)` branch also append `echo "doctor" >> "$ORDEM_LOG"`. Export `ORDEM_LOG="$TMP/ordem" RECOVER_LOG="$TMP/recover.log" GW_PROC="$TMP/proc"` next to the other exports and `mkdir -p "$TMP/proc"`. Append before the final `exit $falhou`:
+```sh
+# ---- Trava velha do gateway (02/12): recuperar antes do doctor, só sem gateway vivo neste container.
+LOCK='{"present": true, "holders": ["x"], "confirmation": "abc123"}'
+limpa() { rm -f "$DOCTOR_LOG" "$GW_DOCTOR_MARCA" "$ORDEM_LOG" "$RECOVER_LOG"; rm -rf "$TMP/proc"; mkdir -p "$TMP/proc"; : > "$TMP/log"; }
+versao_oc 2026.11.6
+limpa; ( export LOCK_JSON="$LOCK"; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+[ "$(tr '\n' ' ' < "$ORDEM_LOG")" = "recover gateway recover-lock --json recover gateway recover-lock --confirm abc123 doctor " ] \
+  && ok "trava velha: recupera com a confirmação e só depois roda o doctor" || erro "ordem: $(cat "$ORDEM_LOG" 2>/dev/null)"
+grep -q "abc123" "$TMP/log" && erro "a confirmação apareceu no log" || ok "confirmação não vai para o log"
+limpa; ( export LOCK_JSON='{"present": false}'; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+[ ! -s "$RECOVER_LOG" ] || [ "$(wc -l < "$RECOVER_LOG")" = 1 ] && grep -qv -- "--confirm" "$RECOVER_LOG" && grep -q doctor "$DOCTOR_LOG" \
+  && ok "sem trava: só inspeciona, não recupera, doctor roda" || erro "sem trava: $(cat "$RECOVER_LOG")"
+limpa; mkdir -p "$TMP/proc/42"; echo openclaw-gateway > "$TMP/proc/42/comm"
+( export LOCK_JSON="$LOCK"; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+[ ! -e "$RECOVER_LOG" ] && grep -q doctor "$DOCTOR_LOG" && grep -q "gateway vivo" "$TMP/log" \
+  && ok "gateway vivo: não mexe na trava, doctor roda" || erro "gateway vivo: recuperou"
+limpa; ( export LOCK_JSON="$LOCK" RECOVER_RC=1; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+grep -q "recuperação da trava falhou" "$TMP/log" && grep -q doctor "$DOCTOR_LOG" \
+  && ok "recuperação falhou: registra e segue para o doctor" || erro "recuperação falhou: sem registro"
+limpa; echo 2026.11.6 > "$GW_DOCTOR_MARCA"; ( export LOCK_JSON="$LOCK"; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+[ ! -e "$ORDEM_LOG" ] && ok "versão já migrada: nem inspeciona a trava" || erro "versão já migrada mexeu na trava"
+```
+- [ ] **Step 2:** `FRIDAY_TEST_DIR=ha-friday-v049 bash scripts/test.sh` does not run shell tests; run `bash server/image/test_gateway_loop.sh` on the VM from the worktree copy (the runner of `scripts/test-all.sh` already calls it) — expected FAIL on the new checks.
+- [ ] **Step 3: Implement** `gateway_vivo` and `recuperar_trava` in `gateway_loop.sh` as specified, with the call placed immediately before the `timeout "$GW_DOCTOR_MAX" openclaw doctor` line (after the version/marca checks and the `[doctor] migrando` log). Do **not** change what happens when the doctor fails (the gateway still starts; the OTA health decides). Use `grep -qsx openclaw-gateway "$GW_PROC"/[0-9]*/comm` for `gateway_vivo`. `set -u` safety: the script is sourced, keep variables defaulted.
+- [ ] **Step 4:** run `bash server/image/test_gateway_loop.sh` — all `ok`, exit 0; and `bash server/image/test_openclaw_pin.sh` unchanged.
+- [ ] **Step 5:** Notes (Fixes line "The server update died on a stale lock", Image area line, gate item); commit `fix(image): recover a stale OpenClaw lock before the doctor`.
 
 ---
 
@@ -605,7 +655,7 @@ Prove it can fail (temporarily set the manifest to a version without a notes fil
 
 ## Self-review
 
-- Spec coverage: §3.1 Tasks 1+4; §3.2 Task 2; §3.3 Task 3; §3.4 Task 5; §3.5 Task 6; house alert Task 7; the owner's 02/12 rule (every PR updates the notes) in the execution process and Task 6.
+- Spec coverage: §3.6 Task 0; §3.1 Tasks 1+4; §3.2 Task 2; §3.3 Task 3; §3.4 Task 5; §3.5 Task 6; house alert Task 7; the owner's 02/12 rule (every PR updates the notes) in the execution process and Task 6.
 - Calls beyond the spec: the CI notes guard and the notes-exist test (Task 6, implements the owner's rule); `blocked_reason` and `failure_notified` as dedupe state; `binary_sensor` unavailable-without-value (applies to all binary sensors; the owner's rule for switches, extended).
 - Types: `Readiness`/`snapshot_readiness`/`format_blocked`/`format_first_failure` have one signature each, used identically in Tasks 1–4.
 - Proportion: code blocks are tests, signatures and the few bodies the tests do not determine.

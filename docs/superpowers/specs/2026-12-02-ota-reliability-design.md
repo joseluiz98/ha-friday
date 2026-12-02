@@ -1,6 +1,6 @@
 # OTA reliability: see a broken rollback path the day it breaks (v0.4.9)
 
-Status: draft for the owner's approval (2026-12-02). Opens v0.4.9, the release after v0.4.8. v0.4.8 is not replaced: once the VM can snapshot again (02/12) it installs and soaks as published.
+Status: approved 2026-12-02. Opens v0.4.9, the release after v0.4.8. v0.4.8 is withdrawn: its first real server install (02/12) was rolled back (F4) and the OTA marks such a pre-release as failed; v0.4.9 carries its content.
 
 ## 1. Why
 
@@ -16,6 +16,7 @@ find out** (30 h, found by the owner trying by hand) and one bug that hid the re
 |---|---|---|
 | F1 | The failure was silent. A failed install is retried after 15 min, 1 h, 6 h, 24 h and only the 5th failure pushes (~31 h), only inside 07:30–22:00. The owner's manual presses zero the counter (`install_requested` → `attempts=None`), so the 5th failure never came: state showed `failures: 2`. | `ota/orchestrator.py` `_server_result`, `ota/retry.py`, `ota/notify.py` |
 | F2 | Nothing watches the rollback path itself. A change to the VM hardware, a token privilege or a Proxmox upgrade can break it days before the update that needs it. | `ota/proxmox.py`, `__main__.py` |
+| F4 | **Root cause of the v0.4.8 rollback (found 02/12 after the first real attempt).** With the snapshot fixed, the container's `openclaw doctor --fix` failed: a lock file of 13/10 (`gateway.f0c08177.lock`, holder pid 87) cannot be proven dead from the new container. No migration, the 2026.11.6 gateway refuses the agent databases, health fails after 600 s, rollback. The rehearsal of 28/11 did not have that file. | `server/image/gateway_loop.sh` |
 | F3 | The integration undid the owner's manual install. `ota_integration_target` is the installed server tag; the integration reads any target different from its own version as "the server rolled back" and reinstalls it. With the server stuck on v0.4.7 it installed v0.4.7 over a manual v0.4.8 (log 09:15:57 "installed through HACS (was 0.4.8)"). | `custom_components/friday/self_update.py` |
 
 ## 2. Goals / non-goals
@@ -81,6 +82,17 @@ not silent. No new state key and no change on the server side.
 Why not an explicit `rollback` marker (the first draft): no path of the orchestrator publishes an older
 `integration_target` today (the server never goes back by itself and a snapshot rollback happens before the target is
 published), so the marker would be dead code. If a deliberate server rollback is ever added, it brings its own marker.
+
+### 3.6 Stale lock before the doctor (F4)
+Before `openclaw doctor --fix`, and only when no gateway runs in this container, the loop inspects the lock with
+`openclaw gateway recover-lock --json` and, if one is present, confirms its recovery with the fingerprint it returned.
+Rehearsed on a copy of the real state (02/12): without it the doctor fails exactly as in production; with it the doctor
+exits 0 and the agent databases migrate (schema 27 → 38). A failed recovery is logged and the doctor still runs; what
+happens after a failed doctor is unchanged (the gateway starts, the OTA health decides), because a gateway that does
+not start would end in the same rollback.
+
+v0.4.8 stays withdrawn: its rollback marked its soak as failed, which is how the OTA withdraws a pre-release (nothing
+clears it, and the image of v0.4.8 carries the same loop). v0.4.9 carries everything v0.4.8 had.
 
 ### 3.5 Release gate for heavy releases (goal 4)
 `docs/releasing.md` gets a "Heavy release" step: before publishing a pre-release whose diff touches `server/image/`
