@@ -22,6 +22,8 @@ from maestro import Ajustes, Maestro
 from taxa_captura import TaxaCaptura
 import music_wake
 import palavra_modelo
+import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
+from leitor_fila import LeitorFila, LimitaReset  # 01/12: leitura do microfone em thread própria (spec satellite-capture-realtime)
 import placa
 import sons
 import xvf_link
@@ -125,6 +127,7 @@ class Satelite:
         self.conexao = None
         self._modelo_palavra = None  # spec 2026-10-24: o Model atual (a captura o (re)cria); a porta lê os nomes
         self.taxa_captura = TaxaCaptura()  # spec 2026-11-17: o agente vigia a USB do XVF3800 por esta taxa (/status)
+        self.descartes_captura = 0  # 01/12: quadros do microfone descartados por fila cheia (/status)
         self.microfone_aberto = False
         # 21/11: pausa depois da fala dela com o microfone fechado: o áudio é guardado na conexão (não vai ao Gemini). Não
         # reaproveita `microfone_aberto`: com ele a inferência da palavra é pulada, e a palavra tem de ser ouvida na pausa.
@@ -228,6 +231,7 @@ class Satelite:
                     palavras_carregadas=sorted(self.palavras_carregadas()),  # saúde do OTA (spec 2026-11-10 §6.9)
                     captura_taxa=None if self.taxa_captura.atual() is None else round(self.taxa_captura.atual(), 3),
                     captura_idade_s=None if self.taxa_captura.idade() is None else round(self.taxa_captura.idade(), 1),
+                    captura_descartes=self.descartes_captura,
                     timers=[{"nome": t["nome"], "duracao_s": t["duracao_s"], "falta_s": t["falta_s"]}
                             for t in self.timers.consultar(agora)])
 
@@ -1338,6 +1342,7 @@ class Satelite:
         cap = CapturaDupla() if dupla else Captura()
         print(json.dumps({"captura": "xvf canal 1 + conversa no canal 0" if dupla else "um canal"}), flush=True)
         aviso = lambda t: print(t, flush=True)
+        print(json.dumps({"oww_patch": oww_patch.aplicar(avisar=aviso)}), flush=True)  # 01/12: antes do primeiro Model
         chave_modelo = palavra_modelo.chave(self.cfg)
         palavra, com_verificador = palavra_modelo.criar(Model, self.cfg, aviso)
         self._modelo_palavra, dets_extras = palavra, self._detectores_extras(palavra)
@@ -1362,7 +1367,8 @@ class Satelite:
         def _payload(*a, **k):
             return payload_ativacao(*a, music_relaxed=com_musica, **k)
         primeira = True
-        while True:
+        def ler():  # 01/12: roda na thread do leitor (leitor_fila), nunca espera a inferência
+            nonlocal cap, primeira
             try:
                 pcm = cap.ler()  # EOFError → sai do processo → systemd religa
             except EOFError:
@@ -1375,10 +1381,11 @@ class Satelite:
                 cap = Captura()
                 pcm = cap.ler()
             primeira = False
+            # 01/12: o canal 0 deste quadro (XVF) viaja com o pcm pela fila; Captura de canal único não o tem (None)
+            return pcm, getattr(cap, "conversa", None)
+
+        def ao_ler(pcm):  # 01/12: taxa e ambiente veem todo quadro, na thread do leitor
             self.taxa_captura.alimentar(len(pcm) // 2, time.monotonic())
-            x = np.frombuffer(pcm, dtype=np.int16)
-            self.recentes.append(pcm)
-            self.contexto.append(pcm)
             try:  # 02/11: nunca derruba a escuta (disco cheio etc.): desliga a gravação e segue
                 self.ambiente.alimentar(pcm, datetime.datetime.now(), self.cfg.get("gravar_ambiente_ate"),
                                         self.cfg.get("gravar_ambiente_janela"))  # 09/11: janela diária local
@@ -1386,6 +1393,20 @@ class Satelite:
                 print(json.dumps({"ambiente_erro": str(e)}), flush=True)
                 self.ambiente.fechar()
                 self.cfg["gravar_ambiente_ate"] = self.cfg["gravar_ambiente_janela"] = None  # só na memória
+
+        leitor = LeitorFila(ler, ao_ler, avisar=aviso)
+        limita_reset = LimitaReset(5.0)  # 01/12 (review): o reset custa ~40 embeddings; no máximo um a cada 5 s
+        leitor.iniciar()
+        while True:
+            pcm, conversa, descartou = leitor.get()  # EOFError da leitura sai daqui, depois da fila (systemd religa)
+            self.descartes_captura = leitor.descartes
+            # 01/12: quadros esperando na fila são processados atrasados: o portão de eco e o microfone aberto usam o
+            # momento do consumo, não o da captura. Depois de um descarte a gravação não é contígua (há um buraco).
+            if descartou and limita_reset.deve_zerar(time.monotonic()):  # 01/12: quadros perdidos: o modelo não pode pegar o salto
+                palavra.reset()
+            x = np.frombuffer(pcm, dtype=np.int16)
+            self.recentes.append(pcm)
+            self.contexto.append(pcm)
             quadro = (None, False, 0.0, 0.0, False)  # inferência pulada: não entra no pico
             extras_pred = {}  # spec 2026-10-24: nota de cada palavra extra não desligada neste quadro
             # 27/11: com música (Jabra), verificadores de lado e porta de voz mais baixa, para todas as palavras
@@ -1639,7 +1660,7 @@ class Satelite:
                 # só zera o que está abaixo do limiar nesse intervalo; o medidor sempre vê o áudio cru.
                 ult = self.alto.ultimo_envio
                 ela_falando = ult is not None and time.monotonic() - ult < 0.3
-                saida = getattr(cap, "conversa", None) or pcm  # 18/11: XVF = canal 0; Jabra = o canal único
+                saida = conversa or pcm  # 18/11: XVF = canal 0 deste quadro; Jabra = o canal único (pareado na fila)
                 if ela_falando:  # 21/11: o medidor roda também com o microfone fechado (nada vai ao Gemini então)
                     self.medidor_eco.alimentar(saida)
                 if self.microfone_aberto or self.guardando_pausa:  # a pausa guarda o áudio na conexão

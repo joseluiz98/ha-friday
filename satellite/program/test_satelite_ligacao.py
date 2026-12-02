@@ -304,6 +304,24 @@ class TestComandos(Base):
         self.assertAlmostEqual(e["captura_taxa"], 1.0, delta=0.01)
         self.assertIsInstance(e["captura_idade_s"], float)
 
+    async def test_status_publishes_capture_drops(self):
+        """01/12 (satellite-capture-realtime): `captura_descartes` no /status; 0 até a fila da captura descartar algo."""
+        self.assertEqual(self.s.estado_publico()["captura_descartes"], 0)
+        self.s.descartes_captura = 3
+        self.assertEqual(self.s.estado_publico()["captura_descartes"], 3)
+
+    def test_captura_usa_o_canal_0_do_proprio_quadro_e_zera_o_modelo_no_descarte(self):
+        """01/12 (review): o canal 0 vai pareado na fila; a inferência não relê `cap.conversa` (corrida com a leitura)."""
+        src = open(fs.__file__).read()
+        corpo = src.split("    def captura(self):", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("pcm, conversa, descartou = leitor.get()", corpo)
+        self.assertIn("saida = conversa or pcm", corpo)
+        loop = corpo.split("leitor = LeitorFila(", 1)[1]
+        self.assertNotIn('getattr(cap, "conversa"', loop)
+        ini = corpo.index("if descartou and limita_reset.deve_zerar(time.monotonic()):")
+        self.assertIn("palavra.reset()", corpo[ini:ini + 200])  # zera só quando o limitador deixa
+        self.assertIn("limita_reset = LimitaReset(5.0)", corpo)
+
     async def test_estado_publico_lista_as_palavras_carregadas(self):
         # a saúde do OTA (friday-ota-apply) exige palavra carregada: lista vazia até a captura criar o modelo
         self.assertEqual(self.s.estado_publico()["palavras_carregadas"], [])
