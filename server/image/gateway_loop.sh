@@ -33,8 +33,9 @@ GW_DOCTOR_MAX="${GW_DOCTOR_MAX:-900}"
 # doctor, sem gateway vivo neste container, recupera a trava com a confirmação que o próprio openclaw devolve.
 # A confirmação nunca vai para o log. Sempre retorna 0.
 GW_PROC="${GW_PROC:-/proc}"
+# O kernel corta o nome do processo (comm) em 15 caracteres: o gateway aparece como "openclaw-gatewa".
 gateway_vivo() {
-  grep -qsx openclaw-gateway "$GW_PROC"/[0-9]*/comm
+  grep -qsx openclaw-gatewa "$GW_PROC"/[0-9]*/comm
 }
 recuperar_trava() {
   local json presente confirmacao rc=0

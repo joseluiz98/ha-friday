@@ -214,10 +214,14 @@ grep -q "abc123" "$TMP/log" && erro "a confirmação apareceu no log" || ok "con
 limpa; ( export LOCK_JSON='{"present": false}'; . "$DIR/gateway_loop.sh"; migrar_openclaw )
 [ ! -s "$RECOVER_LOG" ] || [ "$(wc -l < "$RECOVER_LOG")" = 1 ] && grep -qv -- "--confirm" "$RECOVER_LOG" && grep -q doctor "$DOCTOR_LOG" \
   && ok "sem trava: só inspeciona, não recupera, doctor roda" || erro "sem trava: $(cat "$RECOVER_LOG")"
-limpa; mkdir -p "$TMP/proc/42"; echo openclaw-gateway > "$TMP/proc/42/comm"
+limpa; mkdir -p "$TMP/proc/42"; echo openclaw-gatewa > "$TMP/proc/42/comm"
 ( export LOCK_JSON="$LOCK"; . "$DIR/gateway_loop.sh"; migrar_openclaw )
 [ ! -e "$RECOVER_LOG" ] && grep -q doctor "$DOCTOR_LOG" && grep -q "gateway vivo" "$TMP/log" \
   && ok "gateway vivo: não mexe na trava, doctor roda" || erro "gateway vivo: recuperou"
+limpa; mkdir -p "$TMP/proc/43"; echo openclaw > "$TMP/proc/43/comm"
+( export LOCK_JSON="$LOCK"; . "$DIR/gateway_loop.sh"; migrar_openclaw )
+[ -s "$RECOVER_LOG" ] && grep -q -- "--confirm abc123" "$RECOVER_LOG" \
+  && ok "comm de outro nome (openclaw) não conta como gateway vivo: recupera" || erro "comm 'openclaw' tratado como gateway vivo"
 limpa; ( export LOCK_JSON="$LOCK" RECOVER_RC=1; . "$DIR/gateway_loop.sh"; migrar_openclaw )
 grep -q "recuperação da trava falhou" "$TMP/log" && grep -q doctor "$DOCTOR_LOG" \
   && ok "recuperação falhou: registra e segue para o doctor" || erro "recuperação falhou: sem registro"
