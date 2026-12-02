@@ -454,6 +454,7 @@ class Orchestrator:
             so = self.store.data["server_ota"]
             so["install_requested"] = False
             stage, error = str(out.get("stage") or ""), str(out.get("error") or "")
+            still_blocked = result == "blocked" and so.get("blocked_reason") == error  # no transition: no new line
             if result != "blocked":
                 so.pop("blocked_reason", None)
             if result == "installed":
@@ -492,7 +493,8 @@ class Orchestrator:
                 if out.get("heavy"):
                     so["failure_notified"] = f"{tag}:{stage}"
             try:
-                self.store.event("server", tag, str(result), stage, error)
+                if not still_blocked:
+                    self.store.event("server", tag, str(result), stage, error)
             except OSError as err:
                 LOG.warning("OTA: event log failed: %s", type(err).__name__)
             self.store.save()

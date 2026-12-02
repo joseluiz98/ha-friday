@@ -771,3 +771,52 @@ def test_install_clears_the_failure_marker(tmp_path):
     w.now += 90000
     w.orch.poll()
     assert "failure_notified" not in w.store.data["server_ota"]
+
+
+# ---- the heavy flag on every failure path after the plan is known (review G1 I1)
+def _no_systemd(w):
+    """The hand-off's systemd-run fails; every other command runs as in the fixture."""
+    real = w.inst._run
+
+    def run(cmd, **kw):
+        if cmd[:1] == ["systemd-run"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "no systemd")
+        return real(cmd, **kw)
+    w.inst._run = run
+
+
+def test_hand_off_failure_of_a_heavy_plan_carries_heavy(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile", "agents/server/x.py"])
+    _no_systemd(w)
+    out = w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)
+    assert out["result"] in ("failed", "rolled_back") and out["heavy"] is True
+
+
+def test_hand_off_failure_of_a_light_plan_carries_no_heavy(tmp_path):
+    w = World(tmp_path, changed=["voice_gateway/bot.py", "agents/server/x.py"])
+    _no_systemd(w)
+    out = w.inst.apply("v0.3.0", NEW, MANIFEST)
+    assert out["result"] in ("failed", "rolled_back") and out["heavy"] is False
+
+
+def test_recover_of_a_heavy_handoff_carries_heavy(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile", "agents/server/x.py"])
+    assert w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)["result"] == "handed_off"
+    out = w.inst.recover()  # unit gone, no result file: the run is undone
+    assert (out["result"], out["stage"]) == ("rolled_back", "handoff") and out["heavy"] is True
+
+
+def test_absorb_of_a_heavy_agent_put_back_carries_heavy(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile", "agents/server/x.py"])
+    assert w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)["result"] == "handed_off"
+    Path(w.paths["root"], "self.json").write_text('{"tag": "v0.3.0", "result": "rolled_back", "stage": "health"}')
+    out = w.inst.absorb_self_result()
+    assert out["result"] == "rolled_back" and out["heavy"] is True
+
+
+def test_three_blocked_polls_write_one_blocked_event(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[BLOCKED] * 3)
+    for _ in range(3):
+        w.orch.poll()
+    lines = [json.loads(x) for x in Path(w.store.events_path).read_text().splitlines()]
+    assert len([e for e in lines if e["event"] == "blocked"]) == 1

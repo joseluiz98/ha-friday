@@ -454,7 +454,7 @@ class ServerInstaller:
             if self._self_running() or os.path.exists(self._self_paths()[2]):
                 return None  # absorb_self_result() takes it from here
             out = self._rollback(run, "server-agent", StepFailed("handoff", "the self update left no result"))
-            return {**out, "tag": run["tag"]}
+            return {**out, "tag": run["tag"], "heavy": bool(run.get("heavy"))}
         stage, error = "interrupted", run.get("stage", "")
         snap = run.get("snapshot")
         if snap and self.snapshots is not None:
@@ -465,7 +465,7 @@ class ServerInstaller:
             if desc.startswith(ROLLBACK_MARK):
                 stage, _, error = desc[len(ROLLBACK_MARK):].strip().partition(": ")
         out = self._rollback({**run, "snapshot": None}, run.get("component", ""), StepFailed(stage, error))
-        return {**out, "tag": run["tag"]}
+        return {**out, "tag": run["tag"], "heavy": bool(run.get("heavy"))}
 
     # ---------------------------------------------------------------- the run
     def apply(self, tag: str, sha: str, manifest, manual: bool = False) -> dict:
@@ -506,7 +506,7 @@ class ServerInstaller:
         shutil.rmtree(os.path.join(self.paths["root"], "work"), ignore_errors=True)  # no run is pending here
         os.makedirs(work)
         line = f"{tag} {sha}"
-        run = {"tag": tag, "sha": sha, "work": work, "done": [], "component": "", "stage": "prepare",
+        run = {"tag": tag, "sha": sha, "work": work, "done": [], "component": "", "stage": "prepare", "heavy": bool(heavy),
                "prev": {c: self.installed_line(c) for c in comps}, "prev_image": self._image(), "snapshot": None,
                "switched": False, "image_backup": None}
         try:
@@ -606,7 +606,7 @@ class ServerInstaller:
             out = self._rollback(run, "server-agent", failure)
             if out["result"] == "rolled_back" and not run["done"]:
                 out["result"] = "failed"
-            return {**out, "tag": run["tag"]}
+            return {**out, "tag": run["tag"], "heavy": bool(run.get("heavy"))}
         return {"result": "handed_off", "component": "server-agent", "tag": run["tag"],
                 "installed": list(run["done"])}
 
@@ -647,6 +647,7 @@ class ServerInstaller:
             rb = self._rollback(run, "server-agent", StepFailed(str(out.get("stage") or "health"),
                                                                 "the new agent did not come up"))
             if rb["result"] == "failed":
-                return {**rb, "tag": tag}
+                return {**rb, "tag": tag, "heavy": bool((run or {}).get("heavy"))}
         out["result"] = "rolled_back" if out.get("result") != "failed" else "failed"
+        out["heavy"] = bool((run or {}).get("heavy"))
         return out
