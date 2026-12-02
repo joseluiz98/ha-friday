@@ -19,6 +19,11 @@ class FridayBinarySensor(FridayEntity, BinarySensorEntity):
         self._attr_device_class = descriptor.device_class
 
     @property
+    def available(self) -> bool:
+        """No value = `unavailable`, never `unknown` (same rule as FridaySwitch)."""
+        return super().available and self._value is not None
+
+    @property
     def is_on(self):
         value = self._value
         return None if value is None else bool(value)

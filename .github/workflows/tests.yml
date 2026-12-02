@@ -73,3 +73,18 @@ jobs:
           fetch-depth: 0
       - run: python3 scripts/sweep.py
       - run: python3 scripts/sweep.py --history .
+
+  release-notes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Every PR updates the next release's notes
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          changed=$(git diff --name-only "origin/${BASE_REF}...HEAD") || { echo "cannot compute the PR diff" >&2; exit 1; }
+          [ -n "$changed" ] || { echo "the PR diff is empty: nothing to check" >&2; exit 1; }
+          printf '%s\n' "$changed" | bash scripts/check_release_notes.sh

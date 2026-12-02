@@ -171,9 +171,10 @@ def ota_entities(orch) -> dict:
     provisioning image (state = tag; attributes built_at/status/error/files), the satellites held by the server and
     the alpha promotion clock (state = promotion time; attributes tag/status/started_at/promotes_at/soaked_hours/
     newer_stable/alphas) and its switch (`ota_alpha_promotion_allowed`: True allowed, False blocked by the owner,
-    None when there is nothing to allow)."""
+    None when there is nothing to allow); and the snapshot readiness (`snapshot_ready`, True/False/None when unknown)."""
     img = orch.image_status() or {}
     promotion, promotion_attrs = orch.alpha_promotion()
+    ready = orch.snapshot_readiness()
     return {"ota_server": orch.server_entity(),
             "ota_integration_target": orch.status()["server"].get("integration_target"),
             "image_latest": img.get("tag"),
@@ -182,7 +183,10 @@ def ota_entities(orch) -> dict:
             "ota_alpha_promotion": promotion,
             "ota_alpha_promotion_attributes": promotion_attrs,
             "ota_alpha_promotion_allowed": orch.promotion_allowed(),
-            "image_latest_attributes": {k: img.get(k) for k in ("built_at", "status", "error", "files")}}
+            "image_latest_attributes": {k: img.get(k) for k in ("built_at", "status", "error", "files")},
+            "snapshot_ready": None if ready is None else ready.ok,
+            "snapshot_ready_attributes": {"reason": "" if ready is None else ready.reason,
+                                          "missing_privileges": [] if ready is None else list(ready.missing)}}
 
 
 def make_alpha_promotion_handler(orch, ota_state_push, push_log):

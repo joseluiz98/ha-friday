@@ -29,6 +29,25 @@ def format_rollback_failed(tag: str, error: str) -> str:
             "O servidor pode estar fora do ar; as tentativas automáticas pararam.")
 
 
+def format_blocked(tag: str, reason: str, missing: list[str]) -> str:
+    why = ("o acesso ao Proxmox perdeu permissões: " + ", ".join(missing)) if reason == "missing_privileges" \
+        else "o Proxmox não consegue tirar snapshot da VM"
+    return (f"F.R.I.D.A.Y.: a atualização {tag} do servidor não foi iniciada: {why}, e esta atualização não poderia "
+            "ser desfeita se falhasse. Nada foi alterado no servidor; a atualização só segue depois que o problema for corrigido.")
+
+
+def format_first_failure(tag: str, stage: str, error: str, retry_at: float | None, now: float,
+                         staying_on: str | None) -> str:
+    stay = f"Segue na versão {staying_on}." if staying_on else "Segue na versão anterior."
+    if retry_at is None:
+        again = "Ela aguarda você para tentar de novo."
+    else:
+        minutes = max(1, round((retry_at - now) / 60))
+        when = f"~{minutes} min" if minutes < 90 else f"~{round(minutes / 60)} h"
+        again = f"Tenta de novo em {when}."
+    return f"F.R.I.D.A.Y.: a atualização {tag} do servidor falhou em {stage} ({error}). {again} {stay}"
+
+
 def format_promoted(tag: str) -> str:
     return f"F.R.I.D.A.Y. {tag} passou na prova do alpha e agora é a versão stable."
 

@@ -29,6 +29,9 @@ class FakeOrch:
     def promotion_allowed(self):
         return self.allowed
 
+    def snapshot_readiness(self):
+        return None
+
     def set_promotion(self, tag, allowed):
         self.calls.append((tag, allowed))
         if self.allowed is None:

@@ -61,6 +61,17 @@ Release notes follow the Home Assistant style, in this order:
 3. **Fixes**.
 4. **Promotion gate (stable)**, on a pre-release: what has to be proven in alpha before promotion.
 
+## Heavy release
+
+A release whose diff touches `server/image/` or the OpenClaw pin changes the server container in a way that cannot be
+undone without the snapshot. Before publishing it as a pre-release:
+
+- `binary_sensor.friday_server_snapshot_ready` (**Snapshot available**) must be on (for the first release that carries the sensor, read `hasFeature` and the token's permissions on the Proxmox host instead), and
+- the last `vzdump` of the VM must be less than 26 h old.
+
+The release's Promotion gate lists both. The server agent also holds such an update by itself when the snapshot is
+not ready, but that is the last line of defence, not the check.
+
 ## Why not CalVer
 
 Home Assistant uses CalVer (`YYYY.M.PATCH`) because it ships on a monthly train with a beta week and a six-month
@@ -68,3 +79,19 @@ deprecation policy; its release notes carry the breaking-change information that
 ships continuously (ten releases in four days in November 2026) and the owner's question about any update is "do I
 have to do something?", which the SemVer major answers. The OTA regex would accept a CalVer tag, so a switch stays
 possible later; the opposite is not (2026 is greater than any major this project will reach).
+
+## Every PR belongs to the next release
+
+By construction, every PR merged into `master` ships in the next release. Therefore:
+
+- The **first PR after a tag** opens the next version: it bumps `custom_components/friday/manifest.json` to that
+  version (following the table above) and creates `docs/release-notes/vX.Y.Z.md`.
+- **Every later PR** for that version updates the same notes file with its delta: its line under New features or
+  Fixes, its line under Changes by area, its Promotion gate item if any, its entry in All changes, always ending with
+  its own `(#N)`. A PR that changes behaviour without touching the notes is not ready to merge.
+- CI enforces the file's presence: a PR that changes anything outside `docs/`, `tests/` and `.github/` fails the
+  `release-notes` job unless `docs/release-notes/v<manifest version>.md` is in its diff.
+- A change that turns out to need a bigger bump (for example a breaking change in a patch release) edits the
+  manifest and the notes' title in that PR; it never opens a second notes file for the same unpublished version.
+- The release commit only publishes: it removes the draft comment and `(draft)` marks, checks `All changes` against
+  `gh pr list --state merged`, and tags.
