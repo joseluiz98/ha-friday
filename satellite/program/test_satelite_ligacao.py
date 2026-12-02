@@ -1527,6 +1527,23 @@ class LinkFalso:
 
 
 class TestXvf3800(Base):
+    @staticmethod
+    def _linhas(texto):
+        out = []
+        for ln in texto.splitlines():
+            try:
+                out.append(json.loads(ln))
+            except ValueError:
+                pass
+        return out
+
+    def _imprimindo(self, fn):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn()
+        return self._linhas(buf.getvalue())
+
     async def asyncSetUp(self):
         self.link = LinkFalso()
         self.p_link = mock.patch.object(fs.xvf_link, "XvfLink", return_value=self.link)
@@ -1582,6 +1599,7 @@ class TestXvf3800Trava(TestXvf3800):
         agora = fs.time.monotonic()
         for dt in (0.6, 0.4, 0.2):
             s.doa_dir.alimentar(agora - dt, fs.math.radians(graus))
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(graus))
         self.link.escritas.clear()
         return s
 
@@ -1615,6 +1633,46 @@ class TestXvf3800Trava(TestXvf3800):
         self.assertIsNone(self.s.doa_regra)
         self.s._travar_na_palavra()  # não faz nada no Jabra
 
+    async def test_wake_word_locks_on_the_free_beam_when_the_processed_doa_is_parked(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (0.8, 0.6, 0.4, 0.2):
+            s.doa_dir.alimentar(agora - dt, fs.math.radians(359.7))   # parked on the previous lock (01/12)
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))   # where the caller is
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        self.assertAlmostEqual(s.anel._dir_fixa, 178, delta=1)
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertAlmostEqual(log["free_deg"], 178, delta=1)
+        self.assertAlmostEqual(log["processed_deg"], 359.7, delta=1)
+        self.assertAlmostEqual(log["locked_deg"], 178, delta=1)
+        self.assertEqual(log["n_free"], 4)
+        self.assertIn("n_polls", log)
+        self.assertIn("n_free_2s", log)
+        self.assertIn("read_failures", log)
+        self.assertEqual(log["read_failures"], 0)
+
+    async def test_read_failures_count_the_usb_failures_since_the_last_word(self):
+        s = self._novo_satelite_xvf()
+        self.link.falhas_leitura = getattr(self.link, "falhas_leitura", 0) + 2  # after construction: 2 new failures
+        agora = fs.time.monotonic()
+        for dt in (0.8, 0.6, 0.4, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertEqual(log["read_failures"], 2)
+
+    async def test_no_free_beam_speech_means_no_lock_and_no_ring_direction(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (0.6, 0.4, 0.2):
+            s.doa_dir.alimentar(agora - dt, fs.math.radians(45))
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        self.assertNotIn(("AEC_FIXEDBEAMSONOFF", [1]), self.link.escritas)
+        self.assertIsNone(s.anel._dir_fixa)
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertEqual((log["n_free"], log["free_deg"], log["locked_deg"]), (0, None, None))
+
 
 class TestDoisFeixesLigacao(TestXvf3800):
     """Two-beam listening wired into the program (spec 2026-11-26): mode at connect, payloads, re-aim, traceability."""
@@ -1631,6 +1689,7 @@ class TestDoisFeixesLigacao(TestXvf3800):
             agora = fs.time.monotonic()
             for dt in (0.6, 0.4, 0.2):
                 s.doa_dir.alimentar(agora - dt, fs.math.radians(graus))
+                s.doa_livre.alimentar(agora - dt, fs.math.radians(graus))
         return s
 
     def _conversa(self, **kw):
@@ -1641,23 +1700,6 @@ class TestDoisFeixesLigacao(TestXvf3800):
             s.evento("palavra", dict(self.PALAVRA))
             s.evento("conectou")
         return s, self._linhas(buf.getvalue())
-
-    @staticmethod
-    def _linhas(texto):
-        out = []
-        for ln in texto.splitlines():
-            try:
-                out.append(json.loads(ln))
-            except ValueError:
-                pass
-        return out
-
-    def _imprimindo(self, fn):
-        import contextlib, io
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            fn()
-        return self._linhas(buf.getvalue())
 
     async def test_two_beam_mode_decided_at_connect(self):
         s, linhas = self._conversa()
