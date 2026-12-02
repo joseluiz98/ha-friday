@@ -1,7 +1,8 @@
 """Tells the room (and the ring) when the F.R.I.D.A.Y. server cannot be reached (spec 2026-11-05, phrase `no_server`).
 
 Every CHECK_S the agent opens a TCP connection to the host:port of `endereco_friday`. After FAILS_NEEDED failures in
-a row it speaks once and turns the ring to the error state; a later success re-arms it.
+a row it speaks once and holds the ring in the server-down state (`server_down` on), re-sent on every failed check so
+the light survives a program restart. Each reachable check sends `server_down` off, which clears a stale light.
 """
 
 from __future__ import annotations
@@ -56,6 +57,26 @@ class ServerWatch:
         self._config_path, self._program, self._probe, self._sleep = config_path, program, probe, sleep
         self.fails = 0
         self.told = False
+        self.refusal_logged = False
+        self.error_logged = False
+
+    async def _send_down(self, on: bool) -> None:
+        try:
+            reply = await self._program.command({"acao": "server_down", "on": on})
+        except Exception as err:  # noqa: BLE001
+            if not self.error_logged:  # program port down: once until it answers again
+                self.error_logged = True
+                LOG.warning("server_down refused: %s", type(err).__name__)
+            return
+        self.error_logged = False
+        # an older program (rollback) answers 200 {"ok": false} for the unknown action, on AND off: say so once, and
+        # re-arm only when the program accepts the action again (upgraded), not on every reachable check
+        if isinstance(reply, dict) and reply.get("ok") is False:
+            if not self.refusal_logged:
+                self.refusal_logged = True
+                LOG.warning("server_down refused by the program: %s", str(reply.get("erro", ""))[:80])
+        elif isinstance(reply, dict) and reply.get("ok") is True:
+            self.refusal_logged = False
 
     async def step(self) -> None:
         target = server_target(self._config_path)
@@ -63,15 +84,18 @@ class ServerWatch:
             return
         if await self._probe(*target):
             self.fails, self.told = 0, False
+            await self._send_down(False)
             return
         self.fails += 1
-        if self.fails >= FAILS_NEEDED and not self.told:
-            self.told = True  # once per outage, even if the program refuses
+        if self.fails < FAILS_NEEDED:
+            return
+        if not self.told:
+            self.told = True  # the phrase once per outage, even if the program refuses
             try:
                 await self._program.command({"acao": "play_phrases", "keys": ["no_server"]})
-                await self._program.command({"acao": "ring", "state": "error"})
             except Exception as err:  # noqa: BLE001
                 LOG.warning("no_server notice failed: %s", type(err).__name__)
+        await self._send_down(True)  # level-triggered: every failed check, so the ring never drops it
 
     async def run(self) -> None:
         while True:

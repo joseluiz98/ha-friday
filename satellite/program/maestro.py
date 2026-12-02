@@ -101,7 +101,7 @@ class Maestro:
         self._resposta_normal = False
         # 21/11: the bot told us Gemini completed the turn (`resposta_completa`): the mic reopens at her stop
         self._completa = False
-        self.mudo_software = False  # v0.3.7: mudo pela config; o anel leva o bit do mudo, então as luzes podem passar
+        self.mudo_software = False  # v0.3.7: mudo pela config; o anel leva o bit do mudo (sem ele, o programa o retém)
         self._prazo = None  # (motivo, instante)
         self.pi_turns = False  # two-beam: the Pi's speech start/stop drive the bot's turns (set by turnos_pi at connect)
         self._alguem_falando = False
@@ -144,8 +144,6 @@ class Maestro:
         return [som] + acoes
 
     def _filtrar(self, acoes):
-        if self.mudo is not False and not self.mudo_software:  # mudo do botão (ou desconhecido): o anel é do Jabra
-            acoes = [a for a in acoes if a[0] != "luz"]
         if self.whisper:  # D5: sem sons de início e fim (erro e os demais continuam)
             acoes = [a for a in acoes if a not in (("som", "inicio"), ("som", "fim"))]
         return acoes

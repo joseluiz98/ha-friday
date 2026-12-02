@@ -163,7 +163,7 @@ class TestCorte(Base):
     def test_mudo_fisico_ouvindo_corta(self):
         self.abrir_e_conectar()
         acoes = self.m.evento("mudo", 2.0, True)
-        self.assertEqual(tipos(acoes), ["som:fim", "cortar"])  # luz filtrada: o Jabra mostra o vermelho
+        self.assertEqual(tipos(acoes), ["som:fim", "luz:parada", "cortar"])  # no Jabra quem retém a luz é o anel
         self.assertEqual(self.m.estado, "cortada")
 
     def test_corte_com_cerebro_pendente_aguarda(self):
@@ -499,17 +499,18 @@ class TestNaoPerturbe(Base):
 
 class TestMudoDesconhecidoNaPartida(unittest.TestCase):
     """Revisão final C1 (08/10): escrever 0x41/0x10 com o mudo físico ligado RELIGA o microfone (medido).
-    Na partida o mudo é desconhecido até a captura decidir: nenhuma luz, palavra nem botão até lá."""
+    Na partida o mudo é desconhecido até a captura decidir: nenhuma palavra nem botão até lá. As luzes saem do maestro
+    e o anel as retém (test_satelite_ligacao.TestAnelComMudo)."""
     def setUp(self):
         self.m = Maestro(Ajustes(), mudo_inicial=None)
 
-    def test_nao_escreve_luz_nem_abre_ate_saber(self):
-        self.assertEqual(self.m.evento("nao_perturbe_inicial", 0.0, True), [])  # o que o arranque manda desde 20/10
+    def test_does_not_open_while_mute_is_unknown(self):
+        self.assertEqual(tipos(self.m.evento("nao_perturbe_inicial", 0.0, True)), ["luz:nao_perturbe"])  # o que o arranque manda desde 20/10
         self.assertEqual(self.m.evento("botao", 0.2), [])
         self.assertEqual(self.m.evento("palavra", 0.3), [])
         self.assertEqual(tipos(self.m.evento("mudo", 0.5, False)), ["luz:nao_perturbe"])
 
-    def test_partida_com_mudo_ligado_segue_sem_luz(self):
+    def test_start_with_mute_on_does_not_open(self):
         self.m.evento("nao_perturbe", 0.0, True)
         self.assertEqual(self.m.evento("mudo", 0.5, True), [])
         self.assertEqual(self.m.evento("botao", 1.0), [])
@@ -1112,10 +1113,10 @@ class TestLuzComMudoPorSoftware(Base):  # I3
         self.m.mudo_software = True
         self.assertIn(("luz", "nao_perturbe"), self.m.evento("nao_perturbe_inicial", 0.0, True))
 
-    def test_button_mute_still_drops_lights(self):
+    def test_button_mute_keeps_light_actions(self):  # the ring layer holds the writes (set_held), not the maestro
         self.m.mudo = True
         self.m.mudo_software = False
-        self.assertNotIn("luz", [a[0] for a in self.m.evento("nao_perturbe_inicial", 0.0, True)])
+        self.assertIn("luz", [a[0] for a in self.m.evento("nao_perturbe_inicial", 0.0, True)])
 
 
 class TestLuzRespondendo(Base):

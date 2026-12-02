@@ -98,10 +98,13 @@ def executar(cmd: dict, ctl, timers, agora: float, vozes=None, sons_dir=None, es
             if cmd.get("state") not in ring.ESTADOS and not (previa and cmd.get("state") is None):
                 raise ValueError(f"state é um de {list(ring.ESTADOS)}")
             r = {}
-            # M7: de fora só vêm setup/updating/off/error; outro estado sem `preview` é a prévia de um agente antigo,
-            # e como prévia a próxima luz da conversa a desfaz (na camada externa ficaria presa)
-            previa = previa or cmd.get("state") not in ring.ESTADOS_DE_FORA
-            efeitos.append(("anel_previa" if previa else "anel", cmd.get("state")))
+            if cmd.get("state") == "error" and not previa:  # agente antigo: o erro momentâneo, não uma prévia
+                efeitos.append(("anel_flash", None))
+            else:
+                # M7: de fora só vêm setup/updating/off; outro estado sem `preview` é a prévia de um agente antigo,
+                # e como prévia a próxima luz da conversa a desfaz (na camada externa ficaria presa)
+                previa = previa or cmd.get("state") not in ring.ESTADOS_DE_FORA
+                efeitos.append(("anel_previa" if previa else "anel", cmd.get("state")))
         elif acao == "ring_countdown":  # 06/11: confirmação do reset de fábrica; seconds 0 cancela
             seg, atraso = cmd.get("seconds", 0), cmd.get("delay_s", 0)
             for v in (seg, atraso):
@@ -115,6 +118,12 @@ def executar(cmd: dict, ctl, timers, agora: float, vozes=None, sons_dir=None, es
                 raise ValueError("parametro_invalido")
             r = {"ligado": ligado}
             efeitos.append(("update_pendente", ligado))
+        elif acao == "server_down":  # o ServerWatch do agente: a Friday não responde; a luz persiste até on=False
+            ligado = cmd.get("on")
+            if not isinstance(ligado, bool):
+                raise ValueError("parametro_invalido")
+            r = {"on": ligado}
+            efeitos.append(("server_down", ligado))
         elif acao == "timers_parar":  # 24/11: a ferramenta `parar_timers` do bot; quem para é o maestro (efeito)
             nome = cmd.get("nome")
             if nome is not None and not isinstance(nome, str):
