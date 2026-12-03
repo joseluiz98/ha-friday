@@ -210,11 +210,11 @@ Requires the owner's OK for the paid proof (already given on 03/12: 2–3 runs, 
 - [ ] **Step 7:** Migration: dry-run (`python3 scripts/migrate_reminder_tools.py`) inside the container, read the plan with the owner-visible job names, then `--apply`; list the jobs again and confirm no `/reminder` job has `message` and that `cron list` still shows every job with the same schedule and `delivery`. Keep the pre-migration `cron list --json` saved at `/srv/friday/state/reminders-before-20261203.json` (mode 600) for rollback.
 - [ ] **Step 8:** Next scheduled real reminder (the next run in `cron list`) is watched live as the non-regression proof; Telegram must arrive as before.
 
-### Task 7: PR and release (controller; merge and tag need the owner's OK)
+### Task 7: PR (ready) and release (controller; merge and tag need the owner's OK)
 
 - [ ] **Step 1:** `git fetch origin`; if `origin/master` moved, merge it into the branch (no force-push). Push the branch.
 - [ ] **Step 2:** Final whole-branch review with Opus (read-only); fix findings.
-- [ ] **Step 3:** `gh pr create --draft --base master` with: the problem, the fix, tests, the live-proof evidence, and a **"Merge gate"** that is the promotion gate from the release notes (next reminder rings; sensor off for 48 h). The PR body ends with the two attribution lines for PRs.
+- [ ] **Step 3:** `gh pr create --base master` as a **ready** PR (not draft: in ha-friday the live proof happens in the alpha after the merge) with: the problem, the fix, tests, the live-proof evidence, and the **promotion gate** from the release notes (next reminder rings; sensor off for 48 h) written in the body. The PR body ends with the two attribution lines for PRs.
 - [ ] **Step 4:** After the owner's OK: merge, push master, tag `v0.4.10` as a **pre-release** (alpha) with notes from `docs/release-notes/v0.4.10.md` (use the `writing-friday-release-notes` skill), then watch the OTA offer. Promotion to stable only after the soak and the owner's OK.
 
 ---
