@@ -99,6 +99,43 @@ def test_main_create_calls_cron_add_once(capsys):
     assert capsys.readouterr().out.strip() == "created abc"
 
 
+@pytest.mark.parametrize("argv", [
+    ["create", "--name", "x", "--at", "2020-01-01T10:00:00", "--message", "m"],
+    ["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "m", "--tools-extra", "message"],
+])
+def test_main_refusal_makes_no_gateway_call(argv, capsys):
+    calls = []
+
+    def fake(method, params):
+        calls.append((method, params))
+        return {"id": "abc"}
+
+    assert criar.main(argv, call=fake, telegram_chat="123") == 2
+    assert calls == []
+    assert "error:" in capsys.readouterr().err
+
+
+def test_main_list_reads_top_level_next_run(capsys):
+    job = {"id": "r1", "name": "Mamão", "nextRunAtMs": 1765368000000,  # 2025-12-10T12:00:00Z
+           "delivery": {"completionDestination": {"mode": "webhook", "to": WEBHOOK}}, "state": {}}
+    assert criar.main(["list"], call=lambda m, p: {"jobs": [job]}) == 0
+    assert capsys.readouterr().out.strip() == "r1\t2025-12-10T12:00:00Z\tMamão"
+
+
+def test_main_list_prints_dash_without_next_run(capsys):
+    job = {"id": "r1", "name": "Mamão", "state": {},
+           "delivery": {"completionDestination": {"mode": "webhook", "to": WEBHOOK}}}
+    assert criar.main(["list"], call=lambda m, p: {"jobs": [job]}) == 0
+    assert capsys.readouterr().out.strip() == "r1\t-\tMamão"
+
+
+def test_main_list_falls_back_to_state_next_run(capsys):
+    job = {"id": "r1", "name": "Mamão", "state": {"nextRunAtMs": 1765368000000},
+           "delivery": {"completionDestination": {"mode": "webhook", "to": WEBHOOK}}}
+    assert criar.main(["list"], call=lambda m, p: {"jobs": [job]}) == 0
+    assert capsys.readouterr().out.strip() == "r1\t2025-12-10T12:00:00Z\tMamão"
+
+
 def test_main_list_filters_reminder_jobs(capsys):
     with_hook = {"id": "r1", "name": "Mamão",
                  "delivery": {"completionDestination": {"mode": "webhook", "to": WEBHOOK}}}

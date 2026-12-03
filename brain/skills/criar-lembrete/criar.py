@@ -77,7 +77,7 @@ def _is_reminder(job: dict) -> bool:
 
 
 def _next_run(job: dict) -> str:
-    ms = (job.get("state") or {}).get("nextRunAtMs")
+    ms = job.get("nextRunAtMs") or (job.get("state") or {}).get("nextRunAtMs")
     if not ms:
         return "-"
     return datetime.fromtimestamp(int(ms) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
