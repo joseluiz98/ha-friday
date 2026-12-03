@@ -21,6 +21,7 @@ CACHE_PATH = os.environ.get("FRIDAY_REMINDER_CACHE", "/srv/friday/state/reminder
 CACHE_TTL_S = 30 * 86400
 KEYS = ["reminders", "reminder_delivery_problem", "reminder_delivery_problem_attributes"]
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
+PREAMBLE_OPENING = "This is a scheduled reminder for "
 
 
 def pending(rows, now_ms: int) -> list[dict]:
@@ -41,7 +42,10 @@ def pending(rows, now_ms: int) -> list[dict]:
 
 
 def _message_text(message: str) -> str:
-    """The skill stores PREAMBLE + blank line + user text; keep the text after the first blank line."""
+    """Skill jobs store PREAMBLE + blank line + user text: keep the text after the first blank line.
+    Legacy jobs (no preamble) keep the whole message."""
+    if not message.startswith(PREAMBLE_OPENING):
+        return message
     parts = _BLANK_LINE.split(message, maxsplit=1)
     return parts[1] if len(parts) == 2 else message
 
@@ -114,8 +118,9 @@ def _silent(detail: dict) -> bool:
     return detail.get("deliverySuppressionReason") == "silent"
 
 
-def lost(run_rows, cache: dict, now_ms: int) -> list[dict]:
-    """run_rows = (source_id, ended_at_ms, detail_json) from task_runs; newest lost reminders first."""
+def lost(run_rows, cache: dict, now_ms: int, skip=frozenset()) -> list[dict]:
+    """run_rows = (source_id, ended_at_ms, detail_json) from task_runs; newest lost reminders first.
+    skip = ids of existing jobs that are not reminders (e.g. delivery mode none): their runs are ignored."""
     by_job: dict[str, list[tuple[int, dict]]] = {}
     for source_id, ended_at, detail_json in run_rows:
         if not isinstance(ended_at, (int, float)):
@@ -129,6 +134,8 @@ def lost(run_rows, cache: dict, now_ms: int) -> list[dict]:
 
     found = []
     for job_id, runs in by_job.items():
+        if job_id in skip:
+            continue
         for ended, detail in runs:
             if not _announced(detail) or ended < now_ms - LOST_WINDOW_MS:
                 continue
@@ -150,13 +157,14 @@ def sample(db: str = DB, cache_path: str = CACHE_PATH) -> dict:
         jobs = con.execute("select job_id, job_json, state_json from cron_jobs").fetchall()
         cache = remember([(job_id, job_json) for job_id, job_json, _ in jobs], load_cache(cache_path))
         save_cache(cache_path, cache)
+        others = {job_id for job_id, _, _ in jobs} - set(cache)  # existing jobs that are not reminders
         # The new feature must never break `reminders`: a missing or drifted task_runs only blanks its own keys.
         try:
             runs = con.execute(
                 "select source_id, ended_at, detail_json from task_runs "
                 "where runtime='cron' and status='succeeded' and ended_at >= ?",
                 (now_ms - LOST_WINDOW_MS,)).fetchall()
-            items = lost(runs, cache, now_ms)
+            items = lost(runs, cache, now_ms, skip=others)
         except sqlite3.Error:
             items = None
     finally:
