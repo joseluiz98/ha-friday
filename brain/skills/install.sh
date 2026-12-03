@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs OUR brain skills into the OpenClaw workspace, rendering {DONO}, {OWNER_NOTIFY} and {SAT_OFFICE} from the
+# Installs OUR brain skills into the OpenClaw workspace, rendering {DONO}, {OWNER_NOTIFY}, {SAT_OFFICE} and {TELEGRAM_CHAT} from the
 # local config. Skills the brain created itself (Skill Workshop) are never touched. No restart: the brain reads skills
 # when it opens them.
 set -euo pipefail
@@ -16,7 +16,8 @@ with open(local, encoding="utf-8") as f:
         s = raw.strip()
         if s and not s.startswith("#") and "=" in s:
             k, _, v = s.partition("="); env[k.strip()] = v.strip().strip('"').strip("'")
-keys = {"{DONO}": "FRIDAY_OWNER_NAME", "{OWNER_NOTIFY}": "FRIDAY_OWNER_NOTIFY", "{SAT_OFFICE}": "FRIDAY_SAT_OFFICE"}
+keys = {"{DONO}": "FRIDAY_OWNER_NAME", "{OWNER_NOTIFY}": "FRIDAY_OWNER_NOTIFY", "{SAT_OFFICE}": "FRIDAY_SAT_OFFICE",
+        "{TELEGRAM_CHAT}": "FRIDAY_TELEGRAM_CHAT"}
 missing = [k for k in keys.values() if not env.get(k)]
 if missing:
     sys.exit(f"missing from {local}: {', '.join(missing)}")
@@ -34,7 +35,8 @@ ours = sorted(d for d in os.listdir(here) if os.path.isdir(os.path.join(here, d)
 for skill in ours:
     stage = os.path.join(ws, "skills", f".{skill}.new")
     shutil.rmtree(stage, ignore_errors=True)
-    for root, _d, files in os.walk(os.path.join(here, skill)):
+    for root, dirs, files in os.walk(os.path.join(here, skill)):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
         for name in files:
             src = os.path.join(root, name)
             render(src, os.path.join(stage, os.path.relpath(src, os.path.join(here, skill))))

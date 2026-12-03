@@ -1,0 +1,184 @@
+"""Skill criar-lembrete: a reminder job has a fixed delivery shape (Telegram + webhook to the satellite)."""
+import importlib.util
+import os
+import pathlib
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SKILL = ROOT / "brain/skills/criar-lembrete"
+sys.dont_write_bytecode = True  # no __pycache__ inside the skill folder (install renders every file there)
+spec = importlib.util.spec_from_file_location("criar", SKILL / "criar.py")
+criar = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(criar)
+
+NOW = datetime(2026, 12, 3, tzinfo=timezone.utc)
+WEBHOOK = "http://127.0.0.1:7860/reminder"
+
+
+def _job(**kw):
+    args = dict(name="Mamão", message="comprar mamão", at="2026-12-10T09:00:00", cron=None,
+                telegram_chat="123", now=NOW)
+    args.update(kw)
+    return criar.build_job(**args)
+
+
+def test_one_shot_shape():
+    job = _job()
+    assert job["schedule"] == {"kind": "at", "at": "2026-12-10T12:00:00Z"}
+    assert job["deleteAfterRun"] is True
+    assert job["sessionTarget"] == "isolated"
+    assert job["delivery"] == {"mode": "announce", "channel": "telegram", "to": "123",
+                               "completionDestination": {"mode": "webhook", "to": WEBHOOK}}
+    assert job["payload"]["toolsAllow"] == criar.REMINDER_TOOLS
+    assert job["payload"]["message"].endswith("comprar mamão")
+    assert job["payload"]["message"].startswith(criar.PREAMBLE)
+
+
+def test_cron_shape():
+    job = _job(at=None, cron="0 9 14-20 * *")
+    assert job["schedule"] == {"kind": "cron", "expr": "0 9 14-20 * *", "tz": "America/Sao_Paulo"}
+    assert "deleteAfterRun" not in job
+
+
+def test_at_with_offset_is_converted_to_utc():
+    assert _job(at="2026-12-10T09:00:00-03:00")["schedule"]["at"] == "2026-12-10T12:00:00Z"
+
+
+def test_empty_message_refused():
+    with pytest.raises(ValueError):
+        _job(message="   ")
+
+
+def test_past_time_refused():
+    with pytest.raises(ValueError):
+        _job(at="2026-12-01T09:00:00")
+
+
+def test_exactly_one_of_at_or_cron():
+    with pytest.raises(ValueError):
+        _job(cron="0 9 * * *")  # both
+    with pytest.raises(ValueError):
+        _job(at=None, cron=None)  # neither
+
+
+@pytest.mark.parametrize("tool", sorted(criar.FORBIDDEN_TOOLS))
+def test_forbidden_extra_tools_refused(tool):
+    with pytest.raises(ValueError):
+        _job(tools_extra=[tool])
+
+
+def test_extra_tool_is_appended():
+    assert _job(tools_extra=["exec"])["payload"]["toolsAllow"] == criar.REMINDER_TOOLS + ["exec"]
+
+
+def test_no_forbidden_tool_in_default_list():
+    assert set(criar.REMINDER_TOOLS).isdisjoint(criar.FORBIDDEN_TOOLS)
+
+
+def test_thinking_only_when_given():
+    assert "thinking" not in _job()["payload"]
+    assert _job(thinking="low")["payload"]["thinking"] == "low"
+
+
+def test_main_create_calls_cron_add_once(capsys):
+    calls = []
+
+    def fake(method, params):
+        calls.append((method, params))
+        return {"id": "abc"}
+
+    rc = criar.main(["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "m"],
+                    call=fake, telegram_chat="123")
+    assert rc == 0
+    assert len(calls) == 1 and calls[0][0] == "cron.add"
+    assert calls[0][1]["delivery"]["to"] == "123"
+    assert capsys.readouterr().out.strip() == "created abc"
+
+
+@pytest.mark.parametrize("argv", [
+    ["create", "--name", "x", "--at", "2020-01-01T10:00:00", "--message", "m"],
+    ["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "m", "--tools-extra", "message"],
+])
+def test_main_refusal_makes_no_gateway_call(argv, capsys):
+    calls = []
+
+    def fake(method, params):
+        calls.append((method, params))
+        return {"id": "abc"}
+
+    assert criar.main(argv, call=fake, telegram_chat="123") == 2
+    assert calls == []
+    assert "error:" in capsys.readouterr().err
+
+
+def test_main_list_reads_top_level_next_run(capsys):
+    job = {"id": "r1", "name": "Mamão", "nextRunAtMs": 1765368000000,  # 2025-12-10T12:00:00Z
+           "delivery": {"completionDestination": {"mode": "webhook", "to": WEBHOOK}}, "state": {}}
+    assert criar.main(["list"], call=lambda m, p: {"jobs": [job]}) == 0
+    assert capsys.readouterr().out.strip() == "r1\t2025-12-10T12:00:00Z\tMamão"
+
+
+def test_main_list_prints_dash_without_next_run(capsys):
+    job = {"id": "r1", "name": "Mamão", "state": {},
+           "delivery": {"completionDestination": {"mode": "webhook", "to": WEBHOOK}}}
+    assert criar.main(["list"], call=lambda m, p: {"jobs": [job]}) == 0
+    assert capsys.readouterr().out.strip() == "r1\t-\tMamão"
+
+
+def test_main_list_falls_back_to_state_next_run(capsys):
+    job = {"id": "r1", "name": "Mamão", "state": {"nextRunAtMs": 1765368000000},
+           "delivery": {"completionDestination": {"mode": "webhook", "to": WEBHOOK}}}
+    assert criar.main(["list"], call=lambda m, p: {"jobs": [job]}) == 0
+    assert capsys.readouterr().out.strip() == "r1\t2025-12-10T12:00:00Z\tMamão"
+
+
+def test_main_list_filters_reminder_jobs(capsys):
+    with_hook = {"id": "r1", "name": "Mamão",
+                 "delivery": {"completionDestination": {"mode": "webhook", "to": WEBHOOK}}}
+    without = {"id": "o1", "name": "Outro", "delivery": {"mode": "announce"}}
+
+    def fake(method, params):
+        assert (method, params) == ("cron.list", {})
+        return {"jobs": [with_hook, without]}
+
+    assert criar.main(["list"], call=fake) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 1 and lines[0].split("\t")[0] == "r1" and lines[0].endswith("\tMamão")
+
+
+def test_main_cancel_calls_cron_remove():
+    calls = []
+
+    def fake(method, params):
+        calls.append((method, params))
+        return {}
+
+    assert criar.main(["cancel", "abc"], call=fake) == 0
+    assert calls == [("cron.remove", {"id": "abc"})]
+
+
+def test_main_returns_2_on_refusal(capsys):
+    def fake(method, params):
+        raise AssertionError("must not call the gateway")
+
+    rc = criar.main(["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "   "],
+                    call=fake, telegram_chat="123")
+    assert rc == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_install_renders_telegram_chat(tmp_path):
+    ws = tmp_path / "ws"
+    env_file = tmp_path / "cfg.env"
+    env_file.write_text("FRIDAY_OWNER_NAME=Alex\nFRIDAY_OWNER_NOTIFY=notify/x\nFRIDAY_SAT_OFFICE=sat-0a1b2c\n"
+                        "FRIDAY_TELEGRAM_CHAT=999\n")
+    env = {**os.environ, "FRIDAY_WORKSPACE": str(ws), "FRIDAY_LOCAL_CONFIG": str(env_file),
+           "FRIDAY_VERSION_LINE": "v0.2.0 0123456789abcdef0123456789abcdef01234567"}
+    r = subprocess.run(["bash", str(ROOT / "brain/skills/install.sh")], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    text = (ws / "skills" / "criar-lembrete" / "criar.sh").read_text()
+    assert "999" in text and "{TELEGRAM_CHAT}" not in text

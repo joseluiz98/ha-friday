@@ -272,6 +272,8 @@ def capabilities(proxmox: bool) -> list[dict]:
         {**VOICE_DESCRIPTOR, "available": True},
         {**RESTART_DESCRIPTOR, "available": True},
         reminders.DESCRIPTOR,
+        s("reminder_delivery_problem", "Reminder not delivered", platform="binary_sensor",
+          device_class="problem", icon="mdi:bell-alert-outline", **diag),
         s("ota_auto_install", "Automatic updates", platform="switch", category="config", icon="mdi:update"),
         s("ota_check_now", "Check for updates", platform="button", category="config", icon="mdi:cloud-refresh"),
         s("ota_server", "Server software", platform="update", **diag),

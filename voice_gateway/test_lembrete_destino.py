@@ -61,6 +61,19 @@ class TestDestinoDoLembrete(unittest.TestCase):
     def test_fato_num_lugar_so(self):
         self.assertNotIn("completionDestination", open(SKILL).read())
 
+    def test_agents_aponta_para_a_skill_de_lembretes(self):
+        repo = os.path.join(AQUI, "..", "brain", "skills", "criar-lembrete", "criar.py")
+        instalada = f"{WS}/skills/criar-lembrete/criar.py"
+        caminho = repo if os.path.exists(repo) else instalada
+        if not os.path.exists(caminho):
+            self.skipTest("sem a skill criar-lembrete (nem no repo nem no workspace)")
+        with open(AGENTS) as f:
+            self.assertIn("criar-lembrete", f.read(), "o AGENTS.md não aponta para a skill criar-lembrete")
+        with open(caminho) as f:
+            m = re.search(r'WEBHOOK_URL = "([^"]+)"', f.read())
+        self.assertIsNotNone(m, "a skill criar-lembrete não define WEBHOOK_URL")
+        self.assertEqual(m.group(1), delivery_do_agents()["completionDestination"]["to"])
+
 
 if __name__ == "__main__":
     unittest.main()
