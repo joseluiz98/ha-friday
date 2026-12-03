@@ -159,3 +159,37 @@ def test_descriptor_for_the_binary_sensor():
     found = [d for d in c.capabilities(False) if d.get("key") == "reminder_delivery_problem"]
     assert len(found) == 1
     assert found[0]["platform"] == "binary_sensor" and found[0]["device_class"] == "problem"
+
+
+def test_sample_survives_missing_task_runs_table(tmp_path):
+    now_ms = int(time.time() * 1000)
+    db = tmp_path / "openclaw.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table cron_jobs (job_id TEXT, job_json TEXT, state_json TEXT)")
+    body = {"name": "Remedio", "enabled": True, "delivery": {"completionDestination": {"to": HOOK}},
+            "payload": {"message": "P\n\ntext"}}
+    con.execute("insert into cron_jobs values (?, ?, ?)",
+                ("j1", json.dumps(body), json.dumps({"nextRunAtMs": now_ms + 3_600_000})))
+    con.commit()
+    con.close()
+    out = r.sample(str(db), cache_path=tmp_path / "c.json")
+    assert [item["name"] for item in out["reminders"]] == ["Remedio"]
+    assert out["reminder_delivery_problem"] is None
+    assert out["reminder_delivery_problem_attributes"] is None
+
+
+def test_remember_drops_entry_with_non_numeric_seen():
+    cache = {"a": {"name": "x", "message": "y", "seen": "x"},
+             "b": {"name": "x", "message": "y"},
+             "c": {"name": "x", "message": "y", "seen": True},
+             "fresh": {"name": "x", "message": "y", "seen": time.time()}}
+    out = r.remember([], cache)
+    assert "a" not in out and "b" not in out and "c" not in out
+    assert "fresh" in out
+
+
+def test_keys_constant_matches_the_published_keys(tmp_path):
+    now_ms = int(time.time() * 1000)
+    db = tmp_path / "openclaw.sqlite"
+    _make_db(db, [job("j1", "Remedio")], [run("j1", now_ms - 1000, summary="ok")])
+    assert set(r.KEYS) == set(r.sample(str(db), cache_path=tmp_path / "c.json").keys())

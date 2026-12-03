@@ -19,6 +19,7 @@ DESCRIPTOR = {"key": "reminders", "platform": "sensor", "name": "Reminders", "hi
 LOST_WINDOW_MS = 24 * 3600 * 1000
 CACHE_PATH = os.environ.get("FRIDAY_REMINDER_CACHE", "/srv/friday/state/reminder-jobs.json")
 CACHE_TTL_S = 30 * 86400
+KEYS = ["reminders", "reminder_delivery_problem", "reminder_delivery_problem_attributes"]
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 
 
@@ -45,6 +46,16 @@ def _message_text(message: str) -> str:
     return parts[1] if len(parts) == 2 else message
 
 
+def _fresh(entry) -> bool:
+    """A cache entry counts only if it is a dict with a numeric (not bool) `seen` inside the TTL."""
+    if not isinstance(entry, dict):
+        return False
+    seen = entry.get("seen")
+    if isinstance(seen, bool) or not isinstance(seen, (int, float)):
+        return False
+    return time.time() - seen <= CACHE_TTL_S
+
+
 def remember(job_rows, cache: dict) -> dict:
     """job_rows = (job_id, job_json) for every job; caches the name and text of the reminder jobs.
 
@@ -62,7 +73,7 @@ def remember(job_rows, cache: dict) -> dict:
         message = (job.get("payload") or {}).get("message") or ""
         cache[job_id] = {"name": job.get("name") or job.get("displayName"),
                          "message": _message_text(message), "seen": now}
-    for job_id in [k for k, v in cache.items() if not isinstance(v, dict) or now - (v.get("seen") or 0) > CACHE_TTL_S]:
+    for job_id in [k for k, v in cache.items() if not _fresh(v)]:
         del cache[job_id]
     return cache
 
@@ -137,17 +148,22 @@ def sample(db: str = DB, cache_path: str = CACHE_PATH) -> dict:
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
     try:
         jobs = con.execute("select job_id, job_json, state_json from cron_jobs").fetchall()
-        runs = con.execute(
-            "select source_id, ended_at, detail_json from task_runs "
-            "where runtime='cron' and status='succeeded' and ended_at >= ?",
-            (now_ms - LOST_WINDOW_MS,)).fetchall()
+        cache = remember([(job_id, job_json) for job_id, job_json, _ in jobs], load_cache(cache_path))
+        save_cache(cache_path, cache)
+        # The new feature must never break `reminders`: a missing or drifted task_runs only blanks its own keys.
+        try:
+            runs = con.execute(
+                "select source_id, ended_at, detail_json from task_runs "
+                "where runtime='cron' and status='succeeded' and ended_at >= ?",
+                (now_ms - LOST_WINDOW_MS,)).fetchall()
+            items = lost(runs, cache, now_ms)
+        except sqlite3.Error:
+            items = None
     finally:
         con.close()
-    cache = remember([(job_id, job_json) for job_id, job_json, _ in jobs], load_cache(cache_path))
-    save_cache(cache_path, cache)
-    items = lost(runs, cache, now_ms)
+    problem, attributes = (None, None) if items is None else (bool(items), {"items": items} if items else None)
     return {
         "reminders": pending([(job_json, state_json) for _, job_json, state_json in jobs], now_ms),
-        "reminder_delivery_problem": bool(items),
-        "reminder_delivery_problem_attributes": {"items": items} if items else None,
+        "reminder_delivery_problem": problem,
+        "reminder_delivery_problem_attributes": attributes,
     }
