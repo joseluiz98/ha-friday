@@ -365,6 +365,34 @@ class TestPortaoDeVozNoRegistro(unittest.TestCase):
         self.assertNotIn("speakerGate", t.ela_parou(7.0))
 
 
+    def test_dois_segmentos_no_mesmo_turno_da_pi_guardam_cada_registro(self):
+        # um corte (trimmed) e um seguimento forwarded na mesma conversa da Pi: o 2º não pode apagar o 1º
+        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        t.usuario("primeira parte", 1.0)
+        self.assertIsNone(t.portao_voz({"action": "trimmed", "heldMs": 3000, "threshold": 0.47, "windows": [],
+                                        "activationId": "0123456789ab"}, 1))
+        segundo = t.portao_voz({"action": "forwarded", "heldMs": 1500, "threshold": 0.47, "windows": []}, 2,
+                               5.0)
+        self.assertEqual(segundo["speakerGate"]["action"], "forwarded")
+        self.assertEqual(segundo["prompt"], "")
+        t.ela("resposta")
+        r = t.ela_parou(6.0)
+        self.assertEqual(r["speakerGate"]["action"], "trimmed")
+        self.assertEqual(r["speakerGate"]["activationId"], "0123456789ab")
+        self.assertEqual(r["prompt"], "primeira parte")
+
+    def test_segmento_seguinte_nao_entra_no_turno_ja_fechado(self):
+        # depois da linha da conversa sair, o próximo registro volta a ser o do turno seguinte
+        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        t.usuario("um", 1.0)
+        t.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47, "windows": []}, 1)
+        t.ela("ok")
+        t.ela_parou(2.0)
+        t.usuario("dois", 3.0)
+        t.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47, "windows": []}, 2)
+        t.ela("ok")
+        self.assertEqual(t.ela_parou(4.0)["speakerGate"]["action"], "forwarded")
+
 
 if __name__ == "__main__":
     unittest.main()

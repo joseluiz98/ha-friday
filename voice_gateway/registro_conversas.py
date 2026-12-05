@@ -75,11 +75,13 @@ class Turnos:
     def portao_voz(self, d, n=None, agora=None):
         """Registro do portão de voz (PortaoDeVoz, ao encerrar o turno n do portão).
 
-        Devolve uma linha própria quando o turno não pertence a esta conversa: descartado (sem resposta da Friday)
-        ou fechado depois da fala da Friday. Senão, guarda o registro para a linha desta conversa."""
+        Devolve uma linha própria quando o turno não pertence a esta conversa: descartado (sem resposta da Friday),
+        fechado depois da fala da Friday, ou um segundo segmento na mesma conversa (o 1º já ficou guardado). Senão,
+        guarda o registro para a linha desta conversa."""
         if not (isinstance(d, dict) and d):
             return None
-        if d.get("action") == "dropped" or (n is not None and n <= self._corte_portao):
+        if (d.get("action") == "dropped" or (n is not None and n <= self._corte_portao)
+                or self._speaker_gate is not None):
             self.numero += 1
             return _linha(self.chave, self.sessao, self.alvo, "", "", True, None, None, [], self.numero,
                           agora if agora is not None else 0.0, self.whisper, speaker_gate=dict(d),
