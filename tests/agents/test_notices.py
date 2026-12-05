@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+import time
 
 import pytest
 
@@ -176,6 +177,31 @@ def test_texto_is_one_sentence_per_kind():
 def test_texto_uses_device_name_else_generic():
     assert texto("routing_fallback", {"device": "satélite da sala"}).startswith("O satélite da sala")
     assert texto("routing_fallback", {}).startswith("O satélite ")
+
+
+def test_texto_listen_beam_exact_sentences_from_feixe_payloads():
+    # Field names are the ones feixe_escuta.py emits (deg; from_deg/to_deg; state/reason/retry_at).
+    sala = {"device": "satélite da sala"}
+    assert texto("listen_beam_learned", {**sala, "deg": 120}) == (
+        "O satélite da sala aprendeu de onde você costuma falar (120 graus)."
+    )
+    assert texto("listen_beam_moved", {**sala, "from_deg": 120, "to_deg": 90}) == (
+        "O satélite da sala mudou o lado de onde escuta, de 120 graus para 90 graus."
+    )
+    epoch = 1_700_000_000
+    hora = time.strftime("%H:%M", time.localtime(epoch))
+    assert texto("listen_beam_guard", {**sala, "state": "off", "reason": "overload_rate", "retry_at": epoch}) == (
+        f"O satélite da sala pausou os ajustes automáticos do lado de escuta até {hora}."
+    )
+    assert texto("listen_beam_guard", {**sala, "state": "on"}) == (
+        "O satélite da sala voltou a ajustar sozinho o lado de escuta."
+    )
+
+
+def test_texto_guard_off_without_retry_at_has_no_time():
+    assert texto("listen_beam_guard", {"state": "off", "reason": "worker_dead"}) == (
+        "O satélite pausou os ajustes automáticos do lado de escuta."
+    )
 
 
 def test_texto_unknown_kind_raises():

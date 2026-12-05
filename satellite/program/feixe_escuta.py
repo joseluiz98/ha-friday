@@ -40,13 +40,15 @@ class FeixeEscuta:
         novo = resultado.get("theta_deg")
         eventos = []
         if novo is None:
+            # Direção perdida: a próxima aprendizagem volta a avisar (sem tipo de aviso novo para isso).
             self.theta_deg = None
+            self._avisou_aprendido = False
             return eventos
         anterior = self.theta_deg
         if anterior is None:
             if not self._avisou_aprendido:
                 self._avisou_aprendido = True
-                eventos.append({"aviso": "listen_beam_learned", "theta_deg": novo, "t": agora})
+                eventos.append({"aviso": "listen_beam_learned", "deg": novo, "t": agora})
         elif escuta.moveu(anterior, novo):
             eventos.append({"aviso": "listen_beam_moved", "from_deg": anterior, "to_deg": novo, "t": agora})
         self.theta_deg = novo

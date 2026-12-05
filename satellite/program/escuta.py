@@ -42,7 +42,7 @@ def _span(k: int) -> set:
 
 def _ler(caminho: str) -> list:
     try:
-        with open(caminho) as f:
+        with open(os.path.expanduser(caminho)) as f:
             linhas = f.read().splitlines()
     except OSError:
         return []
@@ -50,16 +50,26 @@ def _ler(caminho: str) -> list:
     for ln in linhas:
         try:
             r = json.loads(ln)
-            out.append({"t": float(r["t"]), "deg": float(r["deg"]) % 360, "beam": str(r.get("beam", ""))})
+            t, deg = float(r["t"]), float(r["deg"])
         except (ValueError, KeyError, TypeError):
             continue
+        if not (math.isfinite(t) and math.isfinite(deg)):
+            continue  # NaN/Infinity no arquivo: linha descartada, nunca levanta
+        out.append({"t": t, "deg": deg % 360, "beam": str(r.get("beam", ""))})
     return out
 
 
 def registrar(caminho: str, graus: float, feixe: str, agora: float) -> None:
-    """Acrescenta uma direção (graus) e poda o que tem mais de 7 dias. Escrita atômica (como doa.registrar_direcao)."""
+    """Acrescenta uma direção (graus) e poda o que tem mais de 7 dias. Escrita atômica (como doa.registrar_direcao).
+    Valor não finito (NaN/inf) é ignorado sem levantar exceção. Cria a pasta do arquivo se faltar."""
+    if not (math.isfinite(graus) and math.isfinite(agora)):
+        return
+    caminho = os.path.expanduser(caminho)
     mantidas = [r for r in _ler(caminho) if r["t"] >= agora - HISTORICO_S]
     mantidas.append({"t": agora, "deg": round(graus % 360, 1), "beam": feixe})
+    pasta = os.path.dirname(caminho)
+    if pasta:
+        os.makedirs(pasta, exist_ok=True)
     tmp = caminho + ".tmp"
     with open(tmp, "w") as f:
         f.write("".join(json.dumps(r) + "\n" for r in mantidas))

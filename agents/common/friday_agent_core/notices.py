@@ -46,6 +46,19 @@ def _lista(items: list) -> str:
     return ", ".join(names[:-1]) + " e " + names[-1]
 
 
+def _hora(value: Any) -> str | None:
+    """retry_at as local HH:MM when it is an epoch number; a non-empty text is shown as it is."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return time.strftime("%H:%M", time.localtime(float(value)))
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(value).strip()
+    return text or None
+
+
 def texto(kind: str, data: dict) -> str:
     """One plain Portuguese sentence for the owner. Never names internals (XVF, agente, servidor, modelo, feixe)."""
     s = _sujeito(data)
@@ -59,10 +72,10 @@ def texto(kind: str, data: dict) -> str:
             return f"{s} mudou o lado de onde escuta."
         return f"{s} mudou o lado de onde escuta, de {_graus(a)} para {_graus(b)}."
     if kind == "listen_beam_guard":
-        if data.get("state") == "on":
-            retry = data.get("retry_at")
-            nova = f"; nova tentativa em {retry}" if retry else ""
-            return f"{s} pausou os ajustes automáticos do lado de escuta{nova}."
+        if data.get("state") == "off":
+            quando = _hora(data.get("retry_at"))
+            ate = f" até {quando}" if quando else ""
+            return f"{s} pausou os ajustes automáticos do lado de escuta{ate}."
         return f"{s} voltou a ajustar sozinho o lado de escuta."
     if kind == "routing_fallback":
         return f"{s} não conseguiu escolher de que lado escutar e usou o ajuste padrão."

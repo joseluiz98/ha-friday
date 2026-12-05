@@ -32,7 +32,8 @@ class TestAprendizado(unittest.TestCase):
     def test_first_learn_emits_learned_once(self):
         f = feixe_escuta.FeixeEscuta(relogio=lambda: T0)
         ev = f.aprendeu(_aprendido(178.0), T0)
-        self.assertEqual(ev, [{"aviso": "listen_beam_learned", "theta_deg": 178.0, "t": T0}])
+        self.assertEqual(ev, [{"aviso": "listen_beam_learned", "deg": 178.0, "t": T0}])
+        self.assertEqual(set(ev[0]), {"aviso", "deg", "t"})
         self.assertEqual(f.aprendeu(_aprendido(178.5), T0 + 1), [])
 
     def test_move_over_20_emits_moved(self):
@@ -40,7 +41,17 @@ class TestAprendizado(unittest.TestCase):
         self.assertEqual(f.aprendeu(_aprendido(195.0), T0 + 1), [])
         ev = f.aprendeu(_aprendido(220.0), T0 + 2)
         self.assertEqual(ev, [{"aviso": "listen_beam_moved", "from_deg": 195.0, "to_deg": 220.0, "t": T0 + 2}])
+        self.assertEqual(set(ev[0]), {"aviso", "from_deg", "to_deg", "t"})
         self.assertEqual(f.theta_deg, 220.0)
+
+    def test_relearn_after_losing_direction_emits_learned_again(self):
+        f = _pronto()
+        f.aprendeu(_aprendido(None), T0 + 1)
+        self.assertIsNone(f.theta_deg)
+        self.assertFalse(f.quer_ligado(T0 + 2))
+        ev = f.aprendeu(_aprendido(90.0), T0 + 3)
+        self.assertEqual(ev, [{"aviso": "listen_beam_learned", "deg": 90.0, "t": T0 + 3}])
+        self.assertEqual(f.aprendeu(_aprendido(90.0), T0 + 4), [])
 
 
 class TestGuarda(unittest.TestCase):
@@ -50,12 +61,15 @@ class TestGuarda(unittest.TestCase):
         ev = f.saude(0.97, 0.1, True, T0 + 100)
         self.assertEqual(ev, [{"aviso": "listen_beam_guard", "state": "off",
                                "reason": "overload_rate", "retry_at": T0 + 700}])
+        self.assertEqual(set(ev[0]), {"aviso", "state", "reason", "retry_at"})
         self.assertFalse(f.ligado)
         self.assertFalse(f.quer_ligado(T0 + 699))
         self.assertEqual(f.motivo_desligado, "overload_rate")
         self.assertTrue(f.quer_ligado(T0 + 700))
         self.assertTrue(f.ligado)
-        self.assertEqual(f.drenar_avisos(), [{"aviso": "listen_beam_guard", "state": "on"}])
+        on = f.drenar_avisos()
+        self.assertEqual(on, [{"aviso": "listen_beam_guard", "state": "on"}])
+        self.assertEqual(set(on[0]), {"aviso", "state"})
         self.assertEqual(f.drenar_avisos(), [])
 
     def test_rate_at_threshold_is_healthy(self):

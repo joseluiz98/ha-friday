@@ -42,6 +42,47 @@ class TestRegistrar(unittest.TestCase):
         self.assertFalse(os.path.exists(self.p + ".tmp"))
 
 
+class TestRobustez(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.p = os.path.join(self._dir.name, "escuta_direcoes.ndjson")
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def test_nan_and_inf_lines_are_ignored_not_fatal(self):
+        linhas = [(AGORA - 60, 178.0, "auto")] * 12
+        with open(self.p, "w") as f:
+            for t, g, b in linhas:
+                f.write(json.dumps({"t": t, "deg": g, "beam": b}) + "\n")
+            f.write('{"t": ' + str(AGORA - 60) + ', "deg": NaN, "beam": "auto"}\n')
+            f.write('{"t": NaN, "deg": 100.0, "beam": "listen"}\n')
+            f.write('{"t": ' + str(AGORA - 60) + ', "deg": Infinity, "beam": "listen"}\n')
+        r = escuta.aprender(self.p, AGORA)
+        self.assertEqual(r["samples"], 12)
+        self.assertEqual(r["by_beam"], {"auto": 12, "listen": 0})
+        self.assertAlmostEqual(r["theta_deg"], 175.0, delta=5.0)
+
+    def test_registrar_ignores_non_finite_without_raise(self):
+        escuta.registrar(self.p, float("nan"), "auto", AGORA)
+        escuta.registrar(self.p, 10.0, "auto", float("inf"))
+        self.assertFalse(os.path.exists(self.p))
+
+    def test_expands_user_and_creates_parent_dir(self):
+        antigo = os.environ.get("HOME")
+        os.environ["HOME"] = self._dir.name
+        try:
+            escuta.registrar("~/satelite/estado/escuta_direcoes.ndjson", 42.0, "listen", AGORA)
+        finally:
+            if antigo is None:
+                del os.environ["HOME"]
+            else:
+                os.environ["HOME"] = antigo
+        destino = os.path.join(self._dir.name, "satelite", "estado", "escuta_direcoes.ndjson")
+        self.assertTrue(os.path.exists(destino))
+        self.assertEqual(escuta.aprender(destino, AGORA)["by_beam"], {"auto": 0, "listen": 1})
+
+
 class TestAprender(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
