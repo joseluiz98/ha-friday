@@ -48,8 +48,9 @@ SEM_ACEITE_SEGUIDO_S = 6.0   # 05/12 (B): sem janela aceita em tanto áudio, o s
 
 
 class DecisorTurno:
-    def __init__(self, primeiro, limiar, rate=16000, relogio=time.monotonic):
+    def __init__(self, primeiro, limiar, rate=16000, relogio=time.monotonic, continuacao=False):
         self._primeiro = primeiro
+        self._continuacao = continuacao      # 05/12 (C): segmento aberto depois de um corte/descarte com a Pi aberta
         self._limiar = limiar
         self._relogio = relogio
         self._bps = rate * 2                 # bytes por segundo
@@ -194,7 +195,7 @@ class DecisorTurno:
             self._fechado = True
             return acoes
         # SEGURANDO: nenhuma janela aceita ainda.
-        if not self._primeiro and total < self._hop:
+        if not self._primeiro and not self._continuacao and total < self._hop:
             self._iniciar(acoes)
             self._enviar(acoes, self._buf[0:total])
             self._enviado = total
@@ -560,7 +561,7 @@ class PortaoDeVoz(FrameProcessor):
         com número de turno próprio (o registro sai por segmento) e sem a palavra de ativação."""
         self._segmento = False
         self._n += 1
-        t = _Turno(DecisorTurno(False, self._limiar, rate=RATE), self._n, self._limiar)
+        t = _Turno(DecisorTurno(False, self._limiar, rate=RATE, continuacao=True), self._n, self._limiar)
         self._turno = t
         self._fo_drenar()
         return t

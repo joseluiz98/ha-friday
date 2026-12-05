@@ -251,6 +251,14 @@ class TestDecisorTurno(unittest.TestCase):
         self.assertEqual(len(acoes[1][1]), 32000)
         self.assertEqual(d.registro()["action"], "forwarded_short")
 
+    def test_continuation_shorter_than_1_5s_is_dropped(self):
+        # 05/12 owner rule: an unrecognised continuation is noise, so it is dropped, not forwarded
+        d = DecisorTurno(False, 0.47, continuacao=True)
+        d.audio(s(1.0))
+        acoes = d.fim_da_fala()
+        self.assertEqual(tipos(acoes), ["descartado"])
+        self.assertEqual(d.registro()["action"], "dropped")
+
     def test_turn_ends_between_1_5_and_3s_scores_what_exists(self):
         d = DecisorTurno(False, 0.47)
         d.audio(s(2.0))
@@ -649,6 +657,42 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertEqual(len(self.saida), antes)
         self.assertEqual(self.registros[-1][1]["action"], "dropped")
+
+    async def test_short_segment_after_trim_and_pi_stop_is_dropped_without_frames(self):
+        g = await self.montar()
+        await self.fala(g)                      # turno 1: aceito na janela 0, depois cortado aos 6 s
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await asyncio.sleep(0.01)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(3)
+        self.pontuar.responde(1, 0.10)
+        self.pontuar.responde(2, 0.10)
+        await asyncio.sleep(0.01)
+        antes = len(self.saida)
+        await self.quadro(g, entrada(1.0))      # Pi ainda aberta: seguimento curto (menos de 1.5 s), sem voz
+        await self.para(g)                      # Stop da Pi fecha o segmento
+        await asyncio.sleep(0.01)
+        self.assertEqual(len(self.saida), antes)
+        self.assertEqual(self.registros[-1][1]["action"], "dropped")
+
+    async def test_real_short_followup_turn_is_still_forwarded(self):
+        # um turno novo da Pi (com speech_started) de 1 s, tipo "sim", segue como antes
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        antes = len(self.saida)
+        await self.fala(g)
+        await self.quadro(g, entrada(1.0))
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio", "stop"])
+        self.assertEqual(self.registros[-1][1]["action"], "forwarded_short")
 
     async def test_audio_between_turns_passes_through(self):
         g = await self.montar()
