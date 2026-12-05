@@ -471,11 +471,15 @@ class Satelite:
                 print(json.dumps({"two_beam_history_error": str(e)}), flush=True)
         return pi
 
-    def _linha_modo(self, pi, motivo):
-        """`two_beam_mode`: one line per conversation, at connect."""
-        a, t = self._beam_deg() if pi else (None, None)
-        razao = motivo or (self.doa_regra.ultima_decisao if self.doa_regra is not None else "not_permitted")
-        print(json.dumps({"two_beam_mode": {"mode": "pi" if pi else "v046", "reason": razao, "beam_a_deg": r1(a),
+    def _linha_modo(self, pi, motivo, desbloqueado=False):
+        """`two_beam_mode`: one line per conversation, at connect. `desbloqueado`: a Pi dirige sem a trava (13b)."""
+        a, t = self._beam_deg() if pi else (None, None)  # sem trava, os feixes não estão travados: nada a informar
+        if desbloqueado:
+            modo, razao = "pi_unlocked", "lock_failed"
+        else:
+            modo = "pi" if pi else "v046"
+            razao = motivo or (self.doa_regra.ultima_decisao if self.doa_regra is not None else "not_permitted")
+        print(json.dumps({"two_beam_mode": {"mode": modo, "reason": razao, "beam_a_deg": r1(a),
                                             "beam_t_deg": r1(t),
                                             "tv_elev_deg": r1(self.cfg.get("tv_elevation_deg")) if t is not None else None}}),
               flush=True)
@@ -610,18 +614,23 @@ class Satelite:
                 print(json.dumps({"undo_mute": "jabra"}), flush=True)
         elif tipo == "conectar":  # arg: None (palavra/botão) ou {"timer": ...}/{"entrega": id} (spec 2026-10-12)
             com_voz = arg is None or arg.get("whisper") or arg.get("wake_word")
-            motivo, pi = cfgmod.motivo_v046(self.cfg, self.placa, arg), False
+            motivo, pi, desbloqueado = cfgmod.motivo_v046(self.cfg, self.placa, arg), False, False
             if arg is not None and arg.get("wake_word"):  # 17/11: DOA v0 — trava na direção de quem disse a palavra
                 pi = self._travar_na_palavra(motivo is None)
                 if pi:  # two-beam: the Pi drives the turns of this conversation
-                    arg = dict(arg, pi_turns=True)
+                    arg = dict(arg, pi_turns=True, turn_mode="pi")
+                    self.maestro.turnos_pi(True)
+                    self._comecar_dois_feixes()
+                elif motivo is None and self.cfg.get("pi_turns_without_lock") is not False:  # 13b: sem a trava, a Pi dirige
+                    desbloqueado = True
+                    arg = dict(arg, pi_turns=True, turn_mode="pi_unlocked")
                     self.maestro.turnos_pi(True)
                     self._comecar_dois_feixes()
             if self._calibracao is not None:  # Tarefa 13: uma conversa aborta a captura da calibração
                 self._calibracao = None
                 print(json.dumps({"calibracao": "cancelada", "motivo": "conversa"}), flush=True)
             arg = self._escuta_ao_conectar(arg)  # Tarefa 12: conversa aberta: o feixe de escuta sai do ar
-            self._linha_modo(pi, motivo)
+            self._linha_modo(pi, motivo, desbloqueado)
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa
                 arg = dict(arg, claim_id=self._claim_id)
             self.conexao = ConexaoFriday(self.cfg["endereco_friday"], cfgmod.dados_conexao(self.sid, self.cfg, arg),

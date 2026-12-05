@@ -589,3 +589,17 @@ def test_music_tolerant_wake_to_program():
 def test_activation_data_carries_music_relaxed():
     assert cap.activation_data({"palavra": "friday", "nota": 0.6, "music_relaxed": True})["music_relaxed"] is True
     assert "music_relaxed" not in cap.activation_data({"palavra": "friday", "nota": 0.6})
+
+
+def test_pi_turns_without_lock_is_a_hidden_xvf_only_switch():
+    xvf = _two_beam("xvf3800")
+    d = xvf["pi_turns_without_lock"]
+    assert d["platform"] == "switch" and d["name"] == "Satellite turns without beam lock" and d["hidden"] is True
+    assert "pi_turns_without_lock" not in _two_beam("jabra") and "pi_turns_without_lock" not in _two_beam(None)
+
+
+def test_pi_turns_without_lock_mapping_roundtrip():
+    m = cap.Mapper(board="xvf3800")
+    assert m.state({}, [], None)["pi_turns_without_lock"] is True  # padrão do programa
+    assert m.state({"pi_turns_without_lock": False}, [], None)["pi_turns_without_lock"] is False
+    assert m.to_program({}, "pi_turns_without_lock", False) == {"config": {"pi_turns_without_lock": False}}

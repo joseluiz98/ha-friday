@@ -14,7 +14,7 @@ def _iso(agora: float) -> str:
 
 def _linha(chave, sessao, alvo, prompt, resposta, ok, erro, dur_ms, ferramentas, turno, agora, whisper=False,
            wake_word=None, speech_gate=None, user_speech=None, two_beam=None, pi_turns=False,
-           speaker_gate=None):
+           speaker_gate=None, turn_mode=None):
     r = {"ts": _iso(agora), "prompt": prompt, "response": resposta, "ok": ok, "error": erro,
          "durationMs": dur_ms, "sessionKey": chave, "sessionId": sessao, "speakTarget": alvo,
          "warmState": None, "mode": "friday", "tools": ferramentas, "turnNumber": turno, "resumed": False}
@@ -26,7 +26,9 @@ def _linha(chave, sessao, alvo, prompt, resposta, ok, erro, dur_ms, ferramentas,
         r["speechGate"] = speech_gate
     if user_speech:  # 21/11: trechos da transcrição do usuário, do 1º ao último, e a maior pausa (fala da TV no fim)
         r["userSpeech"] = user_speech
-    if pi_turns:  # 26/11: the Pi drove the turn (two-beam listening)
+    if turn_mode is not None:  # Tarefa 13b: "pi" (com a trava) ou "pi_unlocked" (sem a trava)
+        r["turnMode"] = turn_mode
+    elif pi_turns:  # 26/11: the Pi drove the turn (two-beam listening)
         r["turnMode"] = "pi"
     if speaker_gate:  # portão de voz: o que ele decidiu neste turno (+ activationId no 1º turno)
         r["speakerGate"] = speaker_gate
@@ -37,8 +39,9 @@ def _linha(chave, sessao, alvo, prompt, resposta, ok, erro, dur_ms, ferramentas,
 
 class Turnos:
     def __init__(self, session_key: str, session_id: str, speak_target: str, whisper: bool = False,
-                 wake_word: str | None = None, pi_turns: bool = False):
+                 wake_word: str | None = None, pi_turns: bool = False, turn_mode: str | None = None):
         self.pi_turns = bool(pi_turns)
+        self.turn_mode = turn_mode
         self.chave, self.sessao, self.alvo = session_key, session_id, speak_target
         self.whisper = bool(whisper)
         self.wake_word = wake_word
@@ -110,7 +113,7 @@ class Turnos:
         r = _linha(self.chave, self.sessao, self.alvo, "".join(self._usuario).strip(),
                    "".join(self._ela).strip(), True, None, dur, self._ferramentas, self.numero, agora,
                    self.whisper, self.wake_word if self.numero == 1 else None, self._portao,
-                   self._fala_do_usuario(), two_beam, self.pi_turns, self._speaker_gate)
+                   self._fala_do_usuario(), two_beam, self.pi_turns, self._speaker_gate, self.turn_mode)
         self._novo()
         return r
 

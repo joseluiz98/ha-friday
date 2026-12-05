@@ -2,7 +2,7 @@
 Reusa o `Base` do test_satelite_ligacao (o programa com a placa jabra); o XVF é ligado à mão nos testes.
 cd /homeassistant/dev/ha-friday-wt-tvproof/satellite/program && python3 -m unittest -q test_satelite_feixe_escuta
 """
-import contextlib, inspect, io, math, os, shutil, tempfile, time, unittest
+import contextlib, inspect, io, json, math, os, shutil, tempfile, time, unittest
 from unittest import mock
 
 import fusao
@@ -511,3 +511,67 @@ class TestTarefa13(Base2):
             self.s._escuta_aprender(time.time(), time.monotonic())
         self.assertIn('"listen_direction": {"theta_deg": 178.0', buf.getvalue())
 
+
+class TestTarefa13b(Base2):
+    """Tarefa 13b: a conversa de palavra no XVF que não trava o feixe continua dirigida pela Pi (turn_mode
+    "pi_unlocked"); com a trava, "pi"; com a chave desligada, a v0.4.6 de sempre."""
+
+    def conectar_palavra(self, travou):
+        self.ligar_escuta()
+        self.s.feixe.quer_ligado(time.time())
+        with mock.patch.object(self.s, "_travar_na_palavra", return_value=travou):
+            self.s._agir("conectar", {"wake_word": "friday"})
+        return F.conexoes[-1].dados
+
+    def modos(self, buf):
+        return [json.loads(l)["two_beam_mode"] for l in buf.getvalue().splitlines() if '"two_beam_mode"' in l]
+
+    async def test_lock_failed_still_drives_turns_unlocked(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            dados = self.conectar_palavra(travou=False)
+        self.assertIs(dados["pi_turns"], True)
+        self.assertEqual(dados["turn_mode"], "pi_unlocked")
+        self.assertIs(self.s.maestro.pi_turns, True)
+        self.assertTrue(self.s.dois_feixes)  # _comecar_dois_feixes
+        modo = self.modos(buf)[-1]
+        self.assertEqual((modo["mode"], modo["reason"]), ("pi_unlocked", "lock_failed"))
+
+    async def test_lock_failed_with_setting_off_is_v046(self):
+        self.s.cfg["pi_turns_without_lock"] = False
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            dados = self.conectar_palavra(travou=False)
+        self.assertNotIn("pi_turns", dados)
+        self.assertNotIn("turn_mode", dados)
+        self.assertIs(self.s.maestro.pi_turns, False)
+        self.assertFalse(self.s.dois_feixes)
+        self.assertEqual(self.modos(buf)[-1]["mode"], "v046")
+
+    async def test_locked_conversation_sends_turn_mode_pi(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            dados = self.conectar_palavra(travou=True)
+        self.assertEqual(dados["turn_mode"], "pi")
+        self.assertEqual(self.modos(buf)[-1]["mode"], "pi")
+
+    async def test_whisper_and_no_word_unchanged(self):
+        self.ligar_escuta()
+        with mock.patch.object(self.s, "_travar_na_palavra", return_value=False) as trava:
+            self.s._agir("conectar", {"whisper": True})
+            dados_w = F.conexoes[-1].dados
+            self.s._agir("conectar", None)
+            dados_n = F.conexoes[-1].dados
+        trava.assert_not_called()  # o sussurro e a conversa sem palavra nem tentam o feixe
+        for d in (dados_w, dados_n):
+            self.assertNotIn("turn_mode", d)
+            self.assertNotIn("pi_turns", d)
+        self.assertIs(self.s.maestro.pi_turns, False)
+
+    async def test_jabra_unchanged(self):
+        self.s.placa = "jabra"
+        self.s.cfg["pi_turns_without_lock"] = True
+        self.s._agir("conectar", {"wake_word": "friday"})
+        dados = F.conexoes[-1].dados
+        self.assertNotIn("turn_mode", dados)
+        self.assertNotIn("pi_turns", dados)

@@ -1408,7 +1408,8 @@ async def bot(runner_args: RunnerArguments):
         _manter(asyncio.create_task(vigia_silencio()))
     turnos = rc.Turnos(f"friday-satelite-{satelite_id}" if eh_satelite else "friday-pagina", sessao,
                        satelite_id if eh_satelite else "pagina", whisper=sussurro,  # 22/10: marca no Logbook
-                       wake_word=sm.wake_word(corpo), pi_turns=pi_turns)  # 28/10: palavra que abriu, só no 1º turno
+                       wake_word=sm.wake_word(corpo), pi_turns=pi_turns,  # 28/10: palavra que abriu, só no 1º turno
+                       turn_mode=sm.turn_mode(corpo) if eh_satelite else None)  # Tarefa 13b: com ou sem a trava
 
     def portao_decidiu(acao, segurou_s, fecha_turno):
         if acao:

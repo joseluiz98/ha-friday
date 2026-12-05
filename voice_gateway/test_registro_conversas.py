@@ -341,3 +341,17 @@ class TestPortaoDeVozNoRegistro(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTurnModeNoRegistro(unittest.TestCase):
+    """Tarefa 13b: o turno dirigido pela Pi sem a trava leva "turnMode": "pi_unlocked"."""
+
+    def test_pi_unlocked_vai_no_registro(self):
+        tr = rc.Turnos("k", "s", "sat-1", pi_turns=True, turn_mode="pi_unlocked")
+        tr.usuario("oi", t(1)); tr.ela("olá")
+        self.assertEqual(tr.ela_parou(t(3))["turnMode"], "pi_unlocked")
+
+    def test_pi_sem_modo_explicito_continua_pi(self):
+        tr = rc.Turnos("k", "s", "sat-1", pi_turns=True)
+        tr.usuario("oi", t(1)); tr.ela("olá")
+        self.assertEqual(tr.ela_parou(t(3))["turnMode"], "pi")

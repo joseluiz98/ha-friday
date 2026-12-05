@@ -660,6 +660,12 @@ class TravaAprendizagem:
         self.permite = True
 
 
+def turn_mode(body):
+    """Tarefa 13b: o modo do turno que o programa declarou: "pi" (com a trava), "pi_unlocked" (sem a trava) ou None."""
+    valor = body.get("turn_mode") if isinstance(body, dict) else None
+    return valor if valor in ("pi", "pi_unlocked") else None
+
+
 def pi_turns(body) -> bool:
     """Two-beam listening (spec 2026-11-26 D1): the Pi drives the turns (`pi_turns: true`), satellite origin only."""
     return isinstance(body, dict) and body.get("origem") == "satelite" and body.get("pi_turns") is True

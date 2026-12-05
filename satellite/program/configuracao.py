@@ -63,6 +63,7 @@ PADROES = {
     # Tarefa 12 (tv-proof): feixe de escuta no canal 0 do XVF3800 (só idle); ganho em dB sobre o canal do feixe;
     # voice_gate False vai à oferta do bot e desliga o portão de voz dele (só para medir)
     "listen_beam": True, "listen_gain_db": 11.0, "voice_gate": True,
+    "pi_turns_without_lock": True,  # Tarefa 13b: sem a trava de feixe, a Pi ainda dirige os turnos (turn_mode pi_unlocked)
     "caller_margin_db": 3.0, "tv_margin_db": 6.0, "caller_silence_s": 1.5, "turn_max_s": 60,
     "speech_max_s": 15,  # R13: teto de fala contínua (s) antes de a conversa fechar por `fala_longa`
     # spec 2026-10-24 (wakeword-retrain): palavras configuráveis. `modo_friday` e o `modo` de cada extra:
@@ -105,6 +106,7 @@ _REGRAS = {
     "end_of_speech_pause_s": ((int, float), 0.5, 2.0),
     "two_beam_listening": ((bool,), None, None),
     "listen_beam": ((bool,), None, None), "listen_gain_db": ((int, float), 0, 30), "voice_gate": ((bool,), None, None),
+    "pi_turns_without_lock": ((bool,), None, None),
     "tv_azimuth_deg": ((int, float, type(None)), 0, 359.9), "tv_elevation_deg": ((int, float), 0, 80),
     "caller_margin_db": ((int, float), 0, 20), "tv_margin_db": ((int, float), 0, 20),
     "caller_silence_s": ((int, float), 0.5, 5), "turn_max_s": ((int, float), 10, 300),

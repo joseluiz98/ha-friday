@@ -135,6 +135,9 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
             _d("tv_margin", "number", "TV margin", min=0, max=20, step=0.5, unit="dB", category=c, hidden=True),
             _d("caller_silence", "number", "Caller silence", min=0.5, max=5, step=0.5, unit="s", category=c, hidden=True),
             _d("turn_ceiling", "number", "Turn ceiling", min=10, max=300, step=5, unit="s", category=c, hidden=True),
+            # 13b: a Pi dirige os turnos também sem a trava de feixe (Advanced step; hidden = sem entidade)
+            _d("pi_turns_without_lock", "switch", "Satellite turns without beam lock", category=c,
+               icon="mdi:account-voice", hidden=True),
             _d("learn_tv_direction", "button", "Learn TV direction", category=c, icon="mdi:television"),
             _d("tv_direction_learn", "event", "TV direction learn", event_types=["stored", "refused"],
                category="diagnostic", icon="mdi:television"),
@@ -277,6 +280,7 @@ class Mapper:
             st["tv_margin"] = cfg.get("tv_margin_db", 6.0)
             st["caller_silence"] = cfg.get("caller_silence_s", 1.5)
             st["turn_ceiling"] = cfg.get("turn_max_s", 60)
+            st["pi_turns_without_lock"] = cfg.get("pi_turns_without_lock", True) is not False
         if pct is not None:
             st["volume"] = pct
         for w in wakewords:
@@ -303,6 +307,7 @@ class Mapper:
                   "two_beam_listening": "two_beam_listening", "tv_elevation": "tv_elevation_deg",
                   "caller_margin": "caller_margin_db", "tv_margin": "tv_margin_db",
                   "caller_silence": "caller_silence_s", "turn_ceiling": "turn_max_s",
+                  "pi_turns_without_lock": "pi_turns_without_lock",
                   "music_tolerant_wake": "music_relaxed_wake"}
         if key == "tv_azimuth":
             value = None if value is None or value < 0 else value

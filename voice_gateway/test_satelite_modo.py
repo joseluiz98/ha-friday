@@ -979,3 +979,15 @@ class TestPortaoDeVozFlags(unittest.TestCase):
         self.assertIsNone(sm.activation_id({"activation_id": "0123"}))
         self.assertIsNone(sm.activation_id({}))
         self.assertIsNone(sm.activation_id(None))
+
+
+class TestTurnMode(unittest.TestCase):
+    """Tarefa 13b: o modo de turno que o programa declara (só os dois valores conhecidos; o resto é None)."""
+
+    def test_modos_aceitos(self):
+        self.assertEqual(sm.turn_mode({"origem": "satelite", "turn_mode": "pi"}), "pi")
+        self.assertEqual(sm.turn_mode({"origem": "satelite", "turn_mode": "pi_unlocked"}), "pi_unlocked")
+
+    def test_outros_valores_viram_none(self):
+        for corpo in ({}, None, {"turn_mode": "outro"}, {"turn_mode": True}, {"turn_mode": "PI"}):
+            self.assertIsNone(sm.turn_mode(corpo), corpo)

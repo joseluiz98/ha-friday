@@ -1811,13 +1811,14 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertAlmostEqual(par[1], fs.math.radians(200), places=3)
         self.assertTrue(os.path.exists(fs.DIRECOES))
 
-    async def test_lock_failure_runs_as_today(self):
+    async def test_lock_failure_runs_pi_unlocked_by_default(self):
+        # 13b: sem a trava a Pi continua dirigindo os turnos (chave pi_turns_without_lock ligada, o padrão)
         s, linhas = self._conversa(graus=None)  # no direction samples: nothing to lock on
-        self.assertNotIn("pi_turns", F.conexoes[-1].dados)
-        self.assertFalse(s.maestro.pi_turns or s.dois_feixes)
-        self.assertIsNone(s.ouvido)
+        self.assertIs(F.conexoes[-1].dados.get("pi_turns"), True)
+        self.assertEqual(F.conexoes[-1].dados.get("turn_mode"), "pi_unlocked")
+        self.assertIs(s.maestro.pi_turns, True)
         modo = next(l["two_beam_mode"] for l in linhas if "two_beam_mode" in l)
-        self.assertEqual((modo["mode"], modo["reason"]), ("v046", "lock_failed"))
+        self.assertEqual((modo["mode"], modo["reason"]), ("pi_unlocked", "lock_failed"))
 
     async def test_not_permitted_conversations_print_why(self):
         s = self._satelite()

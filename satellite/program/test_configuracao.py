@@ -516,3 +516,15 @@ class TestFeixeDeEscuta(unittest.TestCase):
     def test_activation_id_com_formato_invalido_nao_vai(self):
         for v in ("ABCDEF123456", "0a1b2c", "0a1b2c3d4e5f6", "zz1b2c3d4e5f"):
             self.assertNotIn("activation_id", c.dados_conexao("sat-1", {}, {"wake_word": "friday", "activation_id": v}))
+
+
+class TestPiTurnsSemTrava(unittest.TestCase):
+    """Tarefa 13b: a chave `pi_turns_without_lock` (Pi, padrão ligada)."""
+
+    def test_padrao_ligado(self):
+        self.assertIs(c.PADROES["pi_turns_without_lock"], True)
+
+    def test_so_aceita_bool(self):
+        self.assertIs(c.validar_mudancas(dict(c.PADROES), {"pi_turns_without_lock": False})["pi_turns_without_lock"], False)
+        with self.assertRaises(ValueError):
+            c.validar_mudancas(dict(c.PADROES), {"pi_turns_without_lock": "nao"})
