@@ -1,0 +1,183 @@
+"""Tests for the persisted owner-notice outbox (shared agent core)."""
+
+import json
+import logging
+import re
+
+import pytest
+
+from friday_agent_core.notices import KINDS, Outbox, texto
+
+DAY = 86400
+
+SAMPLE = {
+    "listen_beam_learned": {"device": "satélite da sala", "deg": 120},
+    "listen_beam_moved": {"device": "satélite da sala", "from_deg": 120, "to_deg": 90},
+    "listen_beam_guard": {"device": "satélite da sala", "state": "on", "reason": "x", "retry_at": "23:00"},
+    "routing_fallback": {"device": "satélite da sala"},
+    "profiles_changed": {"people": ["ana", "bia"]},
+    "threshold_calibrated": {"old": 0.5, "new": 0.6, "windows": 12},
+    "calibration_refused": {"reason": "pouca fala", "windows": 3},
+    "voice_gate_fail_open": {"device": "satélite da sala", "state": "start", "since": "21:10", "reason": "y"},
+    "voice_gate_switched": {"device": "satélite da sala", "on": False, "origin": "painel"},
+}
+
+
+def _clock(start=1_000_000.0):
+    t = [start]
+    return t, (lambda: t[0])
+
+
+def test_kinds_match_spec():
+    assert KINDS == (
+        "listen_beam_learned", "listen_beam_moved", "listen_beam_guard", "routing_fallback",
+        "profiles_changed", "threshold_calibrated", "calibration_refused",
+        "voice_gate_fail_open", "voice_gate_switched",
+    )
+
+
+def test_first_notice_due_immediately(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("listen_beam_guard", {"state": "off"})
+    [n] = o.due(t[0])
+    assert n["kind"] == "listen_beam_guard"
+    assert n["count"] == 1
+    assert n["data"] == {"state": "off"}
+    assert n["first_at"] == t[0]
+    assert isinstance(n["id"], str) and n["id"]
+    assert n["message"] == texto("listen_beam_guard", {"state": "off"})
+
+
+def test_second_same_kind_within_hour_is_merged_and_waits(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("listen_beam_guard", {"state": "off"})
+    o.sent([n["id"] for n in o.due(t[0])])
+    t[0] += 600
+    o.add("listen_beam_guard", {"state": "on"})
+    o.add("listen_beam_guard", {"state": "off"})
+    assert o.due(t[0]) == []
+    t[0] += 3001
+    [n] = o.due(t[0])
+    assert n["count"] == 2
+    assert n["data"] == {"state": "off"}
+
+
+def test_gap_is_per_kind(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("listen_beam_guard", {"state": "off"})
+    o.sent([n["id"] for n in o.due(t[0])])
+    t[0] += 60
+    o.add("routing_fallback", {})
+    [n] = o.due(t[0])
+    assert n["kind"] == "routing_fallback"
+
+
+def test_never_sent_kind_adds_merge_into_one_pending(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("profiles_changed", {"people": ["ana"]})
+    t[0] += 30
+    o.add("profiles_changed", {"people": ["ana", "bia"]})
+    t[0] += 30
+    o.add("profiles_changed", {"people": ["bia"]})
+    [n] = o.due(t[0])
+    assert n["count"] == 3
+    assert n["data"] == {"people": ["bia"]}
+    assert n["first_at"] == 1_000_000.0
+
+
+def test_survives_restart(tmp_path):
+    path = str(tmp_path / "o.json")
+    t, clock = _clock()
+    Outbox(path, clock=clock).add("threshold_calibrated", {"old": 0.5, "new": 0.6, "windows": 12})
+    [n] = Outbox(path, clock=clock).due(t[0])
+    assert n["kind"] == "threshold_calibrated"
+    assert n["data"] == {"old": 0.5, "new": 0.6, "windows": 12}
+
+
+def test_replay_after_reconnect(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("routing_fallback", {})
+    o.add("voice_gate_switched", {"on": True, "origin": "painel"})
+    # Disconnected: nothing is marked sent. Hours later, on reconnect, everything is still due.
+    t[0] += 5 * 3600
+    kinds = sorted(n["kind"] for n in o.due(t[0]))
+    assert kinds == ["routing_fallback", "voice_gate_switched"]
+
+
+def test_sent_marks_only_listed_ids(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("routing_fallback", {})
+    o.add("profiles_changed", {"people": ["ana"]})
+    a, b = o.due(t[0])
+    o.sent([a["id"]])
+    assert [n["id"] for n in o.due(t[0])] == [b["id"]]
+
+
+def test_older_than_7_days_dropped(tmp_path):
+    path = str(tmp_path / "o.json")
+    t, clock = _clock()
+    o = Outbox(path, clock=clock)
+    o.add("routing_fallback", {})
+    t[0] += 7 * DAY + 1
+    assert o.due(t[0]) == []
+    assert Outbox(path, clock=clock).due(t[0]) == []
+
+
+def test_add_persists_without_tmp_leftover(tmp_path):
+    path = tmp_path / "o.json"
+    t, clock = _clock()
+    Outbox(str(path), clock=clock).add("routing_fallback", {})
+    assert path.exists()
+    assert not (tmp_path / "o.json.tmp").exists()
+    assert json.loads(path.read_text(encoding="utf-8"))  # valid JSON on disk
+
+
+def test_corrupt_file_renamed_bad_logged_once_never_raises(tmp_path, caplog):
+    path = tmp_path / "o.json"
+    path.write_text("{não é json", encoding="utf-8")
+    t, clock = _clock()
+    with caplog.at_level(logging.WARNING):
+        o = Outbox(str(path), clock=clock)
+        assert o.due(t[0]) == []
+        o.add("routing_fallback", {})
+        o.due(t[0])
+    assert (tmp_path / "o.json.bad").exists()
+    assert not path.exists() or json.loads(path.read_text(encoding="utf-8"))
+    corrupt_logs = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(corrupt_logs) == 1
+
+
+def test_unknown_kind_rejected(tmp_path):
+    o = Outbox(str(tmp_path / "o.json"))
+    with pytest.raises(ValueError):
+        o.add("nao_existe", {})
+
+
+def test_texto_never_names_internals():
+    for kind in KINDS:
+        assert kind in SAMPLE, kind
+        msg = texto(kind, SAMPLE[kind])
+        assert msg.strip(), kind
+        assert not re.search(r"XVF|agente|servidor|modelo|feixe|θ", msg, re.I), (kind, msg)
+
+
+def test_texto_is_one_sentence_per_kind():
+    for kind in KINDS:
+        msg = texto(kind, SAMPLE[kind])
+        assert msg.count(". ") == 0 and msg.endswith("."), (kind, msg)
+
+
+def test_texto_uses_device_name_else_generic():
+    assert texto("routing_fallback", {"device": "satélite da sala"}).startswith("O satélite da sala")
+    assert texto("routing_fallback", {}).startswith("O satélite ")
+
+
+def test_texto_unknown_kind_raises():
+    with pytest.raises(ValueError):
+        texto("nao_existe", {})
