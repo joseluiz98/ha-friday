@@ -9,6 +9,7 @@ import logging
 import os
 import secrets
 
+import aiohttp
 from aiohttp import web
 
 from friday_agent_core import notices
@@ -152,6 +153,19 @@ async def upload_calibration(updater, path: str, last_try: bool = False) -> str:
     return outcome
 
 
+async def calibrate_voice_check(program) -> dict:
+    """The press of "Calibrate voice check": the program's answer, with its reason when it refuses (busy while
+    the program is not idle) so HA shows it; a program that does not answer is "unavailable"."""
+    try:
+        reply = await program.command({"acao": "calibrate_voice_check"})
+    except (ProgramError, aiohttp.ClientError, OSError, TimeoutError):
+        return {"ok": False, "error": "unavailable"}
+    if not isinstance(reply, dict) or not reply.get("ok"):
+        reason = (reply.get("erro") or reply.get("error")) if isinstance(reply, dict) else None
+        return {"ok": False, "error": reason or "error"}
+    return {"ok": True}
+
+
 def sync_stamp_mtime(path: str | None = None) -> float | None:
     """mtime of the last whole recordings upload (one os.stat); None = no stamp."""
     try:
@@ -289,7 +303,7 @@ async def main() -> None:
         if key == "learn_tv_direction":
             return await program.command({"acao": "learn_tv_direction"})
         if key == "calibrate_voice_check":
-            return await program.command({"acao": "calibrate_voice_check"})
+            return await calibrate_voice_check(program)
         return {"ok": False, "error": "unknown_key"}
 
     room = room_sensors.Monitor(room_sensors.RoomSensors(), lambda v: room_state(v), lambda: room_caps())
@@ -399,7 +413,12 @@ async def main() -> None:
         return {"ok": True, "data": {"status": "started"}}
 
     calibration_pending: set[str] = set()  # uploads that failed on the link: one retry at the next connect
-    calibration_tasks: set = set()
+    background: set = set()  # fire-and-forget tasks: the loop keeps only weak references to them
+
+    def spawn(coro) -> None:
+        task = asyncio.create_task(coro)
+        background.add(task)
+        task.add_done_callback(background.discard)
 
     async def calibration_job(path: str) -> None:
         if await upload_calibration(updater, path) == "retry":
@@ -420,17 +439,15 @@ async def main() -> None:
         if tipo == "calibracao":  # the program's 60 s capture, in a background task (the event loop never waits)
             path = dados.get("arquivo") if isinstance(dados, dict) else None
             if isinstance(path, str) and path:
-                task = asyncio.create_task(calibration_job(path))
-                calibration_tasks.add(task)
-                task.add_done_callback(calibration_tasks.discard)
+                spawn(calibration_job(path))
             return
         out = tracker.on_event(tipo, dados)
         if tipo == "onboarding":
-            asyncio.create_task(prov.on_onboarding(dados.get("resultado")))
+            spawn(prov.on_onboarding(dados.get("resultado")))
         if not out:
             return
         if out.get("notice"):
-            asyncio.create_task(drain_notices_now())  # pushed now when linked; otherwise kept for the next connect
+            spawn(drain_notices_now())  # pushed now when linked; otherwise kept for the next connect
             return
         if "config" in out:
             await refresh(out["origin"])

@@ -340,3 +340,30 @@ async def test_calibration_upload_never_raises(tmp_path):
     assert await m.upload_calibration(_Updater("http://127.0.0.1:1"), str(wav)) == "retry"
     assert await m.upload_calibration(_Updater(""), str(wav)) == "retry"
     assert await m.upload_calibration(_Updater("http://127.0.0.1:1"), str(tmp_path / "missing.wav")) == "dropped"
+
+
+class _Prog:
+    def __init__(self, reply=None, exc=None):
+        self.reply, self.exc, self.calls = reply, exc, []
+
+    async def command(self, body):
+        self.calls.append(body)
+        if self.exc:
+            raise self.exc
+        return self.reply
+
+
+async def test_calibrate_press_shows_the_busy_reason():
+    from friday_satellite_agent import __main__ as m
+    prog = _Prog({"id": None, "ok": False, "erro": "busy"})
+    assert await m.calibrate_voice_check(prog) == {"ok": False, "error": "busy"}
+    assert prog.calls == [{"acao": "calibrate_voice_check"}]
+    assert await m.calibrate_voice_check(_Prog({"ok": True})) == {"ok": True}
+    assert await m.calibrate_voice_check(_Prog({"ok": False})) == {"ok": False, "error": "error"}
+
+
+async def test_calibrate_press_when_the_program_does_not_answer():
+    from friday_satellite_agent import __main__ as m
+    from friday_satellite_agent.program import ProgramError
+    assert await m.calibrate_voice_check(_Prog(exc=ProgramError(500))) == {"ok": False, "error": "unavailable"}
+    assert await m.calibrate_voice_check(_Prog(exc=OSError())) == {"ok": False, "error": "unavailable"}

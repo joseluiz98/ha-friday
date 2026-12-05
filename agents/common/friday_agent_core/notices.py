@@ -148,6 +148,7 @@ class Outbox:
         self._max_age_s = max_age_s
         self._min_gap_s = min_gap_s
         self._pending, self._sent = self._load()
+        self.drain_lock = asyncio.Lock()  # one drain at a time per outbox: a handed-out notice is never pushed twice
 
     def add(self, kind: str, data: dict) -> None:
         if kind not in KINDS:
@@ -259,16 +260,17 @@ async def drain(core, outbox: Outbox) -> int:
     """Push the owner notices due now, only while Home Assistant is connected; each is marked sent after its push."""
     if not core.connected():
         return 0
-    sent: list = []
-    try:
-        for item in outbox.due():
-            if not core.connected():
-                break
-            await core.push_event("notice", item["kind"],
-                                  {**item["data"], "message": item["message"], "count": item["count"]})
-            sent.append(item["id"])
-    finally:
-        outbox.sent(sent)  # only what was pushed; the rest stays pending
+    async with outbox.drain_lock:
+        sent: list = []
+        try:
+            for item in outbox.due():
+                if not core.connected():
+                    break
+                await core.push_event("notice", item["kind"],
+                                      {**item["data"], "message": item["message"], "count": item["count"]})
+                sent.append(item["id"])
+        finally:
+            outbox.sent(sent)  # only what was pushed; the rest stays pending
     return len(sent)
 
 

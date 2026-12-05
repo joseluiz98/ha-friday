@@ -40,3 +40,18 @@ async def test_other_events_fire_no_friday_notice(hass):
     assert fired == []
     await hass.config_entries.async_unload(entry.entry_id)
     await agent.stop()
+
+
+async def test_missing_count_defaults_to_one(hass):
+    fired = []
+    hass.bus.async_listen("friday_notice", lambda ev: fired.append(dict(ev.data)))
+    agent = FakeAgent(hello(NOTICE_CAPS, STATE))
+    entry = await setup(hass, agent)
+    await entities(hass, 4)
+    await agent.sockets[0].send_json({
+        "type": "event", "key": "notice", "event_type": "listen_beam_learned",
+        "data": {"message": "m"}})
+    await wait_for(lambda: fired)
+    assert fired[0]["count"] == 1 and fired[0]["data"] == {}
+    await hass.config_entries.async_unload(entry.entry_id)
+    await agent.stop()

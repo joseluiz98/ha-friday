@@ -243,3 +243,28 @@ def test_unacked_handed_out_item_is_replayed_and_survives_restart(tmp_path):
     t[0] += 3601
     [n] = o2.due(t[0])
     assert n["id"] != x["id"] and n["count"] == 1
+
+
+async def test_two_concurrent_drains_push_each_notice_exactly_once(tmp_path):
+    import asyncio
+    from friday_agent_core import notices as nt
+
+    class SlowCore:
+        def __init__(self):
+            self.pushed = []
+
+        def connected(self):
+            return True
+
+        async def push_event(self, key, kind, data):
+            await asyncio.sleep(0.01)  # a real push yields: the second drain runs inside this await
+            self.pushed.append((kind, data["count"]))
+
+    t = [1_000_000.0]
+    ob = Outbox(str(tmp_path / "n.json"), clock=lambda: t[0])
+    ob.add("listen_beam_learned", {"deg": 90.0})
+    ob.add("routing_fallback", {"device": "sala"})
+    core = SlowCore()
+    a, b = await asyncio.gather(nt.drain(core, ob), nt.drain(core, ob))
+    assert sorted(kind for kind, _ in core.pushed) == ["listen_beam_learned", "routing_fallback"]
+    assert a + b == 2

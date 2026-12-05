@@ -275,12 +275,13 @@ def _notice_listener(hass, connection):
         if key != "notice" or connection.hello is None:
             return
         device = connection.hello.device
+        count = data.get("count")
         hass.bus.async_fire(EVENT_NOTICE, {
             "device_id": device["id"],
             "device_name": device.get("name"),
             "kind": event_type,
             "message": data.get("message"),
-            "count": data.get("count"),
+            "count": count if isinstance(count, int) and not isinstance(count, bool) else 1,
             "data": {k: v for k, v in data.items() if k not in ("message", "count")},
         })
 
