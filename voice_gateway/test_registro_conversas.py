@@ -367,7 +367,7 @@ class TestPortaoDeVozNoRegistro(unittest.TestCase):
 
     def test_dois_segmentos_no_mesmo_turno_da_pi_guardam_cada_registro(self):
         # um corte (trimmed) e um seguimento forwarded na mesma conversa da Pi: o 2º não pode apagar o 1º
-        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        t = rc.Turnos("k", "s", "a", pi_turns=True, wake_word="friday")
         t.usuario("primeira parte", 1.0)
         self.assertIsNone(t.portao_voz({"action": "trimmed", "heldMs": 3000, "threshold": 0.47, "windows": [],
                                         "activationId": "0123456789ab"}, 1))
@@ -380,6 +380,7 @@ class TestPortaoDeVozNoRegistro(unittest.TestCase):
         self.assertEqual(r["speakerGate"]["action"], "trimmed")
         self.assertEqual(r["speakerGate"]["activationId"], "0123456789ab")
         self.assertEqual(r["prompt"], "primeira parte")
+        self.assertEqual(r["wakeWord"], "friday")  # a linha do segmento não pode roubar a palavra da 1ª conversa
 
     def test_segmento_seguinte_nao_entra_no_turno_ja_fechado(self):
         # depois da linha da conversa sair, o próximo registro volta a ser o do turno seguinte

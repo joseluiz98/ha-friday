@@ -46,6 +46,7 @@ class Turnos:
         self.whisper = bool(whisper)
         self.wake_word = wake_word
         self.numero = 0
+        self._linhas_de_segmento = 0  # linhas de segmento extra (portao_voz) que já gastaram um número
         self._corte_portao = 0       # I7: turnos do portão até este número já pertencem a uma conversa encerrada
         self._portao_turnos = None   # I7: quantos turnos o portão já abriu (função, ligada pelo bot)
         self._novo()
@@ -80,9 +81,14 @@ class Turnos:
         guarda o registro para a linha desta conversa."""
         if not (isinstance(d, dict) and d):
             return None
-        if (d.get("action") == "dropped" or (n is not None and n <= self._corte_portao)
-                or self._speaker_gate is not None):
+        if d.get("action") == "dropped" or (n is not None and n <= self._corte_portao):
             self.numero += 1
+            return _linha(self.chave, self.sessao, self.alvo, "", "", True, None, None, [], self.numero,
+                          agora if agora is not None else 0.0, self.whisper, speaker_gate=dict(d),
+                          pi_turns=self.pi_turns, turn_mode=self.turn_mode)
+        if self._speaker_gate is not None:  # segundo segmento da conversa: linha própria, fora da contagem da palavra
+            self.numero += 1
+            self._linhas_de_segmento += 1
             return _linha(self.chave, self.sessao, self.alvo, "", "", True, None, None, [], self.numero,
                           agora if agora is not None else 0.0, self.whisper, speaker_gate=dict(d),
                           pi_turns=self.pi_turns, turn_mode=self.turn_mode)
@@ -132,7 +138,7 @@ class Turnos:
             two_beam = dict(self._two_beam, tv_active=self._tv_active or bool(self._two_beam.get("tv_active")))
         r = _linha(self.chave, self.sessao, self.alvo, "".join(self._usuario).strip(),
                    "".join(self._ela).strip(), True, None, dur, self._ferramentas, self.numero, agora,
-                   self.whisper, self.wake_word if self.numero == 1 else None, self._portao,
+                   self.whisper, self.wake_word if self.numero - self._linhas_de_segmento == 1 else None, self._portao,
                    self._fala_do_usuario(), two_beam, self.pi_turns, self._speaker_gate, self.turn_mode)
         self._novo()
         return r
