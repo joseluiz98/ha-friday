@@ -119,7 +119,7 @@ accepted, and accepts ~3 s of extra latency on every turn for it **(owner)**.
   3.0 s of audio exist (or the turn ends first, with ≥ 1.5 s), it scores the window(s) against the household profiles:
   - **Accepted** (best score ≥ threshold): the held audio is forwarded and the rest streams live; 3 s windows with a
     1.5 s hop keep being scored. When the windows after the last accepted one stay below the threshold for 3 s, the
-    gateway ends the turn (activity end) and drops audio until the next `speech_started`. The tail of TV after the
+    gateway ends the turn (activity end) and drops audio until the Pi's stop (superseded in part by the 05/12 decision below). The tail of TV after the
     caller stops never reaches Gemini.
   - **First turn after the wake word, nothing accepted (D2):** the whole held turn is forwarded, as today (late by
     the hold).
@@ -143,6 +143,15 @@ accepted, and accepts ~3 s of extra latency on every turn for it **(owner)**.
   (fail open), one warning per conversation.
 - **Logging:** the conversation record's `speakerGate` becomes the acted verdict per turn: held ms, windows and
   scores, best profile name, action (`forwarded`, `trimmed_at_s`, `dropped`, `fail_open`).
+- **05/12 owner decision: audio with no recognised voice is noise.** It must not mix into the request and must not
+  hold the turn. The timing rules above stay (the Pi's 1.5 s caller silence, the 60 s turn cap, the 3 s close after
+  the last accepted window: a closer one would split sentences, since the owner's own voice is rejected 20–35% of
+  the time). On top of them: (A) a first turn with no accepted window after 6.0 s of audio is sent whole, starts,
+  and streams live, unfiltered, until the Pi's stop (action `forwarded_first_no_match`); a first turn shorter than
+  6 s keeps the rules above. (B) A follow-up with no accepted window after 6.0 s of audio is dropped as one record,
+  and the next audio starts a new follow-up. (C) A close (`trimmed` or B) while the Pi's turn is still open does not
+  swallow the rest: the next audio opens a new follow-up segment, starting 0.5 s before its first accepted window,
+  with its own record; the wake word stays on the first turn, and the Pi's stop only ends the active segment.
 
 ### Part 4: owner notices for invisible state changes (owner, 04/12)
 
