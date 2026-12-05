@@ -394,6 +394,40 @@ class TestPortaoDeVozNoRegistro(unittest.TestCase):
         t.ela("ok")
         self.assertEqual(t.ela_parou(4.0)["speakerGate"]["action"], "forwarded")
 
+    def test_gate_retido_sem_fala_vira_linha_propria_e_nao_vaza(self):
+        # o portão segurou um registro e a parada chegou sem nenhuma fala: o registro sai numa linha própria,
+        # e não pode grudar no próximo turno (conversa errada)
+        tr = rc.Turnos("k", "s", "a", pi_turns=True, wake_word="friday")
+        self.assertIsNone(tr.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47, "windows": []},
+                                        1, t(1)))
+        r = tr.ela_parou(t(2))
+        self.assertIsNotNone(r)
+        self.assertEqual(r["prompt"], "")
+        self.assertEqual(r["response"], "")
+        self.assertEqual(r["speakerGate"]["action"], "forwarded")
+        self.assertEqual(r["turnNumber"], 1)
+        self.assertNotIn("wakeWord", r)
+        tr.usuario("oi", t(3))
+        tr.ela("olá")
+        seguinte = tr.ela_parou(t(4))
+        self.assertNotIn("speakerGate", seguinte)
+        self.assertEqual(seguinte["prompt"], "oi")
+        self.assertEqual(seguinte["turnNumber"], 2)
+        self.assertEqual(seguinte["wakeWord"], "friday")
+
+    def test_descartado_antes_da_conversa_nao_rouba_a_palavra(self):
+        # uma linha avulsa (descartada) antes da 1ª conversa não pode consumir o número da palavra
+        tr = rc.Turnos("k", "s", "a", pi_turns=True, wake_word="friday")
+        avulsa = tr.portao_voz({"action": "dropped", "heldMs": 3000, "threshold": 0.47, "windows": []}, 1, t(1))
+        self.assertEqual(avulsa["prompt"], "")
+        self.assertNotIn("wakeWord", avulsa)
+        tr.usuario("que horas são?", t(2))
+        tr.ela("Cinco.")
+        r = tr.ela_parou(t(3))
+        self.assertEqual(r["wakeWord"], "friday")
+        self.assertEqual(r["turnNumber"], 2)
+        self.assertEqual(r["prompt"], "que horas são?")
+
 
 if __name__ == "__main__":
     unittest.main()

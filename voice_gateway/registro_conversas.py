@@ -82,18 +82,19 @@ class Turnos:
         if not (isinstance(d, dict) and d):
             return None
         if d.get("action") == "dropped" or (n is not None and n <= self._corte_portao):
-            self.numero += 1
-            return _linha(self.chave, self.sessao, self.alvo, "", "", True, None, None, [], self.numero,
-                          agora if agora is not None else 0.0, self.whisper, speaker_gate=dict(d),
-                          pi_turns=self.pi_turns, turn_mode=self.turn_mode)
-        if self._speaker_gate is not None:  # segundo segmento da conversa: linha própria, fora da contagem da palavra
-            self.numero += 1
-            self._linhas_de_segmento += 1
-            return _linha(self.chave, self.sessao, self.alvo, "", "", True, None, None, [], self.numero,
-                          agora if agora is not None else 0.0, self.whisper, speaker_gate=dict(d),
-                          pi_turns=self.pi_turns, turn_mode=self.turn_mode)
+            return self._linha_do_portao(d, agora if agora is not None else 0.0)
+        if self._speaker_gate is not None:  # segundo segmento da conversa: linha própria
+            return self._linha_do_portao(d, agora if agora is not None else 0.0)
         self._speaker_gate = dict(d)
         return None
+
+    def _linha_do_portao(self, d, agora: float):
+        """Linha própria de um registro do portão (sem prompt nem resposta). Gasta um número e conta como linha de
+        segmento, para a palavra que abriu a conversa continuar na 1ª linha de conversa de verdade."""
+        self.numero += 1
+        self._linhas_de_segmento += 1
+        return _linha(self.chave, self.sessao, self.alvo, "", "", True, None, None, [], self.numero,
+                      agora, self.whisper, speaker_gate=dict(d), pi_turns=self.pi_turns, turn_mode=self.turn_mode)
 
     def usuario(self, texto: str, agora: float):
         self._usuario.append(texto)
@@ -130,7 +131,12 @@ class Turnos:
         if self._portao_turnos is not None:  # I7: o que o portão abrir depois disto não é deste turno
             self._corte_portao = max(self._corte_portao, self._portao_turnos())
         if not self._ela and not self._usuario:
-            return None
+            if self._speaker_gate is None:
+                return None
+            # o portão segurou um registro e a parada veio sem fala: sai numa linha própria, sem grudar no turno seguinte
+            r = self._linha_do_portao(self._speaker_gate, agora)
+            self._novo()
+            return r
         self.numero += 1
         dur = int(round((agora - self._t_usuario) * 1000)) if self._t_usuario else None
         two_beam = None
