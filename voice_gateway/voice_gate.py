@@ -42,6 +42,9 @@ SEGURANDO = "segurando"   # nada enviado ainda; aguarda o primeiro veredito
 ACEITO = "aceito"         # iniciar emitido; transmitindo ao vivo, com corte
 FALHA = "falha_aberta"    # fail open: transmite tudo, sem corte nem descarte
 CORTADO = "cortado"       # parar emitido; o resto do turno é descartado
+LIVRE = "livre"           # 05/12 (A): 1º turno sem janela aceita em 6 s; vai ao vivo, sem filtro, até o Stop da Pi
+SEM_ACEITE_PRIMEIRO_S = 6.0  # 05/12 (A): sem janela aceita em tanto áudio, o 1º turno segue sem filtro
+SEM_ACEITE_SEGUIDO_S = 6.0   # 05/12 (B): sem janela aceita em tanto áudio, o seguimento é descartado
 
 
 class DecisorTurno:
@@ -135,13 +138,13 @@ class DecisorTurno:
         elif self._estado == ACEITO:
             acoes += self._pontuar_completas()
             self._avancar(acoes)
-        elif self._estado == FALHA:
+        elif self._estado in (FALHA, LIVRE):
             self._enviar(acoes, pcm)
             self._enviado = len(self._buf)
         return acoes
 
     def nota(self, indice, score, pessoa):
-        if self._fechado or self._estado == FALHA or indice not in self._pendentes:
+        if self._fechado or self._estado in (FALHA, LIVRE) or indice not in self._pendentes:
             return []
         if score is None:
             return self._falha_aberta()
@@ -158,8 +161,11 @@ class DecisorTurno:
                     self._fechado = True
                 else:
                     self._avancar(acoes)
-            elif self._fim and not self._pendentes:
-                self._decidir_sem_aceite(acoes)
+            elif self._fim:
+                if not self._pendentes:
+                    self._decidir_sem_aceite(acoes)
+            else:
+                self._checar_sem_aceite(acoes)
         elif self._estado == ACEITO:
             if aceita and indice > self._ultima:
                 self._ultima = indice
@@ -167,7 +173,7 @@ class DecisorTurno:
         return acoes
 
     def prazo(self, indice):
-        if self._fechado or indice not in self._pendentes:
+        if self._fechado or self._estado == LIVRE or indice not in self._pendentes:
             return []
         return self._falha_aberta()
 
@@ -183,7 +189,7 @@ class DecisorTurno:
             acoes.append(("parar",))
             self._fechado = True
             return acoes
-        if self._estado == FALHA:
+        if self._estado in (FALHA, LIVRE):
             acoes.append(("parar",))
             self._fechado = True
             return acoes
@@ -266,6 +272,28 @@ class DecisorTurno:
         self._acao = "trimmed"
         self._corte_s = corte / self._bps
 
+    def _checar_sem_aceite(self, acoes):
+        """05/12: sem janela aceita e sem veredito pendente, o turno deixa de segurar áudio ao fim de N s."""
+        if self._pendentes:
+            return
+        total = len(self._buf)
+        if self._primeiro:  # (A) o 1º turno nunca se perde: vai inteiro e segue ao vivo até o Stop da Pi
+            if total < SEM_ACEITE_PRIMEIRO_S * self._bps:
+                return
+            self._iniciar(acoes)
+            self._enviar(acoes, self._buf[0:total])
+            self._enviado = total
+            self._estado = LIVRE
+            self._acao = "forwarded_first_no_match"
+        else:  # (B) seguimento sem voz reconhecida: descartado, e o decisor fecha
+            if total < SEM_ACEITE_SEGUIDO_S * self._bps:
+                return
+            self._descartar(acoes, self._buf[0:total])
+            self._enviado = total
+            self._estado = CORTADO
+            self._acao = "dropped"
+            self._fechado = True
+
     def _decidir_sem_aceite(self, acoes):
         total = len(self._buf)
         if self._primeiro:
@@ -280,7 +308,7 @@ class DecisorTurno:
         self._fechado = True
 
     def _falha_aberta(self):
-        if self._fechado or self._estado == FALHA:
+        if self._fechado or self._estado in (FALHA, LIVRE):
             return []
         acoes = []
         total = len(self._buf)
@@ -413,6 +441,7 @@ class PortaoDeVoz(FrameProcessor):
         self._indisp_ttl_s, self._relogio = indisponivel_ttl_s, relogio
         self._lock = asyncio.Lock()
         self._turno = None
+        self._segmento = False        # 05/12 (C): o decisor fechou com a Pi ainda aberta; o áudio seguinte abre um segmento
         self._n = 0
         self._limiar = LIMIAR_INICIAL
         self._limiar_definido = False
@@ -453,6 +482,7 @@ class PortaoDeVoz(FrameProcessor):
 
     async def _abrir(self):
         async with self._lock:
+            self._segmento = False
             anterior = self._turno
             if anterior is not None:  # a Pi abriu outro sem fechar o anterior: o anterior termina já, sem veredito
                 await self._executar(anterior, anterior.d.fim_da_fala())
@@ -471,6 +501,9 @@ class PortaoDeVoz(FrameProcessor):
         async with self._lock:
             t = self._turno
             if t is None:
+                if self._segmento:  # o segmento nunca abriu (sem áudio depois do corte): o Stop não sai
+                    self._segmento = False
+                    return
                 await self.push_frame(frame, FrameDirection.DOWNSTREAM)
                 return
             t.pi_parou = True
@@ -481,8 +514,12 @@ class PortaoDeVoz(FrameProcessor):
         async with self._lock:
             t = self._turno
             if t is None:
-                await self.push_frame(frame, FrameDirection.DOWNSTREAM)
-                return
+                if not self._segmento:
+                    await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                    return
+                t = self._abrir_segmento()  # 05/12 (C): a Pi segue aberta depois do corte: esta voz é um seguimento novo
+                if self._indisponivel():
+                    await self._executar(t, t.d.falhar(), "indisponivel")
             if frame.sample_rate != RATE or frame.num_channels != 1:
                 logger.warning(f"voice-gate [{self._sessao}] áudio fora de 16 kHz mono: fail open do turno")
                 await self._executar(t, t.d.falhar(), "formato")
@@ -518,9 +555,22 @@ class PortaoDeVoz(FrameProcessor):
         if not self._fo_avisou and t.d.registro()["action"] == "fail_open":
             self._avisar_fail_open(razao or "falha")
 
+    def _abrir_segmento(self):
+        """05/12 (C): depois de um corte ou de um descarte com a Pi aberta, o áudio seguinte é um seguimento novo,
+        com número de turno próprio (o registro sai por segmento) e sem a palavra de ativação."""
+        self._segmento = False
+        self._n += 1
+        t = _Turno(DecisorTurno(False, self._limiar, rate=RATE), self._n, self._limiar)
+        self._turno = t
+        self._fo_drenar()
+        return t
+
     def _checar_fim(self, t):
-        if t is self._turno and t.pi_parou and t.d.fechado:
-            self._encerrar(t)
+        if t is not self._turno or not t.d.fechado:
+            return
+        self._encerrar(t)
+        if not t.pi_parou:  # 05/12 (C): só o Stop da Pi fecha a fala; o decisor fechado não recebe mais áudio
+            self._segmento = True
 
     # ---- janelas: pontuar, prazo e veredito ---------------------------------
 

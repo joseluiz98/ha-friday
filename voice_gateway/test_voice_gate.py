@@ -70,20 +70,47 @@ class TestDecisorTurno(unittest.TestCase):
         self.assertEqual(d.registro()["action"], "forwarded")
         self.assertEqual(d.registro()["windows"][0]["person"], "jose")
 
-    def test_first_turn_no_match_forwards_whole_and_never_trims(self):
+    def test_first_turn_no_match_goes_live_at_6s(self):
+        # 05/12 (A): sem janela aceita em 6.0 s, o 1º turno é encaminhado sem filtro e segue ao vivo
         d = DecisorTurno(True, 0.47)
         d.audio(s(3.0))
         d.nota(0, 0.10, None)
-        d.audio(s(3.0))          # janela 1 em 4.5 s, janela 2 em 6.0 s
+        d.audio(s(1.5))          # janela 1 em 4.5 s
         d.nota(1, 0.10, None)
-        d.nota(2, 0.10, None)
-        self.assertEqual(d.audio(s(0.0)), [])
-        acoes = d.fim_da_fala()
-        self.assertEqual(tipos(acoes), ["iniciar", "enviar", "parar"])
+        d.audio(s(1.5))          # janela 2 em 6.0 s
+        acoes = d.nota(2, 0.10, None)
+        self.assertEqual(tipos(acoes), ["iniciar", "enviar"])
         self.assertEqual(len(acoes[1][1]), 32000 * 6)
+        self.assertEqual(d.registro()["action"], "forwarded_first_no_match")
+        self.assertEqual(d.registro()["heldMs"], 6000)
+        acoes = d.audio(s(1.0))  # áudio seguinte: ao vivo, sem pontuar
+        self.assertEqual(tipos(acoes), ["enviar"])
+        self.assertEqual(len(acoes[0][1]), 32000)
+        self.assertEqual(d.fim_da_fala(), [("parar",)])
         r = d.registro()
         self.assertEqual(r["action"], "forwarded_first_no_match")
         self.assertIsNone(r["trimmedAtS"])
+
+    def test_first_turn_live_ignores_later_verdicts(self):
+        d = DecisorTurno(True, 0.47)
+        d.audio(s(6.0))
+        for i in range(3):
+            d.nota(i, 0.10, None)
+        self.assertEqual(d.audio(s(2.0)), [("enviar", s(2.0))])
+        self.assertEqual(d.nota(0, 0.90, "ana"), [])
+        self.assertEqual(d.prazo(0), [])
+        self.assertEqual(d.registro()["action"], "forwarded_first_no_match")
+        self.assertEqual(d.fim_da_fala(), [("parar",)])
+
+    def test_first_turn_accepted_before_6s_unchanged(self):
+        # regressão: aceite antes dos 6 s segue o caminho de sempre (iniciar + 4.5 s, depois ao vivo)
+        d = DecisorTurno(True, 0.47)
+        d.audio(s(4.5))
+        acoes = d.nota(1, 0.60, "ana")
+        self.assertEqual(tipos(acoes), ["iniciar", "enviar"])
+        self.assertEqual(len(acoes[1][1]), 32000 * 4.5)
+        self.assertEqual(d.registro()["action"], "forwarded")
+        self.assertEqual(tipos(d.audio(s(0.5))), ["enviar"])
 
     def test_first_turn_short_forwarded_whole(self):
         d = DecisorTurno(True, 0.47)
@@ -116,6 +143,37 @@ class TestDecisorTurno(unittest.TestCase):
         self.assertEqual(tipos(acoes), ["descartado"])
         self.assertEqual(len(acoes[0][1]), 32000 * 3)
         self.assertEqual(d.registro()["action"], "dropped")
+
+    def test_followup_6s_all_rejected_is_dropped_and_closed(self):
+        # 05/12 (B): seguimento sem janela aceita em 6.0 s: descarta o que tem, fecha e não emite mais nada
+        d = DecisorTurno(False, 0.47)
+        d.audio(s(3.0))
+        d.nota(0, 0.10, None)
+        d.audio(s(1.5))
+        d.nota(1, 0.10, None)
+        d.audio(s(1.5))
+        acoes = d.nota(2, 0.10, None)
+        self.assertEqual(tipos(acoes), ["descartado"])
+        self.assertEqual(len(acoes[0][1]), 32000 * 6)
+        self.assertTrue(d.fechado)
+        r = d.registro()
+        self.assertEqual(r["action"], "dropped")
+        self.assertIsNone(r["trimmedAtS"])
+        self.assertEqual(set(tipos(d.audio(s(1.0)))) - {"descartado"}, set())
+        self.assertEqual(d.fim_da_fala(), [])
+        self.assertEqual(d.prazo(2), [])
+
+    def test_followup_6s_rule_waits_for_pending_verdict(self):
+        d = DecisorTurno(False, 0.47)
+        d.audio(s(3.0))
+        d.nota(0, 0.10, None)
+        d.audio(s(1.5))
+        d.nota(1, 0.10, None)
+        d.audio(s(1.5))                  # janela 2 pendente em 6.0 s: ainda não decide
+        self.assertFalse(d.fechado)
+        acoes = d.nota(2, 0.60, "ana")   # aceita: vale o caminho normal, não o descarte
+        self.assertEqual(tipos(acoes), ["descartado", "iniciar", "enviar"])
+        self.assertEqual(d.registro()["action"], "forwarded")
 
     def test_followup_late_accept_forwards_from_window(self):
         d = DecisorTurno(False, 0.47)
@@ -462,33 +520,135 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.registros[-1][1]["action"], "dropped")
         self.assertEqual(self.guarda.gravados[-1][:3], ("sessao-a", 2, "dropped"))
 
-    async def test_trim_sends_stop_and_swallows_until_pi_stop(self):
+    async def test_trim_then_pi_stop_adds_no_frames(self):
+        # 05/12 (C): corte com a Pi ainda aberta e depois o Stop da Pi, sem áudio entre eles: nada mais sai
         g = await self.montar()
-        await self.fala(g)                      # turno 1: aceito, para
+        await self.fala(g)                      # turno 1: aceito na janela 0, depois sem fala
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await asyncio.sleep(0.01)
+        await self.quadro(g, entrada(3.0))      # 6.0 s: janelas 1 e 2 pontuadas
+        await self.pontuar.espera(3)
+        self.pontuar.responde(1, 0.10)
+        self.pontuar.responde(2, 0.10)
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio", "stop"])
+        depois_do_corte = len(self.saida)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(len(self.saida), depois_do_corte)
+        self.assertEqual(len(self.registros), 1)
+        self.assertEqual(self.registros[-1][1]["action"], "trimmed")
+        self.assertEqual(self.registros[-1][1]["trimmedAtS"], 6.0)
+
+    async def test_trim_with_pi_open_then_accepted_window_reopens_with_recuo(self):
+        # 05/12 (C): corte com a Pi aberta; a voz seguinte abre um novo segmento, com 0.5 s antes da janela aceita
+        g = await self.montar()
+        await self.fala(g)                      # turno 1: aceito na janela 0
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await asyncio.sleep(0.01)
+        await self.quadro(g, entrada(3.0))      # 6.0 s: janelas 1 e 2
+        await self.pontuar.espera(3)
+        self.pontuar.responde(1, 0.10)
+        self.pontuar.responde(2, 0.10)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.registros[-1][1]["action"], "trimmed")
+        antes = len(self.saida)
+        await self.quadro(g, entrada(4.5))      # segmento novo: janelas 3 (3.0 s) e 4 (4.5 s), ainda sem a Pi parar
+        await self.pontuar.espera(5)
+        self.pontuar.responde(3, 0.10)
+        self.pontuar.responde(4, 0.60, best="ana")  # aceita a janela de 1.5 s do segmento
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+        self.assertEqual(bytes_de_audio(self.saida[antes:]), 112000)  # 3.5 s: de 1.0 s (0.5 s antes da janela) em diante
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio", "stop"])
+        self.assertEqual([n for n, _ in self.registros], [1, 2])
+        self.assertEqual(self.registros[-1][1]["action"], "forwarded")
+        self.assertEqual(self.registros[-1][1]["windows"][-1]["person"], "ana")
+
+    async def test_trim_with_pi_open_and_no_more_audio_opens_nothing(self):
+        # sem áudio depois do corte, o Stop da Pi não gera segmento vazio nem registro extra
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await asyncio.sleep(0.01)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(3)
+        self.pontuar.responde(1, 0.10)
+        self.pontuar.responde(2, 0.10)
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(len(self.registros), 1)
+        self.assertEqual(len(self.pontuar.pedidos), 3)
+        self.assertEqual(self.registros[0][1]["action"], "trimmed")
+
+    async def test_followup_6s_rejected_drops_segment_and_next_audio_goes_to_new_decisor(self):
+        # 05/12 (B): seguimento com a Pi aberta, 6 s sem janela aceita: um registro "dropped" e o áudio seguinte
+        # vai para um decisor novo (pontua de novo do zero)
+        g = await self.montar()
+        await self.fala(g)                      # turno 1: aceito (só para sair do primeiro)
         await self.quadro(g, entrada(3.0))
         await self.pontuar.espera(1)
         self.pontuar.responde(0, 0.60)
         await self.para(g)
         await asyncio.sleep(0.01)
-        antes = len(self.saida)
-        await self.fala(g)                      # turno 2: aceito na janela 0, depois sem fala
+        await self.fala(g)                      # turno 2: seguimento, a Pi continua aberta
         await self.quadro(g, entrada(3.0))
         await self.pontuar.espera(2)
-        self.pontuar.responde(1, 0.60)          # aceita a janela 0 do turno 2
+        self.pontuar.responde(1, 0.10)
+        await self.quadro(g, entrada(1.5))
+        await self.pontuar.espera(3)
+        self.pontuar.responde(2, 0.10)
+        await self.quadro(g, entrada(1.5))      # 6.0 s
+        await self.pontuar.espera(4)
+        self.pontuar.responde(3, 0.10)
         await asyncio.sleep(0.01)
-        await self.quadro(g, entrada(3.0))      # 6.0 s: janelas 1 e 2 pontuadas
+        self.assertEqual(self.registros[-1][0], 2)
+        self.assertEqual(self.registros[-1][1]["action"], "dropped")
+        self.assertEqual(self.guarda.gravados[-1][:3], ("sessao-a", 2, "dropped"))
+        self.assertEqual(len(self.guarda.gravados[-1][3]), 96000 * 2)
+        antes = len(self.saida)
+        await self.quadro(g, entrada(1.5))      # início do segmento novo: ainda em segura
+        self.assertEqual(len(self.saida), antes)
+        await self.quadro(g, entrada(1.5))      # 3.0 s do segmento novo: pontua a janela 0 dele
+        await self.pontuar.espera(5)
+        self.assertEqual(len(self.pontuar.pedidos[4]), 96000)
+        self.pontuar.responde(4, 0.60, best="ana")
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+        self.assertEqual(self.registros[-1][0], 2)  # o registro do segmento aberto sai só no Stop da Pi
+
+    async def test_segment_closed_by_pi_stop_after_drop_adds_no_frames(self):
+        # o Stop da Pi chega depois de um descarte, sem áudio novo: nada sai e nenhum registro extra
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(2)
+        self.pontuar.responde(1, 0.10)
+        await self.quadro(g, entrada(3.0))
         await self.pontuar.espera(4)
         self.pontuar.responde(2, 0.10)
         self.pontuar.responde(3, 0.10)
         await asyncio.sleep(0.01)
-        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio", "stop"])
-        depois_do_corte = len(self.saida)
-        await self.quadro(g, entrada(1.0))      # engolido até o fim do turno (R7)
+        antes = len(self.saida)
         await self.para(g)
         await asyncio.sleep(0.01)
-        self.assertEqual(len(self.saida), depois_do_corte)
-        self.assertEqual(self.registros[-1][1]["action"], "trimmed")
-        self.assertEqual(self.registros[-1][1]["trimmedAtS"], 6.0)
+        self.assertEqual(len(self.saida), antes)
+        self.assertEqual(self.registros[-1][1]["action"], "dropped")
 
     async def test_audio_between_turns_passes_through(self):
         g = await self.montar()
