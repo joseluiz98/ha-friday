@@ -6,7 +6,36 @@ Parte 3 (segurar, pontuar, aceitar, cortar, fail open) e o brief da Tarefa 6.
 
 Janelas: a i-ésima cobre [1.5*i, 1.5*i + 3.0) s do turno, 16 kHz, 16 bit mono.
 """
+import asyncio
+import base64
+import os
+import re
+import shutil
 import time
+import wave
+from datetime import datetime
+
+try:  # a camada de frames só existe na imagem da friday; o DecisorTurno e os testes puros não precisam dela
+    from loguru import logger
+    from pipecat.frames.frames import (
+        CancelFrame,
+        EndFrame,
+        InputAudioRawFrame,
+        UserStartedSpeakingFrame,
+        UserStoppedSpeakingFrame,
+    )
+    from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+except ImportError:  # pragma: no cover - fora da imagem
+    FrameProcessor = object
+
+URL_BASE = "http://127.0.0.1:8801/v1/speaker_gate/"  # o mesmo agente de voz que o modo sombra usava
+PRAZO_S = 1.0          # veredito mais tarde que isso = fail open (spec R3)
+LIMIAR_INICIAL = 0.47  # até o primeiro veredito da sessão
+MARGEM_REFINO = 0.05   # refina só janelas acima de limiar + margem (spec D9)
+RATE = 16000
+TRECHO = 640           # 20 ms de PCM 16 kHz mono 16 bit: o áudio retido sai em pedaços pequenos
+RAIZ_AUDIO = "/srv/friday/state/voice-gate/audio"
+DIAS_DE_AUDIO = 7
 
 SEGURANDO = "segurando"   # nada enviado ainda; aguarda o primeiro veredito
 ACEITO = "aceito"         # iniciar emitido; transmitindo ao vivo, com corte
@@ -38,6 +67,20 @@ class DecisorTurno:
         self._corte_s = None
         self._held_ms = None
         self._latencia_ms = None
+
+    # --- estado público (para o PortaoDeVoz) -------------------------------
+
+    @property
+    def fechado(self):
+        return self._fechado
+
+    @property
+    def pendentes(self):
+        return sorted(self._pendentes)
+
+    def falhar(self):
+        """Fail open do turno inteiro (ex.: áudio fora do formato 16 kHz mono)."""
+        return self._falha_aberta()
 
     # --- utilitários -------------------------------------------------------
 
@@ -248,3 +291,340 @@ class DecisorTurno:
             acoes.append(("parar",))
             self._fechado = True
         return acoes
+
+
+# ---- clientes do agente de voz (loopback) ----------------------------------------------------
+
+_sessao_http = None
+
+
+async def post_http(caminho: str, corpo: dict) -> dict:
+    """POST JSON ao agente de voz. Levanta em erro de rede ou HTTP: quem chama decide o fail open."""
+    global _sessao_http
+    import aiohttp
+    if _sessao_http is None or _sessao_http.closed:
+        _sessao_http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=PRAZO_S + 0.5))
+    async with _sessao_http.post(URL_BASE + caminho, json=corpo) as r:
+        r.raise_for_status()
+        return await r.json()
+
+
+async def cliente_pontuar(sat_id: str, pcm: bytes, post=post_http) -> dict:
+    return await post("score", {"sat_id": sat_id, "pcm16_b64": base64.b64encode(pcm).decode()})
+
+
+async def cliente_refinar(sat_id: str, pessoa: str, pcm: bytes, post=post_http) -> dict:
+    return await post("refine", {"sat_id": sat_id, "person": pessoa,
+                                 "pcm16_b64": base64.b64encode(pcm).decode()})
+
+
+async def reportar_fail_open(sat_id: str, estado: str, since: str, razao: str, post=post_http) -> bool:
+    """True se o agente recebeu. False = fica pendente e é reenviado no próximo contato (spec R8)."""
+    try:
+        await post("fail_open", {"sat_id": sat_id, "state": estado, "since": since, "reason": razao})
+        return True
+    except Exception:  # noqa: BLE001 - o aviso não pode derrubar a conversa
+        return False
+
+
+# ---- retenção do áudio descartado / cortado (spec: GuardaAudio) ------------------------------
+
+class GuardaAudio:
+    """Guarda, em WAV 16 kHz mono, o áudio que o portão descartou ou cortou: `<raiz>/AAAA-MM-DD/<sessao>_t<n>_<acao>.wav`.
+    Síncrono: quem chama leva a `asyncio.to_thread`. Limpa as pastas de dias com mais de 7 dias."""
+
+    def __init__(self, raiz: str = RAIZ_AUDIO):
+        self.raiz = raiz
+
+    def gravar(self, sessao: str, turno: int, acao: str, pcm: bytes, agora=None) -> str:
+        dia = datetime.fromtimestamp(agora if agora is not None else time.time()).strftime("%Y-%m-%d")
+        pasta = os.path.join(self.raiz, dia)
+        os.makedirs(pasta, exist_ok=True)
+        nome = re.sub(r"[^A-Za-z0-9_-]", "_", str(sessao)) or "sessao"
+        caminho = os.path.join(pasta, f"{nome}_t{int(turno)}_{acao}.wav")
+        with wave.open(caminho, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(pcm[:len(pcm) // 2 * 2])
+        return caminho
+
+    def podar(self, agora: float) -> int:
+        """Remove as pastas de dia mais antigas que 7 dias. Devolve quantas saíram; nunca levanta."""
+        removidas = 0
+        try:
+            hoje = datetime.fromtimestamp(agora).date()
+            for nome in os.listdir(self.raiz):
+                try:
+                    dia = datetime.strptime(nome, "%Y-%m-%d").date()
+                except ValueError:
+                    continue
+                if (hoje - dia).days > DIAS_DE_AUDIO:
+                    shutil.rmtree(os.path.join(self.raiz, nome), ignore_errors=True)
+                    removidas += 1
+        except Exception:  # noqa: BLE001 - faxina é melhor esforço
+            pass
+        return removidas
+
+
+async def _em_thread(fn, *args):
+    """Roda uma escrita de disco fora do loop; nunca levanta para o pipeline."""
+    try:
+        await asyncio.to_thread(fn, *args)
+    except Exception:  # noqa: BLE001
+        logger.exception("voice-gate: falha ao gravar o áudio retido")
+
+
+# fila de avisos de fail open por satélite: sobrevive à conversa e é reenviada no próximo contato (R8)
+_FILAS_FO: dict = {}
+_DRENANDO: set = set()
+
+
+class _Turno:
+    def __init__(self, decisor: DecisorTurno, n: int, limiar: float):
+        self.d, self.n, self.limiar = decisor, n, limiar
+        self.pi_parou = False         # o Stop da Pi já chegou
+        self.janelas = {}             # i -> pcm (para refinar as janelas aceitas)
+        self.prazos = {}              # i -> tarefa do prazo de 1 s
+        self.descartado = bytearray()  # áudio descartado/cortado do turno, gravado uma vez no fim
+
+
+class PortaoDeVoz(FrameProcessor):
+    """Segura cada turno dirigido pela Pi até o veredito do CAM++ e então encaminha, corta, descarta ou faz fail open.
+    Fica entre `turnos_pi` e o `llm`. Fora de turno, o áudio passa direto (preroll do Live). Toda chamada ao
+    DecisorTurno e a publicação dos seus quadros acontecem sob um único lock, para a ordem dos quadros valer."""
+
+    def __init__(self, sat_id, pontuar, refinar, ao_registrar, guarda, reportar, sessao="", prazo_s=PRAZO_S):
+        super().__init__()
+        self._sat_id, self._pontuar, self._refinar = sat_id, pontuar, refinar
+        self._ao_registrar, self._guarda, self._reportar = ao_registrar, guarda, reportar
+        self._sessao, self._prazo_s = sessao or "sessao", prazo_s
+        self._lock = asyncio.Lock()
+        self._turno = None
+        self._n = 0
+        self._limiar = LIMIAR_INICIAL
+        self._limiar_definido = False
+        self._tarefas = set()
+        self._ultimo_descartado = False
+        self._fo_avisou = False       # fail open já avisado nesta conversa
+        self._fo_iniciado = False     # "start" foi pedido
+        self._fo_fechado = False
+        self._fo_since = None
+        self._fo_razao = None
+
+    @property
+    def ultimo_descartado(self) -> bool:
+        return self._ultimo_descartado
+
+    # ---- quadros -----------------------------------------------------------
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if direction != FrameDirection.DOWNSTREAM:
+            await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, (EndFrame, CancelFrame)):
+            for tarefa in list(self._tarefas):
+                tarefa.cancel()
+            await self.push_frame(frame, direction)
+        elif isinstance(frame, UserStartedSpeakingFrame):
+            await self._abrir()
+        elif isinstance(frame, UserStoppedSpeakingFrame):
+            await self._parar_pi(frame)
+        elif isinstance(frame, InputAudioRawFrame):
+            await self._audio(frame)
+        else:
+            await self.push_frame(frame, direction)
+
+    async def _abrir(self):
+        async with self._lock:
+            anterior = self._turno
+            if anterior is not None:  # a Pi abriu outro sem fechar o anterior: o anterior termina já, sem veredito
+                await self._executar(anterior, anterior.d.fim_da_fala())
+                anterior.pi_parou = True
+                for i in anterior.d.pendentes:
+                    await self._executar(anterior, anterior.d.prazo(i), "atraso")
+                self._checar_fim(anterior)
+            self._n += 1
+            self._turno = _Turno(DecisorTurno(self._n == 1, self._limiar, rate=RATE), self._n, self._limiar)
+            self._fo_drenar()
+
+    async def _parar_pi(self, frame):
+        async with self._lock:
+            t = self._turno
+            if t is None:
+                await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                return
+            t.pi_parou = True
+            await self._executar(t, t.d.fim_da_fala())
+            self._checar_fim(t)
+
+    async def _audio(self, frame):
+        async with self._lock:
+            t = self._turno
+            if t is None:
+                await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                return
+            if frame.sample_rate != RATE or frame.num_channels != 1:
+                logger.warning(f"voice-gate [{self._sessao}] áudio fora de 16 kHz mono: fail open do turno")
+                await self._executar(t, t.d.falhar(), "formato")
+                await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                self._checar_fim(t)
+                return
+            await self._executar(t, t.d.audio(frame.audio))
+            self._checar_fim(t)
+
+    # ---- execução dos quadros do decisor (sob o lock) ------------------------
+
+    async def _executar(self, t, acoes, razao=""):
+        tipos = [a[0] for a in acoes]
+        # start e stop sem nenhum áudio entre eles derrubam a sessão do Gemini (1007): não saem
+        sem_audio = "iniciar" in tipos and "parar" in tipos and "enviar" not in tipos
+        for a in acoes:
+            tipo = a[0]
+            if tipo == "iniciar":
+                if not sem_audio:
+                    await self.push_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            elif tipo == "enviar":
+                pcm = a[1]
+                for ini in range(0, len(pcm), TRECHO):
+                    await self.push_frame(InputAudioRawFrame(audio=pcm[ini:ini + TRECHO], sample_rate=RATE,
+                                                             num_channels=1), FrameDirection.DOWNSTREAM)
+            elif tipo == "parar":
+                if not sem_audio:
+                    await self.push_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            elif tipo == "descartado":
+                t.descartado.extend(a[1])
+            elif tipo == "pontuar":
+                self._agendar(t, a[1], a[2])
+        if not self._fo_avisou and t.d.registro()["action"] == "fail_open":
+            self._avisar_fail_open(razao or "falha")
+
+    def _checar_fim(self, t):
+        if t is self._turno and t.pi_parou and t.d.fechado:
+            self._encerrar(t)
+
+    # ---- janelas: pontuar, prazo e veredito ---------------------------------
+
+    def _segundo_plano(self, coro):
+        tarefa = asyncio.get_running_loop().create_task(coro)
+        self._tarefas.add(tarefa)
+        tarefa.add_done_callback(self._tarefas.discard)
+        return tarefa
+
+    def _agendar(self, t, i, pcm):
+        t.janelas[i] = pcm
+        self._fo_drenar()
+        t.prazos[i] = self._segundo_plano(self._prazo_depois(t, i))
+        self._segundo_plano(self._pontuar_depois(t, i, pcm))
+
+    async def _pontuar_depois(self, t, i, pcm):
+        r, razao = None, "indisponivel"
+        try:
+            r = await self._pontuar(self._sat_id, pcm)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - falha do agente = fail open, nunca levanta
+            logger.warning(f"voice-gate [{self._sessao}] pontuar falhou (sat={self._sat_id})")
+            r = None
+        disponivel = isinstance(r, dict) and bool(r.get("available"))
+        score = person = None
+        if disponivel:
+            score, person = r.get("score"), r.get("best")
+            razao = "sem_nota"
+        self._fo_drenar()
+        async with self._lock:
+            tarefa = t.prazos.pop(i, None)
+            if tarefa is not None:
+                tarefa.cancel()
+            if disponivel and not self._limiar_definido and isinstance(r.get("threshold"), (int, float)):
+                self._limiar, self._limiar_definido = float(r["threshold"]), True
+            if t is not self._turno:
+                return
+            if score is None:
+                person = None
+            await self._executar(t, t.d.nota(i, score, person), razao)
+            self._checar_fim(t)
+
+    async def _prazo_depois(self, t, i):
+        try:
+            await asyncio.sleep(self._prazo_s)
+        except asyncio.CancelledError:
+            return
+        async with self._lock:
+            t.prazos.pop(i, None)
+            if t is not self._turno:
+                return
+            await self._executar(t, t.d.prazo(i), "atraso")
+            self._checar_fim(t)
+
+    # ---- fim do turno --------------------------------------------------------
+
+    def _encerrar(self, t):
+        self._turno = None
+        for tarefa in t.prazos.values():
+            tarefa.cancel()
+        t.prazos.clear()
+        rec = t.d.registro()
+        self._ultimo_descartado = rec["action"] == "dropped"
+        if rec["action"] in ("forwarded", "trimmed"):
+            for w in rec["windows"]:
+                if w["score"] >= t.limiar + MARGEM_REFINO and w["person"] and w["i"] in t.janelas:
+                    self._segundo_plano(self._refinar_depois(w["person"], t.janelas[w["i"]]))
+        if t.descartado:
+            acao = "dropped" if rec["action"] == "dropped" else "trimmed"
+            self._segundo_plano(_em_thread(self._guarda.gravar, self._sessao, t.n, acao, bytes(t.descartado)))
+        try:
+            self._ao_registrar(rec, t.n)
+        except Exception:  # noqa: BLE001
+            logger.exception("voice-gate: falha ao registrar o turno")
+
+    async def _refinar_depois(self, pessoa, pcm):
+        try:
+            await self._refinar(self._sat_id, pessoa, pcm)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - refinar é melhor esforço
+            logger.warning(f"voice-gate [{self._sessao}] refinar falhou (sat={self._sat_id})")
+
+    # ---- fail open: aviso ao agente -----------------------------------------
+
+    def _avisar_fail_open(self, razao):
+        self._fo_avisou = True
+        self._fo_iniciado = True
+        self._fo_since = time.strftime("%H:%M")
+        self._fo_razao = razao
+        logger.warning(f"voice-gate [{self._sessao}] fail open ({razao}) sat={self._sat_id}")
+        _FILAS_FO.setdefault(self._sat_id, []).append(("start", self._fo_since, razao))
+        self._fo_drenar()
+
+    async def fechar(self):
+        """Fim da conversa: manda o "end" se houve "start". Idempotente."""
+        if self._fo_iniciado and not self._fo_fechado:
+            self._fo_fechado = True
+            _FILAS_FO.setdefault(self._sat_id, []).append(("end", self._fo_since, self._fo_razao))
+            self._fo_drenar()
+
+    def _fo_drenar(self):
+        if self._sat_id in _DRENANDO or not _FILAS_FO.get(self._sat_id):
+            return
+        self._segundo_plano(self._fo_drenar_laco())
+
+    async def _fo_drenar_laco(self):
+        sat = self._sat_id
+        _DRENANDO.add(sat)
+        try:
+            fila = _FILAS_FO.get(sat, [])
+            while fila:
+                estado, since, razao = fila[0]
+                try:
+                    ok = bool(await self._reportar(sat, estado, since, razao))
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    ok = False
+                if not ok:
+                    return  # fica na fila: reenvia no próximo contato
+                fila.pop(0)
+        finally:
+            _DRENANDO.discard(sat)

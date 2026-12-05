@@ -1,7 +1,23 @@
-"""Testes do DecisorTurno (núcleo puro do portão de voz, sem asyncio nem I/O)."""
+"""Testes do DecisorTurno (núcleo puro do portão de voz) e do PortaoDeVoz (frames, com pipecat)."""
+import asyncio
+import importlib.util
+import os
+import tempfile
 import unittest
+import wave
+from datetime import datetime, timedelta
 
-from voice_gate import DecisorTurno
+from voice_gate import DecisorTurno, GuardaAudio, PortaoDeVoz
+
+IN_CONTAINER = importlib.util.find_spec("pipecat") is not None  # pipecat only exists in the friday image
+if IN_CONTAINER:
+    from pipecat.clocks.system_clock import SystemClock
+    from pipecat.frames.frames import InputAudioRawFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame
+    from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
+    from pipecat.utils.asyncio.task_manager import TaskManager
+
+    D = FrameDirection.DOWNSTREAM
+SAT = "sat-aaaaaa"
 
 
 def s(segundos):
@@ -270,6 +286,304 @@ class TestDecisorTurno(unittest.TestCase):
         d.fim_da_fala()
         self.assertEqual(d.audio(s(1.0)), [])
         self.assertEqual(d.fim_da_fala(), [])
+
+
+# ---- PortaoDeVoz: frames, com pontuar falso (futuros que o teste libera) -------------------------
+
+class Pontuar:
+    """pontuar falso: cada chamada fica pendente até o teste responder pelo número da chamada."""
+
+    def __init__(self):
+        self.pedidos, self.futuros = [], {}
+
+    async def __call__(self, sat_id, pcm):
+        n = len(self.pedidos)
+        self.pedidos.append(pcm)
+        self.futuros[n] = asyncio.get_running_loop().create_future()
+        return await self.futuros[n]
+
+    def responde(self, n, score, best="ana", threshold=0.47, available=True):
+        self.futuros[n].set_result({"available": available, "score": score, "best": best,
+                                    "threshold": threshold})
+
+    def falha(self, n):
+        self.futuros[n].set_exception(RuntimeError("servidor fora"))
+
+    async def espera(self, total):
+        for _ in range(200):
+            if len(self.pedidos) >= total:
+                return
+            await asyncio.sleep(0.005)
+        raise AssertionError("pontuar não foi chamado")
+
+
+class Reporta:
+    def __init__(self):
+        self.chamadas = []
+
+    async def __call__(self, sat_id, estado, since, razao):
+        self.chamadas.append(estado)
+        return True
+
+
+class Guarda:
+    def __init__(self):
+        self.gravados = []
+
+    def gravar(self, sessao, turno, acao, pcm):
+        self.gravados.append((sessao, turno, acao, pcm))
+
+
+def pcm(segundos):
+    return b"\0\0" * int(round(16000 * segundos))
+
+
+def entrada(segundos):
+    return InputAudioRawFrame(audio=pcm(segundos), sample_rate=16000, num_channels=1)
+
+
+def bytes_de_audio(saida):
+    return sum(len(f.audio) for f in saida if isinstance(f, InputAudioRawFrame))
+
+
+def tipos_de_quadro(saida):
+    out = []
+    for f in saida:
+        if isinstance(f, UserStartedSpeakingFrame):
+            out.append("start")
+        elif isinstance(f, UserStoppedSpeakingFrame):
+            out.append("stop")
+        elif isinstance(f, InputAudioRawFrame):
+            out.append("audio")
+    # colapsa rajadas de áudio para comparar a ordem sem depender do tamanho do pedaço
+    colapsado = []
+    for t in out:
+        if not (colapsado and t == "audio" and colapsado[-1] == "audio"):
+            colapsado.append(t)
+    return colapsado
+
+
+@unittest.skipUnless(IN_CONTAINER, "needs pipecat: runs in the friday image (scripts/test-all.sh)")
+class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
+
+    async def montar(self, pontuar=None, reportar=None, prazo_s=1.0, guarda=None, registros=None,
+                     refinar=None):
+        self.pontuar = pontuar or Pontuar()
+        self.reportar = reportar or Reporta()
+        self.guarda = guarda or Guarda()
+        self.refinos = []
+        self.registros = registros if registros is not None else []
+
+        async def refinar_falso(sat_id, pessoa, pcm_):
+            self.refinos.append((pessoa, len(pcm_)))
+
+        portao = PortaoDeVoz(SAT, self.pontuar, refinar or refinar_falso,
+                             lambda rec, n: self.registros.append((n, rec)), self.guarda, self.reportar,
+                             sessao="sessao-a", prazo_s=prazo_s)
+        await portao.setup(FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(),
+                                               pipeline_worker=None))
+        saida = []
+
+        async def push(frame, direction=D):
+            saida.append(frame)
+        portao.push_frame = push
+        self.saida = saida
+        return portao
+
+    async def quadro(self, portao, frame):
+        await portao.process_frame(frame, D)
+
+    async def fala(self, portao):
+        await self.quadro(portao, UserStartedSpeakingFrame())
+
+    async def para(self, portao):
+        await self.quadro(portao, UserStoppedSpeakingFrame())
+
+    async def test_no_start_before_verdict(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(2.0))
+        self.assertEqual(self.saida, [])
+
+    async def test_accept_orders_start_then_held_audio(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio"])
+        self.assertEqual(bytes_de_audio(self.saida), 96000)
+        await self.quadro(g, entrada(0.5))
+        await self.para(g)
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio", "stop"])
+        self.assertEqual(bytes_de_audio(self.saida), 112000)
+        self.assertEqual(self.registros[0][1]["action"], "forwarded")
+
+    async def test_dropped_turn_emits_no_activity_frames(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        antes = len(self.saida)
+        await self.fala(g)                      # turno de seguimento, nunca aceito
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(2)
+        self.pontuar.responde(1, 0.10)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.saida[antes:], [])
+        self.assertEqual(self.registros[-1][1]["action"], "dropped")
+        self.assertEqual(self.guarda.gravados[-1][:3], ("sessao-a", 2, "dropped"))
+
+    async def test_trim_sends_stop_and_swallows_until_pi_stop(self):
+        g = await self.montar()
+        await self.fala(g)                      # turno 1: aceito, para
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        antes = len(self.saida)
+        await self.fala(g)                      # turno 2: aceito na janela 0, depois sem fala
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(2)
+        self.pontuar.responde(1, 0.60)          # aceita a janela 0 do turno 2
+        await asyncio.sleep(0.01)
+        await self.quadro(g, entrada(3.0))      # 6.0 s: janelas 1 e 2 pontuadas
+        await self.pontuar.espera(4)
+        self.pontuar.responde(2, 0.10)
+        self.pontuar.responde(3, 0.10)
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio", "stop"])
+        depois_do_corte = len(self.saida)
+        await self.quadro(g, entrada(1.0))      # engolido até o fim do turno (R7)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(len(self.saida), depois_do_corte)
+        self.assertEqual(self.registros[-1][1]["action"], "trimmed")
+        self.assertEqual(self.registros[-1][1]["trimmedAtS"], 6.0)
+
+    async def test_audio_between_turns_passes_through(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        livre = entrada(0.5)
+        await self.quadro(g, livre)
+        self.assertIs(self.saida[-1], livre)
+
+    async def test_fail_open_matches_today(self):
+        class Quebrado(Pontuar):
+            async def __call__(self, sat_id, pcm_):
+                raise RuntimeError("servidor fora")
+        reporta = Reporta()
+        g = await self.montar(pontuar=Quebrado(), reportar=reporta)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await asyncio.sleep(0.01)
+        await self.quadro(g, entrada(1.0))
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio", "stop"])
+        self.assertEqual(bytes_de_audio(self.saida), 128000)
+        self.assertEqual(reporta.chamadas, ["start"])
+        self.assertEqual(self.registros[0][1]["action"], "fail_open")
+        await g.fechar()
+        await asyncio.sleep(0.01)
+        self.assertEqual(reporta.chamadas, ["start", "end"])
+        await g.fechar()
+        await asyncio.sleep(0.01)
+        self.assertEqual(reporta.chamadas, ["start", "end"])
+
+    async def test_late_score_over_1s_is_fail_open(self):
+        g = await self.montar(prazo_s=0.05)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await asyncio.sleep(0.1)
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio"])
+        self.assertEqual(bytes_de_audio(self.saida), 96000)
+        self.pontuar.responde(0, 0.90)          # veredito tardio: ignorado
+        await asyncio.sleep(0.01)
+        self.assertEqual(bytes_de_audio(self.saida), 96000)
+
+    async def test_no_audio_turn_sends_neither_start_nor_stop(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.saida, [])
+
+    async def test_accepted_turn_refines_windows_above_threshold_plus_margin(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60, best="ana")
+        await self.para(g)
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.refinos, [("ana", 96000)])
+
+    async def test_dropped_turn_audio_is_kept_once_per_turn(self):
+        g = await self.montar()
+        await self.fala(g)                      # turno 1 aceito (só para sair do primeiro turno)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await self.para(g)
+        await self.fala(g)                      # turno 2: descartado
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(2)
+        self.pontuar.responde(1, 0.10)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual([(s, t, a, len(p)) for s, t, a, p in self.guarda.gravados],
+                         [("sessao-a", 2, "dropped", 96000)])
+
+
+class TestGuardaAudio(unittest.TestCase):
+
+    def test_guarda_grava_wav_do_dia(self):
+        with tempfile.TemporaryDirectory() as raiz:
+            g = GuardaAudio(raiz)
+            g.gravar("sessao-a", 2, "dropped", pcm(0.5))
+            hoje = datetime.now().strftime("%Y-%m-%d")
+            caminho = os.path.join(raiz, hoje, "sessao-a_t2_dropped.wav")
+            with wave.open(caminho, "rb") as w:
+                self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, 16000))
+                self.assertEqual(w.getnframes(), 8000)
+
+    def test_guarda_prunes_older_than_7_days(self):
+        agora = datetime(2026, 12, 5, 12, 0).timestamp()
+        with tempfile.TemporaryDirectory() as raiz:
+            for dias in (0, 7, 8, 30):
+                os.makedirs(os.path.join(raiz, (datetime(2026, 12, 5) - timedelta(days=dias)).strftime("%Y-%m-%d")))
+            os.makedirs(os.path.join(raiz, "nao-e-data"))
+            GuardaAudio(raiz).podar(agora)
+            self.assertEqual(sorted(os.listdir(raiz)),
+                             sorted(["2026-12-05", "2026-11-28", "nao-e-data"]))
+
+    def test_guarda_sem_pasta_nao_levanta(self):
+        GuardaAudio("/nao/existe/de/jeito/nenhum").podar(0)
+
+
+class TestDecisorPublico(unittest.TestCase):
+    def test_fechado_pendentes_e_falhar(self):
+        d = DecisorTurno(False, 0.47)
+        d.audio(pcm(3.0))
+        self.assertEqual(d.pendentes, [0])
+        self.assertFalse(d.fechado)
+        acoes = d.falhar()
+        self.assertEqual([a[0] for a in acoes], ["iniciar", "enviar"])
+        self.assertEqual(d.pendentes, [0])
+        d.fim_da_fala()
+        self.assertTrue(d.fechado)
 
 
 if __name__ == "__main__":

@@ -324,5 +324,20 @@ class TestEntregaPeloTelegram(unittest.TestCase):
         self.assertTrue(r["whisper"])
 
 
+class TestPortaoDeVozNoRegistro(unittest.TestCase):
+    def test_portao_de_voz_fica_no_registro_com_activation_id(self):
+        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        t.usuario("oi", 1.0)
+        t.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47,
+                      "windows": [{"i": 0, "t0": 0.0, "score": 0.7, "person": "ana"}],
+                      "activationId": "0123456789ab"})
+        r = t.ela_parou(2.0)
+        self.assertEqual(r["speakerGate"]["action"], "forwarded")
+        self.assertEqual(r["speakerGate"]["activationId"], "0123456789ab")
+        t.usuario("de novo", 3.0)
+        self.assertNotIn("speakerGate", t.ela_parou(4.0))
+
+
+
 if __name__ == "__main__":
     unittest.main()

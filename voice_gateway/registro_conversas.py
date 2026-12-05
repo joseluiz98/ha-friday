@@ -28,7 +28,7 @@ def _linha(chave, sessao, alvo, prompt, resposta, ok, erro, dur_ms, ferramentas,
         r["userSpeech"] = user_speech
     if pi_turns:  # 26/11: the Pi drove the turn (two-beam listening)
         r["turnMode"] = "pi"
-    if speaker_gate:  # shadow speaker-gate verdicts (never acted on)
+    if speaker_gate:  # portão de voz: o que ele decidiu neste turno (+ activationId no 1º turno)
         r["speakerGate"] = speaker_gate
     if two_beam:  # per-turn stats the Pi measured (frames per class, ratio, tv runs, how it ended, beam angles)
         r["twoBeam"] = two_beam
@@ -64,7 +64,7 @@ class Turnos:
             self._two_beam = dict(d)
 
     def portao_voz(self, d):
-        """Shadow speaker-gate record of the turn (SombraPortao.fim_do_turno)."""
+        """Registro do portão de voz deste turno (PortaoDeVoz, ao encerrar o turno)."""
         if isinstance(d, dict) and d:
             self._speaker_gate = dict(d)
 

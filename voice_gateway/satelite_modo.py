@@ -665,6 +665,17 @@ def pi_turns(body) -> bool:
     return isinstance(body, dict) and body.get("origem") == "satelite" and body.get("pi_turns") is True
 
 
+def voice_gate(body) -> bool:
+    """Portão de voz (spec 2026-12-04 tv-proof): liga por padrão; só `voice_gate: false` da Pi o desliga."""
+    return not (isinstance(body, dict) and body.get("voice_gate") is False)
+
+
+def activation_id(body) -> str | None:
+    """Id de 12 hex da ativação (wake word), mandado pela Pi na oferta; vai para o registro do 1º turno."""
+    v = body.get("activation_id") if isinstance(body, dict) else None
+    return v if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{12}", v) else None
+
+
 def whisper(body) -> bool:
     """Conversa sussurrada (spec 2026-10-20 D6): a Pi manda `whisper: true` na oferta, só para o satélite."""
     return isinstance(body, dict) and body.get("origem") == "satelite" and body.get("whisper") is True
