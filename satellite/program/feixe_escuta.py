@@ -1,0 +1,117 @@
+"""Ciclo de vida do feixe de escuta (spec tv-proof, Tarefa 9): dono único de "o feixe de escuta está ligado?".
+
+Pura (sem I/O): o programa chama `aprendeu` com a direção de escuta.aprender, `conversa` ao abrir/fechar uma
+conversa, `saude` com a saúde do worker do XVF e `quer_ligado` antes de apontar o feixe.
+
+Eventos (dicts com "aviso"): listen_beam_learned (primeira direção), listen_beam_moved (> 20 graus),
+listen_beam_guard (state "off" com reason/retry_at, ou "on" quando a guarda libera). `aprendeu` e `saude` devolvem
+os eventos; `quer_ligado` não tem retorno de evento, então o aviso "on" da guarda fica na fila: `drenar_avisos()`.
+Testes: python3 -m unittest -q test_feixe_escuta
+"""
+import time
+
+import escuta
+
+TAXA_MINIMA = 0.98
+ATRASO_MAXIMO_S = 1.0
+RETENTATIVA_S = 600.0
+
+
+class FeixeEscuta:
+    def __init__(self, relogio=time.monotonic, ligado_na_config: bool = True):
+        self.relogio = relogio
+        self.theta_deg = None
+        self.ligado = False
+        self.motivo_desligado = "no_direction"
+        self.retentar_em = None
+        self._configurado = ligado_na_config
+        self._conversa = False
+        self._avisou_aprendido = False
+        self._avisou_off = False
+        self._avisos = []
+
+    def configurar(self, ligado: bool) -> None:
+        """Chave de configuração do feixe. False = config_off, vence todos os outros motivos."""
+        self._configurado = bool(ligado)
+
+    def aprendeu(self, resultado: dict, agora: float) -> list:
+        """Recebe o resultado de escuta.aprender. Primeira direção: listen_beam_learned (uma vez na vida do objeto).
+        Depois, mudança de mais de 20 graus: listen_beam_moved. Sem direção (None): theta volta a None."""
+        novo = resultado.get("theta_deg")
+        eventos = []
+        if novo is None:
+            self.theta_deg = None
+            return eventos
+        anterior = self.theta_deg
+        if anterior is None:
+            if not self._avisou_aprendido:
+                self._avisou_aprendido = True
+                eventos.append({"aviso": "listen_beam_learned", "theta_deg": novo, "t": agora})
+        elif escuta.moveu(anterior, novo):
+            eventos.append({"aviso": "listen_beam_moved", "from_deg": anterior, "to_deg": novo, "t": agora})
+        self.theta_deg = novo
+        return eventos
+
+    def conversa(self, aberta: bool) -> None:
+        """Conversa aberta desliga o feixe (motivo conversation), sem aviso. Ao fechar, quer_ligado reavalia."""
+        self._conversa = bool(aberta)
+        if self._conversa:
+            self.ligado = False
+            self.motivo_desligado = "conversation"
+
+    def saude(self, taxa, atraso_s: float, vivo: bool, agora: float) -> list:
+        """Avalia a saúde do worker. Dispara a guarda se: worker morto (worker_dead), taxa < 0.98 (overload_rate)
+        ou atraso > 1 s (overload_queue), nessa ordem de prioridade. Não estende uma guarda já ativa.
+        Aviso "off" só se o feixe estava ligado."""
+        if not vivo:
+            motivo = "worker_dead"
+        elif taxa is not None and taxa < TAXA_MINIMA:
+            motivo = "overload_rate"
+        elif atraso_s > ATRASO_MAXIMO_S:
+            motivo = "overload_queue"
+        else:
+            return []
+        if self.retentar_em is not None and agora < self.retentar_em:
+            return []
+        self.retentar_em = agora + RETENTATIVA_S
+        self.motivo_desligado = motivo
+        eventos = []
+        if self.ligado:
+            self.ligado = False
+            self._avisou_off = True
+            eventos.append({"aviso": "listen_beam_guard", "state": "off",
+                            "reason": motivo, "retry_at": self.retentar_em})
+        return eventos
+
+    def quer_ligado(self, agora: float = None) -> bool:
+        """Feixe deve estar ligado agora? Ordem: config_off, conversation, sem direção, guarda (até retentar_em)."""
+        if agora is None:
+            agora = self.relogio()
+        if not self._configurado:
+            self.ligado = False
+            self.motivo_desligado = "config_off"
+            return False
+        if self._conversa:
+            self.ligado = False
+            self.motivo_desligado = "conversation"
+            return False
+        if self.theta_deg is None:
+            self.ligado = False
+            self.motivo_desligado = "no_direction"
+            return False
+        if self.retentar_em is not None:
+            if agora < self.retentar_em:
+                self.ligado = False
+                return False
+            self.retentar_em = None
+            if self._avisou_off:
+                self._avisou_off = False
+                self._avisos.append({"aviso": "listen_beam_guard", "state": "on"})
+        self.ligado = True
+        self.motivo_desligado = None
+        return True
+
+    def drenar_avisos(self) -> list:
+        """Devolve e esvazia os avisos gerados por quer_ligado (o aviso "on" da guarda)."""
+        out, self._avisos = self._avisos, []
+        return out
