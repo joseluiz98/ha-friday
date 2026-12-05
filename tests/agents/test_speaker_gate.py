@@ -222,3 +222,41 @@ async def test_refine_route(env):
         assert bad.status == 400
         dots = await c.post("/v1/speaker_gate/refine", json={"sat_id": SAT, "person": "..", "pcm16_b64": base64.b64encode(_pcm(1)).decode()})
         assert dots.status == 400
+
+
+def test_score_uses_online_mean_when_it_differs_from_enroll(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 1})
+    # effective vector = norm([1,0] + [0,1]) = [0.707, 0.707]; window [0,1] -> cos 0.707
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(2))
+    assert r["scores"]["ana"] == pytest.approx(0.5 ** 0.5)
+
+
+def test_refine_running_mean_is_exact_below_cap(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 1})
+    # window [1,0] scores 0.707 vs the effective vector (>= 0.52): running mean (1*[0,1] + [1,0]) / 2
+    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(1)) is True
+    data = json.loads(path.read_text())
+    assert data["online"]["n"] == 2
+    assert data["online"]["mean"] == pytest.approx([0.5, 0.5])
+    assert data["vector"] == pytest.approx([1.0, 0.0])
+
+
+def test_refine_exponential_value_at_cap(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 200})
+    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(1)) is True
+    data = json.loads(path.read_text())
+    # alpha = 1/200: [0,1]*(199/200) + [1,0]*(1/200) = [0.005, 0.995]
+    assert data["online"]["n"] == 200
+    assert data["online"]["mean"] == pytest.approx([0.005, 0.995])
+
+
+def test_score_scores_a_short_turn_between_1_5_and_3_s(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(1, 2.0))
+    assert r["available"] is True and r["best"] == "ana"
+    assert r["scores"]["ana"] == pytest.approx(1.0)
+    assert len(sg._windows(sg._pcm_to_floats(_pcm(1, 2.0)))) == 1
