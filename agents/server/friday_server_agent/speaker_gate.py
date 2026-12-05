@@ -47,6 +47,7 @@ _LOG_EVERY_S = 60.0
 _PERSON = re.compile(r"^(?![._])[^/\\\x00]{1,64}$")  # no path pieces, no dotfiles, no "_" program folders
 VOICES_ROOT = os.environ.get("FRIDAY_WAKEWORD_INCOMING", "/srv/wakeword-data/incoming")
 SPEECH_DBFS = -50.0             # a calibration window counts as speech at RMS >= -50 dBFS
+ENROLL_NATURAL_PREFIXES = ("sessao", "fala_livre")  # lowercase; enrollment prefers these files
 ENROLL_MIN_DBFS = -45.0         # enrollment keeps only windows at RMS >= -45 dBFS (silence and breath are not voice)
 CAL_MIN_SPEECH = 20             # fewer speech windows than this: no calibration
 CAL_PERCENTILE = 0.95
@@ -203,9 +204,7 @@ class SpeakerGate:
                     continue
                 embs: list = []
                 mtime = 0.0
-                for n in sorted(os.listdir(pdir)):
-                    if not n.lower().endswith(".wav"):
-                        continue
+                for n in _enroll_names(pdir):
                     path = os.path.join(pdir, n)
                     try:
                         samples = _read_wav(path)
@@ -341,6 +340,17 @@ def sats_with_voices(voices_root: str = VOICES_ROOT) -> list[str]:
     except OSError:
         return []
     return [n for n in names if SAT_ID.match(n) and os.path.isdir(os.path.join(voices_root, n, "vozes"))]
+
+
+def _enroll_names(pdir: str) -> list[str]:
+    """Which atual/ files enroll a person: the natural speech (sessao*, fala_livre*) when the folder has any.
+
+    The short repeated attempts (tentativa_*, <palavra>__tentativa_*) pulled the profile away from the owner's real
+    voice on the 05/12 replay, so they are used only as a fallback for an older folder that has no natural speech.
+    """
+    wavs = sorted(n for n in os.listdir(pdir) if n.lower().endswith(".wav"))
+    natural = [n for n in wavs if n.lower().startswith(ENROLL_NATURAL_PREFIXES)]
+    return natural or wavs
 
 
 def _voices_stamp(voices_root: str, sat_id: str):

@@ -102,6 +102,50 @@ def test_enroll_keeps_profiles_when_root_missing(env):
     assert (env / "enroll" / SAT / "ana.json").exists()
 
 
+def _recording(seen):
+    """Fake extractor that records the marker (first sample) of every window it is asked to embed."""
+    def factory(model):
+        def ext(samples):
+            seen.append(round(samples[0] * 32768))
+            return [1.0, 0.0]
+        return ext
+    return factory
+
+
+def test_enroll_uses_only_sessao_and_fala_livre_when_present(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    _wav(atual / "sessao_01.wav", 1)
+    _wav(atual / "Fala_Livre.wav", 2)
+    _wav(atual / "tentativa_01.wav", 9)
+    _wav(atual / "friday__tentativa_02.wav", 9)
+    seen: list = []
+    res = sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root))
+    assert res == {"ana": 2}
+    assert sorted(seen) == [1, 2]
+
+
+def test_enroll_uses_tentativas_when_no_sessao_or_fala_livre(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    _wav(atual / "tentativa_01.wav", 9)
+    _wav(atual / "friday__tentativa_02.wav", 9)
+    seen: list = []
+    assert sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root)) == {"ana": 2}
+    assert sorted(seen) == [9, 9]
+
+
+def test_enroll_uses_fala_livre_alone(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "bia" / "atual" / "fala_livre.wav", 2)
+    seen: list = []
+    assert sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root)) == {"bia": 1}
+    assert seen == [2]
+
+
 def test_enroll_skips_program_folders(env):
     (env / "m.onnx").write_bytes(b"x")
     root = env / "voices"
