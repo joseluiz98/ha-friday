@@ -1,6 +1,6 @@
 """friday-satelite: liga Jabra, palavra, maestro e conexão (spec 2026-10-05). Serviço systemd na Pi.
 Registro: uma linha JSON por abertura no journald (sem áudio, nunca)."""
-import asyncio, collections, datetime, json, math, os, shutil, subprocess, sys, tempfile, threading, time, urllib.request, wave
+import asyncio, collections, datetime, json, math, os, secrets, shutil, subprocess, sys, tempfile, threading, time, urllib.request, wave
 import aiohttp
 import numpy as np
 from openwakeword.model import Model
@@ -28,6 +28,10 @@ import placa
 import sons
 import xvf_link
 import doa
+import escuta
+import feixe_escuta
+import fusao
+import ouvinte as ouvinte_mod
 from ativacao_detalhes import payload as payload_ativacao
 import negativos
 import palavras as pw
@@ -69,6 +73,10 @@ def para_apos_de(cfg: dict) -> int:
     return max(1, round(cfg.get("end_of_speech_pause_s", 0.8) / 0.08))
 
 
+def _arred(valor):
+    return None if valor is None else round(valor, 2)
+
+
 class Satelite:
     ATRASO_FINO_S = 0.4  # o Fine se ouve ~0,4 s depois (buffer); medido na bancada
 
@@ -95,8 +103,9 @@ class Satelite:
         # No XVF um canal USB único (xvf_link) atende anel, mudo, ajustes e DOA; os ajustes voltam a cada partida.
         self.placa = placa.ler_placa()
         self.xvf = xvf_link.XvfLink() if self.placa == "xvf3800" else None
+        self._escuta_init()  # Tarefa 12 (tv-proof): feixe de escuta só no XVF3800; a direção aprendida vale na partida
         if self.xvf is not None:
-            xvf_link.apply_startup(self.xvf, self.cfg, mudo=bool(self.cfg.get("mudo")))
+            xvf_link.apply_startup(self.xvf, self.cfg, mudo=bool(self.cfg.get("mudo")), theta_deg=self._roteado)
         # USB read failures seen by the link at the last wake-word log line (the log reports the difference)
         self._falhas_leitura_antes = getattr(self.xvf, "falhas_leitura", 0) if self.xvf is not None else 0
         # 17/11 (DOA v0): direção e trava de feixe só no XVF; a regra lê o switch Beam lock a cada palavra
@@ -225,7 +234,7 @@ class Satelite:
 
     def estado_publico(self):
         agora = time.time()
-        return dict(self.maestro.publico(), volume=self.volume.posicao, volume_pct=self.volume.normal,
+        return self._com_escuta(dict(self.maestro.publico(), volume=self.volume.posicao, volume_pct=self.volume.normal,
                     update_pendente=bool(self.anel.pendente),
                     palavras=self._modos_palavras(),  # spec 2026-10-24: {nome: modo}, para o futuro sensor do HA
                     palavras_carregadas=sorted(self.palavras_carregadas()),  # saúde do OTA (spec 2026-11-10 §6.9)
@@ -233,7 +242,7 @@ class Satelite:
                     captura_idade_s=None if self.taxa_captura.idade() is None else round(self.taxa_captura.idade(), 1),
                     captura_descartes=self.descartes_captura,
                     timers=[{"nome": t["nome"], "duracao_s": t["duracao_s"], "falta_s": t["falta_s"]}
-                            for t in self.timers.consultar(agora)])
+                            for t in self.timers.consultar(agora)]))
 
     def _modos_palavras(self):
         cfg = self.cfg
@@ -386,9 +395,11 @@ class Satelite:
         finally:
             self._claim_id = None
 
-    def _janela_palavra(self):
-        """Os últimos PEDACOS_JANELA_PALAVRA (~2 s): o `recentes` é maior só para a pré-gravação cobrir a espera."""
-        return list(self.recentes)[-PEDACOS_JANELA_PALAVRA:]
+    def _janela_palavra(self, listen=False):
+        """Os últimos PEDACOS_JANELA_PALAVRA (~2 s): o `recentes` é maior só para a pré-gravação cobrir a espera.
+        `listen`: o canal 0 (feixe de escuta), quando o disparo veio dele (Tarefa 12)."""
+        canal = self.recentes0 if (listen and self._fusao_ativa() is not None) else self.recentes
+        return list(canal)[-PEDACOS_JANELA_PALAVRA:]
 
     def _valor_palavra(self, sussurro, palavra, nota, nota_verificador=None):
         """Valor do evento `palavra` de uma palavra ATIVA (a sombra nunca emite): vai ao maestro e à disputa."""
@@ -559,6 +570,7 @@ class Satelite:
         if (self.doa_trava is not None and (self.doa_trava.travado or self.dois_feixes)
                 and self.maestro.estado == "parada"):
             self._doa_evento("parada")  # a conversa fechou com a trava ainda ligada
+        self._escuta_depois_do_evento()  # Tarefa 12: a conversa fechou: o feixe de escuta volta ao ar
 
     @staticmethod
     async def _fechar_depois(conexao, atraso_s):
@@ -598,6 +610,7 @@ class Satelite:
                     arg = dict(arg, pi_turns=True)
                     self.maestro.turnos_pi(True)
                     self._comecar_dois_feixes()
+            arg = self._escuta_ao_conectar(arg)  # Tarefa 12: conversa aberta: o feixe de escuta sai do ar
             self._linha_modo(pi, motivo)
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa
                 arg = dict(arg, claim_id=self._claim_id)
@@ -709,6 +722,8 @@ class Satelite:
         elif tipo == "aviso_nao_atendido":
             asyncio.ensure_future(self._avisar_nao_atendido(arg))
         elif tipo == "avisar_bot":
+            if arg == "speech_started":  # Tarefa 12: o início da primeira fala grava a direção do disparo (uma vez)
+                self._commit_historico()
             if self.conexao:
                 dados = {}
                 if self.dois_feixes and self.ouvido is not None and arg in ("speech_started", "speech_stopped"):
@@ -1186,7 +1201,224 @@ class Satelite:
         if self.volume.atual is not None:
             self.mixer_fino.reaplicar(self.volume.atual)
 
+    # ---- feixe de escuta (spec tv-proof, Tarefa 12): só no XVF3800 e com a chave listen_beam ----
+    def _escuta_on(self) -> bool:
+        return self.feixe is not None and bool(self.cfg.get("listen_beam", True))
+
+    def _fusao_ativa(self):
+        """A fusão do feixe de escuta com o automático, ou None (MK1, XVF sem a chave, ou sem o worker de escuta)."""
+        return self.fusao if (self.fusao is not None and self._escuta_on()) else None
+
+    def _escuta_init(self):
+        self.feixe = (feixe_escuta.FeixeEscuta(relogio=time.time,
+                                               ligado_na_config=bool(self.cfg.get("listen_beam", True)))
+                      if self.xvf is not None else None)
+        self.fusao = fusao.Fusao() if self.feixe is not None else None
+        self.ouvinte, self._ouvinte_erro = None, None  # worker do feixe de escuta (processo) e último erro dele
+        self._roteado, self._roteio_ok, self._roteio_retry_em = None, True, 0.0  # theta aplicado no canal 0
+        self._conversa_escuta = False  # True entre o conectar e o fim da conversa (parada)
+        self._ativacao_pendente, self._historico_pendente = None, None
+        self._direcao_escuta, self._ultimo_aprender, self._escuta_saude_em = None, -math.inf, -math.inf
+        self.recentes0 = collections.deque(maxlen=PEDACOS_RECENTES)  # canal 0 (feixe de escuta): clipes do canal 0
+        self.contexto0 = collections.deque(maxlen=375)
+        if self._escuta_on():
+            self._escuta_aprender(time.time(), time.monotonic())
+            if self.feixe.quer_ligado(time.time()):
+                self._roteado = self.feixe.theta_deg
+
+    def _escuta_aprender(self, agora_wall, agora_mono):
+        res = escuta.aprender(escuta.ARQUIVO, agora_wall)
+        self._direcao_escuta = res
+        self._ultimo_aprender = agora_mono
+        self._emitir_avisos(self.feixe.aprendeu(res, agora_wall))
+
+    def _escuta_config(self, novo, mudancas):
+        self.feixe.configurar(bool(novo.get("listen_beam", True)))
+        if self.ouvinte is not None and mudancas:  # palavra nova: o worker recarrega o modelo se a chave mudou
+            self.ouvinte.atualizar_cfg(novo)
+
+    def _emitir_avisos(self, eventos):
+        for ev in eventos:
+            if self.cfg.get("comodo"):  # o aviso leva o cômodo só quando o programa já o conhece
+                ev = dict(ev, device=self.cfg["comodo"])
+            self.emissor.emitir("aviso", ev)
+
+    def _escuta_tique(self):
+        """A cada tique (0,2 s): config, aprendizado diário e roteamento. A saúde do worker é vista a cada 1 s."""
+        if self.feixe is None:
+            return
+        mono, agora = time.monotonic(), time.time()
+        if not self._escuta_on():
+            if self.ouvinte is not None or self._roteado is not None:
+                self._escuta_desligar()
+            return
+        if mono - self._ultimo_aprender >= 86400:  # uma vez por dia, e na primeira vez que a escuta fica ligada
+            self._escuta_aprender(agora, mono)
+        ov = self.ouvinte
+        if ov is not None and mono - self._escuta_saude_em >= 1.0:
+            self._escuta_saude_em = mono
+            vivo = ov.vivo() and self._ouvinte_erro is None
+            atraso = ov.atraso_s()
+            if not vivo:
+                self.ouvinte, self._ouvinte_erro = None, None
+                if ov.vivo():  # erro com o processo ainda de pé: sai numa thread (o parar espera até 2 s)
+                    threading.Thread(target=ov.parar, daemon=True).start()
+                else:
+                    ov.parar()  # já morreu: sai na hora
+            self._emitir_avisos(self.feixe.saude(self.taxa_captura.atual(), atraso, vivo, agora))
+        self._escuta_avaliar(agora)
+
+    def _escuta_avaliar(self, agora):
+        """Decide se o feixe está ligado agora, sobe o worker se precisar e aplica o roteamento ocioso."""
+        ligado = self.feixe.quer_ligado(agora)
+        self._emitir_avisos(self.feixe.drenar_avisos())
+        if ligado and self.ouvinte is None:  # o worker nasce aqui, e de novo depois de uma guarda
+            self.ouvinte = ouvinte_mod.Ouvinte(self.cfg, self.cfg.get("listen_gain_db", 11.0))
+            self._ouvinte_erro = None
+        alvo = self.feixe.theta_deg if (ligado and self.maestro.estado == "parada") else None
+        self._rotear_escuta(alvo)
+
+    def _escuta_desligar(self):
+        """Chave desligada: para o worker e volta ao roteamento de fábrica."""
+        ov, self.ouvinte, self._ouvinte_erro = self.ouvinte, None, None
+        if ov is not None:
+            threading.Thread(target=ov.parar, daemon=True).start()
+        self._rotear_escuta(None)
+
+    def _rotear_escuta(self, alvo):
+        """Roteamento do canal 0: `alvo` em graus (feixe de escuta) ou None (fábrica). Uma trava de feixe da conversa
+        manda: nada é escrito enquanto ela está travada (ao soltar, o `parada` roteia de novo)."""
+        if self.xvf is None:
+            return
+        if self.doa_trava is not None and self.doa_trava.travado:
+            self._roteado = None  # a trava escreveu os registradores: o próximo ocioso reaplica o feixe de escuta
+            return
+        agora = time.monotonic()
+        if alvo == self._roteado and (self._roteio_ok or agora < self._roteio_retry_em):
+            return
+        ok = xvf_link.rotear_ocioso(self.xvf, alvo)
+        if not ok and self._roteio_ok:  # uma linha por falha (não a cada retentativa)
+            print(json.dumps({"listen_routing": "falhou", "theta_deg": alvo}), flush=True)
+        self._roteado, self._roteio_ok = alvo, bool(ok)
+        if not ok:
+            self._roteio_retry_em = agora + 10.0
+
+    def _escuta_erro(self, erros):
+        """Um erro do worker vira uma linha (uma vez por evento) e conta como worker morto no próximo tique."""
+        for msg in erros:
+            if self._ouvinte_erro is None:
+                self._ouvinte_erro = msg
+                print(json.dumps({"listen_worker_erro": msg}), flush=True)
+
+    def _escuta_pronta(self) -> bool:
+        """Só entram quadros no worker com o feixe ligado e o roteamento dele aplicado."""
+        return self.feixe.ligado and self._roteado is not None and self._roteio_ok
+
+    def _escuta_ao_conectar(self, arg):
+        """Conversa aberta: o feixe de escuta sai do ar. Se a trava de feixe da conversa não está nos registradores, o
+        roteamento volta ao de fábrica. A palavra que abriu leva o id da ativação e o histórico do disparo."""
+        if self.feixe is None:
+            return arg
+        self.feixe.conversa(True)
+        self._conversa_escuta = True
+        self._rotear_escuta(None)
+        pend, self._ativacao_pendente = self._ativacao_pendente, None
+        if pend is None or arg is None or not arg.get("wake_word"):
+            return arg
+        if pend.get("activation_id"):
+            arg = dict(arg, activation_id=pend["activation_id"])
+        self._historico_pendente = pend
+        return arg
+
+    def _escuta_depois_do_evento(self):
+        """Fim da conversa (maestro de volta à parada): o feixe volta ao ar e o worker recomeça limpo."""
+        if not self._conversa_escuta or self.maestro.estado != "parada":
+            return
+        self._conversa_escuta = False
+        self.feixe.conversa(False)
+        if self.ouvinte is not None:
+            self.ouvinte.reiniciar()
+        self._escuta_avaliar(time.time())
+
+    def _commit_historico(self):
+        """Primeiro início de fala da conversa: grava o disparo no histórico (uma vez, só se houver direção livre)."""
+        pend, self._historico_pendente = self._historico_pendente, None
+        if pend is not None:
+            self._registrar_historico_escuta(pend)
+
+    def _registrar_historico_escuta(self, pend):
+        if pend.get("free_deg") is None:
+            return
+        try:
+            escuta.registrar(escuta.ARQUIVO, pend["free_deg"], pend["beam"], time.time())
+        except OSError as e:
+            print(json.dumps({"listen_history_erro": str(e)}), flush=True)
+
+    def _direcao_livre_graus(self, agora):
+        if self.doa_livre is None:
+            return None
+        r = self.doa_livre.decidir(agora)
+        return None if r is None else round(math.degrees(r) % 360, 1)
+
+    def _campos_feixe(self, palavra, limiar, act=None):
+        """Campos do registro de uma palavra quando há fusão (None sem ela). Mesma regra para toda palavra."""
+        fus = self._fusao_ativa()
+        if fus is None:
+            return None
+        agora = time.monotonic()
+        picos = fus.picos(agora)
+        campos = {"beam": fus.feixe_do_disparo(palavra, limiar),
+                  "peak_auto": _arred(picos["auto"].get(palavra)),
+                  "peak_listen": _arred(picos["listen"].get(palavra)),
+                  "free_deg": self._direcao_livre_graus(agora),
+                  "theta_l_deg": None if self.feixe.theta_deg is None else round(self.feixe.theta_deg, 1),
+                  "gain_db": self.cfg.get("listen_gain_db")}
+        if act is not None:
+            campos["activation_id"] = act
+        return campos
+
+    def _limiar_da_palavra(self, palavra, principal):
+        """Limiar de uma palavra: o da principal, ou o da extra com esse nome."""
+        if palavra is None:
+            return principal
+        return next((e["limiar"] for e in self.cfg.get("palavras_extras", []) if e.get("nome") == palavra), principal)
+
+    @staticmethod
+    def _beam_do_disparo(fus, palavra, limiar):
+        return "auto" if fus is None else fus.feixe_do_disparo(palavra, limiar)
+
+    def _nova_ativacao(self):
+        return secrets.token_hex(6) if self._fusao_ativa() is not None else None
+
+    def _clipe(self, nome, beam, quadros=None):
+        """(gravando, outro) de um clipe. `beam` "listen" pede o canal 0 para o clipe e o contexto. Com a fusão, o outro
+        canal do mesmo disparo vai junto para outro_feixe/ (gravado pela mesma rotina). Sem a fusão: `outro` é None."""
+        listen = self._fusao_ativa() is not None and beam == "listen"
+        canal, ctx = (self.recentes0, self.contexto0) if listen else (self.recentes, self.contexto)
+        antes = (list(canal)[-PEDACOS_JANELA_PALAVRA:] if quadros is None
+                 else trecho_do_episodio(ctx, quadros))
+        gravando = (antes, [], nome, listen)
+        if self._fusao_ativa() is None:
+            return gravando, None
+        outro_canal = self.recentes if listen else self.recentes0
+        outro = (list(outro_canal)[-PEDACOS_JANELA_PALAVRA:], [],
+                 os.path.join(os.path.dirname(nome), "outro_feixe", os.path.basename(nome)), not listen)
+        return gravando, outro
+
+    def _com_escuta(self, pub):
+        if self._escuta_on():  # só com o feixe de escuta ligado na config (o MK1 não muda)
+            pub["listen_direction"] = {
+                "deg": self.feixe.theta_deg,
+                "samples": (self._direcao_escuta or {}).get("samples"),
+                "by_beam": (self._direcao_escuta or {}).get("by_beam"),
+                "second_cluster_deg": (self._direcao_escuta or {}).get("second_cluster_deg"),
+                "on": self.feixe.ligado,
+                "off_reason": self.feixe.motivo_desligado,
+            }
+        return pub
+
     def tique(self):
+        self._escuta_tique()  # Tarefa 12: saúde do worker, aprendizado diário, roteamento ocioso
         if self.doa_trava is not None and self.doa_trava.travado:  # 17/11: teto de 90 s da trava de feixe
             self.doa_trava.tique()
             if not self.doa_trava.travado:
@@ -1242,6 +1474,8 @@ class Satelite:
         mudou_volume = novo.get("volume_pct") is not None and novo.get("volume_pct") != self.volume.normal
         mudou_mudo = bool(novo.get("mudo")) != bool(self.cfg.get("mudo"))
         self.cfg = novo
+        if self.feixe is not None:  # Tarefa 12: listen_beam vale na hora; palavra nova vai ao worker
+            self._escuta_config(novo, mudancas)
         if any(k in mudancas for k in cfgmod.CHAVES_DOIS_FEIXES):
             print(json.dumps({"two_beam_config": cfgmod.resumo_dois_feixes(novo, self.placa)}), flush=True)
         if mudou_mudo:
@@ -1306,11 +1540,12 @@ class Satelite:
             w.writeframes(b"".join(antes + depois))
         print(json.dumps({"ativacao_gravada": nome}), flush=True)
 
-    def _contexto_da_ativacao(self, nome):
+    def _contexto_da_ativacao(self, nome, listen=False):
         """Context of an activation of ANY word: the buffered ~30 s, written now by its own thread (same rule for every
-        word, uncapped). Returns the started thread (tests join it)."""
+        word, uncapped). `listen`: o contexto do canal 0 (Tarefa 12). Returns the started thread (tests join it)."""
         ctx = ctxmod.nome_contexto(nome)
-        t = threading.Thread(target=self._gravar_ativacao, args=(list(self.contexto), [], ctx), daemon=True)
+        t = threading.Thread(target=self._gravar_ativacao,
+                             args=(list(self.contexto0 if listen else self.contexto), [], ctx), daemon=True)
         t.start()
         return t
 
@@ -1358,11 +1593,16 @@ class Satelite:
         reg = registro_palavra.Registro()
         pico, reg_falas = PicoDaFala(), registro_palavra.Registro(registro_palavra.ARQUIVO_FALAS)  # 20/10
         pulou, gravando, vozes, pont_ant = False, None, collections.deque(maxlen=self.cfg.get("janela_voz_palavra", 6)), 0.0
+        gravando_outro = None  # Tarefa 12: o outro canal do mesmo disparo (outro_feixe/), junto de `gravando`
+        seq_q = 0  # Tarefa 12: número do quadro que vai ao worker do feixe de escuta (a resposta volta com ele)
         razao_ep, piso_ep, calculou = None, 0.0, False  # spec 2026-10-20 D3: a razão sai uma vez por episódio
         desvio, com_musica = music_wake.VerifierBypass(), False  # 27/11: palavra tolerante à música
 
-        def _linha(*a, **k):  # 27/11: toda decisão tomada no modo música leva a marca (medir os falsos depois)
-            return registro_palavra.linha(*a, music_relaxed=com_musica, **k)
+        def _linha(*a, act=None, **k):  # 27/11: toda decisão tomada no modo música leva a marca (medir os falsos depois)
+            # Tarefa 12: campos do feixe de escuta (beam, picos, direção livre; activation_id só se `act`)
+            campos = self._campos_feixe(k.get("palavra") or "friday",
+                                        self._limiar_da_palavra(k.get("palavra"), dp.limiar), act)
+            return registro_palavra.linha(*a, music_relaxed=com_musica, extra=campos, **k)
 
         def _payload(*a, **k):
             return payload_ativacao(*a, music_relaxed=com_musica, **k)
@@ -1400,6 +1640,10 @@ class Satelite:
         while True:
             pcm, conversa, descartou = leitor.get()  # EOFError da leitura sai daqui, depois da fila (systemd religa)
             self.descartes_captura = leitor.descartes
+            seq_q += 1
+            fus = self._fusao_ativa() if (dupla and conversa is not None) else None  # Tarefa 12: por quadro (a chave muda a quente)
+            ov = self.ouvinte if fus is not None else None
+            usa_escuta = ov is not None
             # 01/12: quadros esperando na fila são processados atrasados: o portão de eco e o microfone aberto usam o
             # momento do consumo, não o da captura. Depois de um descarte a gravação não é contígua (há um buraco).
             if descartou and limita_reset.deve_zerar(time.monotonic()):  # 01/12: quadros perdidos: o modelo não pode pegar o salto
@@ -1407,6 +1651,9 @@ class Satelite:
             x = np.frombuffer(pcm, dtype=np.int16)
             self.recentes.append(pcm)
             self.contexto.append(pcm)
+            if fus is not None:  # Tarefa 12: o canal 0 (feixe de escuta) tem os seus próprios clipes e contexto
+                self.recentes0.append(conversa)
+                self.contexto0.append(conversa)
             quadro = (None, False, 0.0, 0.0, False)  # inferência pulada: não entra no pico
             extras_pred = {}  # spec 2026-10-24: nota de cada palavra extra não desligada neste quadro
             # 27/11: com música (Jabra), verificadores de lado e porta de voz mais baixa, para todas as palavras
@@ -1437,9 +1684,24 @@ class Satelite:
             if gravando is not None:
                 gravando[1].append(pcm)
                 if len(gravando[1]) >= 19:  # ~1,5 s depois da detecção
-                    threading.Thread(target=self._gravar_com_contexto, args=(*gravando, list(self.contexto)),
-                                     daemon=True).start()
+                    threading.Thread(target=self._gravar_com_contexto,
+                                     args=(gravando[0], gravando[1], gravando[2],
+                                           list(self.contexto0 if gravando[3] else self.contexto)), daemon=True).start()
                     gravando = None
+            if gravando_outro is not None:  # Tarefa 12: o outro canal do mesmo disparo, sem contexto
+                if conversa is None and gravando_outro[3]:  # sem canal 0 (fallback): esse clipe não sai
+                    gravando_outro = None
+                else:
+                    gravando_outro[1].append(conversa if gravando_outro[3] else pcm)
+                    if len(gravando_outro[1]) >= 19:
+                        threading.Thread(target=self._gravar_ativacao,
+                                         args=(gravando_outro[0], gravando_outro[1], gravando_outro[2]), daemon=True).start()
+                        gravando_outro = None
+            if usa_escuta:  # Tarefa 12: nunca espera o worker: envio sem bloqueio, recolhe o que já voltou
+                if self._escuta_pronta():
+                    ov.enviar(seq_q, conversa)
+                fus.ouvir(ov.resultados())
+                self._escuta_erro(fus.drenar_erros())
             # 06/10: com o microfone aberto a palavra é ignorada; pular a inferência libera CPU para a voz dela
             # (a falta dela dava "underrun" e voz robótica). Ao voltar, zera o modelo para não pegar o salto.
             # Durante a aprendizagem a palavra também é ignorada.
@@ -1452,6 +1714,11 @@ class Satelite:
                     print(json.dumps({"music_relaxed_wake": desvio.active, "voice_threshold": limiar_voz_q}),
                           flush=True)
                 pred = palavra.predict(x)
+                lider_f = "auto"
+                if usa_escuta:  # Tarefa 12: o feixe de escuta funde-se ao automático, palavra a palavra (regra única)
+                    pred, voz_f, lider = fus.fundir(seq_q, pred, voz)
+                    vozes[-1] = voz_f
+                    lider_f = lider.get("friday", "auto")
                 pont = float(pred["friday"])
                 modo_f = self.cfg.get("modo_friday", "ativa")  # spec 2026-10-24: ativa | sombra | desligada
                 ja_evento, nomes_f = False, []  # nomes_f: gravações escolhidas neste quadro (spec 2026-11-03)
@@ -1463,7 +1730,7 @@ class Satelite:
                     if pont < 0.2:
                         razao_ep, calculou = None, False
                     elif (pont >= dp.limiar and dp.armado and not calculou and dp.limiar_sussurro is not None):
-                        trecho = b"".join(self._janela_palavra())  # ~2 s até a palavra; roda só aqui, uma vez por episódio
+                        trecho = b"".join(self._janela_palavra(listen=lider_f == "listen"))  # ~2 s até a palavra; roda só aqui, uma vez por episódio
                         razao_ep, piso_ep, calculou = whisper_ratio_db(trecho), noise_floor_rms(trecho), True
                     disparou = dp.alimentar(pont, max(vozes), razao_ep)
                     consultado, nota_v = espiao.ler() if espiao is not None else (False, 0.0)
@@ -1475,7 +1742,7 @@ class Satelite:
                             nome = None
                             if self.cfg.get("gravar_ativacoes") and gravando is None:
                                 nome = self._nome_gravacao("barrada_")
-                                gravando = (self._janela_palavra(), [], nome)
+                                gravando, gravando_outro = self._clipe(nome, self._beam_do_disparo(fus, "friday", dp.limiar))
                             nomes_f.append(nome)
                             reg.escrever(_linha("barrada_verificador", b["nota"], b["voz"], nome))
                     acao = escolher_acao(modo_f, disparou, False)
@@ -1483,14 +1750,17 @@ class Satelite:
                         ja_evento = True
                         print(json.dumps({"palavra_nota": round(pont, 2), "voz": round(max(vozes), 2)}), flush=True)
                         nome = None
+                        act = self._nova_ativacao()  # Tarefa 12: id da ativação (só com o feixe de escuta)
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao()
-                            gravando = (self._janela_palavra(), [], nome)
-                            self._contexto_da_ativacao(nome)
+                            gravando, gravando_outro = self._clipe(nome, self._beam_do_disparo(fus, "friday", dp.limiar))
+                            self._contexto_da_ativacao(nome, gravando[3])
                         sussurro = dp.ultimo_sussurro
                         self.piso_conversa = piso_ep
                         reg.escrever(_linha("sussurro" if sussurro else "ativou", pont, max(vozes),
-                                                            nome, whisper_ratio_db=razao_ep))
+                                                            nome, whisper_ratio_db=razao_ep,
+                                                            act=None if sussurro else act))
+                        self._ativacao_pendente = self._campos_feixe("friday", dp.limiar, None if sussurro else act)
                         nomes_f.append(nome)
                         self.emissor.emitir("ativacao", _payload(
                             "friday", pont, "conversa", modo="ativa", limiar=dp.limiar, limiar_voz=dp.limiar_voz,
@@ -1504,8 +1774,12 @@ class Satelite:
                         nome = None
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao("sombra_friday_")
-                            gravando = (self._janela_palavra(), [], nome)
-                        reg.escrever(_linha("sombra", pont, max(vozes), nome, palavra="friday"))
+                            gravando, gravando_outro = self._clipe(nome, self._beam_do_disparo(fus, "friday", dp.limiar))
+                        act_s = self._nova_ativacao()
+                        reg.escrever(_linha("sombra", pont, max(vozes), nome, palavra="friday", act=act_s))
+                        campos_s = self._campos_feixe("friday", dp.limiar, act_s)
+                        if campos_s is not None:  # sombra: o histórico do disparo vai na hora (sem conversa)
+                            self.loop.call_soon_threadsafe(self._registrar_historico_escuta, campos_s)
                         nomes_f.append(nome)
                         self.emissor.emitir("ativacao", _payload(
                             "friday", pont, "sombra", modo="sombra", limiar=dp.limiar, limiar_voz=dp.limiar_voz,
@@ -1518,7 +1792,7 @@ class Satelite:
                         nome = None
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao("sem_voz_")
-                            gravando = (self._janela_palavra(), [], nome)
+                            gravando, gravando_outro = self._clipe(nome, self._beam_do_disparo(fus, "friday", dp.limiar))
                         nomes_f.append(nome)
                         reg.escrever(_linha("sem_voz", pont, max(vozes), nome,
                                                             whisper_ratio_db=razao_ep))
@@ -1528,7 +1802,7 @@ class Satelite:
                         nome = None
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao("quase_")
-                            gravando = (self._janela_palavra(), [], nome)
+                            gravando, gravando_outro = self._clipe(nome, self._beam_do_disparo(fus, "friday", dp.limiar))
                         nomes_f.append(nome)
                         reg.escrever(_linha("quase", q["nota"], q["voz"], nome))
                     # spec 2026-11-03: causa real da rejeição do episódio (a gravação pode ser escolhida no quadro que
@@ -1566,12 +1840,14 @@ class Satelite:
                         print(json.dumps({"palavra_nota": round(nota_e, 2), "voz": round(max(vozes), 2),
                                           "palavra": nome_e}), flush=True)
                         nome = None
+                        act_e = self._nova_ativacao()  # Tarefa 12: id da ativação (só com o feixe de escuta)
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao(f"{nome_e}_")  # prefixo próprio: não mistura com as da Friday
-                            gravando = (self._janela_palavra(), [], nome)
-                            self._contexto_da_ativacao(nome)
+                            gravando, gravando_outro = self._clipe(nome, self._beam_do_disparo(fus, nome_e, det.limiar))
+                            self._contexto_da_ativacao(nome, gravando[3])
                         nomes_e.append(nome)
-                        reg.escrever(_linha("ativou", nota_e, max(vozes), nome, palavra=nome_e))
+                        reg.escrever(_linha("ativou", nota_e, max(vozes), nome, palavra=nome_e, act=act_e))
+                        self._ativacao_pendente = self._campos_feixe(nome_e, det.limiar, act_e)
                         self.emissor.emitir("ativacao", _payload(
                             nome_e, nota_e, "conversa", modo="ativa", limiar=det.limiar, limiar_voz=det.limiar_voz,
                             voz=max(vozes), paciencia=e.get("paciencia"), gravacao=nome))
@@ -1581,9 +1857,13 @@ class Satelite:
                         nome = None
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao(f"sombra_{nome_e}_")
-                            gravando = (self._janela_palavra(), [], nome)
+                            gravando, gravando_outro = self._clipe(nome, self._beam_do_disparo(fus, nome_e, det.limiar))
                         nomes_e.append(nome)
-                        reg.escrever(_linha("sombra", nota_e, max(vozes), nome, palavra=nome_e))
+                        act_se = self._nova_ativacao()
+                        reg.escrever(_linha("sombra", nota_e, max(vozes), nome, palavra=nome_e, act=act_se))
+                        campos_se = self._campos_feixe(nome_e, det.limiar, act_se)
+                        if campos_se is not None:  # sombra: o histórico do disparo vai na hora (sem conversa)
+                            self.loop.call_soon_threadsafe(self._registrar_historico_escuta, campos_se)
                         self.emissor.emitir("ativacao", _payload(
                             nome_e, nota_e, "sombra", modo="sombra", limiar=det.limiar, limiar_voz=det.limiar_voz,
                             voz=max(vozes), paciencia=e.get("paciencia"), gravacao=nome))
@@ -1593,7 +1873,7 @@ class Satelite:
                         nome = None
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
                             nome = self._nome_gravacao(registro_palavra.prefixo_quase_extra(nome_e))
-                            gravando = (self._janela_palavra(), [], nome)
+                            gravando, gravando_outro = self._clipe(nome, self._beam_do_disparo(fus, nome_e, det.limiar))
                         nomes_e.append(nome)
                         reg.escrever(_linha("quase", q["nota"], q["voz"], nome, palavra=nome_e))
                     for n_ in nomes_e:
@@ -1611,7 +1891,8 @@ class Satelite:
                         prefixo_ = (registro_palavra.prefixo_sem_voz_extra(nome_e) if r_["causa"] == "sem_voz"
                                     else registro_palavra.prefixo_paciencia_extra(nome_e))
                         nome = self._nome_gravacao(prefixo_)
-                        gravando = (trecho_do_episodio(self.contexto, r_["quadros"]), [], nome)
+                        gravando, gravando_outro = self._clipe(nome, self._beam_do_disparo(fus, nome_e, det.limiar),
+                                                               quadros=r_["quadros"])
                         r_["gravacao"] = nome
                         reg.escrever(_linha(r_["causa"], r_["nota"], r_["voz"], nome, palavra=nome_e))
                     if r_ and e["modo"] == "ativa":

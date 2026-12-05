@@ -55,6 +55,11 @@ class TestFusao(unittest.TestCase):
         self.assertEqual(pred, {"friday": 0.2})
         self.assertEqual(lider, {"friday": "auto"})
 
+    def test_erros_do_worker_sao_entregues_uma_vez(self):
+        self.f.ouvir([("erro", "boom"), (1, {"friday": 0.1}, 0.1)])
+        self.assertEqual(self.f.drenar_erros(), ["boom"])
+        self.assertEqual(self.f.drenar_erros(), [])
+
     def test_picos_cover_the_last_second_per_beam(self):
         self.f.fundir(10, {"friday": 0.3}, 0.1)
         self.f.ouvir([(10, {"friday": 0.6}, 0.1)])

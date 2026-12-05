@@ -23,17 +23,26 @@ class Fusao:
         self._hist_auto = collections.deque(maxlen=AMOSTRAS)    # (t, {palavra: nota})
         self._hist_escuta = collections.deque(maxlen=AMOSTRAS)  # (t, {palavra: nota})
         self._ultimo = {}  # palavra -> (nota do automático, nota do feixe de escuta ou None), do último `fundir`
+        self._erros = []   # textos dos ("erro", texto) do worker, até o programa pegar com `drenar_erros`
 
     def ouvir(self, resultados) -> None:
         """Guarda o que o feixe de escuta devolveu. Itens ("erro", texto) e formas inesperadas são ignorados aqui
         (quem trata o erro é o programa)."""
         agora = self._relogio()
         for r in resultados:
+            if r and r[0] == "erro":
+                self._erros.append(str(r[1]) if len(r) > 1 else "")
+                continue
             if not r or not isinstance(r[0], int) or len(r) != 3:
                 continue
             seq, notas, voz = r
             self._escuta.append((seq, notas, voz))
             self._hist_escuta.append((agora, notas))
+
+    def drenar_erros(self) -> list:
+        """Textos dos erros do worker desde a última chamada (o programa loga cada um e trata como worker morto)."""
+        out, self._erros = self._erros, []
+        return out
 
     def fundir(self, seq: int, pred_auto: dict, voz_auto: float):
         """(pred, voz, lider): a maior nota por palavra entre o automático e o feixe de escuta mais novo com seq em

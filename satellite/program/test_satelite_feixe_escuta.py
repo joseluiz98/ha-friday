@@ -1,0 +1,344 @@
+"""Fiação do feixe de escuta no programa (spec tv-proof, Tarefa 12), com o worker, o USB e a DoA simulados.
+Reusa o `Base` do test_satelite_ligacao (o programa com a placa jabra); o XVF é ligado à mão nos testes.
+cd /homeassistant/dev/ha-friday-wt-tvproof/satellite/program && python3 -m unittest -q test_satelite_feixe_escuta
+"""
+import contextlib, inspect, io, math, os, shutil, tempfile, time, unittest
+from unittest import mock
+
+import fusao
+import registro_palavra
+from test_satelite_ligacao import Base, F, fs
+
+
+class Worker:
+    """Substituto do Ouvinte: nada de processo, nada de fila."""
+    instancias = []
+
+    def __init__(self, cfg=None, ganho_db=0.0, *a, **k):
+        self.vivo_ = True
+        self.parado, self.reiniciado, self.enviados = 0, 0, []
+        self.resultados_ = []
+        Worker.instancias.append(self)
+
+    def vivo(self): return self.vivo_
+    def enviar(self, seq, pcm): self.enviados.append(seq); return True
+    def resultados(self):
+        out, self.resultados_ = self.resultados_, []
+        return out
+    def atraso_s(self): return 0.0
+    def reiniciar(self): self.reiniciado += 1; return True
+    def parar(self): self.parado += 1
+
+
+class Link:
+    """Placa de mentira: aceita tudo e confirma o OP_L pedido."""
+    def __init__(self): self.escritas = []; self.ultimo_op_l = None
+    def write(self, nome, valores):
+        self.escritas.append((nome, list(valores)))
+        if nome == "AUDIO_MGR_OP_L": self.ultimo_op_l = list(valores)
+        return True
+    def read(self, nome):
+        return self.ultimo_op_l if nome == "AUDIO_MGR_OP_L" else None
+
+
+class DoaLivre:
+    def __init__(self, graus): self.graus = graus
+    def decidir(self, agora, janela_s=None, excluir=None):
+        return None if self.graus is None else math.radians(self.graus)
+
+
+class EmissorFalso:
+    def __init__(self): self.eventos = []
+    def emitir(self, tipo, dados): self.eventos.append((tipo, dados))
+
+
+class Base2(Base):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        Worker.instancias = []
+        self.arquivo = os.path.join(tempfile.mkdtemp(), "escuta.ndjson")
+        self.addCleanup(shutil.rmtree, os.path.dirname(self.arquivo), True)
+        self.p_arq = mock.patch.object(fs.escuta, "ARQUIVO", self.arquivo)
+        self.p_arq.start()
+        self.p_ouv = mock.patch.object(fs.ouvinte_mod, "Ouvinte", Worker)
+        self.p_ouv.start()
+        self.roteios = []
+        self.p_rot = mock.patch.object(fs.xvf_link, "rotear_ocioso",
+                                       side_effect=lambda link, theta: self.roteios.append(theta) or True)
+        self.p_rot.start()
+        self.s.emissor = EmissorFalso()
+        self.addCleanup(mock.patch.stopall)
+
+    def ligar_escuta(self, theta=178.0, livre=None):
+        """O programa como se fosse o XVF3800 com o feixe de escuta aprendido."""
+        self.s.placa = "xvf3800"
+        self.s.xvf = Link()
+        self.s.feixe = fs.feixe_escuta.FeixeEscuta(relogio=time.time)
+        self.s.feixe.aprendeu({"theta_deg": theta, "samples": 20}, time.time())
+        self.s.fusao = fusao.Fusao()
+        self.s.doa_livre = DoaLivre(livre)
+        self.s.cfg["listen_beam"] = True
+        self.s._ultimo_aprender = time.monotonic()
+        self.s.emissor.eventos.clear()
+
+
+class TestJabraNuncaLiga(Base2):
+    async def test_jabra_never_starts_worker(self):
+        self.assertIsNone(self.s.feixe)
+        self.assertIsNone(self.s.fusao)
+        self.assertIsNone(self.s._fusao_ativa())
+        self.assertIsNone(self.s._campos_feixe("friday", 0.5))
+        for _ in range(3):
+            self.s.tique()
+        self.assertEqual(Worker.instancias, [])
+        self.assertIsNone(self.s.ouvinte)
+        self.assertNotIn("listen_direction", self.s.estado_publico())
+
+    async def test_estado_publico_so_com_o_feixe(self):
+        self.ligar_escuta()
+        pub = self.s.estado_publico()
+        self.assertEqual(set(pub["listen_direction"]),
+                         {"deg", "samples", "by_beam", "second_cluster_deg", "on", "off_reason"})
+        self.assertEqual(pub["listen_direction"]["deg"], 178.0)
+
+
+class TestCampos(Base2):
+    async def test_wake_line_carries_beam_fields(self):
+        self.ligar_escuta(livre=45.0)
+        self.s.fusao.ouvir([(3, {"friday": 0.9}, 0.1)])
+        self.s.fusao.fundir(3, {"friday": 0.2}, 0.1)
+        campos = self.s._campos_feixe("friday", 0.5, act="0a1b2c3d4e5f")
+        self.assertEqual(campos["beam"], "listen")
+        self.assertEqual(campos["peak_listen"], 0.9)
+        self.assertEqual(campos["peak_auto"], 0.2)
+        self.assertEqual(campos["free_deg"], 45.0)
+        self.assertEqual(campos["theta_l_deg"], 178.0)
+        self.assertEqual(campos["gain_db"], self.s.cfg["listen_gain_db"])
+        self.assertEqual(campos["activation_id"], "0a1b2c3d4e5f")
+        linha = registro_palavra.linha("ativou", 0.9, 0.5, extra=campos)
+        self.assertIn('"beam": "listen"', linha)
+
+    async def test_activation_id_so_quando_pedido(self):
+        self.ligar_escuta()
+        self.assertNotIn("activation_id", self.s._campos_feixe("friday", 0.5))
+
+    async def test_sem_direcao_livre_o_campo_e_nulo(self):
+        self.ligar_escuta(livre=None)
+        self.assertIsNone(self.s._campos_feixe("friday", 0.5)["free_deg"])
+
+    async def test_same_rules_for_every_word(self):
+        self.ligar_escuta(livre=10.0)
+        self.s.fusao.ouvir([(3, {"friday": 0.1, "sexta_feira": 0.8, "bia": 0.4}, 0.1)])
+        self.s.fusao.fundir(3, {"friday": 0.6, "sexta_feira": 0.3, "bia": 0.4}, 0.1)
+        chaves = set()
+        for w in ("friday", "sexta_feira", "bia"):
+            c = self.s._campos_feixe(w, 0.5)
+            chaves.add(frozenset(c))
+        self.assertEqual(len(chaves), 1)
+        self.assertEqual(self.s._campos_feixe("sexta_feira", 0.5)["beam"], "listen")
+        self.assertEqual(self.s._campos_feixe("friday", 0.5)["beam"], "auto")
+        for nome in ("_campos_feixe", "_clipe", "_escuta_avaliar", "_rotear_escuta"):
+            fonte = inspect.getsource(getattr(fs.Satelite, nome))
+            self.assertNotIn('== "friday"', fonte)
+            self.assertNotIn('== "sexta_feira"', fonte)
+
+    async def test_clipe_do_canal_0_e_o_outro_junto(self):
+        self.ligar_escuta()
+        for _ in range(30):
+            self.s.recentes0.append(b"\x01" * 4)
+            self.s.recentes.append(b"\x02" * 4)
+        gravando, outro = self.s._clipe("/x/ativacoes/a.wav", "listen")
+        self.assertEqual(gravando[0][0], b"\x01" * 4)
+        self.assertEqual(gravando[2], "/x/ativacoes/a.wav")
+        self.assertEqual(outro[2], os.path.join("/x/ativacoes", "outro_feixe", "a.wav"))
+        self.assertEqual(outro[0][0], b"\x02" * 4)
+
+    async def test_clipe_sem_feixe_e_o_de_sempre(self):
+        for _ in range(30):
+            self.s.recentes.append(b"\x02" * 4)
+        gravando, outro = self.s._clipe("/x/ativacoes/a.wav", "listen")
+        self.assertIsNone(outro)
+        self.assertEqual(gravando[0][0], b"\x02" * 4)
+        self.assertFalse(gravando[3])
+
+
+class TestHistorico(Base2):
+    async def test_history_commit_on_first_speech_started_only(self):
+        self.ligar_escuta()
+        self.s._ativacao_pendente = {"activation_id": "0a1b2c3d4e5f", "free_deg": 120.0, "beam": "listen"}
+        chamadas = []
+        with mock.patch.object(fs.escuta, "registrar", side_effect=lambda *a: chamadas.append(a)):
+            self.s._agir("conectar", {"wake_word": "friday"})
+            self.s._agir("avisar_bot", "speech_stopped")
+            self.assertEqual(chamadas, [])
+            self.s._agir("avisar_bot", "speech_started")
+            self.s._agir("avisar_bot", "speech_started")
+        self.assertEqual(len(chamadas), 1)
+        self.assertEqual(chamadas[0][0], self.arquivo)
+        self.assertEqual(chamadas[0][1:3], (120.0, "listen"))
+
+    async def test_sem_free_deg_nao_grava_historico(self):
+        self.ligar_escuta()
+        self.s._ativacao_pendente = {"activation_id": None, "free_deg": None, "beam": "auto"}
+        with mock.patch.object(fs.escuta, "registrar") as reg:
+            self.s._agir("conectar", {"wake_word": "friday"})
+            self.s._agir("avisar_bot", "speech_started")
+        reg.assert_not_called()
+
+    async def test_offer_carries_activation_id_and_voice_gate(self):
+        self.ligar_escuta()
+        self.s.cfg["voice_gate"] = False
+        self.s._ativacao_pendente = {"activation_id": "0a1b2c3d4e5f", "free_deg": None, "beam": "auto"}
+        self.s._agir("conectar", {"wake_word": "friday"})
+        dados = F.conexoes[-1].dados
+        self.assertEqual(dados["activation_id"], "0a1b2c3d4e5f")
+        self.assertIs(dados["voice_gate"], False)
+
+    async def test_sombra_grava_historico_ja(self):
+        self.ligar_escuta()
+        with mock.patch.object(fs.escuta, "registrar") as reg:
+            self.s._registrar_historico_escuta({"free_deg": 30.0, "beam": "auto"})
+        reg.assert_called_once()
+        self.assertEqual(reg.call_args[0][1:3], (30.0, "auto"))
+
+
+class TestCiclo(Base2):
+    async def test_parada_resumes_and_routes_idle(self):
+        self.ligar_escuta(theta=178.0)
+        self.s.ouvinte = Worker()
+        self.s._conversa_escuta = True
+        self.s.feixe.conversa(True)
+        self.s.maestro.estado = "ouvindo"
+        self.s._escuta_depois_do_evento()  # ainda em conversa: nada muda
+        self.assertTrue(self.s._conversa_escuta)
+        self.assertEqual(self.roteios, [])
+        self.s.maestro.estado = "parada"
+        self.s._escuta_depois_do_evento()
+        self.assertFalse(self.s._conversa_escuta)
+        self.assertTrue(self.s.feixe.ligado)
+        self.assertEqual(self.roteios, [178.0])
+        self.assertEqual(self.s.ouvinte.reiniciado, 1)
+
+    async def test_conectar_roteia_fabrica_sem_trava(self):
+        self.ligar_escuta()
+        self.s.feixe.quer_ligado(time.time())
+        self.s._roteado = 178.0
+        self.s._agir("conectar", {"wake_word": "friday"})
+        self.assertEqual(self.roteios, [None])
+        self.assertFalse(self.s.feixe.ligado)
+
+    async def test_conectar_com_trava_nao_mexe_no_roteamento(self):
+        self.ligar_escuta()
+        self.s.doa_trava = mock.Mock(travado=True)
+        self.s._roteado = 178.0
+        self.s._agir("conectar", {"wake_word": "friday"})
+        self.assertEqual(self.roteios, [])
+
+    async def test_morte_do_worker_dispara_guarda_e_volta_idle(self):
+        self.ligar_escuta()
+        self.s.feixe.quer_ligado(time.time())
+        self.s.ouvinte = Worker()
+        morto = self.s.ouvinte
+        morto.vivo_ = False
+        self.s._roteado = 178.0
+        self.s.tique()
+        self.assertEqual(morto.parado, 1)
+        self.assertIsNone(self.s.ouvinte)
+        self.assertEqual(self.s.feixe.motivo_desligado, "worker_dead")
+        self.assertIn(None, self.roteios)
+        avisos = [d for t, d in self.s.emissor.eventos if t == "aviso"]
+        self.assertEqual(avisos[0]["aviso"], "listen_beam_guard")
+        self.assertEqual(avisos[0]["state"], "off")
+        # a guarda passa: o próximo tique cria um worker novo
+        self.s.feixe.retentar_em = time.time() - 1
+        self.s.tique()
+        self.assertIsNotNone(self.s.ouvinte)
+        self.assertIsNot(self.s.ouvinte, morto)
+        self.assertTrue(self.s.feixe.ligado)
+
+    async def test_saude_so_com_worker(self):
+        self.ligar_escuta()
+        chamadas = []
+        self.s.feixe.saude = lambda *a: chamadas.append(a) or []
+        self.s.tique()
+        self.assertEqual(chamadas, [])
+        self.s.ouvinte = Worker()
+        self.s._escuta_saude_em = 0.0
+        self.s.tique()
+        self.assertEqual(len(chamadas), 1)
+
+    async def test_erro_do_worker_e_logado_uma_vez(self):
+        self.ligar_escuta()
+        self.s.ouvinte = Worker()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.s._escuta_erro(["boom", "outro"])
+            self.s._escuta_erro(["de novo"])
+        self.assertEqual(buf.getvalue().count("listen_worker_erro"), 1)
+        self.assertEqual(self.s._ouvinte_erro, "boom")
+
+    async def test_relearn_depois_de_um_dia(self):
+        self.ligar_escuta()
+        self.s._ultimo_aprender = time.monotonic() - 86401
+        with mock.patch.object(fs.escuta, "aprender", return_value={"theta_deg": 90.0, "samples": 12}) as ap:
+            self.s.tique()
+        ap.assert_called()
+        self.assertEqual(self.s.feixe.theta_deg, 90.0)
+
+    async def test_notice_leva_device_so_com_comodo(self):
+        self.ligar_escuta()
+        self.s.feixe.aprendeu({"theta_deg": None}, time.time())  # sem direção: nenhum aviso, nada a emitir
+        self.s._emitir_avisos([{"aviso": "listen_beam_moved", "from_deg": 1.0, "to_deg": 50.0, "t": 1.0}])
+        self.assertNotIn("device", self.s.emissor.eventos[-1][1])
+        self.s.cfg["comodo"] = "Sala"
+        self.s._emitir_avisos([{"aviso": "listen_beam_moved", "from_deg": 1.0, "to_deg": 50.0, "t": 1.0}])
+        self.assertEqual(self.s.emissor.eventos[-1][1]["device"], "Sala")
+
+
+class TestTravaNaConversa(Base2):
+    async def test_trava_zera_o_roteamento_e_o_ocioso_reaplica(self):
+        """A trava da conversa escreve os registradores do canal 0: o feixe de escuta tem de voltar no ocioso, mesmo
+        que o alvo seja o mesmo de antes da trava."""
+        self.ligar_escuta(theta=178.0)
+        self.s._roteado = 178.0
+        self.s.doa_trava = mock.Mock(travado=True)
+        self.s._rotear_escuta(178.0)
+        self.assertEqual(self.roteios, [])
+        self.assertIsNone(self.s._roteado)
+        self.s.doa_trava = mock.Mock(travado=False)
+        self.s.feixe.quer_ligado(time.time())
+        self.s.maestro.estado = "parada"
+        self.s._escuta_avaliar(time.time())
+        self.assertEqual(self.roteios, [178.0])
+
+
+class TestCapturaFiacao(Base2):
+    def fonte(self):
+        return inspect.getsource(fs.Satelite.captura)
+
+    async def test_loop_so_envia_recolhe_e_funde(self):
+        f = self.fonte()
+        corpo = f.split("while True:", 1)[1]
+        self.assertIn("ov.enviar(seq_q, conversa)", corpo)
+        self.assertIn("fus.ouvir(ov.resultados())", corpo)
+        self.assertIn("fus.fundir(seq_q, pred, voz)", corpo)
+        self.assertLess(corpo.index("pred = palavra.predict(x)"), corpo.index("fus.fundir(seq_q, pred, voz)"))
+        self.assertNotIn("ouvinte.enviar", corpo.replace("ov.enviar", ""))
+
+    async def test_leitor_fila_intocado(self):
+        self.assertIn("leitor = LeitorFila(ler, ao_ler, avisar=aviso)", self.fonte())
+        self.assertIn("pcm, conversa, descartou = leitor.get()", self.fonte())
+
+    async def test_loop_sem_registro_nem_payload_diretos(self):
+        corpo = self.fonte().split("while True:", 1)[1]
+        self.assertNotIn("registro_palavra.linha(", corpo)
+        self.assertNotIn("payload_ativacao(", corpo)
+
+    async def test_jabra_nao_entra_na_fusao(self):
+        # fus é None sem o XVF: a chamada de fusão só roda com ela
+        self.assertIn("if usa_escuta:", self.fonte())
+        self.assertIsNone(self.s._fusao_ativa())
+
+
+if __name__ == "__main__":
+    unittest.main()
