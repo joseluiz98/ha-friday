@@ -165,7 +165,9 @@
             "ota_channel": "Update channel",
             "record_ambient": "Record ambient audio",
             "record_activations": "Record activations",
-            "music_tolerant_wake": "Wake word tolerant to music"
+            "music_tolerant_wake": "Wake word tolerant to music",
+            "pi_turns_without_lock": "Satellite turns without beam lock",
+            "listen_beam": "Listening beam"
           },
           "data_description": {
             "continuous_speech_limit": "Ends the conversation after this long of sound without a pause (TV, music, noise) while she is silent. It can also cut a long dictation with no pauses. 0 = off: nothing is cut, but continuous sound keeps the mic open. Default: 15 s.",
@@ -180,7 +182,9 @@
             "ota_channel": "alpha gets pre-releases first; stable gets them after the alpha soak",
             "record_ambient": "Records from 08:00 to 22:00 to train the wake words; it goes to the VM overnight",
             "record_activations": "Keeps about 3.5 s around each activation for analysis",
-            "music_tolerant_wake": "While music plays here (and 5 s after), the wake words skip the voice verifier and need less voice. For the Jabra, whose echo processing chops the voice under music. Default: on with the Jabra, off with the XVF3800."
+            "music_tolerant_wake": "While music plays here (and 5 s after), the wake words skip the voice verifier and need less voice. For the Jabra, whose echo processing chops the voice under music. Default: on with the Jabra, off with the XVF3800.",
+            "pi_turns_without_lock": "When the listening beam cannot lock on the caller, the satellite still lets the Pi drive that conversation's turns. Off: those conversations keep the usual turn handling.",
+            "listen_beam": "Points the listening beam at the caller, away from the TV. Off: the satellite listens as it did before."
           }
         }
       },

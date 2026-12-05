@@ -387,5 +387,16 @@ class _CapturaLoguru:
         logger.remove(self._id)
 
 
+@unittest.skipUnless(IN_CONTAINER, "needs pipecat: runs in the friday image (scripts/test-all.sh)")
+class TestSemRespostaESink(unittest.TestCase):
+    def test_sem_resposta_ignores_dropped_turn(self):
+        s = wm.SemResposta(10.0, "sat-aaaaaa")
+        s.stopped(0.0)
+        self.assertFalse(s.verificar(11.0, ignorar=lambda: True))
+        s.stopped(0.0)
+        self.assertTrue(s.verificar(11.0, ignorar=lambda: False))
+
+
+
 if __name__ == "__main__":
     unittest.main()

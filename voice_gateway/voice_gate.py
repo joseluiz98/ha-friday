@@ -1,0 +1,718 @@
+"""Núcleo puro de decisão do portão de voz (um turno por instância).
+
+Sem asyncio e sem I/O: recebe áudio e notas de voz, devolve ações. A camada de
+frames (Tarefa 7) traduz as ações. Semântica: spec 2026-12-04-tv-proof-listening,
+Parte 3 (segurar, pontuar, aceitar, cortar, fail open) e o brief da Tarefa 6.
+
+Janelas: a i-ésima cobre [1.5*i, 1.5*i + 3.0) s do turno, 16 kHz, 16 bit mono.
+"""
+import asyncio
+import base64
+import math
+import os
+import re
+import shutil
+import time
+import wave
+from datetime import datetime
+
+try:  # a camada de frames só existe na imagem da friday; o DecisorTurno e os testes puros não precisam dela
+    from loguru import logger
+    from pipecat.frames.frames import (
+        CancelFrame,
+        EndFrame,
+        InputAudioRawFrame,
+        UserStartedSpeakingFrame,
+        UserStoppedSpeakingFrame,
+    )
+    from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+except ImportError:  # pragma: no cover - fora da imagem
+    FrameProcessor = object
+
+URL_BASE = "http://127.0.0.1:8801/v1/speaker_gate/"  # o mesmo agente de voz que o modo sombra usava
+PRAZO_S = 1.0          # veredito mais tarde que isso = fail open (spec R3)
+LIMIAR_INICIAL = 0.47  # até o primeiro veredito da sessão
+MARGEM_REFINO = 0.05   # refina só janelas acima de limiar + margem (spec D9)
+RATE = 16000
+TRECHO = 640           # 20 ms de PCM 16 kHz mono 16 bit: o áudio retido sai em pedaços pequenos
+RAIZ_AUDIO = "/srv/friday/state/voice-gate/audio"
+DIAS_DE_AUDIO = 7
+
+SEGURANDO = "segurando"   # nada enviado ainda; aguarda o primeiro veredito
+ACEITO = "aceito"         # iniciar emitido; transmitindo ao vivo, com corte
+FALHA = "falha_aberta"    # fail open: transmite tudo, sem corte nem descarte
+CORTADO = "cortado"       # parar emitido; o resto do turno é descartado
+LIVRE = "livre"           # 05/12 (A): 1º turno sem janela aceita em 6 s; vai ao vivo, sem filtro, até o Stop da Pi
+SEM_ACEITE_PRIMEIRO_S = 6.0  # 05/12 (A): sem janela aceita em tanto áudio, o 1º turno segue sem filtro
+SEM_ACEITE_SEGUIDO_S = 6.0   # 05/12 (B): sem janela aceita em tanto áudio, o seguimento é descartado
+
+
+class DecisorTurno:
+    def __init__(self, primeiro, limiar, rate=16000, relogio=time.monotonic, continuacao=False):
+        self._primeiro = primeiro
+        self._continuacao = continuacao      # 05/12 (C): segmento aberto depois de um corte/descarte com a Pi aberta
+        self._limiar = limiar
+        self._relogio = relogio
+        self._bps = rate * 2                 # bytes por segundo
+        self._hop = int(1.5 * rate) * 2      # 1.5 s em bytes
+        self._win = 3 * rate * 2             # 3.0 s em bytes
+        self._recuo = self._bps // 2         # 0.5 s em bytes
+
+        self._buf = bytearray()              # áudio do turno inteiro
+        self._enviado = 0                    # bytes já emitidos como enviar/descartado
+        self._estado = SEGURANDO
+        self._fim = False                    # fim_da_fala recebido: não entra mais áudio
+        self._fechado = False                # turno resolvido: nada mais sai
+        self._prox = 0                       # próxima janela a pontuar
+        self._pendentes = set()              # janelas pontuadas sem veredito
+        self._pontuadas_em = {}              # i -> relógio quando ficou completa
+        self._veredictos = []                # registro: notas recebidas
+        self._ultima = None                  # última janela aceita
+        self._acao = None
+        self._corte_s = None
+        self._held_ms = None
+        self._latencia_ms = None
+
+    # --- estado público (para o PortaoDeVoz) -------------------------------
+
+    @property
+    def fechado(self):
+        return self._fechado
+
+    @property
+    def pendentes(self):
+        return sorted(self._pendentes)
+
+    def falhar(self):
+        """Fail open do turno inteiro (ex.: áudio fora do formato 16 kHz mono)."""
+        return self._falha_aberta()
+
+    def ajustar_limiar(self, limiar):
+        """I3: o limiar calibrado do agente vale a partir do próximo veredito, também no 1º turno."""
+        self._limiar = float(limiar)
+
+    # --- utilitários -------------------------------------------------------
+
+    def _fim_janela(self, i):
+        return i * self._hop + self._win
+
+    def _iniciar(self, acoes):
+        if self._held_ms is None:
+            self._held_ms = len(self._buf) * 1000 / self._bps
+        acoes.append(("iniciar",))
+
+    @staticmethod
+    def _enviar(acoes, pcm):
+        if pcm:
+            acoes.append(("enviar", bytes(pcm)))
+
+    @staticmethod
+    def _descartar(acoes, pcm):
+        if pcm:
+            acoes.append(("descartado", bytes(pcm)))
+
+    def _pontuar(self, i, fim, acoes):
+        ini = i * self._hop
+        acoes.append(("pontuar", i, bytes(self._buf[ini:fim])))
+        self._pendentes.add(i)
+        self._pontuadas_em[i] = self._relogio()
+        self._prox = i + 1
+
+    def _pontuar_completas(self):
+        acoes = []
+        total = len(self._buf)
+        while self._fim_janela(self._prox) <= total:
+            self._pontuar(self._prox, self._fim_janela(self._prox), acoes)
+        return acoes
+
+    # --- entradas ----------------------------------------------------------
+
+    def audio(self, pcm):
+        if self._fim:
+            return []
+        if self._estado == CORTADO:
+            return [("descartado", bytes(pcm))] if pcm else []
+        self._buf.extend(pcm)
+        acoes = []
+        if self._estado == SEGURANDO:
+            acoes += self._pontuar_completas()
+        elif self._estado == ACEITO:
+            acoes += self._pontuar_completas()
+            self._avancar(acoes)
+        elif self._estado in (FALHA, LIVRE):
+            self._enviar(acoes, pcm)
+            self._enviado = len(self._buf)
+        return acoes
+
+    def nota(self, indice, score, pessoa):
+        if self._fechado or self._estado in (FALHA, LIVRE) or indice not in self._pendentes:
+            return []
+        if score is None:
+            return self._falha_aberta()
+        self._pendentes.discard(indice)
+        self._veredictos.append({"i": indice, "t0": 1.5 * indice,
+                                 "score": float(score), "person": pessoa})
+        aceita = score >= self._limiar
+        acoes = []
+        if self._estado == SEGURANDO:
+            if aceita:
+                self._aceitar(acoes, indice)
+                if self._fim:
+                    acoes.append(("parar",))
+                    self._fechado = True
+                else:
+                    self._avancar(acoes)
+            elif self._fim:
+                if not self._pendentes:
+                    self._decidir_sem_aceite(acoes)
+            else:
+                self._checar_sem_aceite(acoes)
+        elif self._estado == ACEITO:
+            if aceita and indice > self._ultima:
+                self._ultima = indice
+            self._avancar(acoes)
+        return acoes
+
+    def prazo(self, indice):
+        if self._fechado or self._estado == LIVRE or indice not in self._pendentes:
+            return []
+        return self._falha_aberta()
+
+    def fim_da_fala(self):
+        if self._fechado or self._fim:
+            return []
+        self._fim = True
+        acoes = []
+        total = len(self._buf)
+        if self._estado == ACEITO:
+            self._enviar(acoes, self._buf[self._enviado:total])
+            self._enviado = total
+            acoes.append(("parar",))
+            self._fechado = True
+            return acoes
+        if self._estado in (FALHA, LIVRE):
+            acoes.append(("parar",))
+            self._fechado = True
+            return acoes
+        # SEGURANDO: nenhuma janela aceita ainda.
+        if not self._primeiro and not self._continuacao and total < self._hop:
+            self._iniciar(acoes)
+            self._enviar(acoes, self._buf[0:total])
+            self._enviado = total
+            acoes.append(("parar",))
+            self._acao = "forwarded_short"
+            self._fechado = True
+            return acoes
+        if self._cauda_sem_janela(total):
+            # Pontua o que existe da janela ainda incompleta.
+            self._pontuar(self._prox, total, acoes)
+        if not self._pendentes:
+            self._decidir_sem_aceite(acoes)
+        return acoes
+
+    def registro(self):
+        held = self._held_ms
+        if held is None:
+            held = len(self._buf) * 1000 / self._bps
+        latencia = self._latencia_ms
+        return {
+            "heldMs": int(round(held)),
+            "windows": [dict(v) for v in self._veredictos],
+            "threshold": self._limiar,
+            "action": self._acao,
+            "trimmedAtS": self._corte_s,
+            "extraLatencyMs": None if latencia is None else round(latencia, 1),
+        }
+
+    # --- decisões internas -------------------------------------------------
+
+    def _cauda_sem_janela(self, total):
+        """Há áudio do turno fora de qualquer janela já pontuada?"""
+        if self._prox == 0:
+            return total >= self._hop
+        return total > self._fim_janela(self._prox - 1)
+
+    def _aceitar(self, acoes, i):
+        total = len(self._buf)
+        inicio = 0 if (self._primeiro or i == 0) else max(0, i * self._hop - self._recuo)
+        if inicio:
+            self._descartar(acoes, self._buf[0:inicio])
+        self._iniciar(acoes)
+        self._enviar(acoes, self._buf[inicio:total])
+        self._enviado = total
+        self._estado = ACEITO
+        self._acao = "forwarded"
+        self._ultima = i
+        self._latencia_ms = (self._relogio() - self._pontuadas_em[i]) * 1000
+
+    def _avancar(self, acoes):
+        """Estado ACEITO: transmite, e corta 3 s após a última janela aceita."""
+        total = len(self._buf)
+        k = self._ultima
+        corte = self._fim_janela(k) + self._win
+        if total < corte:
+            self._enviar(acoes, self._buf[self._enviado:total])
+            self._enviado = total
+            return
+        seguintes = []
+        j = k + 1
+        while self._fim_janela(j) <= corte:
+            seguintes.append(j)
+            j += 1
+        if any(j in self._pendentes or j not in self._pontuadas_em for j in seguintes):
+            # Segura o áudio além do corte até o veredito das janelas seguintes.
+            self._enviar(acoes, self._buf[self._enviado:corte])
+            self._enviado = max(self._enviado, corte)
+            return
+        self._enviar(acoes, self._buf[self._enviado:corte])
+        acoes.append(("parar",))
+        self._descartar(acoes, self._buf[corte:total])
+        self._enviado = total
+        self._estado = CORTADO
+        self._fechado = True
+        self._acao = "trimmed"
+        self._corte_s = corte / self._bps
+
+    def _checar_sem_aceite(self, acoes):
+        """05/12: sem janela aceita e sem veredito pendente, o turno deixa de segurar áudio ao fim de N s."""
+        if self._pendentes:
+            return
+        total = len(self._buf)
+        if self._primeiro:  # (A) o 1º turno nunca se perde: vai inteiro e segue ao vivo até o Stop da Pi
+            if total < SEM_ACEITE_PRIMEIRO_S * self._bps:
+                return
+            self._iniciar(acoes)
+            self._enviar(acoes, self._buf[0:total])
+            self._enviado = total
+            self._estado = LIVRE
+            self._acao = "forwarded_first_no_match"
+        else:  # (B) seguimento sem voz reconhecida: descartado, e o decisor fecha
+            if total < SEM_ACEITE_SEGUIDO_S * self._bps:
+                return
+            self._descartar(acoes, self._buf[0:total])
+            self._enviado = total
+            self._estado = CORTADO
+            self._acao = "dropped"
+            self._fechado = True
+
+    def _decidir_sem_aceite(self, acoes):
+        total = len(self._buf)
+        if self._primeiro:
+            self._iniciar(acoes)
+            self._enviar(acoes, self._buf[0:total])
+            acoes.append(("parar",))
+            self._acao = "forwarded_first_no_match"
+        else:
+            self._descartar(acoes, self._buf[0:total])
+            self._acao = "dropped"
+        self._enviado = total
+        self._fechado = True
+
+    def _falha_aberta(self):
+        if self._fechado or self._estado in (FALHA, LIVRE):
+            return []
+        acoes = []
+        total = len(self._buf)
+        if self._estado == SEGURANDO:
+            self._iniciar(acoes)
+            self._enviar(acoes, self._buf[0:total])
+        else:
+            self._enviar(acoes, self._buf[self._enviado:total])
+        self._enviado = total
+        self._estado = FALHA
+        self._acao = "fail_open"
+        if self._fim:
+            acoes.append(("parar",))
+            self._fechado = True
+        return acoes
+
+
+# ---- clientes do agente de voz (loopback) ----------------------------------------------------
+
+_sessao_http = None
+
+
+async def post_http(caminho: str, corpo: dict) -> dict:
+    """POST JSON ao agente de voz. Levanta em erro de rede ou HTTP: quem chama decide o fail open."""
+    global _sessao_http
+    import aiohttp
+    if _sessao_http is None or _sessao_http.closed:
+        _sessao_http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=PRAZO_S + 0.5))
+    async with _sessao_http.post(URL_BASE + caminho, json=corpo) as r:
+        r.raise_for_status()
+        return await r.json()
+
+
+async def cliente_pontuar(sat_id: str, pcm: bytes, post=post_http) -> dict:
+    return await post("score", {"sat_id": sat_id, "pcm16_b64": base64.b64encode(pcm).decode()})
+
+
+async def cliente_refinar(sat_id: str, pessoa: str, pcm: bytes, post=post_http) -> dict:
+    return await post("refine", {"sat_id": sat_id, "person": pessoa,
+                                 "pcm16_b64": base64.b64encode(pcm).decode()})
+
+
+async def reportar_fail_open(sat_id: str, estado: str, since: str, razao: str, post=post_http) -> bool:
+    """True se o agente recebeu. False = fica pendente e é reenviado no próximo contato (spec R8)."""
+    try:
+        await post("fail_open", {"sat_id": sat_id, "state": estado, "since": since, "reason": razao})
+        return True
+    except Exception:  # noqa: BLE001 - o aviso não pode derrubar a conversa
+        return False
+
+
+# ---- retenção do áudio descartado / cortado (spec: GuardaAudio) ------------------------------
+
+class GuardaAudio:
+    """Guarda, em WAV 16 kHz mono, o áudio que o portão descartou ou cortou: `<raiz>/AAAA-MM-DD/<sessao>_t<n>_<acao>.wav`.
+    Síncrono: quem chama leva a `asyncio.to_thread`. Limpa as pastas de dias com mais de 7 dias."""
+
+    def __init__(self, raiz: str = RAIZ_AUDIO):
+        self.raiz = raiz
+
+    def gravar(self, sessao: str, turno: int, acao: str, pcm: bytes, agora=None) -> str:
+        dia = datetime.fromtimestamp(agora if agora is not None else time.time()).strftime("%Y-%m-%d")
+        pasta = os.path.join(self.raiz, dia)
+        os.makedirs(pasta, exist_ok=True)
+        nome = re.sub(r"[^A-Za-z0-9_-]", "_", str(sessao)) or "sessao"
+        caminho = os.path.join(pasta, f"{nome}_t{int(turno)}_{acao}.wav")
+        with wave.open(caminho, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(pcm[:len(pcm) // 2 * 2])
+        return caminho
+
+    def podar(self, agora: float) -> int:
+        """Remove as pastas de dia mais antigas que 7 dias. Devolve quantas saíram; nunca levanta."""
+        removidas = 0
+        try:
+            hoje = datetime.fromtimestamp(agora).date()
+            for nome in os.listdir(self.raiz):
+                try:
+                    dia = datetime.strptime(nome, "%Y-%m-%d").date()
+                except ValueError:
+                    continue
+                if (hoje - dia).days > DIAS_DE_AUDIO:
+                    shutil.rmtree(os.path.join(self.raiz, nome), ignore_errors=True)
+                    removidas += 1
+        except Exception:  # noqa: BLE001 - faxina é melhor esforço
+            pass
+        return removidas
+
+
+async def _em_thread(fn, *args):
+    """Roda uma escrita de disco fora do loop; nunca levanta para o pipeline."""
+    try:
+        await asyncio.to_thread(fn, *args)
+    except Exception:  # noqa: BLE001
+        logger.exception("voice-gate: falha ao gravar o áudio retido")
+
+
+# fila de avisos de fail open por satélite: sobrevive à conversa e é reenviada no próximo contato (R8)
+_FILAS_FO: dict = {}
+_DRENANDO: set = set()
+# I1: fail open em curso por satélite (sobrevive às conversas); o "start" sai uma vez e o "end" só com nota a tempo
+_FO_ATIVO: dict = {}
+# I2: satélite com o portão indisponível: nome -> instante (relógio) até o qual os turnos não seguram nada
+_INDISP: dict = {}
+INDISPONIVEL_TTL_S = 60.0  # por quanto tempo um turno não tenta o portão depois de vê-lo fora
+
+
+class _Turno:
+    def __init__(self, decisor: DecisorTurno, n: int, limiar: float):
+        self.d, self.n, self.limiar = decisor, n, limiar
+        self.pi_parou = False         # o Stop da Pi já chegou
+        self.janelas = {}             # i -> pcm (para refinar as janelas aceitas)
+        self.prazos = {}              # i -> tarefa do prazo de 1 s
+        self.descartado = bytearray()  # áudio descartado/cortado do turno, gravado uma vez no fim
+
+
+class PortaoDeVoz(FrameProcessor):
+    """Segura cada turno dirigido pela Pi até o veredito do CAM++ e então encaminha, corta, descarta ou faz fail open.
+    Fica entre `turnos_pi` e o `llm`. Fora de turno, o áudio passa direto (preroll do Live). Toda chamada ao
+    DecisorTurno e a publicação dos seus quadros acontecem sob um único lock, para a ordem dos quadros valer."""
+
+    def __init__(self, sat_id, pontuar, refinar, ao_registrar, guarda, reportar, sessao="", prazo_s=PRAZO_S,
+                 indisponivel_ttl_s=INDISPONIVEL_TTL_S, relogio=time.monotonic):
+        super().__init__()
+        self._sat_id, self._pontuar, self._refinar = sat_id, pontuar, refinar
+        self._ao_registrar, self._guarda, self._reportar = ao_registrar, guarda, reportar
+        self._sessao, self._prazo_s = sessao or "sessao", prazo_s
+        self._indisp_ttl_s, self._relogio = indisponivel_ttl_s, relogio
+        self._lock = asyncio.Lock()
+        self._turno = None
+        self._segmento = False        # 05/12 (C): o decisor fechou com a Pi ainda aberta; o áudio seguinte abre um segmento
+        self._n = 0
+        self._limiar = LIMIAR_INICIAL
+        self._limiar_definido = False
+        self._tarefas = set()
+        self._ultimo_descartado = False
+        self._fo_avisou = False       # fail open já avisado nesta conversa
+        self._fo_since = None
+        self._fo_razao = None
+
+    @property
+    def ultimo_descartado(self) -> bool:
+        return self._ultimo_descartado
+
+    @property
+    def turnos_abertos(self) -> int:
+        """Quantos turnos o portão já abriu nesta conversa (I7: o registro separa o que é de cada conversa)."""
+        return self._n
+
+    # ---- quadros -----------------------------------------------------------
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if direction != FrameDirection.DOWNSTREAM:
+            await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, (EndFrame, CancelFrame)):
+            for tarefa in list(self._tarefas):
+                tarefa.cancel()
+            await self.push_frame(frame, direction)
+        elif isinstance(frame, UserStartedSpeakingFrame):
+            await self._abrir()
+        elif isinstance(frame, UserStoppedSpeakingFrame):
+            await self._parar_pi(frame)
+        elif isinstance(frame, InputAudioRawFrame):
+            await self._audio(frame)
+        else:
+            await self.push_frame(frame, direction)
+
+    async def _abrir(self):
+        async with self._lock:
+            self._segmento = False
+            anterior = self._turno
+            if anterior is not None:  # a Pi abriu outro sem fechar o anterior: o anterior termina já, sem veredito
+                await self._executar(anterior, anterior.d.fim_da_fala())
+                anterior.pi_parou = True
+                for i in anterior.d.pendentes:
+                    await self._executar(anterior, anterior.d.prazo(i), "atraso")
+                self._checar_fim(anterior)
+            self._n += 1
+            t = _Turno(DecisorTurno(self._n == 1, self._limiar, rate=RATE), self._n, self._limiar)
+            self._turno = t
+            self._fo_drenar()
+            if self._indisponivel():  # I2: o portão está fora há pouco: não segura o turno
+                await self._executar(t, t.d.falhar(), "indisponivel")
+
+    async def _parar_pi(self, frame):
+        async with self._lock:
+            t = self._turno
+            if t is None:
+                if self._segmento:  # o segmento nunca abriu (sem áudio depois do corte): o Stop não sai
+                    self._segmento = False
+                    return
+                await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                return
+            t.pi_parou = True
+            await self._executar(t, t.d.fim_da_fala())
+            self._checar_fim(t)
+
+    async def _audio(self, frame):
+        async with self._lock:
+            t = self._turno
+            if t is None:
+                if not self._segmento:
+                    await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                    return
+                t = self._abrir_segmento()  # 05/12 (C): a Pi segue aberta depois do corte: esta voz é um seguimento novo
+                if self._indisponivel():
+                    await self._executar(t, t.d.falhar(), "indisponivel")
+            if frame.sample_rate != RATE or frame.num_channels != 1:
+                logger.warning(f"voice-gate [{self._sessao}] áudio fora de 16 kHz mono: fail open do turno")
+                await self._executar(t, t.d.falhar(), "formato")
+                await self.push_frame(frame, FrameDirection.DOWNSTREAM)
+                self._checar_fim(t)
+                return
+            await self._executar(t, t.d.audio(frame.audio))
+            self._checar_fim(t)
+
+    # ---- execução dos quadros do decisor (sob o lock) ------------------------
+
+    async def _executar(self, t, acoes, razao=""):
+        tipos = [a[0] for a in acoes]
+        # start e stop sem nenhum áudio entre eles derrubam a sessão do Gemini (1007): não saem
+        sem_audio = "iniciar" in tipos and "parar" in tipos and "enviar" not in tipos
+        for a in acoes:
+            tipo = a[0]
+            if tipo == "iniciar":
+                if not sem_audio:
+                    await self.push_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            elif tipo == "enviar":
+                pcm = a[1]
+                for ini in range(0, len(pcm), TRECHO):
+                    await self.push_frame(InputAudioRawFrame(audio=pcm[ini:ini + TRECHO], sample_rate=RATE,
+                                                             num_channels=1), FrameDirection.DOWNSTREAM)
+            elif tipo == "parar":
+                if not sem_audio:
+                    await self.push_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            elif tipo == "descartado":
+                t.descartado.extend(a[1])
+            elif tipo == "pontuar":
+                self._agendar(t, a[1], a[2])
+        if not self._fo_avisou and t.d.registro()["action"] == "fail_open":
+            self._avisar_fail_open(razao or "falha")
+
+    def _abrir_segmento(self):
+        """05/12 (C): depois de um corte ou de um descarte com a Pi aberta, o áudio seguinte é um seguimento novo,
+        com número de turno próprio (o registro sai por segmento) e sem a palavra de ativação."""
+        self._segmento = False
+        self._n += 1
+        t = _Turno(DecisorTurno(False, self._limiar, rate=RATE, continuacao=True), self._n, self._limiar)
+        self._turno = t
+        self._fo_drenar()
+        return t
+
+    def _checar_fim(self, t):
+        if t is not self._turno or not t.d.fechado:
+            return
+        self._encerrar(t)
+        if not t.pi_parou:  # 05/12 (C): só o Stop da Pi fecha a fala; o decisor fechado não recebe mais áudio
+            self._segmento = True
+
+    # ---- janelas: pontuar, prazo e veredito ---------------------------------
+
+    def _segundo_plano(self, coro):
+        tarefa = asyncio.get_running_loop().create_task(coro)
+        self._tarefas.add(tarefa)
+        tarefa.add_done_callback(self._tarefas.discard)
+        return tarefa
+
+    def _agendar(self, t, i, pcm):
+        t.janelas[i] = pcm
+        self._fo_drenar()
+        t.prazos[i] = self._segundo_plano(self._prazo_depois(t, i))
+        self._segundo_plano(self._pontuar_depois(t, i, pcm))
+
+    async def _pontuar_depois(self, t, i, pcm):
+        r, razao = None, "indisponivel"
+        try:
+            r = await self._pontuar(self._sat_id, pcm)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - falha do agente = fail open, nunca levanta
+            logger.warning(f"voice-gate [{self._sessao}] pontuar falhou (sat={self._sat_id})")
+            r = None
+        disponivel = isinstance(r, dict) and bool(r.get("available"))
+        score = person = None
+        if disponivel:
+            score, person = r.get("score"), r.get("best")
+            razao = "sem_nota"
+        if score is None:
+            self._marcar_indisponivel()
+        else:
+            _INDISP.pop(self._sat_id, None)
+        self._fo_drenar()
+        async with self._lock:
+            tarefa = t.prazos.pop(i, None)
+            if tarefa is not None:
+                tarefa.cancel()
+                if score is not None:  # I1: nota a tempo com o portão fora = recuperação
+                    self._recuperou()
+            if disponivel and not self._limiar_definido and isinstance(r.get("threshold"), (int, float)) \
+                    and math.isfinite(r["threshold"]):
+                self._limiar, self._limiar_definido = float(r["threshold"]), True
+                t.d.ajustar_limiar(self._limiar)  # I3: o primeiro veredito já usa o limiar calibrado
+                t.limiar = self._limiar
+            if t is not self._turno:
+                return
+            if score is None:
+                person = None
+            await self._executar(t, t.d.nota(i, score, person), razao)
+            self._checar_fim(t)
+
+    async def _prazo_depois(self, t, i):
+        try:
+            await asyncio.sleep(self._prazo_s)
+        except asyncio.CancelledError:
+            return
+        async with self._lock:
+            t.prazos.pop(i, None)
+            if t is not self._turno:
+                return
+            await self._executar(t, t.d.prazo(i), "atraso")
+            self._checar_fim(t)
+
+    # ---- fim do turno --------------------------------------------------------
+
+    def _encerrar(self, t):
+        self._turno = None
+        for tarefa in t.prazos.values():
+            tarefa.cancel()
+        t.prazos.clear()
+        rec = t.d.registro()
+        self._ultimo_descartado = rec["action"] == "dropped"
+        if rec["action"] in ("forwarded", "trimmed"):
+            for w in rec["windows"]:
+                if w["score"] >= t.limiar + MARGEM_REFINO and w["person"] and w["i"] in t.janelas:
+                    self._segundo_plano(self._refinar_depois(w["person"], t.janelas[w["i"]]))
+        if t.descartado:
+            acao = "dropped" if rec["action"] == "dropped" else "trimmed"
+            self._segundo_plano(_em_thread(self._guarda.gravar, self._sessao, t.n, acao, bytes(t.descartado)))
+        try:
+            self._ao_registrar(rec, t.n)
+        except Exception:  # noqa: BLE001
+            logger.exception("voice-gate: falha ao registrar o turno")
+
+    async def _refinar_depois(self, pessoa, pcm):
+        try:
+            await self._refinar(self._sat_id, pessoa, pcm)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - refinar é melhor esforço
+            logger.warning(f"voice-gate [{self._sessao}] refinar falhou (sat={self._sat_id})")
+
+    # ---- fail open: aviso ao agente -----------------------------------------
+
+    def _avisar_fail_open(self, razao):
+        self._fo_avisou = True
+        if self._sat_id in _FO_ATIVO:  # I1: o portão já estava fora; o "start" desta falha continua valendo
+            return
+        self._fo_since = time.strftime("%H:%M")
+        self._fo_razao = razao
+        _FO_ATIVO[self._sat_id] = {"since": self._fo_since, "razao": razao}
+        logger.warning(f"voice-gate [{self._sessao}] fail open ({razao}) sat={self._sat_id}")
+        _FILAS_FO.setdefault(self._sat_id, []).append(("start", self._fo_since, razao))
+        self._fo_drenar()
+
+    def _recuperou(self):
+        """I1: o "end" sai só quando o portão volta a pontuar a tempo (nunca no fim da conversa)."""
+        ativo = _FO_ATIVO.pop(self._sat_id, None)
+        if ativo is None:
+            return
+        logger.info(f"voice-gate [{self._sessao}] portão voltou sat={self._sat_id}")
+        _FILAS_FO.setdefault(self._sat_id, []).append(("end", ativo["since"], ativo["razao"]))
+        self._fo_drenar()
+
+    def _marcar_indisponivel(self):
+        _INDISP[self._sat_id] = self._relogio() + self._indisp_ttl_s
+
+    def _indisponivel(self):
+        return _INDISP.get(self._sat_id, 0.0) > self._relogio()
+
+    def _fo_drenar(self):
+        if self._sat_id in _DRENANDO or not _FILAS_FO.get(self._sat_id):
+            return
+        self._segundo_plano(self._fo_drenar_laco())
+
+    async def _fo_drenar_laco(self):
+        sat = self._sat_id
+        _DRENANDO.add(sat)
+        try:
+            fila = _FILAS_FO.get(sat, [])
+            while fila:
+                estado, since, razao = fila[0]
+                try:
+                    ok = bool(await self._reportar(sat, estado, since, razao))
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    ok = False
+                if not ok:
+                    return  # fica na fila: reenvia no próximo contato
+                fila.pop(0)
+        finally:
+            _DRENANDO.discard(sat)

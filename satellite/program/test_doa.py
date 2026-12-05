@@ -457,6 +457,27 @@ class TestRegraFeixeLivre(unittest.TestCase):
 
 
 class TestAprenderTv(unittest.TestCase):
+    def test_aprender_tv_cleanup_uses_idle_routing_when_given(self):
+        p = self.Placa()
+        chamadas = []
+        def ocioso():
+            chamadas.append(True)
+            p.write("AEC_FIXEDBEAMSONOFF", [0])
+            return True
+        doa.aprender_tv(p, p.agora, p.dormir, p.parar, None, ocioso=ocioso)
+        self.assertEqual(chamadas, [True])
+        self.assertEqual(p.escritas[-1], ("AEC_FIXEDBEAMSONOFF", [0]))
+        self.assertNotIn(("AUDIO_MGR_OP_R", [7, 3]), p.escritas[-4:])
+
+    def test_mid_conversation_release_keeps_conference_routing(self):
+        link = Link()
+        t = doa.TravaFeixe(link, log=lambda m: None, relogio=lambda: 100.0)
+        t.travar(rad(30))
+        link.escritas.clear()
+        self.assertTrue(t.soltar("closed"))
+        self.assertIn(("AUDIO_MGR_OP_L", [8, 0]), link.escritas)
+        self.assertIn(("AEC_FIXEDBEAMSONOFF", [0]), link.escritas)
+
     class Placa:
         """Fake board: a clock the sleeps advance; azimuth/energy by phase; optional failure on the Nth write."""
         def __init__(self, az_deg=12.0, espalhado=False, pico=45, falha_na_escrita=None, parar_na_elev=None):

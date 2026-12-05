@@ -324,5 +324,124 @@ class TestEntregaPeloTelegram(unittest.TestCase):
         self.assertTrue(r["whisper"])
 
 
+class TestPortaoDeVozNoRegistro(unittest.TestCase):
+    def test_portao_de_voz_fica_no_registro_com_activation_id(self):
+        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        t.usuario("oi", 1.0)
+        t.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47,
+                      "windows": [{"i": 0, "t0": 0.0, "score": 0.7, "person": "ana"}],
+                      "activationId": "0123456789ab"})
+        r = t.ela_parou(2.0)
+        self.assertEqual(r["speakerGate"]["action"], "forwarded")
+        self.assertEqual(r["speakerGate"]["activationId"], "0123456789ab")
+        t.usuario("de novo", 3.0)
+        self.assertNotIn("speakerGate", t.ela_parou(4.0))
+
+    def test_turno_descartado_vira_linha_propria(self):
+        # I7: um turno que o portão descartou não tem resposta; sem linha própria o registro se perdia
+        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        linha = t.portao_voz({"action": "dropped", "heldMs": 3000, "threshold": 0.47, "windows": [],
+                              "activationId": None}, 2, datetime(2026, 10, 6, 13, 0, 5, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(linha["prompt"], "")
+        self.assertEqual(linha["speakerGate"]["action"], "dropped")
+        self.assertEqual(linha["turnMode"], "pi")
+        self.assertEqual(linha["ts"], "2026-10-06T13:00:05.000Z")
+        self.assertTrue(set(linha) >= CAMPOS)
+
+    def test_registro_tardio_nao_vai_para_o_turno_seguinte(self):
+        # I7: um turno do portão que só fecha depois da fala da Friday não pode cair no turno seguinte
+        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        t.ligar_portao(lambda: 2)               # turno 2 do portão já estava aberto quando a Friday parou
+        t.usuario("primeira", 1.0)
+        t.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47, "windows": []}, 1)
+        t.ela("resposta")
+        r = t.ela_parou(3.0)
+        self.assertEqual(r["speakerGate"]["action"], "forwarded")
+        tardio = t.portao_voz({"action": "trimmed", "heldMs": 4000, "threshold": 0.47, "windows": []}, 2, 5.0)
+        self.assertEqual(tardio["speakerGate"]["action"], "trimmed")
+        self.assertEqual(tardio["prompt"], "")
+        t.usuario("segunda", 6.0)
+        t.ela("ok")
+        self.assertNotIn("speakerGate", t.ela_parou(7.0))
+
+
+    def test_dois_segmentos_no_mesmo_turno_da_pi_guardam_cada_registro(self):
+        # um corte (trimmed) e um seguimento forwarded na mesma conversa da Pi: o 2º não pode apagar o 1º
+        t = rc.Turnos("k", "s", "a", pi_turns=True, wake_word="friday")
+        t.usuario("primeira parte", 1.0)
+        self.assertIsNone(t.portao_voz({"action": "trimmed", "heldMs": 3000, "threshold": 0.47, "windows": [],
+                                        "activationId": "0123456789ab"}, 1))
+        segundo = t.portao_voz({"action": "forwarded", "heldMs": 1500, "threshold": 0.47, "windows": []}, 2,
+                               5.0)
+        self.assertEqual(segundo["speakerGate"]["action"], "forwarded")
+        self.assertEqual(segundo["prompt"], "")
+        t.ela("resposta")
+        r = t.ela_parou(6.0)
+        self.assertEqual(r["speakerGate"]["action"], "trimmed")
+        self.assertEqual(r["speakerGate"]["activationId"], "0123456789ab")
+        self.assertEqual(r["prompt"], "primeira parte")
+        self.assertEqual(r["wakeWord"], "friday")  # a linha do segmento não pode roubar a palavra da 1ª conversa
+
+    def test_segmento_seguinte_nao_entra_no_turno_ja_fechado(self):
+        # depois da linha da conversa sair, o próximo registro volta a ser o do turno seguinte
+        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        t.usuario("um", 1.0)
+        t.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47, "windows": []}, 1)
+        t.ela("ok")
+        t.ela_parou(2.0)
+        t.usuario("dois", 3.0)
+        t.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47, "windows": []}, 2)
+        t.ela("ok")
+        self.assertEqual(t.ela_parou(4.0)["speakerGate"]["action"], "forwarded")
+
+    def test_gate_retido_sem_fala_vira_linha_propria_e_nao_vaza(self):
+        # o portão segurou um registro e a parada chegou sem nenhuma fala: o registro sai numa linha própria,
+        # e não pode grudar no próximo turno (conversa errada)
+        tr = rc.Turnos("k", "s", "a", pi_turns=True, wake_word="friday")
+        self.assertIsNone(tr.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47, "windows": []},
+                                        1, t(1)))
+        r = tr.ela_parou(t(2))
+        self.assertIsNotNone(r)
+        self.assertEqual(r["prompt"], "")
+        self.assertEqual(r["response"], "")
+        self.assertEqual(r["speakerGate"]["action"], "forwarded")
+        self.assertEqual(r["turnNumber"], 1)
+        self.assertNotIn("wakeWord", r)
+        tr.usuario("oi", t(3))
+        tr.ela("olá")
+        seguinte = tr.ela_parou(t(4))
+        self.assertNotIn("speakerGate", seguinte)
+        self.assertEqual(seguinte["prompt"], "oi")
+        self.assertEqual(seguinte["turnNumber"], 2)
+        self.assertEqual(seguinte["wakeWord"], "friday")
+
+    def test_descartado_antes_da_conversa_nao_rouba_a_palavra(self):
+        # uma linha avulsa (descartada) antes da 1ª conversa não pode consumir o número da palavra
+        tr = rc.Turnos("k", "s", "a", pi_turns=True, wake_word="friday")
+        avulsa = tr.portao_voz({"action": "dropped", "heldMs": 3000, "threshold": 0.47, "windows": []}, 1, t(1))
+        self.assertEqual(avulsa["prompt"], "")
+        self.assertNotIn("wakeWord", avulsa)
+        tr.usuario("que horas são?", t(2))
+        tr.ela("Cinco.")
+        r = tr.ela_parou(t(3))
+        self.assertEqual(r["wakeWord"], "friday")
+        self.assertEqual(r["turnNumber"], 2)
+        self.assertEqual(r["prompt"], "que horas são?")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTurnModeNoRegistro(unittest.TestCase):
+    """Tarefa 13b: o turno dirigido pela Pi sem a trava leva "turnMode": "pi_unlocked"."""
+
+    def test_pi_unlocked_vai_no_registro(self):
+        tr = rc.Turnos("k", "s", "sat-1", pi_turns=True, turn_mode="pi_unlocked")
+        tr.usuario("oi", t(1)); tr.ela("olá")
+        self.assertEqual(tr.ela_parou(t(3))["turnMode"], "pi_unlocked")
+
+    def test_pi_sem_modo_explicito_continua_pi(self):
+        tr = rc.Turnos("k", "s", "sat-1", pi_turns=True)
+        tr.usuario("oi", t(1)); tr.ela("olá")
+        self.assertEqual(tr.ela_parou(t(3))["turnMode"], "pi")

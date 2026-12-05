@@ -963,3 +963,31 @@ class TestAlarmesTocando(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPortaoDeVozFlags(unittest.TestCase):
+    def test_voice_gate_flag_default_true_false_only_when_false(self):
+        self.assertTrue(sm.voice_gate({}))
+        self.assertTrue(sm.voice_gate({"voice_gate": True}))
+        self.assertTrue(sm.voice_gate({"voice_gate": None}))
+        self.assertTrue(sm.voice_gate(None))
+        self.assertFalse(sm.voice_gate({"voice_gate": False}))
+
+    def test_activation_id_so_12_hex(self):
+        self.assertEqual(sm.activation_id({"activation_id": "0123456789ab"}), "0123456789ab")
+        self.assertIsNone(sm.activation_id({"activation_id": "0123456789AB"}))
+        self.assertIsNone(sm.activation_id({"activation_id": "0123"}))
+        self.assertIsNone(sm.activation_id({}))
+        self.assertIsNone(sm.activation_id(None))
+
+
+class TestTurnMode(unittest.TestCase):
+    """Tarefa 13b: o modo de turno que o programa declara (só os dois valores conhecidos; o resto é None)."""
+
+    def test_modos_aceitos(self):
+        self.assertEqual(sm.turn_mode({"origem": "satelite", "turn_mode": "pi"}), "pi")
+        self.assertEqual(sm.turn_mode({"origem": "satelite", "turn_mode": "pi_unlocked"}), "pi_unlocked")
+
+    def test_outros_valores_viram_none(self):
+        for corpo in ({}, None, {"turn_mode": "outro"}, {"turn_mode": True}, {"turn_mode": "PI"}):
+            self.assertIsNone(sm.turn_mode(corpo), corpo)

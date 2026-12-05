@@ -589,3 +589,70 @@ def test_music_tolerant_wake_to_program():
 def test_activation_data_carries_music_relaxed():
     assert cap.activation_data({"palavra": "friday", "nota": 0.6, "music_relaxed": True})["music_relaxed"] is True
     assert "music_relaxed" not in cap.activation_data({"palavra": "friday", "nota": 0.6})
+
+
+def test_pi_turns_without_lock_is_a_hidden_xvf_only_switch():
+    xvf = _two_beam("xvf3800")
+    d = xvf["pi_turns_without_lock"]
+    assert d["platform"] == "switch" and d["name"] == "Satellite turns without beam lock" and d["hidden"] is True
+    assert "pi_turns_without_lock" not in _two_beam("jabra") and "pi_turns_without_lock" not in _two_beam(None)
+
+
+def test_pi_turns_without_lock_mapping_roundtrip():
+    m = cap.Mapper(board="xvf3800")
+    assert m.state({}, [], None)["pi_turns_without_lock"] is True  # padrão do programa
+    assert m.state({"pi_turns_without_lock": False}, [], None)["pi_turns_without_lock"] is False
+    assert m.to_program({}, "pi_turns_without_lock", False) == {"config": {"pi_turns_without_lock": False}}
+
+
+def test_voice_check_beam_direction_calibration_and_notice_only_on_xvf3800():
+    from friday_agent_core.notices import KINDS
+    xvf = _two_beam("xvf3800")
+    vc = xvf["voice_gate"]
+    assert vc["platform"] == "switch" and vc["name"] == "Voice check" and vc["icon"] == "mdi:account-check"
+    assert not vc.get("hidden")
+    lb = xvf["listen_beam"]
+    assert lb["platform"] == "switch" and lb["name"] == "Listening beam" and lb["hidden"] is True
+    ld = xvf["listening_direction"]
+    assert ld["platform"] == "sensor" and ld["unit"] == "°" and ld["category"] == "diagnostic"
+    cal = xvf["calibrate_voice_check"]
+    assert cal["platform"] == "button" and cal["name"] == "Calibrate voice check"
+    nt = xvf["notice"]
+    assert nt["platform"] == "event" and nt["event_types"] == list(KINDS) and nt["category"] == "diagnostic"
+    for k in ("voice_gate", "listen_beam", "listening_direction", "calibrate_voice_check", "notice"):
+        assert k not in _two_beam("jabra") and k not in _two_beam(None), k
+
+
+def test_voice_gate_and_beam_mapping_roundtrip():
+    m = cap.Mapper(board="xvf3800")
+    st = m.state({}, [], None)
+    assert st["voice_gate"] is True and st["listen_beam"] is True  # padrão do programa
+    assert m.state({"voice_gate": False, "listen_beam": False}, [], None)["voice_gate"] is False
+    assert m.to_program({}, "voice_gate", False) == {"config": {"voice_gate": False}}
+    assert m.to_program({}, "listen_beam", False) == {"config": {"listen_beam": False}}
+
+
+def test_listening_direction_state_and_attributes_from_status():
+    status = {"listen_direction": {"deg": 120.0, "samples": 40, "by_beam": {"a": 1}, "second_cluster_deg": None,
+                                   "on": True, "off_reason": None}}
+    st = cap.Mapper(board="xvf3800").state(dict(CFG), WW, status)
+    assert st["listening_direction"] == 120.0
+    assert st["listening_direction_attributes"] == {"samples": 40, "by_beam": {"a": 1}, "second_cluster_deg": None}
+    none = cap.Mapper(board="xvf3800").state(dict(CFG), WW, {"listen_direction": {"deg": None, "samples": 0}})
+    assert none["listening_direction"] is None
+    assert "listening_direction" not in cap.Mapper(board="jabra").state(dict(CFG), WW, status)
+
+
+def test_aviso_is_persisted_as_a_notice_and_unknown_kinds_are_ignored(tmp_path):
+    from friday_agent_core.notices import Outbox
+    ob = Outbox(str(tmp_path / "notices.json"), clock=lambda: 1000.0)
+    tr = cap.Tracker(path=None, outbox=ob)
+    out = tr.on_event("aviso", {"aviso": "listen_beam_learned", "deg": 120.0, "t": 1.0, "device": "sala"})
+    assert out == {"notice": "listen_beam_learned"}
+    due = ob.due(1000.0)
+    assert [i["kind"] for i in due] == ["listen_beam_learned"]
+    assert due[0]["data"] == {"deg": 120.0, "device": "sala"} and "120 graus" in due[0]["message"]
+    assert tr.on_event("aviso", {"aviso": "nao_existe"}) is None
+    assert tr.on_event("aviso", {"deg": 1}) is None
+    assert cap.Tracker(path=None).on_event("aviso", {"aviso": "listen_beam_learned", "deg": 1}) is None
+    assert len(Outbox(str(tmp_path / "notices.json"), clock=lambda: 1000.0).due(1000.0)) == 1

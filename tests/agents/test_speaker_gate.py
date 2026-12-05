@@ -1,4 +1,7 @@
-"""Speaker gate backend (spec 2026-11-26-two-beam-listening D7). The extractor is always a fake."""
+"""Speaker gate backend (spec 2026-11-26-two-beam-listening D7; CAM++ and profiles from the TV-proof spec).
+
+The extractor is always a fake, so the tests never load the real model.
+"""
 import base64
 import json
 import struct
@@ -21,7 +24,8 @@ def _wav(path: Path, marker: int, seconds: float = 1.5):
     n = int(seconds * 16000)
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
-        w.writeframes(struct.pack("<%dh" % n, *([marker] + [0] * (n - 1))))
+        # the marker is the first sample (the fake extractor reads it); the rest is voice-level (-20 dBFS), not silence
+        w.writeframes(struct.pack("<%dh" % n, *([marker] + [3277] * (n - 1))))
 
 
 def _fake(model):
@@ -33,6 +37,7 @@ def _fake(model):
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sg, "MODEL", str(tmp_path / "m.onnx"))
     monkeypatch.setattr(sg, "ENROLL_DIR", str(tmp_path / "enroll"))
+    monkeypatch.setattr(sg, "THRESH_DIR", str(tmp_path / "thresholds"))
     return tmp_path
 
 
@@ -41,47 +46,180 @@ def _pcm(marker, seconds=1.5):
     return struct.pack("<%dh" % n, *([marker] + [0] * (n - 1)))
 
 
+def _profile(env, person, vector, online=None):
+    d = env / "enroll" / SAT
+    d.mkdir(parents=True, exist_ok=True)
+    data = {"dim": len(vector), "vector": vector, "online": online or {"mean": None, "n": 0}, "source_mtime": 0}
+    (d / (person + ".json")).write_text(json.dumps(data))
+    return d / (person + ".json")
+
+
 def test_score_unavailable_without_model(env):
     assert sg.SpeakerGate(_fake).score(SAT, _pcm(1)) == {"available": False}
 
 
-def test_enroll_skips_jabra_folders_and_writes_mean(env):
+def test_enroll_reads_only_own_atual(env):
     (env / "m.onnx").write_bytes(b"x")
     root = env / "voices"
-    _wav(root / SAT / "vozes" / "person-a" / "a.wav", 1)
-    _wav(root / SAT / "vozes" / "person-a" / "b.wav", 2)
-    _wav(root / SAT / "vozes" / "jabra-speak-410" / "c.wav", 9)
-    _wav(root / SAT / "vozes" / "person-b" / "jabra-speak-410" / "d.wav", 9)
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _wav(root / SAT / "vozes" / "ana" / "jabra-speak-410" / "atual" / "b.wav", 9)
+    _wav(root / SAT / "vozes" / "ana" / "reprovado" / "c.wav", 9)
+    _wav(root / SAT / "vozes" / "ana" / "novo_x" / "d.wav", 9)
+    _wav(root / SAT / "vozes" / "ana" / "mic" / "e.wav", 9)
     res = sg.SpeakerGate(_fake).enroll(SAT, str(root))
-    assert res == {"person-a": 2}
-    vec = json.loads((env / "enroll" / SAT / "person-a.json").read_text())
-    assert vec["dim"] == 2 and vec["vector"] == pytest.approx([0.5, 0.5])
-    assert not (env / "enroll" / SAT / "jabra-speak-410.json").exists()
+    assert res == {"ana": 1}
+    data = json.loads((env / "enroll" / SAT / "ana.json").read_text())
+    assert data["dim"] == 2 and data["vector"] == pytest.approx([1.0, 0.0])
+    assert data["online"] == {"mean": None, "n": 0}
+    assert "source_mtime" in data
+
+
+def test_enroll_writes_mean_of_windows(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "b.wav", 2)
+    res = sg.SpeakerGate(_fake).enroll(SAT, str(root))
+    assert res == {"ana": 2}
+    vec = json.loads((env / "enroll" / SAT / "ana.json").read_text())["vector"]
+    assert vec == pytest.approx([0.5, 0.5])
+
+
+def test_enroll_removes_departed_person(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _profile(env, "resident2", [0.0, 1.0])
+    sg.SpeakerGate(_fake).enroll(SAT, str(root))
+    assert (env / "enroll" / SAT / "ana.json").exists()
+    assert not (env / "enroll" / SAT / "resident2.json").exists()
+
+
+def test_enroll_keeps_profiles_when_root_missing(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    assert sg.SpeakerGate(_fake).enroll(SAT, str(env / "no-such-root")) == {}
+    assert (env / "enroll" / SAT / "ana.json").exists()
+
+
+def _recording(seen):
+    """Fake extractor that records the marker (first sample) of every window it is asked to embed."""
+    def factory(model):
+        def ext(samples):
+            seen.append(round(samples[0] * 32768))
+            return [1.0, 0.0]
+        return ext
+    return factory
+
+
+def test_enroll_uses_only_sessao_and_fala_livre_when_present(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    _wav(atual / "sessao_01.wav", 1)
+    _wav(atual / "Fala_Livre.wav", 2)
+    _wav(atual / "tentativa_01.wav", 9)
+    _wav(atual / "friday__tentativa_02.wav", 9)
+    seen: list = []
+    res = sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root))
+    assert res == {"ana": 2}
+    assert sorted(seen) == [1, 2]
+
+
+def test_enroll_uses_tentativas_when_no_sessao_or_fala_livre(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    _wav(atual / "tentativa_01.wav", 9)
+    _wav(atual / "friday__tentativa_02.wav", 9)
+    seen: list = []
+    assert sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root)) == {"ana": 2}
+    assert sorted(seen) == [9, 9]
+
+
+def test_enroll_uses_fala_livre_alone(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "bia" / "atual" / "fala_livre.wav", 2)
+    seen: list = []
+    assert sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root)) == {"bia": 1}
+    assert seen == [2]
 
 
 def test_enroll_skips_program_folders(env):
     (env / "m.onnx").write_bytes(b"x")
     root = env / "voices"
-    _wav(root / SAT / "vozes" / "person-a" / "a.wav", 1)
-    _wav(root / SAT / "vozes" / "_negativos" / "n.wav", 9)
-    _wav(root / SAT / "vozes" / "_cache" / "c.wav", 9)
-    assert sg.SpeakerGate(_fake).enroll(SAT, str(root)) == {"person-a": 1}
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _wav(root / SAT / "vozes" / "_negativos" / "atual" / "n.wav", 9)
+    _wav(root / SAT / "vozes" / "_cache" / "atual" / "c.wav", 9)
+    assert sg.SpeakerGate(_fake).enroll(SAT, str(root)) == {"ana": 1}
 
 
 def test_score_picks_best_person(env):
     (env / "m.onnx").write_bytes(b"x")
-    d = env / "enroll" / SAT
-    d.mkdir(parents=True)
-    (d / "person-a.json").write_text(json.dumps({"dim": 2, "vector": [1.0, 0.0]}))
-    (d / "person-b.json").write_text(json.dumps({"dim": 2, "vector": [0.0, 1.0]}))
+    _profile(env, "ana", [1.0, 0.0])
+    _profile(env, "bia", [0.0, 1.0])
     gate = sg.SpeakerGate(_fake)
     r = gate.score(SAT, _pcm(1))
     assert r["available"]
-    assert r["best"] == "person-a" and r["score"] == pytest.approx(1.0) and r["scores"]["person-b"] == pytest.approx(0.0)
+    assert r["best"] == "ana" and r["score"] == pytest.approx(1.0) and r["scores"]["bia"] == pytest.approx(0.0)
     assert gate.score("sat-bbbbbb", _pcm(1))["best"] is None
 
 
-async def _client(env, remote_ok=True):
+def test_score_returns_threshold_default_047(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    assert sg.SpeakerGate(_fake).score(SAT, _pcm(1, 3.0))["threshold"] == 0.47
+
+
+def test_threshold_reads_per_satellite_file(env):
+    d = env / "thresholds"
+    d.mkdir()
+    (d / (SAT + ".json")).write_text(json.dumps({"threshold": 0.6, "calibrated_at": "x", "windows": 10}))
+    gate = sg.SpeakerGate(_fake)
+    assert gate.threshold(SAT) == 0.6
+    assert gate.threshold("sat-bbbbbb") == 0.47
+
+
+def test_refine_ignores_window_below_threshold_plus_005(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0])
+    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(2)) is False  # cos 0.0 < 0.52
+    assert json.loads(path.read_text())["online"]["n"] == 0
+
+
+def test_refine_moves_profile_but_keeps_enroll_anchor(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_fake)
+    assert gate.refine(SAT, "ana", _pcm(1)) is True  # cos 1.0 >= 0.52
+    data = json.loads(path.read_text())
+    assert data["vector"] == pytest.approx([1.0, 0.0])
+    assert data["online"]["n"] == 1
+    assert data["online"]["mean"] == pytest.approx([1.0, 0.0])
+    assert gate.score(SAT, _pcm(1))["scores"]["ana"] == pytest.approx(1.0)
+
+
+def test_refine_running_mean_and_cap(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0], online={"mean": [1.0, 0.0], "n": 199})
+    gate = sg.SpeakerGate(_fake)
+    # online mean [1,0] n=199 + window [1,0] (score 1.0): n goes to the cap of 200, mean stays [1,0]
+    assert gate.refine(SAT, "ana", _pcm(1)) is True
+    data = json.loads(path.read_text())
+    assert data["online"]["n"] == 200
+    assert data["online"]["mean"] == pytest.approx([1.0, 0.0])
+    # at the cap the update is exponential (alpha 1/200): n stays 200
+    assert gate.refine(SAT, "ana", _pcm(1)) is True
+    assert json.loads(path.read_text())["online"]["n"] == 200
+
+
+def test_refine_unknown_person_is_false(env):
+    (env / "m.onnx").write_bytes(b"x")
+    assert sg.SpeakerGate(_fake).refine(SAT, "nobody", _pcm(1)) is False
+
+
+async def _client(env):
     (env / "m.onnx").write_bytes(b"x")
     app = web.Application()
     sg.add_routes(app, sg.SpeakerGate(_fake))
@@ -109,5 +247,354 @@ async def test_route_rejects_bad_sat_id_and_length(env):
     async with await _client(env) as c:
         assert (await c.post("/v1/speaker_gate/score", json=_body(sat="../x"))).status == 400
         assert (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 0.2)))).status == 400
-        assert (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 3.5)))).status == 400
         assert (await c.post("/v1/speaker_gate/score", json={"sat_id": SAT, "pcm16_b64": "!!"})).status == 400
+
+
+async def test_score_route_rejects_more_than_3s(env):
+    async with await _client(env) as c:
+        r = await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 3.5)))
+        assert r.status == 400
+        assert (await r.json())["error"] == "length"
+        assert (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 3.0)))).status == 200
+
+
+async def test_refine_route(env):
+    _profile(env, "ana", [1.0, 0.0])
+    async with await _client(env) as c:
+        ok = await c.post("/v1/speaker_gate/refine", json={"sat_id": SAT, "person": "ana", "pcm16_b64": base64.b64encode(_pcm(1)).decode()})
+        assert ok.status == 200 and (await ok.json())["updated"] is True
+        bad = await c.post("/v1/speaker_gate/refine", json={"sat_id": SAT, "person": "../x", "pcm16_b64": base64.b64encode(_pcm(1)).decode()})
+        assert bad.status == 400
+        dots = await c.post("/v1/speaker_gate/refine", json={"sat_id": SAT, "person": "..", "pcm16_b64": base64.b64encode(_pcm(1)).decode()})
+        assert dots.status == 400
+
+
+def test_score_uses_online_mean_when_it_differs_from_enroll(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 1})
+    # effective vector = norm([1,0] + [0,1]) = [0.707, 0.707]; window [0,1] -> cos 0.707
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(2))
+    assert r["scores"]["ana"] == pytest.approx(0.5 ** 0.5)
+
+
+def test_refine_running_mean_is_exact_below_cap(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 1})
+    # window [1,0] scores 0.707 vs the effective vector (>= 0.52): running mean (1*[0,1] + [1,0]) / 2
+    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(1)) is True
+    data = json.loads(path.read_text())
+    assert data["online"]["n"] == 2
+    assert data["online"]["mean"] == pytest.approx([0.5, 0.5])
+    assert data["vector"] == pytest.approx([1.0, 0.0])
+
+
+def test_refine_exponential_value_at_cap(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 200})
+    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(1)) is True
+    data = json.loads(path.read_text())
+    # alpha = 1/200: [0,1]*(199/200) + [1,0]*(1/200) = [0.005, 0.995]
+    assert data["online"]["n"] == 200
+    assert data["online"]["mean"] == pytest.approx([0.005, 0.995])
+
+
+def test_score_scores_a_short_turn_between_1_5_and_3_s(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(1, 2.0))
+    assert r["available"] is True and r["best"] == "ana"
+    assert r["scores"]["ana"] == pytest.approx(1.0)
+    assert len(sg._windows(sg._pcm_to_floats(_pcm(1, 2.0)))) == 1
+
+
+# ---- Task 5: calibration, enrollment loop, drift ----
+
+import asyncio  # noqa: E402
+import math  # noqa: E402
+import logging  # noqa: E402
+from friday_agent_core.notices import Outbox  # noqa: E402
+
+H = int(sg.HOP_S * 16000)
+W = int(sg.WIN_S * 16000)
+NOW = 1_000_000.0
+
+
+def _score_fake(model):
+    # the first sample of a window is its score against the profile [1, 0]: cos = score
+    return lambda s: [s[0], math.sqrt(max(0.0, 1 - s[0] ** 2))]
+
+
+def _cal_samples(scores, rest=0.1):
+    """Window k starts at k*HOP and its first sample is scores[k]; the rest is speech-level noise."""
+    arr = [rest] * ((len(scores) - 1) * H + W)
+    for k, s in enumerate(scores):
+        arr[k * H] = s
+    return arr
+
+
+def _nearest(values, p):
+    s = sorted(values)
+    return s[math.ceil(p * len(s)) - 1]
+
+
+def test_speech_window_is_rms_at_least_minus_50_dbfs():
+    v = 10 ** (-50 / 20)
+    assert sg._is_speech([v * 1.01] * 100) is True
+    assert sg._is_speech([v * 0.99] * 100) is False
+    assert sg._is_speech([0.0] * 100) is False
+    assert sg._is_speech([]) is False
+
+
+def test_nearest_rank_percentile():
+    vals = [i / 100 for i in range(39)]
+    assert sg._nearest_rank(vals, 0.95) == _nearest(vals, 0.95) == vals[37]
+
+
+def test_calibrate_sets_95th_percentile(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    scores = [0.5 + 0.005 * i for i in range(39)]
+    gate = sg.SpeakerGate(_score_fake)
+    r = gate.calibrate(SAT, _cal_samples(scores))
+    assert r["result"] == "stored" and r["reason"] is None
+    assert r["old"] == 0.47 and r["windows"] == 39
+    assert r["new"] == pytest.approx(_nearest(scores, 0.95))
+    assert gate.threshold(SAT) == pytest.approx(_nearest(scores, 0.95))
+    data = json.loads((env / "thresholds" / (SAT + ".json")).read_text())
+    assert data["threshold"] == pytest.approx(_nearest(scores, 0.95))
+    assert data["windows"] == 39 and "calibrated_at" in data
+
+
+def test_calibrate_refuses_under_20_speech_windows(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_score_fake)
+    r = gate.calibrate(SAT, _cal_samples([0.5] * 19))
+    assert r["result"] == "refused" and r["reason"] == "too_few_speech_windows" and r["windows"] == 19
+    assert gate.threshold(SAT) == 0.47
+    assert not (env / "thresholds" / (SAT + ".json")).exists()
+
+
+def test_calibrate_counts_only_speech_windows(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    # 25 windows in all, but 10 of them are silent (rest 0.0 and score 0.0): 15 speech windows, refused
+    scores = [0.5] * 25
+    samples = _cal_samples(scores, rest=0.1)
+    for k in range(10):
+        for i in range(k * H, k * H + W):
+            samples[i] = 0.0
+    r = sg.SpeakerGate(_score_fake).calibrate(SAT, samples)
+    assert r["reason"] == "too_few_speech_windows" and r["windows"] < 20
+
+
+def test_calibrate_refuses_out_of_range(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_score_fake)
+    high = gate.calibrate(SAT, _cal_samples([0.9] * 39))
+    low = gate.calibrate(SAT, _cal_samples([0.1] * 39))
+    assert high["reason"] == "out_of_range" and low["reason"] == "out_of_range"
+    assert gate.threshold(SAT) == 0.47
+
+
+def test_calibrate_refuses_without_profiles(env):
+    (env / "m.onnx").write_bytes(b"x")
+    r = sg.SpeakerGate(_score_fake).calibrate(SAT, _cal_samples([0.5] * 39))
+    assert r["result"] == "refused" and r["reason"] == "no_profiles"
+
+
+def test_drift_lines_once_per_day_per_person(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 1})
+    gate = sg.SpeakerGate(_score_fake)
+    state = {}
+    lines = sg.drift_lines(gate, SAT, state, "2026-12-05")
+    assert len(lines) == 1
+    assert lines[0]["person"] == "ana" and lines[0]["online_n"] == 1 and lines[0]["threshold"] == 0.47
+    assert lines[0]["cos"] == pytest.approx(0.5 ** 0.5, abs=1e-3)  # enroll [1,0] vs effective [0.707, 0.707]
+    assert sg.drift_lines(gate, SAT, state, "2026-12-05") == []
+    assert len(sg.drift_lines(gate, SAT, state, "2026-12-06")) == 1
+
+
+async def test_enroll_loop_notices_only_on_people_change(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    t = [NOW]
+    outbox = Outbox(str(env / "notices.json"), clock=lambda: t[0])
+    gate = sg.SpeakerGate(_fake)
+    state: dict = {}
+
+    def take():
+        items = outbox.due(t[0])
+        outbox.sent([i["id"] for i in items])
+        t[0] += 7200
+        return [(i["kind"], i["data"]) for i in items]
+
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
+    assert take() == [("profiles_changed", {"people": ["ana"]})]
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
+    assert take() == []  # nothing changed on disk
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "b.wav", 1)  # same people, new file: re-enrolled, no notice
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
+    assert take() == []
+    _wav(root / SAT / "vozes" / "bia" / "atual" / "c.wav", 2)
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
+    assert take() == [("profiles_changed", {"people": ["ana", "bia"]})]
+
+
+async def test_enroll_pass_skips_satellite_without_root_and_without_model(env):
+    outbox = Outbox(str(env / "notices.json"), clock=lambda: NOW)
+    gate = sg.SpeakerGate(_fake)
+    await sg.enroll_pass(gate, outbox, [SAT], str(env / "missing"), {}, today="2026-12-05")
+    assert outbox.due(NOW) == []
+    (env / "m.onnx").write_bytes(b"x")
+    _wav(env / "voices" / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _profile(env, "ana", [1.0, 0.0])  # profile already on disk: no change, no notice
+    await sg.enroll_pass(gate, outbox, [SAT], str(env / "voices"), {}, today="2026-12-05")
+    assert outbox.due(NOW) == []
+
+
+async def test_restart_keeps_online_refinement(env, tmp_path):
+    """A restart must not re-enroll a satellite whose voices did not change: the online mean would be wiped."""
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 5})
+    stamp_file = tmp_path / "enroll_state.json"
+    outbox = Outbox(str(tmp_path / "notices.json"), clock=lambda: NOW)
+    gate = sg.SpeakerGate(_fake)
+    # first run of the loop: the stamp is new, so the satellite is enrolled once and the stamp is kept on disk
+    task = asyncio.create_task(sg.enroll_loop(gate, outbox, lambda: [SAT], every_s=3600,
+                                              voices_root=str(root), stamp_file=str(stamp_file)))
+    await asyncio.sleep(0.5)
+    task.cancel()
+    assert json.loads(stamp_file.read_text())[SAT]
+    # the process restarts: same voices, so no re-enrollment and the online mean survives
+    data = json.loads((env / "enroll" / SAT / "ana.json").read_text())
+    assert data["online"]["n"] == 0  # the first run did enroll (no online mean yet)
+    data["online"] = {"mean": [0.0, 1.0], "n": 5}
+    (env / "enroll" / SAT / "ana.json").write_text(json.dumps(data))
+    task = asyncio.create_task(sg.enroll_loop(gate, outbox, lambda: [SAT], every_s=3600,
+                                              voices_root=str(root), stamp_file=str(stamp_file)))
+    await asyncio.sleep(0.5)
+    task.cancel()
+    assert json.loads((env / "enroll" / SAT / "ana.json").read_text())["online"]["n"] == 5
+
+
+def _wav_parts(path: Path, parts: list):
+    """A wav made of consecutive constant-level parts: [(seconds, level), ...]."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    samples = []
+    for seconds, level in parts:
+        samples += [round(level * 32767)] * int(seconds * 16000)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes(struct.pack("<%dh" % len(samples), *samples))
+
+
+def test_enroll_uses_only_voiced_windows(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    # 6 s: 3 s at 0.1 (-20 dBFS) then 3 s of silence. Windows start at 0, 1.5 and 3.0 s; the 3.0 s one is all silence
+    # and must be skipped (the 1.5 s one is half loud, about -23 dBFS, and counts).
+    _wav_parts(root / SAT / "vozes" / "ana" / "atual" / "a.wav", [(3.0, 0.1), (3.0, 0.0)])
+    calls = []
+    gate = sg.SpeakerGate(lambda m: (lambda s: calls.append(1) or [1.0, 0.0]))
+    assert gate.enroll(SAT, str(root)) == {"ana": 2}
+    assert len(calls) == 2
+
+
+def test_enroll_writes_no_profile_for_all_silence(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav_parts(root / SAT / "vozes" / "ana" / "atual" / "a.wav", [(3.0, 0.0)])
+    _wav_parts(root / SAT / "vozes" / "bia" / "atual" / "b.wav", [(3.0, 0.1)])
+    gate = sg.SpeakerGate(lambda m: (lambda s: [1.0, 0.0]))
+    res = gate.enroll(SAT, str(root))
+    assert res == {"bia": 1}  # ana has no voiced window: no result entry, no profile file, no crash
+    assert not (env / "enroll" / SAT / "ana.json").exists()
+    assert (env / "enroll" / SAT / "bia.json").exists()
+
+
+@pytest.mark.parametrize("bruto, esperado", [
+    (float("nan"), 0.47), (float("inf"), 0.47), (float("-inf"), 0.47),  # M10: NaN/inf = o limiar inicial
+    (1.5, 0.80), (-1.0, 0.30), (0.6, 0.6),                              # M10: fora de 0.30-0.80 é limitado
+])
+def test_threshold_is_clamped_and_never_nan(env, bruto, esperado):
+    d = env / "thresholds"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / (SAT + ".json")).write_text(json.dumps({"threshold": bruto}))  # json grava NaN/Infinity sem reclamar
+    assert sg.SpeakerGate(_fake).threshold(SAT) == pytest.approx(esperado)
+
+
+def test_extractor_is_built_once_under_concurrent_first_use(env):
+    # M2: o modelo é carregado uma vez, mesmo com pontuações concorrentes na primeira chamada
+    import threading
+    import time
+    construidos = []
+
+    def fabrica(model):
+        construidos.append(model)
+        time.sleep(0.05)  # uma carga lenta, como o CAM++ no Pi
+        return lambda samples: [1.0, 0.0]
+
+    gate = sg.SpeakerGate(fabrica)
+    threads = [threading.Thread(target=gate._ext) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(construidos) == 1
+
+
+def test_warm_loads_the_model_at_start_and_skips_it_without_the_model(env, monkeypatch):
+    Path(sg.MODEL).write_bytes(b"x")  # o modelo existe: o aquecimento deve carregá-lo
+    construidos = []
+
+    def fabrica(model):
+        construidos.append(model)
+        return lambda samples: [1.0, 0.0]
+
+    gate = sg.SpeakerGate(fabrica)
+    gate.warm()
+    assert len(construidos) == 1
+    monkeypatch.setattr(sg, "MODEL", str(env / "sem-modelo.onnx"))
+    outro = []
+    sg.SpeakerGate(lambda model: outro.append(model) or (lambda s: [1.0, 0.0])).warm()
+    assert outro == []
+
+
+def test_enroll_falls_back_to_all_wavs_when_natural_files_have_no_voice(env):
+    # 05/12 fix wave: a sessao file that is all silence must not drop the person when tentativas have voice
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    _wav_parts(atual / "sessao_01.wav", [(1.5, 0.0)])
+    _wav(atual / "tentativa_01.wav", 9)
+    seen: list = []
+    assert sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root)) == {"ana": 1}
+    assert seen == [9]
+
+
+def test_enroll_falls_back_when_natural_files_are_unreadable(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    atual.mkdir(parents=True)
+    (atual / "sessao_01.wav").write_bytes(b"isto nao e um wav")
+    _wav(atual / "tentativa_01.wav", 9)
+    seen: list = []
+    assert sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root)) == {"ana": 1}
+    assert seen == [9]
+
+
+def test_enroll_writes_nothing_when_no_file_has_voice(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    _wav_parts(atual / "sessao_01.wav", [(1.5, 0.0)])
+    _wav_parts(atual / "tentativa_01.wav", [(1.5, 0.0)])
+    assert sg.SpeakerGate(lambda m: (lambda s: [1.0, 0.0])).enroll(SAT, str(root)) == {}
+    assert not (env / "enroll" / SAT / "ana.json").exists()

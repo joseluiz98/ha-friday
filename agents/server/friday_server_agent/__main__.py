@@ -15,6 +15,7 @@ import urllib.request
 from aiohttp import web
 
 from friday_agent_core.cpu import CpuUsage
+from friday_agent_core.notices import Outbox, drain as drain_notices, notice_loop  # noqa: F401 (drain_notices: tests)
 from friday_agent_core.server import AgentCore
 
 from . import collectors as c
@@ -293,6 +294,9 @@ async def main() -> None:
         LOG.error("OTA: no TLS certificate (%s); satellites get no credentials until it exists", type(err).__name__)
         ota_tls = None
     ota_kick = otaloop.Kick()
+    speaker_gate = spkgate.SpeakerGate()
+    asyncio.get_running_loop().run_in_executor(None, speaker_gate.warm)  # M2: o modelo carrega na partida
+    notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
     kick = ota_kick.kick
 
     async def other_set(cmd: dict) -> dict:
@@ -380,10 +384,12 @@ async def main() -> None:
             await asyncio.sleep(30)
 
     tasks.append(idle_loop())
+    tasks.append(spkgate.enroll_loop(speaker_gate, notices, lambda: spkgate.sats_with_voices(spkgate.VOICES_ROOT)))
+    tasks.append(notice_loop(core, notices))
     app = core.app()
     otahttp.add_routes(app, orch, lambda: status_token)  # satellites: their own tokens; request_install: status token
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer
-    spkgate.add_routes(app)  # speaker gate (shadow): localhost-only scoring route
+    spkgate.add_routes(app, speaker_gate, outbox=notices, check=orch.tokens.check)  # scoring: localhost; calibration: OTA bearer
     provmod.add_routes(app, bundles)  # GET /v1/bundles/{one_time_token}: its own single-use token, no other auth
     runner = web.AppRunner(app)
     await runner.setup()

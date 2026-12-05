@@ -5,6 +5,8 @@ threads), prazo curto e nunca levanta — uma falha de USB vira uma linha de log
 reabre a placa. O firmware não guarda nada (# nunca SAVE_CONFIGURATION: desde o 2.0.9 ele gravaria o feixe travado), por
 isso `apply_startup` reaplica tudo a cada partida do programa, começando por soltar a trava de feixe.
 """
+import json
+import math
 import os
 import sys
 import struct
@@ -113,12 +115,51 @@ class XvfLink:
         return None
 
 
-def apply_startup(link: XvfLink, cfg: dict, mudo: bool) -> None:
-    """Na partida do programa: solta a trava (nunca fica presa depois de um crash), saídas 8 0 / 7 3, atraso do
-    `config.json` e o pino de mudo com o estado gravado."""
-    link.write("AEC_FIXEDBEAMSONOFF", [0])
-    link.write("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0])
-    link.write("AUDIO_MGR_OP_L", [8, 0])
-    link.write("AUDIO_MGR_OP_R", [7, 3])
+def _roteamento_de_fabrica(link: XvfLink) -> bool:
+    """O roteamento de hoje: sem feixe travado, canal 0 = 8 0 (processado), canal 1 = 7 3 (automático)."""
+    oks = [link.write("AEC_FIXEDBEAMSONOFF", [0]),
+           link.write("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0]),
+           link.write("AUDIO_MGR_OP_L", [8, 0]),
+           link.write("AUDIO_MGR_OP_R", [7, 3])]
+    return all(oks)
+
+
+def rotear_ocioso(link: XvfLink, theta_deg: float | None) -> bool:
+    """Roteamento ocioso da partida e da limpeza da calibração. `None` = o de hoje. Um ângulo (graus) mira o feixe fixo
+    no canal 0 (o da conversa) e deixa o canal 1 no automático; a placa precisa confirmar `OP_L` = `[6, 0]`, senão volta
+    ao de hoje e devolve False. Nunca levanta."""
+    if theta_deg is None:
+        try:
+            return _roteamento_de_fabrica(link)
+        except Exception:  # noqa: BLE001 - USB nunca derruba o programa
+            return False
+    try:
+        rad = math.radians(theta_deg % 360)
+        ok = (link.write("AEC_FIXEDBEAMSAZIMUTH_VALUES", [rad, rad])
+              and link.write("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0])
+              and link.write("AEC_FIXEDBEAMSONOFF", [1])
+              and link.write("AUDIO_MGR_OP_R", [7, 3])
+              and link.write("AUDIO_MGR_OP_L", [6, 0])
+              and link.read("AUDIO_MGR_OP_L") == [6, 0])
+    except Exception:  # noqa: BLE001
+        ok = False
+    if ok:
+        return True
+    try:
+        _roteamento_de_fabrica(link)
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def apply_startup(link: XvfLink, cfg: dict, mudo: bool, theta_deg: float | None = None) -> bool:
+    """Na partida do programa: solta a trava (nunca fica presa depois de um crash), roteamento ocioso (`rotear_ocioso`),
+    atraso do `config.json` e o pino de mudo com o estado gravado. Devolve se o roteamento foi confirmado pela placa (I5)."""
+    ok = rotear_ocioso(link, theta_deg)
+    if not ok and theta_deg is not None:
+        log = getattr(link, "_log", None)  # uma linha por evento, como o resto do canal (nunca por quadro)
+        if log:
+            log(json.dumps({"listen_routing": "fallback", "theta_deg": theta_deg}))
     link.write("AUDIO_MGR_SYS_DELAY", [int(cfg.get("xvf_sys_delay", SYS_DELAY_PADRAO))])
     link.write("GPO_WRITE_VALUE", [PINO_MUDO, 1 if mudo else 0])
+    return bool(ok)

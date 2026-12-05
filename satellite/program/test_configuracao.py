@@ -495,3 +495,36 @@ class TestMusicRelaxedWake(unittest.TestCase):
             c.validar_mudancas(dict(c.PADROES), {"music_hold_s": 31})
         n = c.validar_mudancas(dict(c.PADROES), {"music_voice_threshold": 0, "music_hold_s": 0})
         self.assertEqual((n["music_voice_threshold"], n["music_hold_s"]), (0, 0))
+
+
+class TestFeixeDeEscuta(unittest.TestCase):
+    """Tarefa 12: padrões e conexão do feixe de escuta e do portão de voz."""
+    def test_padroes(self):
+        self.assertIs(c.PADROES["listen_beam"], True)
+        self.assertEqual(c.PADROES["listen_gain_db"], 11.0)
+        self.assertIs(c.PADROES["voice_gate"], True)
+
+    def test_dados_conexao_voice_gate_false_e_activation_id(self):
+        d = c.dados_conexao("sat-1", {"voice_gate": False}, {"wake_word": "friday", "activation_id": "0a1b2c3d4e5f"})
+        self.assertIs(d["voice_gate"], False)
+        self.assertEqual(d["activation_id"], "0a1b2c3d4e5f")
+
+    def test_dados_conexao_voice_gate_so_vai_quando_falso(self):
+        self.assertNotIn("voice_gate", c.dados_conexao("sat-1", {"voice_gate": True}))
+        self.assertNotIn("voice_gate", c.dados_conexao("sat-1", {}))
+
+    def test_activation_id_com_formato_invalido_nao_vai(self):
+        for v in ("ABCDEF123456", "0a1b2c", "0a1b2c3d4e5f6", "zz1b2c3d4e5f"):
+            self.assertNotIn("activation_id", c.dados_conexao("sat-1", {}, {"wake_word": "friday", "activation_id": v}))
+
+
+class TestPiTurnsSemTrava(unittest.TestCase):
+    """Tarefa 13b: a chave `pi_turns_without_lock` (Pi, padrão ligada)."""
+
+    def test_padrao_ligado(self):
+        self.assertIs(c.PADROES["pi_turns_without_lock"], True)
+
+    def test_so_aceita_bool(self):
+        self.assertIs(c.validar_mudancas(dict(c.PADROES), {"pi_turns_without_lock": False})["pi_turns_without_lock"], False)
+        with self.assertRaises(ValueError):
+            c.validar_mudancas(dict(c.PADROES), {"pi_turns_without_lock": "nao"})

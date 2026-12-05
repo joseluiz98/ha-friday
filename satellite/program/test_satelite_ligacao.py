@@ -1050,7 +1050,12 @@ class TestRedeEsgotadaLigacao(unittest.TestCase):
         self.assertIn("registro_palavra.prefixo_paciencia_extra(nome_e)", b)
         self.assertIn('_linha(r_["causa"]', b)
         self.assertIn("palavra=nome_e", b)
-        self.assertIn("trecho_do_episodio(self.contexto, r_[\"quadros\"])", b)
+        self.assertIn('quadros=r_["quadros"]', b)  # Tarefa 12: o episódio sai do canal do disparo, em `_clipe`
+        import inspect
+        clipe = inspect.getsource(fs.Satelite._clipe)
+        self.assertIn("trecho_do_episodio(ctx, quadros)", clipe)
+        # canal 0 (feixe de escuta) só para o disparo do feixe; qualquer outro caso usa o canal 1 de sempre
+        self.assertIn("(self.recentes0, self.contexto0) if listen else (self.recentes, self.contexto)", clipe)
 
     def test_sem_voz_da_extra_respeita_gravando(self):
         b = self._bloco_rejeicao_extra()
@@ -1474,8 +1479,9 @@ class TestDisputa(Base):
         self.assertEqual(janela[-1], bytes([28]) * 2)
         fonte = inspect.getsource(fs.Satelite.captura)
         usos = [l.strip() for l in fonte.splitlines() if "self.recentes" in l]
-        self.assertEqual(usos, ["self.recentes.append(pcm)"])  # tudo mais passa por _janela_palavra()
-        self.assertIn('b"".join(self._janela_palavra())', fonte)  # entrada do sussurro e do piso de ruído
+        # Tarefa 12: o canal 0 (feixe de escuta) tem o seu próprio deque; o resto passa por _janela_palavra()
+        self.assertEqual(usos, ["self.recentes.append(pcm)", "self.recentes0.append(conversa)"])
+        self.assertIn('b"".join(self._janela_palavra(listen=lider_f == "listen"))', fonte)  # sussurro e piso de ruído
 
     async def test_active_word_value_carries_score_and_voice_level(self):
         import array
@@ -1805,13 +1811,14 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertAlmostEqual(par[1], fs.math.radians(200), places=3)
         self.assertTrue(os.path.exists(fs.DIRECOES))
 
-    async def test_lock_failure_runs_as_today(self):
+    async def test_lock_failure_runs_pi_unlocked_by_default(self):
+        # 13b: sem a trava a Pi continua dirigindo os turnos (chave pi_turns_without_lock ligada, o padrão)
         s, linhas = self._conversa(graus=None)  # no direction samples: nothing to lock on
-        self.assertNotIn("pi_turns", F.conexoes[-1].dados)
-        self.assertFalse(s.maestro.pi_turns or s.dois_feixes)
-        self.assertIsNone(s.ouvido)
+        self.assertIs(F.conexoes[-1].dados.get("pi_turns"), True)
+        self.assertEqual(F.conexoes[-1].dados.get("turn_mode"), "pi_unlocked")
+        self.assertIs(s.maestro.pi_turns, True)
         modo = next(l["two_beam_mode"] for l in linhas if "two_beam_mode" in l)
-        self.assertEqual((modo["mode"], modo["reason"]), ("v046", "lock_failed"))
+        self.assertEqual((modo["mode"], modo["reason"]), ("pi_unlocked", "lock_failed"))
 
     async def test_not_permitted_conversations_print_why(self):
         s = self._satelite()

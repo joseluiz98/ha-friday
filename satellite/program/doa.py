@@ -353,10 +353,10 @@ def _percentil90(valores):
     return v[max(0, math.ceil(0.9 * len(v)) - 1)]
 
 
-def aprender_tv(link, agora, dormir, parar, historico_rad):
+def aprender_tv(link, agora, dormir, parar, historico_rad, ocioso=None):
     """Learn where the TV is (spec D5). Blocking: the program runs it in a thread. Free beam azimuth for 20 s (circular
     median of the frames with energy), then a sweep of the fixed beam's elevation (3 s each, highest mean energy wins).
-    Always releases the board at the end. Returns result/reason/azimuth_deg/elevation_deg/spread_deg/frames and
+    Always releases the board at the end (`ocioso()` when given, else the factory routing). Returns result/reason/azimuth_deg/elevation_deg/spread_deg/frames and
     energy_by_elevation (the means, rounded; empty if the sweep did not run)."""
     r = {"result": "refused", "reason": None, "azimuth_deg": None, "elevation_deg": None, "spread_deg": None,
          "frames": 0, "energy_by_elevation": []}
@@ -411,9 +411,15 @@ def aprender_tv(link, agora, dormir, parar, historico_rad):
         r.update(result="refused", reason="error", elevation_deg=None)
         return r
     finally:
-        for nome, valores in (("AEC_FIXEDBEAMSONOFF", [0]), ("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0]),
-                              ("AUDIO_MGR_OP_R", [7, 3]), ("AUDIO_MGR_OP_L", [8, 0])):
+        if ocioso is not None:
             try:
-                link.write(nome, valores)
+                ocioso()
             except Exception:  # noqa: BLE001
                 pass
+        else:
+            for nome, valores in (("AEC_FIXEDBEAMSONOFF", [0]), ("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0]),
+                                  ("AUDIO_MGR_OP_R", [7, 3]), ("AUDIO_MGR_OP_L", [8, 0])):
+                try:
+                    link.write(nome, valores)
+                except Exception:  # noqa: BLE001
+                    pass
