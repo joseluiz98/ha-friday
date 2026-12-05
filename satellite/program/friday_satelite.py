@@ -77,6 +77,9 @@ def _arred(valor):
     return None if valor is None else round(valor, 2)
 
 
+TAXA_GRACA_S = 12.0  # depois do parada, a taxa de captura não conta por esse tempo (uma janela de 10 s + margem)
+
+
 class Satelite:
     ATRASO_FINO_S = 0.4  # o Fine se ouve ~0,4 s depois (buffer); medido na bancada
 
@@ -1219,6 +1222,7 @@ class Satelite:
         self._conversa_escuta = False  # True entre o conectar e o fim da conversa (parada)
         self._ativacao_pendente, self._historico_pendente = None, None
         self._direcao_escuta, self._ultimo_aprender, self._escuta_saude_em = None, -math.inf, -math.inf
+        self._parada_em = -math.inf  # monotonic do último parada: a taxa de captura espera TAXA_GRACA_S depois
         self.recentes0 = collections.deque(maxlen=PEDACOS_RECENTES)  # canal 0 (feixe de escuta): clipes do canal 0
         self.contexto0 = collections.deque(maxlen=375)
         if self._escuta_on():
@@ -1258,14 +1262,18 @@ class Satelite:
         if ov is not None and mono - self._escuta_saude_em >= 1.0:
             self._escuta_saude_em = mono
             vivo = ov.vivo() and self._ouvinte_erro is None
-            atraso = ov.atraso_s()
+            # com a conversa aberta (ou logo depois dela) a taxa do USB não vale: o worker nem recebe quadros
+            em_conversa = self._conversa_escuta
+            em_graca = mono - self._parada_em < TAXA_GRACA_S
+            taxa = None if (em_conversa or em_graca) else self.taxa_captura.atual()
+            atraso = 0.0 if em_conversa else ov.atraso_s()
             if not vivo:
                 self.ouvinte, self._ouvinte_erro = None, None
                 if ov.vivo():  # erro com o processo ainda de pé: sai numa thread (o parar espera até 2 s)
                     threading.Thread(target=ov.parar, daemon=True).start()
                 else:
                     ov.parar()  # já morreu: sai na hora
-            self._emitir_avisos(self.feixe.saude(self.taxa_captura.atual(), atraso, vivo, agora))
+            self._emitir_avisos(self.feixe.saude(taxa, atraso, vivo, agora))
         self._escuta_avaliar(agora)
 
     def _escuta_avaliar(self, agora):
@@ -1317,12 +1325,13 @@ class Satelite:
     def _escuta_ao_conectar(self, arg):
         """Conversa aberta: o feixe de escuta sai do ar. Se a trava de feixe da conversa não está nos registradores, o
         roteamento volta ao de fábrica. A palavra que abriu leva o id da ativação e o histórico do disparo."""
+        pend, self._ativacao_pendente = self._ativacao_pendente, None
+        self._historico_pendente = None  # toda conversa zera o histórico pendente (só a palavra o recarrega)
         if self.feixe is None:
             return arg
         self.feixe.conversa(True)
         self._conversa_escuta = True
         self._rotear_escuta(None)
-        pend, self._ativacao_pendente = self._ativacao_pendente, None
         if pend is None or arg is None or not arg.get("wake_word"):
             return arg
         if pend.get("activation_id"):
@@ -1335,6 +1344,8 @@ class Satelite:
         if not self._conversa_escuta or self.maestro.estado != "parada":
             return
         self._conversa_escuta = False
+        self._parada_em = time.monotonic()
+        self._historico_pendente, self._ativacao_pendente = None, None  # o que sobrou da conversa não vale a seguinte
         self.feixe.conversa(False)
         if self.ouvinte is not None:
             self.ouvinte.reiniciar()
@@ -1367,7 +1378,7 @@ class Satelite:
             return None
         agora = time.monotonic()
         picos = fus.picos(agora)
-        campos = {"beam": fus.feixe_do_disparo(palavra, limiar),
+        campos = {"beam": fus.feixe_do_disparo(palavra, limiar) if self._escuta_real() else "auto",
                   "peak_auto": _arred(picos["auto"].get(palavra)),
                   "peak_listen": _arred(picos["listen"].get(palavra)),
                   "free_deg": self._direcao_livre_graus(agora),
@@ -1383,9 +1394,13 @@ class Satelite:
             return principal
         return next((e["limiar"] for e in self.cfg.get("palavras_extras", []) if e.get("nome") == palavra), principal)
 
-    @staticmethod
-    def _beam_do_disparo(fus, palavra, limiar):
-        return "auto" if fus is None else fus.feixe_do_disparo(palavra, limiar)
+    def _beam_do_disparo(self, fus, palavra, limiar):
+        return "auto" if (fus is None or not self._escuta_real()) else fus.feixe_do_disparo(palavra, limiar)
+
+    def _escuta_real(self) -> bool:
+        """O feixe de escuta está de fato ligado: fusão ativa, feixe ligado e um worker vivo (rótulo e clipe só então)."""
+        return (self._fusao_ativa() is not None and self.feixe.ligado and self.ouvinte is not None
+                and self.ouvinte.vivo())
 
     def _nova_ativacao(self):
         return secrets.token_hex(6) if self._fusao_ativa() is not None else None
@@ -1393,12 +1408,12 @@ class Satelite:
     def _clipe(self, nome, beam, quadros=None):
         """(gravando, outro) de um clipe. `beam` "listen" pede o canal 0 para o clipe e o contexto. Com a fusão, o outro
         canal do mesmo disparo vai junto para outro_feixe/ (gravado pela mesma rotina). Sem a fusão: `outro` é None."""
-        listen = self._fusao_ativa() is not None and beam == "listen"
+        listen = self._escuta_real() and beam == "listen"
         canal, ctx = (self.recentes0, self.contexto0) if listen else (self.recentes, self.contexto)
         antes = (list(canal)[-PEDACOS_JANELA_PALAVRA:] if quadros is None
                  else trecho_do_episodio(ctx, quadros))
         gravando = (antes, [], nome, listen)
-        if self._fusao_ativa() is None:
+        if not self._escuta_real():  # sem o feixe de escuta de fato ligado: o clipe é só do automático
             return gravando, None
         outro_canal = self.recentes if listen else self.recentes0
         outro = (list(outro_canal)[-PEDACOS_JANELA_PALAVRA:], [],

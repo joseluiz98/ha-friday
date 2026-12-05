@@ -82,6 +82,68 @@ class Base2(Base):
         self.s.emissor.eventos.clear()
 
 
+class TestRodada1(Base2):
+    async def test_taxa_baixa_na_conversa_nao_derruba_o_feixe(self):
+        self.ligar_escuta(theta=178.0)
+        self.s.feixe.quer_ligado(time.time())
+        self.s.ouvinte = Worker()
+        with mock.patch.object(self.s.taxa_captura, "atual", return_value=0.5):
+            self.s._agir("conectar", None)  # conversa aberta
+            self.s._escuta_saude_em = -math.inf
+            self.s.tique()
+            self.assertIsNone(self.s.feixe.retentar_em)
+            self.s.maestro.estado = "parada"
+            self.s._escuta_depois_do_evento()
+            self.s._escuta_saude_em = -math.inf
+            self.s.tique()  # dentro da carência de 12 s
+            self.assertIsNone(self.s.feixe.retentar_em)
+            self.assertTrue(self.s.feixe.quer_ligado(time.time()))
+            self.assertFalse([d for t, d in self.s.emissor.eventos if d.get("aviso") == "listen_beam_guard"])
+            self.s._parada_em = time.monotonic() - 15  # depois da carência: taxa baixa real derruba o feixe
+            self.s._escuta_saude_em = -math.inf
+            self.s.tique()
+            self.assertIsNotNone(self.s.feixe.retentar_em)
+            guardas = [d for t, d in self.s.emissor.eventos if d.get("aviso") == "listen_beam_guard"]
+            self.assertEqual(guardas[0]["state"], "off")
+            self.assertEqual(guardas[0]["reason"], "overload_rate")
+
+    async def test_historico_pendente_nao_sobra_para_a_proxima_conversa(self):
+        self.ligar_escuta()
+        self.s._ativacao_pendente = {"activation_id": "0a1b2c3d4e5f", "free_deg": 120.0, "beam": "listen"}
+        self.s._agir("conectar", {"wake_word": "friday"})  # palavra sem speech_started
+        self.s.maestro.estado = "parada"
+        self.s._escuta_depois_do_evento()
+        with mock.patch.object(fs.escuta, "registrar") as reg:
+            self.s._agir("conectar", None)  # conversa sem palavra
+            self.s._agir("avisar_bot", "speech_started")
+        reg.assert_not_called()
+
+    async def test_historico_pendente_zera_em_todo_conectar(self):
+        self.ligar_escuta()
+        self.s._historico_pendente = {"free_deg": 90.0, "beam": "auto"}
+        self.s._agir("conectar", None)
+        self.assertIsNone(self.s._historico_pendente)
+
+    async def test_clipe_e_rotulo_so_com_o_feixe_realmente_ligado(self):
+        self.ligar_escuta()
+        for _ in range(30):
+            self.s.recentes0.append(b"\x01" * 4)
+            self.s.recentes.append(b"\x02" * 4)
+        self.s.fusao.ouvir([(3, {"friday": 0.9}, 0.1)])
+        self.s.fusao.fundir(3, {"friday": 0.2}, 0.1)  # o feixe de escuta lidera nesse quadro
+        gravando, outro = self.s._clipe("/x/ativacoes/a.wav", "listen")
+        self.assertFalse(gravando[3])
+        self.assertIsNone(outro)
+        self.assertEqual(gravando[0][0], b"\x02" * 4)
+        self.assertEqual(self.s._campos_feixe("friday", 0.5)["beam"], "auto")
+        self.s.feixe.quer_ligado(time.time())
+        self.s.ouvinte = Worker()
+        gravando, outro = self.s._clipe("/x/ativacoes/a.wav", "listen")
+        self.assertTrue(gravando[3])
+        self.assertIsNotNone(outro)
+        self.assertEqual(self.s._campos_feixe("friday", 0.5)["beam"], "listen")
+
+
 class TestJabraNuncaLiga(Base2):
     async def test_jabra_never_starts_worker(self):
         self.assertIsNone(self.s.feixe)
@@ -105,6 +167,8 @@ class TestJabraNuncaLiga(Base2):
 class TestCampos(Base2):
     async def test_wake_line_carries_beam_fields(self):
         self.ligar_escuta(livre=45.0)
+        self.s.feixe.quer_ligado(time.time())  # o rótulo "listen" só vale com o feixe de fato ligado
+        self.s.ouvinte = Worker()
         self.s.fusao.ouvir([(3, {"friday": 0.9}, 0.1)])
         self.s.fusao.fundir(3, {"friday": 0.2}, 0.1)
         campos = self.s._campos_feixe("friday", 0.5, act="0a1b2c3d4e5f")
@@ -128,6 +192,8 @@ class TestCampos(Base2):
 
     async def test_same_rules_for_every_word(self):
         self.ligar_escuta(livre=10.0)
+        self.s.feixe.quer_ligado(time.time())
+        self.s.ouvinte = Worker()
         self.s.fusao.ouvir([(3, {"friday": 0.1, "sexta_feira": 0.8, "bia": 0.4}, 0.1)])
         self.s.fusao.fundir(3, {"friday": 0.6, "sexta_feira": 0.3, "bia": 0.4}, 0.1)
         chaves = set()
@@ -144,6 +210,8 @@ class TestCampos(Base2):
 
     async def test_clipe_do_canal_0_e_o_outro_junto(self):
         self.ligar_escuta()
+        self.s.feixe.quer_ligado(time.time())
+        self.s.ouvinte = Worker()  # feixe de escuta realmente ligado: worker vivo e feixe ligado
         for _ in range(30):
             self.s.recentes0.append(b"\x01" * 4)
             self.s.recentes.append(b"\x02" * 4)

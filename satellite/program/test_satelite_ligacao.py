@@ -1052,7 +1052,10 @@ class TestRedeEsgotadaLigacao(unittest.TestCase):
         self.assertIn("palavra=nome_e", b)
         self.assertIn('quadros=r_["quadros"]', b)  # Tarefa 12: o episódio sai do canal do disparo, em `_clipe`
         import inspect
-        self.assertIn("trecho_do_episodio(ctx, quadros)", inspect.getsource(fs.Satelite._clipe))
+        clipe = inspect.getsource(fs.Satelite._clipe)
+        self.assertIn("trecho_do_episodio(ctx, quadros)", clipe)
+        # canal 0 (feixe de escuta) só para o disparo do feixe; qualquer outro caso usa o canal 1 de sempre
+        self.assertIn("(self.recentes0, self.contexto0) if listen else (self.recentes, self.contexto)", clipe)
 
     def test_sem_voz_da_extra_respeita_gravando(self):
         b = self._bloco_rejeicao_extra()
