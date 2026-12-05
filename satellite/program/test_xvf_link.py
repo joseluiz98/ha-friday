@@ -83,6 +83,64 @@ class TestXvfLink(unittest.TestCase):
         self.assertNotIn('"REBOOT"', src)
 
 
+class TestRoteamentoOcioso(unittest.TestCase):
+    def setUp(self):
+        self.dev, self.log = Dev(), []
+        self.link = xvf_link.XvfLink(lambda: self.dev, log=self.log.append)
+
+    def test_rotear_ocioso_none_is_todays_routing(self):
+        self.assertTrue(xvf_link.rotear_ocioso(self.link, None))
+        self.assertEqual(self.dev.calls, [("AEC_FIXEDBEAMSONOFF", [0]), ("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0]),
+                                          ("AUDIO_MGR_OP_L", [8, 0]), ("AUDIO_MGR_OP_R", [7, 3])])
+
+    def test_rotear_ocioso_aims_channel0_keeps_channel1_auto(self):
+        import math
+        self.dev.valores["AUDIO_MGR_OP_L"] = [6, 0]
+        self.assertTrue(xvf_link.rotear_ocioso(self.link, 178))
+        rad = math.radians(178)
+        self.assertEqual(self.dev.calls, [("AEC_FIXEDBEAMSAZIMUTH_VALUES", [rad, rad]),
+                                          ("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0]),
+                                          ("AEC_FIXEDBEAMSONOFF", [1]),
+                                          ("AUDIO_MGR_OP_R", [7, 3]), ("AUDIO_MGR_OP_L", [6, 0])])
+
+    def test_rotear_ocioso_azimuth_is_normalised_to_0_2pi(self):
+        import math
+        self.dev.valores["AUDIO_MGR_OP_L"] = [6, 0]
+        xvf_link.rotear_ocioso(self.link, -90)
+        self.assertAlmostEqual(self.dev.calls[0][1][0], math.radians(270))
+
+    def test_rotear_ocioso_unconfirmed_falls_back(self):
+        self.dev.valores["AUDIO_MGR_OP_L"] = [8, 0]
+        self.assertFalse(xvf_link.rotear_ocioso(self.link, 178))
+        self.assertEqual(self.dev.calls[-4:], [("AEC_FIXEDBEAMSONOFF", [0]), ("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0]),
+                                               ("AUDIO_MGR_OP_L", [8, 0]), ("AUDIO_MGR_OP_R", [7, 3])])
+
+    def test_rotear_ocioso_missing_read_falls_back(self):
+        self.assertFalse(xvf_link.rotear_ocioso(self.link, 178))
+        self.assertEqual(self.dev.calls[-1], ("AUDIO_MGR_OP_R", [7, 3]))
+
+    def test_rotear_ocioso_exception_restores_and_never_raises(self):
+        class Quebra:
+            def write(self, nome, valores):
+                if nome == "AEC_FIXEDBEAMSONOFF" and valores == [1]:
+                    raise OSError("usb")
+                self.calls.append(nome)
+                return True
+            def read(self, nome):
+                return [6, 0]
+            calls = []
+        q = Quebra()
+        self.assertFalse(xvf_link.rotear_ocioso(q, 178))
+        self.assertEqual(q.calls[-2:], ["AUDIO_MGR_OP_L", "AUDIO_MGR_OP_R"])
+
+    def test_apply_startup_with_theta_uses_idle_routing(self):
+        self.dev.valores["AUDIO_MGR_OP_L"] = [6, 0]
+        xvf_link.apply_startup(self.link, {"xvf_sys_delay": 3}, mudo=False, theta_deg=178)
+        nomes = [c[0] for c in self.dev.calls]
+        self.assertIn("AEC_FIXEDBEAMSAZIMUTH_VALUES", nomes)
+        self.assertEqual(self.dev.calls[-2:], [("AUDIO_MGR_SYS_DELAY", [3]), ("GPO_WRITE_VALUE", [30, 0])])
+
+
 class FakeUsb:
     def __init__(self, respostas):
         self.respostas, self.chamadas = list(respostas), []
