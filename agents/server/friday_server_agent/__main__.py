@@ -15,6 +15,7 @@ import urllib.request
 from aiohttp import web
 
 from friday_agent_core.cpu import CpuUsage
+from friday_agent_core.notices import Outbox
 from friday_agent_core.server import AgentCore
 
 from . import collectors as c
@@ -227,6 +228,32 @@ def make_set_dispatch(orch, state: dict, push_state, ota_state_push, push_log, f
     return set_dispatch
 
 
+async def drain_notices(core, outbox: Outbox) -> int:
+    """Push the owner notices due now, only while Home Assistant is connected; each is marked sent after its push."""
+    if not core.connected():
+        return 0
+    sent: list = []
+    try:
+        for item in outbox.due():
+            if not core.connected():
+                break
+            await core.push_event("notice", item["kind"],
+                                  {**item["data"], "message": item["message"], "count": item["count"]})
+            sent.append(item["id"])
+    finally:
+        outbox.sent(sent)  # only what was pushed; the rest stays pending
+    return len(sent)
+
+
+async def notice_loop(core, outbox: Outbox, every_s: float = 5.0) -> None:
+    while True:
+        try:
+            await drain_notices(core, outbox)
+        except Exception as err:  # noqa: BLE001 - the next pass retries
+            LOG.warning("owner notices not delivered this pass: %s", type(err).__name__)
+        await asyncio.sleep(every_s)
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO)
     token = _read(os.environ.get("FRIDAY_AGENT_TOKEN_FILE", f"{SECRETS}/agent_token"))
@@ -293,6 +320,8 @@ async def main() -> None:
         LOG.error("OTA: no TLS certificate (%s); satellites get no credentials until it exists", type(err).__name__)
         ota_tls = None
     ota_kick = otaloop.Kick()
+    speaker_gate = spkgate.SpeakerGate()
+    notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
     kick = ota_kick.kick
 
     async def other_set(cmd: dict) -> dict:
@@ -380,10 +409,12 @@ async def main() -> None:
             await asyncio.sleep(30)
 
     tasks.append(idle_loop())
+    tasks.append(spkgate.enroll_loop(speaker_gate, notices, lambda: spkgate.sats_with_voices(spkgate.VOICES_ROOT)))
+    tasks.append(notice_loop(core, notices))
     app = core.app()
     otahttp.add_routes(app, orch, lambda: status_token)  # satellites: their own tokens; request_install: status token
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer
-    spkgate.add_routes(app)  # speaker gate (shadow): localhost-only scoring route
+    spkgate.add_routes(app, speaker_gate, outbox=notices, check=orch.tokens.check)  # scoring: localhost; calibration: OTA bearer
     provmod.add_routes(app, bundles)  # GET /v1/bundles/{one_time_token}: its own single-use token, no other auth
     runner = web.AppRunner(app)
     await runner.setup()

@@ -9,6 +9,7 @@ from . import cost, reminders
 from .commands import RESTART_DESCRIPTOR
 from .voice_switch import DESCRIPTOR
 from friday_agent_core import version as _version
+from friday_agent_core.notices import KINDS
 from friday_agent_core.cpu import parse_loadavg
 
 VERSION = _version.installed_version(_version.FILE)
@@ -274,6 +275,8 @@ def capabilities(proxmox: bool) -> list[dict]:
         reminders.DESCRIPTOR,
         s("reminder_delivery_problem", "Reminder not delivered", platform="binary_sensor",
           device_class="problem", icon="mdi:bell-alert-outline", **diag),
+        s("notice", "Owner notice", platform="event", event_types=list(KINDS), category="diagnostic",
+          icon="mdi:bell-ring-outline"),
         s("ota_auto_install", "Automatic updates", platform="switch", category="config", icon="mdi:update"),
         s("ota_check_now", "Check for updates", platform="button", category="config", icon="mdi:cloud-refresh"),
         s("ota_server", "Server software", platform="update", **diag),
