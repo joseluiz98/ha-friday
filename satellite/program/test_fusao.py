@@ -92,3 +92,15 @@ class TestFusao(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestUltimo(unittest.TestCase):
+    """Rev. 1: as notas cruas de cada feixe do último `fundir` (a fusão não as esconde)."""
+
+    def test_ultimo_traz_o_cru_de_cada_feixe(self):
+        f = fusao.Fusao()
+        f.ouvir([(5, {"friday": 0.8}, 0.9)])
+        f.fundir(5, {"friday": 0.3}, 0.2)
+        self.assertEqual(f.ultimo(), {"friday": (0.3, 0.8)})
+        f.fundir(9, {"friday": 0.1}, 0.1)  # sem feixe de escuta na janela
+        self.assertEqual(f.ultimo(), {"friday": (0.1, None)})

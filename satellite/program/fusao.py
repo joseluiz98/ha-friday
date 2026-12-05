@@ -65,6 +65,10 @@ class Fusao:
         voz = voz_auto if voz_escuta is None else max(voz_auto, voz_escuta)
         return pred, voz, lider
 
+    def ultimo(self) -> dict:
+        """Notas cruas do último `fundir`: palavra -> (automático, feixe de escuta ou None). Cópia."""
+        return dict(self._ultimo)
+
     def picos(self, agora: float) -> dict:
         """Maior nota por palavra em cada fonte, nos últimos ±1 s em volta de `agora` (relógio do construtor)."""
         return {"auto": _pico(self._hist_auto, agora, self._janela),

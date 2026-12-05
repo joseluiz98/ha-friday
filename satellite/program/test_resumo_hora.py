@@ -85,3 +85,27 @@ class TestThrottled(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEscritaConcorrente(unittest.TestCase):
+    """Rev. 1: escritas da thread de captura e o `fechar` do laço não se atropelam."""
+
+    def test_fechar_com_escrita_em_outra_thread_nao_quebra(self):
+        import threading
+        r = resumo_hora.ResumoHora()
+        erros = []
+
+        def escreve():
+            try:
+                for i in range(3000):
+                    r.nota("auto", f"w{i}", 0.5)
+                    r.disparo("listen", f"w{i}")
+            except Exception as e:  # noqa: BLE001
+                erros.append(e)
+
+        th = threading.Thread(target=escreve)
+        th.start()
+        for _ in range(60):
+            r.fechar(None)
+        th.join()
+        self.assertEqual(erros, [])

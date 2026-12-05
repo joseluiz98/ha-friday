@@ -575,3 +575,52 @@ class TestTarefa13b(Base2):
         dados = F.conexoes[-1].dados
         self.assertNotIn("turn_mode", dados)
         self.assertNotIn("pi_turns", dados)
+
+
+class TestRodada2Notas(Base2):
+    """Tarefa 13 (rev. 1): o máximo por feixe usa a nota crua; a razão da falha da trava vem da regra."""
+
+    def modos(self, buf):
+        return [json.loads(l)["two_beam_mode"] for l in buf.getvalue().splitlines() if '"two_beam_mode"' in l]
+
+    def fundir_quadro(self, escuta_pred, auto_pred):
+        fus = fusao.Fusao()
+        fus.ouvir([(5, escuta_pred, 0.9)])
+        pred, _, _ = fus.fundir(5, auto_pred, 0.2)
+        return fus, pred
+
+    async def test_feixe_de_escuta_lider_ainda_registra_o_cru_do_automatico(self):
+        self.ligar_escuta(theta=178.0)
+        self.s.feixe.quer_ligado(time.time())
+        self.s.ouvinte = Worker()
+        fus, pred = self.fundir_quadro({"friday": 0.8}, {"friday": 0.3})
+        self.assertEqual(pred["friday"], 0.8)  # a fusão leva o do feixe de escuta
+        self.s._registrar_notas(fus, pred)
+        maximos = self.s.resumo.fechar(None)["listen_hour"]["max_score"]
+        self.assertEqual(maximos["auto"]["friday"], 0.3)  # o cru do automático, não o 0.8 fundido
+        self.assertEqual(maximos["listen"]["friday"], 0.8)
+
+    async def test_feixe_de_escuta_desligado_so_registra_o_automatico(self):
+        self.ligar_escuta(theta=178.0)  # sem quer_ligado: o feixe não está de fato ligado
+        self.s.ouvinte = Worker()
+        fus, pred = self.fundir_quadro({"friday": 0.8}, {"friday": 0.3})
+        self.s._registrar_notas(fus, pred)
+        maximos = self.s.resumo.fechar(None)["listen_hour"]["max_score"]
+        self.assertEqual(maximos, {"auto": {"friday": 0.3}})
+
+    async def test_sem_fusao_registra_o_automatico_do_quadro(self):
+        self.ligar_escuta(theta=178.0)
+        self.s._registrar_notas(None, {"friday": 0.4})
+        self.assertEqual(self.s.resumo.fechar(None)["listen_hour"]["max_score"], {"auto": {"friday": 0.4}})
+
+    async def test_razao_da_falha_da_trava_vem_da_regra(self):
+        buf = io.StringIO()
+        self.ligar_escuta()
+        self.s.doa_regra = mock.Mock(ultima_decisao="board_busy")
+        with mock.patch.object(self.s, "_travar_na_palavra", return_value=False), \
+                contextlib.redirect_stdout(buf):
+            self.s._agir("conectar", {"wake_word": "friday"})
+        dados = F.conexoes[-1].dados
+        self.assertEqual(dados["turn_mode"], "pi_unlocked")  # a oferta não muda
+        modo = self.modos(buf)[-1]
+        self.assertEqual((modo["mode"], modo["reason"]), ("pi_unlocked", "board_busy"))

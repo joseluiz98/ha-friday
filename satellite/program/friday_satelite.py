@@ -474,8 +474,10 @@ class Satelite:
     def _linha_modo(self, pi, motivo, desbloqueado=False):
         """`two_beam_mode`: one line per conversation, at connect. `desbloqueado`: a Pi dirige sem a trava (13b)."""
         a, t = self._beam_deg() if pi else (None, None)  # sem trava, os feixes não estão travados: nada a informar
-        if desbloqueado:
-            modo, razao = "pi_unlocked", "lock_failed"
+        if desbloqueado:  # a razão real da falha da trava (ex.: board_busy); "lock_failed" quando não há
+            modo = "pi_unlocked"
+            razao = (self.doa_regra.ultima_decisao if self.doa_regra is not None and self.doa_regra.ultima_decisao
+                     else "lock_failed")
         else:
             modo = "pi" if pi else "v046"
             razao = motivo or (self.doa_regra.ultima_decisao if self.doa_regra is not None else "not_permitted")
@@ -1492,6 +1494,21 @@ class Satelite:
         snap = self.resumo.fechar(None)
         threading.Thread(target=self._imprimir_resumo_hora, args=(snap,), daemon=True, name="resumo-hora").start()
 
+    def _registrar_notas(self, fus, pred):
+        """Tarefa 13 (rev. 1): nota crua de cada feixe por palavra, em todo quadro. Sem a fusão do quadro (`fus` None),
+        só o automático, que é o `pred` do quadro. Com ela, o automático vem cru de `fus.ultimo()` (a nota fundida
+        esconderia o pico do feixe perdedor, e o ganho do feixe de escuta sai dos picos crus) e o do feixe de escuta
+        entra só enquanto ele está de fato ligado."""
+        if fus is None:
+            for w, s in pred.items():
+                self.resumo.nota("auto", w, s)
+            return
+        real = self._escuta_real()
+        for w, (auto, escuta) in fus.ultimo().items():
+            self.resumo.nota("auto", w, auto)
+            if real and escuta is not None:
+                self.resumo.nota("listen", w, escuta)
+
     def _imprimir_resumo_hora(self, snap):
         snap["listen_hour"]["throttled"] = resumo_hora.ler_throttled()
         print(json.dumps(snap), flush=True)
@@ -1834,9 +1851,8 @@ class Satelite:
                     pred, voz_f, lider = fus.fundir(seq_q, pred, voz)
                     vozes[-1] = voz_f
                     lider_f = lider.get("friday", "auto")
-                if self.feixe is not None:  # Tarefa 13: maior nota por feixe e palavra (mesma regra para toda palavra)
-                    for w_, s_ in pred.items():
-                        self.resumo.nota(lider.get(w_, "auto"), w_, s_)
+                if self.feixe is not None:  # Tarefa 13: notas cruas de cada feixe, por palavra (mesma regra para toda palavra)
+                    self._registrar_notas(fus if usa_escuta else None, pred)
                 pont = float(pred["friday"])
                 modo_f = self.cfg.get("modo_friday", "ativa")  # spec 2026-10-24: ativa | sombra | desligada
                 ja_evento, nomes_f = False, []  # nomes_f: gravações escolhidas neste quadro (spec 2026-11-03)
