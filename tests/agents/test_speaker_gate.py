@@ -564,3 +564,37 @@ def test_warm_loads_the_model_at_start_and_skips_it_without_the_model(env, monke
     outro = []
     sg.SpeakerGate(lambda model: outro.append(model) or (lambda s: [1.0, 0.0])).warm()
     assert outro == []
+
+
+def test_enroll_falls_back_to_all_wavs_when_natural_files_have_no_voice(env):
+    # 05/12 fix wave: a sessao file that is all silence must not drop the person when tentativas have voice
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    _wav_parts(atual / "sessao_01.wav", [(1.5, 0.0)])
+    _wav(atual / "tentativa_01.wav", 9)
+    seen: list = []
+    assert sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root)) == {"ana": 1}
+    assert seen == [9]
+
+
+def test_enroll_falls_back_when_natural_files_are_unreadable(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    atual.mkdir(parents=True)
+    (atual / "sessao_01.wav").write_bytes(b"isto nao e um wav")
+    _wav(atual / "tentativa_01.wav", 9)
+    seen: list = []
+    assert sg.SpeakerGate(_recording(seen)).enroll(SAT, str(root)) == {"ana": 1}
+    assert seen == [9]
+
+
+def test_enroll_writes_nothing_when_no_file_has_voice(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    _wav_parts(atual / "sessao_01.wav", [(1.5, 0.0)])
+    _wav_parts(atual / "tentativa_01.wav", [(1.5, 0.0)])
+    assert sg.SpeakerGate(lambda m: (lambda s: [1.0, 0.0])).enroll(SAT, str(root)) == {}
+    assert not (env / "enroll" / SAT / "ana.json").exists()

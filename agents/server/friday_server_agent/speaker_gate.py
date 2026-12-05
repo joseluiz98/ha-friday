@@ -202,17 +202,9 @@ class SpeakerGate:
                 # `_negativos`, `_cache`: the voice-learning program's own folders, not people
                 if person.startswith("_") or not _PERSON.match(person) or not os.path.isdir(pdir):
                     continue
-                embs: list = []
-                mtime = 0.0
-                for n in _enroll_names(pdir):
-                    path = os.path.join(pdir, n)
-                    try:
-                        samples = _read_wav(path)
-                    except (OSError, ValueError, EOFError, wave.Error, struct.error) as err:
-                        LOG.warning("speaker gate enroll: skipped a file (%s)", type(err).__name__)
-                        continue
-                    mtime = max(mtime, os.path.getmtime(path))
-                    embs.extend(_norm(list(ext(w))) for w in _windows(samples) if _is_speech(w, ENROLL_MIN_DBFS))
+                embs, mtime = _colher_embeddings(pdir, _enroll_names(pdir), ext)
+                if not embs:  # 05/12: natural files unreadable or all silence: the tentativas still enroll the person
+                    embs, mtime = _colher_embeddings(pdir, _todos_os_wavs(pdir), ext)
                 if not embs:
                     continue
                 vec = _mean(embs)
@@ -342,13 +334,33 @@ def sats_with_voices(voices_root: str = VOICES_ROOT) -> list[str]:
     return [n for n in names if SAT_ID.match(n) and os.path.isdir(os.path.join(voices_root, n, "vozes"))]
 
 
+def _colher_embeddings(pdir: str, nomes: list[str], ext) -> tuple[list, float]:
+    """Embeddings of the voiced windows of `nomes` (files of `pdir`), and the newest mtime of the files it could read."""
+    embs: list = []
+    mtime = 0.0
+    for n in nomes:
+        path = os.path.join(pdir, n)
+        try:
+            samples = _read_wav(path)
+        except (OSError, ValueError, EOFError, wave.Error, struct.error) as err:
+            LOG.warning("speaker gate enroll: skipped a file (%s)", type(err).__name__)
+            continue
+        mtime = max(mtime, os.path.getmtime(path))
+        embs.extend(_norm(list(ext(w))) for w in _windows(samples) if _is_speech(w, ENROLL_MIN_DBFS))
+    return embs, mtime
+
+
+def _todos_os_wavs(pdir: str) -> list[str]:
+    return sorted(n for n in os.listdir(pdir) if n.lower().endswith(".wav"))
+
+
 def _enroll_names(pdir: str) -> list[str]:
     """Which atual/ files enroll a person: the natural speech (sessao*, fala_livre*) when the folder has any.
 
     The short repeated attempts (tentativa_*, <palavra>__tentativa_*) pulled the profile away from the owner's real
     voice on the 05/12 replay, so they are used only as a fallback for an older folder that has no natural speech.
     """
-    wavs = sorted(n for n in os.listdir(pdir) if n.lower().endswith(".wav"))
+    wavs = _todos_os_wavs(pdir)
     natural = [n for n in wavs if n.lower().startswith(ENROLL_NATURAL_PREFIXES)]
     return natural or wavs
 
