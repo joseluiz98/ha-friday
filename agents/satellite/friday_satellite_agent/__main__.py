@@ -11,6 +11,7 @@ import secrets
 
 from aiohttp import web
 
+from friday_agent_core import notices
 from friday_agent_core.cpu import CpuUsage
 from friday_agent_core.server import AgentCore
 
@@ -49,6 +50,8 @@ SYNC_STAMP = os.environ.get("FRIDAY_SAT_SYNC_STAMP", "/home/jose/.friday_sync_ok
 RECORDINGS = os.environ.get("FRIDAY_SAT_RECORDINGS", "/home/jose/gravacoes/ativacoes")
 PORT = int(os.environ.get("FRIDAY_AGENT_PORT", "8701"))
 COUNTERS = os.path.expanduser("~/.friday-agent/counters.json")  # today's counts survive an agent restart
+NOTICES = os.path.expanduser("~/.friday-agent/notices.json")  # owner notices kept until Home Assistant takes them
+CALIBRATION_ROUTE = "/v1/speaker_gate/calibrate"  # the VM route of the voice-check calibration (OTA bearer)
 POLL_S = 20
 
 
@@ -109,6 +112,46 @@ class VoiceSwitch:
         return res if not res.get("ok") else {"ok": True}
 
 
+async def upload_calibration(updater, path: str, last_try: bool = False) -> str:
+    """Sends the voice-check calibration wav to the VM (OTA bearer and pinned certificate, as the negatives do).
+    "ok" or "final" (a 4xx is final): the wav is deleted. "retry" (offline, no credentials, 5xx): the wav is kept for
+    one retry at the next connect; with `last_try` it is deleted and the result is "dropped". Never raises, never
+    logs the bearer."""
+    if not os.path.exists(path):
+        return "dropped"
+    outcome = "retry"
+    try:
+        s, token = updater.settings(), updater.token()
+        if s["url"] and s["fingerprint"] and token:
+            with open(path, "rb") as f:
+                body = f.read()
+            import aiohttp
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as http:
+                async with http.post(f"{s['url']}{CALIBRATION_ROUTE}", params={"sat_id": updater.sat_id}, data=body,
+                                     headers={"Authorization": f"Bearer {token}", "Content-Type": "audio/wav"},
+                                     ssl=updater.http._ssl(s["fingerprint"])) as r:
+                    status = r.status
+            if status == 200:
+                outcome = "ok"
+            elif 400 <= status < 500:
+                outcome = "final"
+                LOG.warning("calibration upload refused: http %s", status)
+            else:
+                LOG.warning("calibration upload failed: http %s", status)
+        else:
+            LOG.warning("calibration upload waits: no OTA credentials")
+    except Exception as err:  # noqa: BLE001 - offline VM, cut upload, unreadable file: the next connect retries
+        LOG.warning("calibration upload failed: %s", type(err).__name__)
+    if outcome == "retry" and last_try:
+        outcome = "dropped"
+    if outcome != "retry":
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return outcome
+
+
 def sync_stamp_mtime(path: str | None = None) -> float | None:
     """mtime of the last whole recordings upload (one os.stat); None = no stamp."""
     try:
@@ -148,7 +191,8 @@ async def main() -> None:
     session = pairing.PairingSession() if pairable else None
     zc_box: list = []
     board = cap.read_board(os.path.join(ETC_DIR, "audio_board"))  # read once: a board swap restarts the program, not the agent
-    mapper, tracker = cap.Mapper(board=board), cap.Tracker(path=COUNTERS)
+    outbox = notices.Outbox(NOTICES)
+    mapper, tracker = cap.Mapper(board=board), cap.Tracker(path=COUNTERS, outbox=outbox)
     memo: dict = {"cfg": None, "ww": [], "state": {"program_state": "off", **tracker.counters(),
                                                    "sw_version": cap.VERSION, "wifi_change": "idle"}}
     device = {"id": sat_id, "kind": "satellite", "name": f"Satellite {sat_id}",
@@ -244,6 +288,8 @@ async def main() -> None:
             return preview.start()
         if key == "learn_tv_direction":
             return await program.command({"acao": "learn_tv_direction"})
+        if key == "calibrate_voice_check":
+            return await program.command({"acao": "calibrate_voice_check"})
         return {"ok": False, "error": "unknown_key"}
 
     room = room_sensors.Monitor(room_sensors.RoomSensors(), lambda v: room_state(v), lambda: room_caps())
@@ -352,11 +398,39 @@ async def main() -> None:
         memo["state"]["wifi_change"] = "running"
         return {"ok": True, "data": {"status": "started"}}
 
+    calibration_pending: set[str] = set()  # uploads that failed on the link: one retry at the next connect
+    calibration_tasks: set = set()
+
+    async def calibration_job(path: str) -> None:
+        if await upload_calibration(updater, path) == "retry":
+            calibration_pending.add(path)
+
+    async def calibration_on_connect() -> None:
+        for path in list(calibration_pending):
+            calibration_pending.discard(path)
+            await upload_calibration(updater, path, last_try=True)
+
+    async def drain_notices_now() -> None:
+        try:
+            await notices.drain(core, outbox)
+        except Exception as err:  # noqa: BLE001 - the notice loop retries
+            LOG.warning("owner notices not delivered: %s", type(err).__name__)
+
     async def on_event(tipo: str, dados: dict) -> None:
+        if tipo == "calibracao":  # the program's 60 s capture, in a background task (the event loop never waits)
+            path = dados.get("arquivo") if isinstance(dados, dict) else None
+            if isinstance(path, str) and path:
+                task = asyncio.create_task(calibration_job(path))
+                calibration_tasks.add(task)
+                task.add_done_callback(calibration_tasks.discard)
+            return
         out = tracker.on_event(tipo, dados)
         if tipo == "onboarding":
             asyncio.create_task(prov.on_onboarding(dados.get("resultado")))
         if not out:
+            return
+        if out.get("notice"):
+            asyncio.create_task(drain_notices_now())  # pushed now when linked; otherwise kept for the next connect
             return
         if "config" in out:
             await refresh(out["origin"])
@@ -485,6 +559,8 @@ async def main() -> None:
         k71 = hw.UndervoltageCounter(path=os.path.expanduser("~/.friday-agent/usb71.json"), match="error -71")
         tasks = [poll(), midnight(), hardware_loop(), room_loop(), timers_watch(),
                  server_watch.ServerWatch(CONFIG, program).run(), keeper.run(), updater.run(),
+                 # 14 (tv-proof): owner notices drained on every connect and every 60 s; calibration retry on connect
+                 notices.notice_loop(core, outbox, every_s=60.0, on_connect=calibration_on_connect),
                  # 17/11: USB watchdog of the XVF3800 (does nothing on the Jabra)
                  usb_watch.run(lambda: cap.read_board(os.path.join(ETC_DIR, "audio_board")), program, core,
                                k71.sample, usb_watch.UsbWatch(), lambda: power_mod.run_command(power_mod.REBOOT),

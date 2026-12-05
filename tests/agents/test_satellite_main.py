@@ -1,5 +1,6 @@
 """Satellite agent startup guards."""
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -222,3 +223,120 @@ async def test_program_down_from_the_start_publishes_only_program_state():
     prog.up = False
     memo = {"cfg": None, "ww": [], "state": {}}
     assert await m.read_program(prog, cap.Mapper(), memo) == {"program_state": "off"}
+
+
+class _FakeCore:
+    def __init__(self):
+        self.up = False
+        self.events = []
+
+    def connected(self):
+        return self.up
+
+    async def push_event(self, key, event_type, data):
+        self.events.append((key, event_type, data))
+
+
+async def test_notice_waits_for_the_connection_then_goes_out_once(tmp_path):
+    from friday_agent_core import notices
+    ob = notices.Outbox(str(tmp_path / "n.json"), clock=lambda: 1000.0)
+    ob.add("listen_beam_learned", {"deg": 90.0, "device": "sala"})
+    core = _FakeCore()
+    assert await notices.drain(core, ob) == 0 and core.events == []
+    assert (tmp_path / "n.json").exists()  # kept on disk while the link is down
+    core.up = True
+    assert await notices.drain(core, ob) == 1
+    key, kind, data = core.events[0]
+    assert (key, kind) == ("notice", "listen_beam_learned")
+    assert data["deg"] == 90.0 and data["count"] == 1 and "90 graus" in data["message"]
+    assert await notices.drain(core, ob) == 0  # sent: not replayed
+
+
+async def test_notice_loop_drains_on_connect_and_calls_back(tmp_path):
+    from friday_agent_core import notices
+    ob = notices.Outbox(str(tmp_path / "n.json"), clock=lambda: 1000.0)
+    ob.add("listen_beam_moved", {"from_deg": 10.0, "to_deg": 200.0})
+    core = _FakeCore()
+    calls = []
+
+    async def on_connect():
+        calls.append(1)
+
+    task = asyncio.create_task(notices.notice_loop(core, ob, every_s=60.0, tick_s=0.01, on_connect=on_connect))
+    await asyncio.sleep(0.05)
+    assert core.events == [] and calls == []
+    core.up = True
+    await asyncio.sleep(0.1)
+    task.cancel()
+    assert len(core.events) == 1 and calls == [1]
+
+
+class _Updater:
+    sat_id = "sat-cccccc"
+
+    def __init__(self, url, token="tok", fp="a" * 64):
+        self._s, self._t = {"url": url, "fingerprint": fp}, token
+        self.http = type("H", (), {"_ssl": staticmethod(lambda fp: False)})()  # plain HTTP in the test
+
+    def settings(self):
+        return self._s
+
+    def token(self):
+        return self._t
+
+
+def _calibration_app(status, seen):
+    from aiohttp import web
+    app = web.Application()
+
+    async def h(request):
+        seen["auth"] = request.headers.get("Authorization")
+        seen["sat"] = request.query.get("sat_id")
+        seen["body"] = await request.read()
+        return web.Response(status=status, body=b"{}")
+
+    app.router.add_post("/v1/speaker_gate/calibrate", h)
+    return app
+
+
+async def test_calibration_upload_posts_the_wav_and_deletes_it(tmp_path, aiohttp_server):
+    from friday_satellite_agent import __main__ as m
+    seen = {}
+    srv = await aiohttp_server(_calibration_app(200, seen))
+    wav = tmp_path / "calibracao.wav"
+    wav.write_bytes(b"RIFF-sixty-seconds")
+    assert await m.upload_calibration(_Updater(f"http://127.0.0.1:{srv.port}"), str(wav)) == "ok"
+    assert seen == {"auth": "Bearer tok", "sat": "sat-cccccc", "body": b"RIFF-sixty-seconds"}
+    assert not wav.exists()
+
+
+async def test_calibration_4xx_is_final_and_deletes_the_wav(tmp_path, aiohttp_server):
+    from friday_satellite_agent import __main__ as m
+    srv = await aiohttp_server(_calibration_app(400, {}))
+    wav = tmp_path / "calibracao.wav"
+    wav.write_bytes(b"x")
+    assert await m.upload_calibration(_Updater(f"http://127.0.0.1:{srv.port}"), str(wav)) == "final"
+    assert not wav.exists()
+
+
+async def test_calibration_network_failure_is_logged_once_kept_then_dropped_on_last_try(tmp_path, aiohttp_server, caplog):
+    from friday_satellite_agent import __main__ as m
+    srv = await aiohttp_server(_calibration_app(500, {}))
+    wav = tmp_path / "calibracao.wav"
+    wav.write_bytes(b"x")
+    caplog.set_level("WARNING")
+    assert await m.upload_calibration(_Updater(f"http://127.0.0.1:{srv.port}"), str(wav)) == "retry"
+    assert wav.exists()
+    assert len([r for r in caplog.records if "calibration" in r.getMessage()]) == 1
+    assert "tok" not in caplog.text
+    assert await m.upload_calibration(_Updater(f"http://127.0.0.1:{srv.port}"), str(wav), last_try=True) == "dropped"
+    assert not wav.exists()
+
+
+async def test_calibration_upload_never_raises(tmp_path):
+    from friday_satellite_agent import __main__ as m
+    wav = tmp_path / "calibracao.wav"
+    wav.write_bytes(b"x")
+    assert await m.upload_calibration(_Updater("http://127.0.0.1:1"), str(wav)) == "retry"
+    assert await m.upload_calibration(_Updater(""), str(wav)) == "retry"
+    assert await m.upload_calibration(_Updater("http://127.0.0.1:1"), str(tmp_path / "missing.wav")) == "dropped"

@@ -8,6 +8,7 @@ first_at is kept). Notices older than `max_age_s` are dropped. Never logs notice
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -36,6 +37,8 @@ def _sujeito(data: dict) -> str:
 
 
 def _graus(value: Any) -> str:
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)  # the program sends degrees as floats: 90.0 reads as 90
     return f"{value} graus"
 
 
@@ -250,3 +253,43 @@ class Outbox:
             os.replace(tmp, self._path)
         except OSError as exc:
             _LOG.warning("notice outbox not saved: %s", exc)
+
+
+async def drain(core, outbox: Outbox) -> int:
+    """Push the owner notices due now, only while Home Assistant is connected; each is marked sent after its push."""
+    if not core.connected():
+        return 0
+    sent: list = []
+    try:
+        for item in outbox.due():
+            if not core.connected():
+                break
+            await core.push_event("notice", item["kind"],
+                                  {**item["data"], "message": item["message"], "count": item["count"]})
+            sent.append(item["id"])
+    finally:
+        outbox.sent(sent)  # only what was pushed; the rest stays pending
+    return len(sent)
+
+
+async def notice_loop(core, outbox: Outbox, every_s: float = 5.0, tick_s: float = 1.0, on_connect=None) -> None:
+    """Drains on every (re)connect of Home Assistant and then every `every_s` while connected. `on_connect` (optional,
+    async) runs once per connect, before the drain."""
+    was_up = False
+    last = None
+    while True:
+        up = core.connected()
+        now = time.monotonic()
+        if up and (not was_up or last is None or now - last >= every_s):
+            last = now
+            if not was_up and on_connect is not None:
+                try:
+                    await on_connect()
+                except Exception as err:  # noqa: BLE001 - the next connect retries
+                    _LOG.warning("on-connect step failed: %s", type(err).__name__)
+            try:
+                await drain(core, outbox)
+            except Exception as err:  # noqa: BLE001 - the next pass retries
+                _LOG.warning("owner notices not delivered this pass: %s", type(err).__name__)
+        was_up = up
+        await asyncio.sleep(tick_s)

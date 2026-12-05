@@ -15,7 +15,7 @@ import urllib.request
 from aiohttp import web
 
 from friday_agent_core.cpu import CpuUsage
-from friday_agent_core.notices import Outbox
+from friday_agent_core.notices import Outbox, drain as drain_notices, notice_loop  # noqa: F401 (drain_notices: tests)
 from friday_agent_core.server import AgentCore
 
 from . import collectors as c
@@ -226,32 +226,6 @@ def make_set_dispatch(orch, state: dict, push_state, ota_state_push, push_log, f
             return {"ok": True} if out.get("ok") else out
         return await fallback(cmd)
     return set_dispatch
-
-
-async def drain_notices(core, outbox: Outbox) -> int:
-    """Push the owner notices due now, only while Home Assistant is connected; each is marked sent after its push."""
-    if not core.connected():
-        return 0
-    sent: list = []
-    try:
-        for item in outbox.due():
-            if not core.connected():
-                break
-            await core.push_event("notice", item["kind"],
-                                  {**item["data"], "message": item["message"], "count": item["count"]})
-            sent.append(item["id"])
-    finally:
-        outbox.sent(sent)  # only what was pushed; the rest stays pending
-    return len(sent)
-
-
-async def notice_loop(core, outbox: Outbox, every_s: float = 5.0) -> None:
-    while True:
-        try:
-            await drain_notices(core, outbox)
-        except Exception as err:  # noqa: BLE001 - the next pass retries
-            LOG.warning("owner notices not delivered this pass: %s", type(err).__name__)
-        await asyncio.sleep(every_s)
 
 
 async def main() -> None:
