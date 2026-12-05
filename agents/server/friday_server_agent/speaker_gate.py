@@ -39,6 +39,7 @@ HOP_S = 1.5
 RATE = 16000
 MIN_S, MAX_S = 0.5, 3.0
 DEFAULT_THRESHOLD = 0.47
+THRESHOLD_LO, THRESHOLD_HI = 0.30, 0.80  # M10: a hand-edited or corrupt file cannot drop every follow-up
 REFINE_MARGIN = 0.05
 ONLINE_CAP = 200
 ALPHA = 1.0 / ONLINE_CAP
@@ -152,15 +153,26 @@ class SpeakerGate:
         self._factory = extractor_factory or _default_factory
         self._extractor: Extractor | None = None
         self._lock = threading.Lock()  # enroll and refine rewrite the same profile files
+        self._ext_lock = threading.Lock()  # M2: one load of the model, even with concurrent first scores
 
     @property
     def available(self) -> bool:
         return os.path.isfile(MODEL)
 
     def _ext(self) -> Extractor:
-        if self._extractor is None:
-            self._extractor = self._factory(MODEL)
-        return self._extractor
+        with self._ext_lock:
+            if self._extractor is None:
+                self._extractor = self._factory(MODEL)
+            return self._extractor
+
+    def warm(self) -> None:
+        """M2: carrega o modelo na partida, para a primeira pontuação não pagar a carga (e não estourar o prazo)."""
+        if not self.available:
+            return
+        try:
+            self._ext()
+        except Exception as err:  # noqa: BLE001 - a carga volta a tentar na primeira pontuação
+            LOG.warning("speaker gate warm-up failed (%s)", type(err).__name__)
 
     def _embed(self, samples: list) -> list:
         ext = self._ext()
@@ -169,9 +181,12 @@ class SpeakerGate:
     def threshold(self, sat_id: str) -> float:
         try:
             with open(os.path.join(THRESH_DIR, sat_id + ".json")) as f:
-                return float(json.load(f)["threshold"])
+                valor = float(json.load(f)["threshold"])
         except (OSError, ValueError, KeyError, TypeError):
             return DEFAULT_THRESHOLD
+        if not math.isfinite(valor):  # M10: NaN e inf valem como o limiar inicial
+            return DEFAULT_THRESHOLD
+        return min(THRESHOLD_HI, max(THRESHOLD_LO, valor))
 
     def enroll(self, sat_id: str, voices_root: str) -> dict[str, int]:
         root = os.path.join(voices_root, sat_id, "vozes")

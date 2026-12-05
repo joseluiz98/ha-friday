@@ -472,3 +472,51 @@ def test_enroll_writes_no_profile_for_all_silence(env):
     assert res == {"bia": 1}  # ana has no voiced window: no result entry, no profile file, no crash
     assert not (env / "enroll" / SAT / "ana.json").exists()
     assert (env / "enroll" / SAT / "bia.json").exists()
+
+
+@pytest.mark.parametrize("bruto, esperado", [
+    (float("nan"), 0.47), (float("inf"), 0.47), (float("-inf"), 0.47),  # M10: NaN/inf = o limiar inicial
+    (1.5, 0.80), (-1.0, 0.30), (0.6, 0.6),                              # M10: fora de 0.30-0.80 é limitado
+])
+def test_threshold_is_clamped_and_never_nan(env, bruto, esperado):
+    d = env / "thresholds"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / (SAT + ".json")).write_text(json.dumps({"threshold": bruto}))  # json grava NaN/Infinity sem reclamar
+    assert sg.SpeakerGate(_fake).threshold(SAT) == pytest.approx(esperado)
+
+
+def test_extractor_is_built_once_under_concurrent_first_use(env):
+    # M2: o modelo é carregado uma vez, mesmo com pontuações concorrentes na primeira chamada
+    import threading
+    import time
+    construidos = []
+
+    def fabrica(model):
+        construidos.append(model)
+        time.sleep(0.05)  # uma carga lenta, como o CAM++ no Pi
+        return lambda samples: [1.0, 0.0]
+
+    gate = sg.SpeakerGate(fabrica)
+    threads = [threading.Thread(target=gate._ext) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(construidos) == 1
+
+
+def test_warm_loads_the_model_at_start_and_skips_it_without_the_model(env, monkeypatch):
+    Path(sg.MODEL).write_bytes(b"x")  # o modelo existe: o aquecimento deve carregá-lo
+    construidos = []
+
+    def fabrica(model):
+        construidos.append(model)
+        return lambda samples: [1.0, 0.0]
+
+    gate = sg.SpeakerGate(fabrica)
+    gate.warm()
+    assert len(construidos) == 1
+    monkeypatch.setattr(sg, "MODEL", str(env / "sem-modelo.onnx"))
+    outro = []
+    sg.SpeakerGate(lambda model: outro.append(model) or (lambda s: [1.0, 0.0])).warm()
+    assert outro == []

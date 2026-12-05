@@ -295,6 +295,7 @@ async def main() -> None:
         ota_tls = None
     ota_kick = otaloop.Kick()
     speaker_gate = spkgate.SpeakerGate()
+    asyncio.get_running_loop().run_in_executor(None, speaker_gate.warm)  # M2: o modelo carrega na partida
     notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
     kick = ota_kick.kick
 
