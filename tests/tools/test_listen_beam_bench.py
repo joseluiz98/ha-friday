@@ -124,3 +124,12 @@ def test_settle_delay_after_each_routing_switch(tmp_path):
         bench.medir(FakeLink(), lambda link, theta: True, 178.0, ciclos=1, segundos=1.0, saida=str(tmp_path),
                     pausa_s=2.0, gravar=lambda link, s: ([-33.0], [0.0]))
     assert [c.args[0] for c in sleep.call_args_list] == [2.0, 2.0]
+
+
+def test_empty_rms_block_in_the_run_stops_it_and_keeps_the_raw_file(tmp_path):
+    # a dead arecord returns an empty block: the run stops at that block, not at the end, and the raw file exists
+    import pytest
+    with pytest.raises(ValueError, match="bloco A sem RMS"):
+        bench.medir(FakeLink(), lambda link, theta: True, 178.0, ciclos=1, segundos=1.0, saida=str(tmp_path),
+                    pausa_s=0, gravar=lambda link, s: ([], []))
+    assert (tmp_path / "dados_brutos.json").exists()

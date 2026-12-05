@@ -162,6 +162,8 @@ def medir(link, rotear, theta: float, ciclos: int, segundos: float, saida: str, 
                 rms[estado].extend(r)
                 az[estado].extend(s)
                 _salvar_bruto(saida, theta, rms, az)
+                if not r:  # arecord morto: para no bloco, não no fim do ciclo de 6 minutos
+                    raise ValueError(f"bloco {estado} sem RMS: o arecord não gravou nada (ver o log do Pi)")
     finally:
         rotear(link, None)  # always back to today's routing
     return {"A": resumir(rms["A"], az["A"]), "B": resumir(rms["B"], az["B"])}
