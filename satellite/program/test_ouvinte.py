@@ -52,6 +52,23 @@ def _fabrica_quebrada(**kw):
     raise RuntimeError("sem modelo")
 
 
+def _fabrica_travada(**kw):
+    """Worker que nunca lê a fila: a fila enche e fica parada, do jeito que os testes de fila precisam."""
+    time.sleep(30)
+    return _ModeloFalso()
+
+
+def _drenar(fila, n, prazo=2.0):
+    """Lê n mensagens de uma fila do multiprocessing (espera a thread de envio escrever no pipe)."""
+    out, t0 = [], time.monotonic()
+    while len(out) < n and time.monotonic() - t0 < prazo:
+        try:
+            out.append(fila.get(timeout=0.05))
+        except queue.Empty:
+            pass
+    return out
+
+
 def _quadro(valor=0, n=1280):
     return array.array("h", [valor] * n).tobytes()
 
@@ -113,11 +130,12 @@ class TestCorrer(unittest.TestCase):
         self.assertEqual(fab.n, 2)  # a 1ª troca muda a chave; a 2ª (só o modo) não recarrega
         self.assertEqual([r[0] for r in out], [1])
 
-    def test_reiniciar_resets_and_drops_queued_frames(self):
+    def test_reiniciar_resets_and_scores_later_frames(self):
+        # o worker só zera o estado; quem descarta os quadros velhos é quem pede o reinício (Ouvinte.reiniciar)
         fab = _Fabrica()
         out, fab = self._rodar([("quadro", 1, _quadro()), ("reiniciar",), ("quadro", 2, _quadro()),
                                 ("quadro", 3, _quadro()), ("fim",)], fab=fab)
-        self.assertEqual([r[0] for r in out], [1])  # 2 e 3 estavam na fila atrás do reinício e foram descartados
+        self.assertEqual([r[0] for r in out], [1, 2, 3])
         self.assertEqual(fab.ultimo.resets, 1)
 
     def test_model_build_error_is_reported_once_and_exits(self):
@@ -135,13 +153,47 @@ class TestOuvinteProcesso(unittest.TestCase):
         if self.o is not None:
             self.o.parar()
 
+    def _travado(self):
+        """Worker vivo mas parado (não lê a fila): a fila fica exatamente como o caller a deixou."""
+        self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_travada, vad=_VadFalso())
+        return self.o
+
     def test_enviar_never_blocks_when_full(self):
-        self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_falsa, vad=_VadFalso())
-        self.o.parar()  # sem leitor: a fila enche e enviar tem de recusar sem esperar
+        o = self._travado()
         t0 = time.monotonic()
-        aceitos = [self.o.enviar(i, _quadro()) for i in range(26)]
+        aceitos = [o.enviar(i, _quadro()) for i in range(26)]
         self.assertLess(time.monotonic() - t0, 2.0)
         self.assertEqual(aceitos, [True] * 25 + [False])
+
+    def test_reiniciar_drops_stale_frames_and_keeps_fresh_ones(self):
+        o = self._travado()
+        for i in range(3):
+            o.enviar(i, _quadro())
+        self.assertTrue(o.reiniciar())
+        self.assertTrue(o.enviar(4, _quadro()))
+        fila = _drenar(o._entrada, 2)
+        self.assertEqual([m[0] for m in fila], ["reiniciar", "quadro"])
+        self.assertEqual(fila[1][1], 4)
+
+    def test_reiniciar_keeps_pending_cfg_and_drops_stale_frames_on_full_queue(self):
+        o = self._travado()
+        for i in range(24):
+            o.enviar(i, _quadro())
+        cfg = {"limiar_verificador": 0.5}
+        self.assertTrue(o.atualizar_cfg(cfg))  # fila cheia: 24 quadros + cfg
+        self.assertTrue(o.reiniciar())
+        self.assertEqual(_drenar(o._entrada, 2), [("cfg", cfg), ("reiniciar",)])
+
+    def test_parar_on_full_queue_returns_and_closes(self):
+        o = self._travado()
+        for i in range(25):
+            o.enviar(i, _quadro())
+        t0 = time.monotonic()
+        o.parar()
+        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertFalse(o.vivo())
+        self.assertFalse(o.enviar(99, _quadro()))  # depois de parar: recusa sem levantar
+        self.assertEqual(o.resultados(), [])
 
     def test_process_spawn_round_trip(self):
         self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_falsa, vad=_VadFalso())

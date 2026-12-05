@@ -5,6 +5,7 @@ threads), prazo curto e nunca levanta — uma falha de USB vira uma linha de log
 reabre a placa. O firmware não guarda nada (# nunca SAVE_CONFIGURATION: desde o 2.0.9 ele gravaria o feixe travado), por
 isso `apply_startup` reaplica tudo a cada partida do programa, começando por soltar a trava de feixe.
 """
+import json
 import math
 import os
 import sys
@@ -154,6 +155,9 @@ def rotear_ocioso(link: XvfLink, theta_deg: float | None) -> bool:
 def apply_startup(link: XvfLink, cfg: dict, mudo: bool, theta_deg: float | None = None) -> None:
     """Na partida do programa: solta a trava (nunca fica presa depois de um crash), roteamento ocioso (`rotear_ocioso`),
     atraso do `config.json` e o pino de mudo com o estado gravado."""
-    rotear_ocioso(link, theta_deg)
+    if not rotear_ocioso(link, theta_deg) and theta_deg is not None:
+        log = getattr(link, "_log", None)  # uma linha por evento, como o resto do canal (nunca por quadro)
+        if log:
+            log(json.dumps({"listen_routing": "fallback", "theta_deg": theta_deg}))
     link.write("AUDIO_MGR_SYS_DELAY", [int(cfg.get("xvf_sys_delay", SYS_DELAY_PADRAO))])
     link.write("GPO_WRITE_VALUE", [PINO_MUDO, 1 if mudo else 0])

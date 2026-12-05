@@ -7,11 +7,9 @@ corpo (`correr`) e qualquer fábrica de teste são funções de topo. Sem numpy 
 ler as amostras, e o modelo/VAD padrão (openwakeword) só são importados dentro de `correr`.
 """
 import array
-import collections
 import multiprocessing
 import os
 import queue
-import sys
 import time
 
 import oww_patch
@@ -44,15 +42,37 @@ def _avisar(texto):
     print(texto, flush=True)
 
 
-def _descartar_quadros(entrada, pendentes):
-    """Tira da fila os quadros ainda não lidos; as outras mensagens (fim, cfg) ficam para depois, na mesma ordem."""
+def _tirar_quadros(fila) -> None:
+    """Tira da fila todos os quadros; as mensagens de controle (cfg, reiniciar, fim) voltam na mesma ordem."""
+    controle = []
     while True:
         try:
-            m = entrada.get_nowait()
+            # timeout curto: o get_nowait não vê o que a thread de envio do multiprocessing ainda não escreveu no pipe
+            m = fila.get(timeout=0.005)
         except queue.Empty:
-            return
+            break
         if m[0] != "quadro":
-            pendentes.append(m)
+            controle.append(m)
+    for m in controle:
+        try:
+            fila.put_nowait(m)
+        except queue.Full:
+            break
+
+
+def _colocar_na_fila(fila, msg) -> bool:
+    """Põe `msg` sem bloquear. Com a fila cheia, descarta só os quadros (`_tirar_quadros`) e tenta de novo uma vez."""
+    try:
+        fila.put_nowait(msg)
+        return True
+    except queue.Full:
+        pass
+    _tirar_quadros(fila)
+    try:
+        fila.put_nowait(msg)
+        return True
+    except queue.Full:
+        return False
 
 
 def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
@@ -67,9 +87,8 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
             vad = VAD()
         modelo, _ = palavra_modelo.criar(fabrica, cfg, _avisar)
         chave_modelo = palavra_modelo.chave(cfg)
-        pendentes = collections.deque()
         while True:
-            msg = pendentes.popleft() if pendentes else entrada.get()
+            msg = entrada.get()
             tipo = msg[0]
             if tipo == "fim":
                 return
@@ -80,8 +99,10 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
                 voz = float(vad.predict(x, frame_size=640))
                 saida.put((seq, {k: float(v) for k, v in pred.items()}, voz))
             elif tipo == "reiniciar":
+                # só zera o estado: os quadros antigos já foram tirados da fila por quem pediu o reinício
                 modelo.reset()
-                _descartar_quadros(entrada, pendentes)
+                if hasattr(vad, "reset"):
+                    vad.reset()
             elif tipo == "cfg":
                 cfg = msg[1]
                 if palavra_modelo.chave(cfg) != chave_modelo:
@@ -109,12 +130,17 @@ class Ouvinte:
         self._p = ctx.Process(target=correr, args=(self._entrada, self._saida, cfg, ganho_db, fabrica, vad), daemon=True)
         self._p.start()
         self._cpu_anterior = None  # (ticks, instante) da última leitura de cpu_pct
+        self._fechado = False
 
     def enviar(self, seq: int, pcm: bytes) -> bool:
         try:
             self._entrada.put_nowait(("quadro", seq, pcm))
             return True
         except queue.Full:
+            if not self.vivo():
+                self._fechar()
+            return False
+        except (ValueError, OSError):  # fila já fechada (depois de parar)
             return False
 
     def resultados(self) -> list:
@@ -124,11 +150,13 @@ class Ouvinte:
                 out.append(self._saida.get_nowait())
             except queue.Empty:
                 return out
+            except (ValueError, OSError):  # fila já fechada
+                return out
 
     def atraso_s(self) -> float:
         try:
             return self._entrada.qsize() * QUADRO_S
-        except NotImplementedError:  # macOS
+        except (NotImplementedError, ValueError, OSError):  # macOS, ou fila fechada
             return 0.0
 
     def vivo(self) -> bool:
@@ -156,33 +184,44 @@ class Ouvinte:
             pass
         return 0.0
 
-    def _colocar(self, msg) -> bool:
-        """Não bloqueia: com a fila cheia, esvazia os quadros (o modelo os descartaria) e tenta de novo uma vez."""
+    def _enviar_controle(self, msg) -> bool:
+        if self._fechado or not self.vivo():
+            return False
         try:
-            self._entrada.put_nowait(msg)
-            return True
-        except queue.Full:
-            pass
-        while True:
-            try:
-                self._entrada.get_nowait()
-            except queue.Empty:
-                break
-        try:
-            self._entrada.put_nowait(msg)
-            return True
-        except queue.Full:
+            return _colocar_na_fila(self._entrada, msg)
+        except (ValueError, OSError):  # fila fechada
             return False
 
     def reiniciar(self) -> bool:
-        return self._colocar(("reiniciar",))
+        """Descarta os quadros já na fila (são anteriores ao reinício) e manda o reinício; o que vier depois é lido."""
+        if self._fechado or not self.vivo():
+            return False
+        try:
+            _tirar_quadros(self._entrada)
+        except (ValueError, OSError):
+            return False
+        return self._enviar_controle(("reiniciar",))
 
     def atualizar_cfg(self, cfg) -> bool:
-        return self._colocar(("cfg", cfg))
+        return self._enviar_controle(("cfg", cfg))
+
+    def _fechar(self) -> None:
+        """Solta as filas sem esperar o que ficou nelas: o processo de saída não pode travar num pipe cheio."""
+        if self._fechado:
+            return
+        self._fechado = True
+        for fila in (self._entrada, self._saida):
+            try:
+                if fila is self._entrada:
+                    fila.cancel_join_thread()
+                fila.close()
+            except (ValueError, OSError):
+                pass
 
     def parar(self) -> None:
-        self._colocar(("fim",))
+        self._enviar_controle(("fim",))
         self._p.join(timeout=PRAZO_FIM_S)
         if self._p.is_alive():
             self._p.terminate()
             self._p.join(timeout=1.0)
+        self._fechar()
