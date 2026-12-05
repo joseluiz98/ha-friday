@@ -46,6 +46,8 @@ class Turnos:
         self.whisper = bool(whisper)
         self.wake_word = wake_word
         self.numero = 0
+        self._corte_portao = 0       # I7: turnos do portão até este número já pertencem a uma conversa encerrada
+        self._portao_turnos = None   # I7: quantos turnos o portão já abriu (função, ligada pelo bot)
         self._novo()
 
     def _novo(self):
@@ -66,10 +68,24 @@ class Turnos:
         if "frames" in d or "by" in d:
             self._two_beam = dict(d)
 
-    def portao_voz(self, d):
-        """Registro do portão de voz deste turno (PortaoDeVoz, ao encerrar o turno)."""
-        if isinstance(d, dict) and d:
-            self._speaker_gate = dict(d)
+    def ligar_portao(self, turnos_abertos):
+        """I7: `turnos_abertos()` devolve quantos turnos o portão já abriu (PortaoDeVoz.turnos_abertos)."""
+        self._portao_turnos = turnos_abertos
+
+    def portao_voz(self, d, n=None, agora=None):
+        """Registro do portão de voz (PortaoDeVoz, ao encerrar o turno n do portão).
+
+        Devolve uma linha própria quando o turno não pertence a esta conversa: descartado (sem resposta da Friday)
+        ou fechado depois da fala da Friday. Senão, guarda o registro para a linha desta conversa."""
+        if not (isinstance(d, dict) and d):
+            return None
+        if d.get("action") == "dropped" or (n is not None and n <= self._corte_portao):
+            self.numero += 1
+            return _linha(self.chave, self.sessao, self.alvo, "", "", True, None, None, [], self.numero,
+                          agora if agora is not None else 0.0, self.whisper, speaker_gate=dict(d),
+                          pi_turns=self.pi_turns, turn_mode=self.turn_mode)
+        self._speaker_gate = dict(d)
+        return None
 
     def usuario(self, texto: str, agora: float):
         self._usuario.append(texto)
@@ -103,6 +119,8 @@ class Turnos:
         return {"pieces": len(ts), "spanMs": ms(ts[-1] - ts[0]), "maxGapMs": ms(max(pausas, default=0.0))}
 
     def ela_parou(self, agora: float):
+        if self._portao_turnos is not None:  # I7: o que o portão abrir depois disto não é deste turno
+            self._corte_portao = max(self._corte_portao, self._portao_turnos())
         if not self._ela and not self._usuario:
             return None
         self.numero += 1

@@ -337,6 +337,33 @@ class TestPortaoDeVozNoRegistro(unittest.TestCase):
         t.usuario("de novo", 3.0)
         self.assertNotIn("speakerGate", t.ela_parou(4.0))
 
+    def test_turno_descartado_vira_linha_propria(self):
+        # I7: um turno que o portão descartou não tem resposta; sem linha própria o registro se perdia
+        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        linha = t.portao_voz({"action": "dropped", "heldMs": 3000, "threshold": 0.47, "windows": [],
+                              "activationId": None}, 2, datetime(2026, 10, 6, 13, 0, 5, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(linha["prompt"], "")
+        self.assertEqual(linha["speakerGate"]["action"], "dropped")
+        self.assertEqual(linha["turnMode"], "pi")
+        self.assertEqual(linha["ts"], "2026-10-06T13:00:05.000Z")
+        self.assertTrue(set(linha) >= CAMPOS)
+
+    def test_registro_tardio_nao_vai_para_o_turno_seguinte(self):
+        # I7: um turno do portão que só fecha depois da fala da Friday não pode cair no turno seguinte
+        t = rc.Turnos("k", "s", "a", pi_turns=True)
+        t.ligar_portao(lambda: 2)               # turno 2 do portão já estava aberto quando a Friday parou
+        t.usuario("primeira", 1.0)
+        t.portao_voz({"action": "forwarded", "heldMs": 3000, "threshold": 0.47, "windows": []}, 1)
+        t.ela("resposta")
+        r = t.ela_parou(3.0)
+        self.assertEqual(r["speakerGate"]["action"], "forwarded")
+        tardio = t.portao_voz({"action": "trimmed", "heldMs": 4000, "threshold": 0.47, "windows": []}, 2, 5.0)
+        self.assertEqual(tardio["speakerGate"]["action"], "trimmed")
+        self.assertEqual(tardio["prompt"], "")
+        t.usuario("segunda", 6.0)
+        t.ela("ok")
+        self.assertNotIn("speakerGate", t.ela_parou(7.0))
+
 
 
 if __name__ == "__main__":

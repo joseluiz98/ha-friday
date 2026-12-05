@@ -1760,7 +1760,9 @@ async def bot(runner_args: RunnerArguments):
     def ao_registrar_portao(rec, n):
         """Um turno decidido pelo portão de voz: vai para o registro do Jarvis; o id da ativação só no 1º."""
         aid = sm.activation_id(corpo) if n == 1 else None
-        turnos.portao_voz(rec | ({"activationId": aid} if aid else {}))
+        linha = turnos.portao_voz(rec | ({"activationId": aid} if aid else {}), n, datetime.now().timestamp())
+        if linha:  # I7: turno descartado ou fechado depois da fala: linha própria, não a do turno seguinte
+            GRAVADOR.enviar(linha)
         melhor = max(rec["windows"], key=lambda w: w["score"], default=None)
         logger.info(f"voice-gate [{sessao}] action={rec['action']} heldMs={rec['heldMs']} "
                     f"best={melhor['person'] if melhor else None}")
@@ -1770,6 +1772,8 @@ async def bot(runner_args: RunnerArguments):
     portao = vg.PortaoDeVoz(satelite_id, vg.cliente_pontuar, vg.cliente_refinar, ao_registrar_portao,
                             guarda_audio, vg.reportar_fail_open, sessao=sessao) \
         if pi_turns and sm.voice_gate(corpo) else None
+    if portao:
+        turnos.ligar_portao(lambda: portao.turnos_abertos)  # I7
     if portao:  # uma vez por início de sessão: apaga os dias de áudio retido com mais de 7 dias
         _manter(asyncio.create_task(asyncio.to_thread(guarda_audio.podar, time.time())))
     sem_resposta = wm.SemResposta(10.0, satelite_id) if pi_turns else None

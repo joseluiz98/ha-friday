@@ -426,6 +426,11 @@ class PortaoDeVoz(FrameProcessor):
     def ultimo_descartado(self) -> bool:
         return self._ultimo_descartado
 
+    @property
+    def turnos_abertos(self) -> int:
+        """Quantos turnos o portão já abriu nesta conversa (I7: o registro separa o que é de cada conversa)."""
+        return self._n
+
     # ---- quadros -----------------------------------------------------------
 
     async def process_frame(self, frame, direction):
