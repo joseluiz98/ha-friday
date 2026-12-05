@@ -145,6 +145,13 @@ class TestRoteamentoOcioso(unittest.TestCase):
         xvf_link.apply_startup(self.link, {}, mudo=False, theta_deg=178)
         self.assertEqual([m for m in self.log if "listen_routing" in m], [])
 
+    def test_apply_startup_returns_the_routing_result(self):
+        # I5: o programa acompanha o que a placa confirmou, não o que pediu
+        self.dev.valores["AUDIO_MGR_OP_L"] = [8, 0]
+        self.assertFalse(xvf_link.apply_startup(self.link, {}, mudo=False, theta_deg=178))
+        self.dev.valores["AUDIO_MGR_OP_L"] = [6, 0]
+        self.assertTrue(xvf_link.apply_startup(self.link, {}, mudo=False, theta_deg=178))
+
     def test_apply_startup_with_theta_uses_idle_routing(self):
         self.dev.valores["AUDIO_MGR_OP_L"] = [6, 0]
         xvf_link.apply_startup(self.link, {"xvf_sys_delay": 3}, mudo=False, theta_deg=178)

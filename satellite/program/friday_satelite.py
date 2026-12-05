@@ -112,7 +112,10 @@ class Satelite:
         self.xvf = xvf_link.XvfLink() if self.placa == "xvf3800" else None
         self._escuta_init()  # Tarefa 12 (tv-proof): feixe de escuta só no XVF3800; a direção aprendida vale na partida
         if self.xvf is not None:
-            xvf_link.apply_startup(self.xvf, self.cfg, mudo=bool(self.cfg.get("mudo")), theta_deg=self._roteado)
+            ok = xvf_link.apply_startup(self.xvf, self.cfg, mudo=bool(self.cfg.get("mudo")), theta_deg=self._roteado)
+            self._roteio_ok = bool(ok)  # I5: o cache segue o que a placa confirmou, não o que se pediu
+            if not ok:
+                self._roteio_retry_em = time.monotonic() + 10.0
         # USB read failures seen by the link at the last wake-word log line (the log reports the difference)
         self._falhas_leitura_antes = getattr(self.xvf, "falhas_leitura", 0) if self.xvf is not None else 0
         # 17/11 (DOA v0): direção e trava de feixe só no XVF; a regra lê o switch Beam lock a cada palavra
@@ -1132,10 +1135,12 @@ class Satelite:
         print(json.dumps({"tv_direction": {"started": True, "historico_deg": r1(
             None if hist is None else math.degrees(hist) % 360)}}), flush=True)
         self.doa_regra.ocupada = True
+        self._ocioso_ok = False
 
         def correr():
             try:
-                r = doa.aprender_tv(self.xvf, time.monotonic, time.sleep, lambda: self.maestro.estado != "parada", hist)
+                r = doa.aprender_tv(self.xvf, time.monotonic, time.sleep, lambda: self.maestro.estado != "parada", hist,
+                                    ocioso=self._ocioso_depois_de_aprender)
             except Exception as e:  # noqa: BLE001
                 r = {"result": "refused", "reason": "error", "azimuth_deg": None, "elevation_deg": None,
                      "spread_deg": None, "frames": 0, "energy_by_elevation": []}
@@ -1144,7 +1149,21 @@ class Satelite:
             self.loop.call_soon_threadsafe(self._fim_aprender_tv, r)
         threading.Thread(target=correr, daemon=True, name="aprender-tv").start()
 
+    def _alvo_escuta_agora(self):
+        """Onde o canal 0 deve ficar agora: o feixe de escuta (graus) quando ele está ligado e a parada; senão None."""
+        if not self._escuta_on() or not self.feixe.ligado or self.maestro.estado != "parada":
+            return None
+        return self.feixe.theta_deg
+
+    def _ocioso_depois_de_aprender(self):
+        """I5: o fim do aprender_tv (na thread dele) volta ao roteamento que o programa quer agora, não ao de fábrica."""
+        self._ocioso_ok = bool(xvf_link.rotear_ocioso(self.xvf, self._alvo_escuta_agora()))
+
     def _fim_aprender_tv(self, r):
+        # I5: o aprendizado mexeu nos registradores do canal 0: o cache do roteamento deixa de valer
+        self._roteado, self._roteio_ok = None, self._ocioso_ok
+        if not self._ocioso_ok:
+            self._roteio_retry_em = time.monotonic() + 10.0
         if r.get("result") == "stored":
             try:
                 mud = {"tv_azimuth_deg": r["azimuth_deg"], "tv_elevation_deg": r["elevation_deg"]}
@@ -1253,6 +1272,7 @@ class Satelite:
         self.resumo = resumo_hora.ResumoHora()  # Tarefa 13: contadores da hora do feixe de escuta
         self._hora_chave, self._amostra_em, self._tique_mono = None, -math.inf, None
         self._calibracao = None  # Tarefa 13: lista de quadros do canal 0 enquanto a calibração captura
+        self._ocioso_ok = True  # I5: se o roteamento ocioso que o aprendizado da TV deixou na placa foi confirmado
         if self._escuta_on():
             self._escuta_aprender(time.time(), time.monotonic())
             if self.feixe.quer_ligado(time.time()):
@@ -1294,8 +1314,9 @@ class Satelite:
             # com a conversa aberta (ou logo depois dela) a taxa do USB não vale: o worker nem recebe quadros
             em_conversa = self._conversa_escuta
             em_graca = mono - self._parada_em < TAXA_GRACA_S
-            taxa = None if (em_conversa or em_graca) else self.taxa_captura.atual()
-            atraso = 0.0 if em_conversa else ov.atraso_s()
+            aquecendo = not ov.pronto()  # I4: o worker ainda carrega o modelo: taxa e fila não valem
+            taxa = None if (em_conversa or em_graca or aquecendo) else self.taxa_captura.atual()
+            atraso = 0.0 if (em_conversa or aquecendo) else ov.atraso_s()
             if not vivo:
                 self.ouvinte, self._ouvinte_erro = None, None
                 if ov.vivo():  # erro com o processo ainda de pé: sai numa thread (o parar espera até 2 s)
@@ -1348,8 +1369,10 @@ class Satelite:
                 print(json.dumps({"listen_worker_erro": msg}), flush=True)
 
     def _escuta_pronta(self) -> bool:
-        """Só entram quadros no worker com o feixe ligado e o roteamento dele aplicado."""
-        return self.feixe.ligado and self._roteado is not None and self._roteio_ok
+        """Só entram quadros no worker com o feixe ligado, o roteamento dele aplicado e sem o aprendizado da TV no
+        canal 0 (I5: o TV aprende com os feixes apontados para ela)."""
+        return (self.feixe.ligado and self._roteado is not None and self._roteio_ok
+                and not (self.doa_regra is not None and self.doa_regra.ocupada))
 
     def _escuta_ao_conectar(self, arg):
         """Conversa aberta: o feixe de escuta sai do ar. Se a trava de feixe da conversa não está nos registradores, o

@@ -2,7 +2,7 @@
 Reusa o `Base` do test_satelite_ligacao (o programa com a placa jabra); o XVF é ligado à mão nos testes.
 cd /homeassistant/dev/ha-friday-wt-tvproof/satellite/program && python3 -m unittest -q test_satelite_feixe_escuta
 """
-import contextlib, inspect, io, json, math, os, shutil, tempfile, time, unittest
+import asyncio, contextlib, inspect, io, json, math, os, shutil, tempfile, time, unittest
 from unittest import mock
 
 import fusao
@@ -26,6 +26,7 @@ class Worker:
         out, self.resultados_ = self.resultados_, []
         return out
     def atraso_s(self): return 0.0
+    def pronto(self): return True
     def reiniciar(self): self.reiniciado += 1; return True
     def parar(self): self.parado += 1
     def cpu_pct(self): return 0.0
@@ -363,6 +364,65 @@ class TestCiclo(Base2):
         self.s.cfg["comodo"] = "Sala"
         self.s._emitir_avisos([{"aviso": "listen_beam_moved", "from_deg": 1.0, "to_deg": 50.0, "t": 1.0}])
         self.assertEqual(self.s.emissor.eventos[-1][1]["device"], "Sala")
+
+
+class TestAprendizadoDoTvNoCanal0(Base2):
+    """I5: o aprendizado da TV usa o canal 0 (registradores da placa). Ao terminar, o roteamento do feixe de escuta
+    volta e o cache do programa acompanha a placa."""
+
+    async def test_aprender_tv_recebe_ocioso_que_reaplica_o_feixe_de_escuta(self):
+        self.ligar_escuta(theta=178.0)
+        self.s.feixe.quer_ligado(time.time())
+        self.s.maestro.estado = "parada"
+        self.s.doa_regra = mock.Mock(ocupada=False)
+        resposta = {"result": "refused", "reason": "aborted", "azimuth_deg": None, "elevation_deg": None,
+                    "spread_deg": None, "frames": 0, "energy_by_elevation": []}
+        with mock.patch.object(fs.doa, "aprender_tv", return_value=resposta) as aprender:
+            self.s._comecar_aprender_tv()
+            for _ in range(100):
+                if aprender.called:
+                    break
+                await asyncio.sleep(0.01)
+            ocioso = aprender.call_args.kwargs.get("ocioso")
+            self.assertTrue(callable(ocioso))
+            ocioso()  # o fim do aprendizado, como a rotina o chama no finally
+        self.assertEqual(self.roteios[-1], 178.0)
+
+    async def test_fim_do_aprendizado_zera_o_cache_e_o_feixe_volta(self):
+        self.ligar_escuta(theta=178.0)
+        self.s.feixe.quer_ligado(time.time())
+        self.s.maestro.estado = "parada"
+        self.s._roteado, self.s._roteio_ok = 178.0, True
+        self.s._ocioso_ok = True
+        self.s._fim_aprender_tv({"result": "refused", "reason": "aborted"})
+        self.assertIsNone(self.s._roteado)
+        self.s._escuta_avaliar(time.time())
+        self.assertEqual(self.roteios[-1], 178.0)
+
+    async def test_nao_entra_quadro_no_worker_enquanto_o_tv_aprende(self):
+        self.ligar_escuta(theta=178.0)
+        self.s.feixe.quer_ligado(time.time())
+        self.s.maestro.estado = "parada"
+        self.s._roteado, self.s._roteio_ok = 178.0, True
+        self.s.doa_regra = mock.Mock(ocupada=False)
+        self.assertTrue(self.s._escuta_pronta())
+        self.s.doa_regra.ocupada = True
+        self.assertFalse(self.s._escuta_pronta())
+
+
+class TestWorkerEmAquecimento(Base2):
+    async def test_worker_que_ainda_carrega_o_modelo_nao_aciona_a_guarda(self):
+        # I4: a carga do modelo no Pi não pode parecer taxa baixa nem fila cheia
+        self.ligar_escuta(theta=178.0)
+        self.s.feixe.quer_ligado(time.time())
+        self.s.maestro.estado = "parada"
+        w = Worker()
+        w.pronto = lambda: False
+        self.s.ouvinte = w
+        with mock.patch.object(self.s.taxa_captura, "atual", return_value=0.5):
+            self.s._escuta_saude_em = -math.inf
+            self.s.tique()
+        self.assertIsNone(self.s.feixe.retentar_em)
 
 
 class TestTravaNaConversa(Base2):

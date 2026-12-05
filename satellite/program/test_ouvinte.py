@@ -81,6 +81,15 @@ def _esperar(obter, n, prazo=10.0):
     return out
 
 
+def _esperar_pronto(o, prazo=20.0):
+    """I4: espera o worker dizer que está pronto (o modelo carregou); lê as saídas para o Ouvinte ver o aviso."""
+    t0 = time.monotonic()
+    while not o.pronto() and time.monotonic() - t0 < prazo:
+        o.resultados()
+        time.sleep(0.02)
+    return o.pronto()
+
+
 class TestGanho(unittest.TestCase):
     def test_gain_clips(self):
         cheio = array.array("h", [32767, -32768]).tobytes()
@@ -116,7 +125,7 @@ class TestCorrer(unittest.TestCase):
                 out.append(sai.get_nowait())
             except queue.Empty:
                 break
-        return out, fab
+        return [m for m in out if m != ("pronto",)], fab
 
     def test_worker_returns_scores_per_seq(self):
         out, _ = self._rodar([("quadro", 1, _quadro()), ("quadro", 2, _quadro()), ("fim",)])
@@ -138,6 +147,14 @@ class TestCorrer(unittest.TestCase):
         self.assertEqual([r[0] for r in out], [1, 2, 3])
         self.assertEqual(fab.ultimo.resets, 1)
 
+    def test_worker_says_pronto_once_the_model_is_built(self):
+        ent, sai = queue.Queue(), queue.Queue()
+        ent.put(("fim",))
+        t = threading.Thread(target=ouvinte.correr, args=(ent, sai, {}, 0.0, _Fabrica(), _VadFalso()), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertEqual(sai.get_nowait(), ("pronto",))
+
     def test_model_build_error_is_reported_once_and_exits(self):
         out, _ = self._rodar([("quadro", 1, _quadro()), ("fim",)], fab=_Fabrica(falha=True))
         self.assertEqual(len(out), 1)
@@ -154,9 +171,32 @@ class TestOuvinteProcesso(unittest.TestCase):
             self.o.parar()
 
     def _travado(self):
-        """Worker vivo mas parado (não lê a fila): a fila fica exatamente como o caller a deixou."""
+        """Worker vivo mas parado (não lê a fila): a fila fica exatamente como o caller a deixou. Marcado como pronto
+        (I4): sem isso o Ouvinte recusa quadros antes do aviso do worker."""
         self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_travada, vad=_VadFalso())
+        self.o._pronto = True
         return self.o
+
+    def test_frames_wait_for_the_worker_to_be_pronto(self):
+        # I4: enquanto o modelo carrega, nada entra na fila nem conta como atraso
+        self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_travada, vad=_VadFalso())
+        self.assertFalse(self.o.pronto())
+        self.assertFalse(self.o.enviar(1, _quadro()))
+        self.assertEqual(self.o._entrada.qsize(), 0)
+        self.assertEqual(self.o.atraso_s(), 0.0)
+
+    def test_startup_timeout_counts_as_dead(self):
+        # I4: um worker que não fica pronto dentro do prazo de partida conta como morto (worker_dead)
+        self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_travada, vad=_VadFalso())
+        self.assertTrue(self.o.vivo())
+        self.o._nascido -= ouvinte.ARRANQUE_S + 1.0
+        self.assertFalse(self.o.vivo())
+
+    def test_pronto_from_the_worker_opens_the_queue(self):
+        self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_falsa, vad=_VadFalso())
+        self.assertTrue(_esperar_pronto(self.o))
+        self.assertTrue(self.o.enviar(3, _quadro()))
+        self.assertEqual(_esperar(self.o.resultados, 1), [(3, {"friday": 0.25, "sexta_feira": 0.5}, 0.5)])
 
     def test_enviar_never_blocks_when_full(self):
         o = self._travado()
@@ -198,6 +238,7 @@ class TestOuvinteProcesso(unittest.TestCase):
     def test_process_spawn_round_trip(self):
         self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_falsa, vad=_VadFalso())
         self.assertTrue(self.o.vivo())
+        self.assertTrue(_esperar_pronto(self.o))
         self.assertTrue(self.o.enviar(7, _quadro()))
         res = _esperar(self.o.resultados, 1)
         self.assertEqual(res, [(7, {"friday": 0.25, "sexta_feira": 0.5}, 0.5)])

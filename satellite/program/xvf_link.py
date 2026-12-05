@@ -152,12 +152,14 @@ def rotear_ocioso(link: XvfLink, theta_deg: float | None) -> bool:
     return False
 
 
-def apply_startup(link: XvfLink, cfg: dict, mudo: bool, theta_deg: float | None = None) -> None:
+def apply_startup(link: XvfLink, cfg: dict, mudo: bool, theta_deg: float | None = None) -> bool:
     """Na partida do programa: solta a trava (nunca fica presa depois de um crash), roteamento ocioso (`rotear_ocioso`),
-    atraso do `config.json` e o pino de mudo com o estado gravado."""
-    if not rotear_ocioso(link, theta_deg) and theta_deg is not None:
+    atraso do `config.json` e o pino de mudo com o estado gravado. Devolve se o roteamento foi confirmado pela placa (I5)."""
+    ok = rotear_ocioso(link, theta_deg)
+    if not ok and theta_deg is not None:
         log = getattr(link, "_log", None)  # uma linha por evento, como o resto do canal (nunca por quadro)
         if log:
             log(json.dumps({"listen_routing": "fallback", "theta_deg": theta_deg}))
     link.write("AUDIO_MGR_SYS_DELAY", [int(cfg.get("xvf_sys_delay", SYS_DELAY_PADRAO))])
     link.write("GPO_WRITE_VALUE", [PINO_MUDO, 1 if mudo else 0])
+    return bool(ok)

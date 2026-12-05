@@ -18,6 +18,7 @@ import palavra_modelo
 FILA_MAX = 25          # 25 quadros de 80 ms = 2 s de atraso no máximo
 QUADRO_S = 0.08
 PRAZO_FIM_S = 2.0      # parar(): espera o processo sair antes de derrubá-lo
+ARRANQUE_S = 60.0      # I4: prazo para o worker ficar pronto (modelo carregado); além disso conta como morto
 _CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
@@ -87,6 +88,7 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
             vad = VAD()
         modelo, _ = palavra_modelo.criar(fabrica, cfg, _avisar)
         chave_modelo = palavra_modelo.chave(cfg)
+        saida.put(("pronto",))  # I4: o pai só manda quadros depois deste aviso
         while True:
             msg = entrada.get()
             tipo = msg[0]
@@ -131,8 +133,16 @@ class Ouvinte:
         self._p.start()
         self._cpu_anterior = None  # (ticks, instante) da última leitura de cpu_pct
         self._fechado = False
+        self._nascido = time.monotonic()  # I4: o prazo de partida conta a partir daqui
+        self._pronto = False
+
+    def pronto(self) -> bool:
+        """I4: o worker carregou o modelo e avisou ("pronto",), lido por `resultados`."""
+        return self._pronto
 
     def enviar(self, seq: int, pcm: bytes) -> bool:
+        if not self._pronto:  # I4: o modelo ainda carrega: o quadro não entra na fila
+            return False
         try:
             self._entrada.put_nowait(("quadro", seq, pcm))
             return True
@@ -147,20 +157,29 @@ class Ouvinte:
         out = []
         while True:
             try:
-                out.append(self._saida.get_nowait())
+                m = self._saida.get_nowait()
             except queue.Empty:
                 return out
             except (ValueError, OSError):  # fila já fechada
                 return out
+            if m == ("pronto",):  # I4: não é uma nota
+                self._pronto = True
+                continue
+            out.append(m)
 
     def atraso_s(self) -> float:
+        if not self._pronto:  # I4: enquanto carrega, a fila não conta como atrasada
+            return 0.0
         try:
             return self._entrada.qsize() * QUADRO_S
         except (NotImplementedError, ValueError, OSError):  # macOS, ou fila fechada
             return 0.0
 
     def vivo(self) -> bool:
-        return self._p.is_alive()
+        if not self._p.is_alive():
+            return False
+        # I4: um worker que não fica pronto dentro do prazo de partida conta como morto (worker_dead)
+        return self._pronto or time.monotonic() - self._nascido <= ARRANQUE_S
 
     def cpu_pct(self) -> float:
         """% de um núcleo desde a chamada anterior (a primeira chamada só marca o início); 0.0 se ilegível."""
