@@ -102,6 +102,19 @@ class TestGuarda(unittest.TestCase):
         self.assertTrue(f.quer_ligado(T0 + 700))
 
 
+class TestRelogio(unittest.TestCase):
+    def test_default_clock_is_wall_time_and_retry_at_is_epoch(self):
+        import time
+        f = feixe_escuta.FeixeEscuta()
+        agora = f.relogio()
+        self.assertLess(abs(agora - time.time()), 5.0)
+        f.aprendeu(_aprendido(178.0), agora)
+        f.quer_ligado(agora)
+        ev = f.saude(0.5, 0.0, True, agora)
+        self.assertEqual(ev[0]["state"], "off")
+        self.assertLess(abs(ev[0]["retry_at"] - (time.time() + 600)), 5.0)
+
+
 class TestConversaEConfig(unittest.TestCase):
     def test_conversation_turns_it_off_without_notice(self):
         f = _pronto()

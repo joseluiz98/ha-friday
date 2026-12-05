@@ -18,7 +18,13 @@ RETENTATIVA_S = 600.0
 
 
 class FeixeEscuta:
-    def __init__(self, relogio=time.monotonic, ligado_na_config: bool = True):
+    """Dono único de "o feixe de escuta está ligado?".
+
+    Todo argumento `agora` e todo `retry_at` são segundos de relógio de parede (epoch, como time.time()). O relógio
+    padrão é time.time, para que o aviso de pausa traga uma hora local correta.
+    """
+
+    def __init__(self, relogio=time.time, ligado_na_config: bool = True):
         self.relogio = relogio
         self.theta_deg = None
         self.ligado = False
