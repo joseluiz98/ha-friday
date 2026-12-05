@@ -1,4 +1,7 @@
-"""Speaker gate backend (spec 2026-11-26-two-beam-listening D7). The extractor is always a fake."""
+"""Speaker gate backend (spec 2026-11-26-two-beam-listening D7; CAM++ and profiles from the TV-proof spec).
+
+The extractor is always a fake, so the tests never load the real model.
+"""
 import base64
 import json
 import struct
@@ -33,6 +36,7 @@ def _fake(model):
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sg, "MODEL", str(tmp_path / "m.onnx"))
     monkeypatch.setattr(sg, "ENROLL_DIR", str(tmp_path / "enroll"))
+    monkeypatch.setattr(sg, "THRESH_DIR", str(tmp_path / "thresholds"))
     return tmp_path
 
 
@@ -41,47 +45,136 @@ def _pcm(marker, seconds=1.5):
     return struct.pack("<%dh" % n, *([marker] + [0] * (n - 1)))
 
 
+def _profile(env, person, vector, online=None):
+    d = env / "enroll" / SAT
+    d.mkdir(parents=True, exist_ok=True)
+    data = {"dim": len(vector), "vector": vector, "online": online or {"mean": None, "n": 0}, "source_mtime": 0}
+    (d / (person + ".json")).write_text(json.dumps(data))
+    return d / (person + ".json")
+
+
 def test_score_unavailable_without_model(env):
     assert sg.SpeakerGate(_fake).score(SAT, _pcm(1)) == {"available": False}
 
 
-def test_enroll_skips_jabra_folders_and_writes_mean(env):
+def test_enroll_reads_only_own_atual(env):
     (env / "m.onnx").write_bytes(b"x")
     root = env / "voices"
-    _wav(root / SAT / "vozes" / "person-a" / "a.wav", 1)
-    _wav(root / SAT / "vozes" / "person-a" / "b.wav", 2)
-    _wav(root / SAT / "vozes" / "jabra-speak-410" / "c.wav", 9)
-    _wav(root / SAT / "vozes" / "person-b" / "jabra-speak-410" / "d.wav", 9)
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _wav(root / SAT / "vozes" / "ana" / "jabra-speak-410" / "atual" / "b.wav", 9)
+    _wav(root / SAT / "vozes" / "ana" / "reprovado" / "c.wav", 9)
+    _wav(root / SAT / "vozes" / "ana" / "novo_x" / "d.wav", 9)
+    _wav(root / SAT / "vozes" / "ana" / "mic" / "e.wav", 9)
     res = sg.SpeakerGate(_fake).enroll(SAT, str(root))
-    assert res == {"person-a": 2}
-    vec = json.loads((env / "enroll" / SAT / "person-a.json").read_text())
-    assert vec["dim"] == 2 and vec["vector"] == pytest.approx([0.5, 0.5])
-    assert not (env / "enroll" / SAT / "jabra-speak-410.json").exists()
+    assert res == {"ana": 1}
+    data = json.loads((env / "enroll" / SAT / "ana.json").read_text())
+    assert data["dim"] == 2 and data["vector"] == pytest.approx([1.0, 0.0])
+    assert data["online"] == {"mean": None, "n": 0}
+    assert "source_mtime" in data
+
+
+def test_enroll_writes_mean_of_windows(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "b.wav", 2)
+    res = sg.SpeakerGate(_fake).enroll(SAT, str(root))
+    assert res == {"ana": 2}
+    vec = json.loads((env / "enroll" / SAT / "ana.json").read_text())["vector"]
+    assert vec == pytest.approx([0.5, 0.5])
+
+
+def test_enroll_removes_departed_person(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _profile(env, "resident2", [0.0, 1.0])
+    sg.SpeakerGate(_fake).enroll(SAT, str(root))
+    assert (env / "enroll" / SAT / "ana.json").exists()
+    assert not (env / "enroll" / SAT / "resident2.json").exists()
+
+
+def test_enroll_keeps_profiles_when_root_missing(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    assert sg.SpeakerGate(_fake).enroll(SAT, str(env / "no-such-root")) == {}
+    assert (env / "enroll" / SAT / "ana.json").exists()
 
 
 def test_enroll_skips_program_folders(env):
     (env / "m.onnx").write_bytes(b"x")
     root = env / "voices"
-    _wav(root / SAT / "vozes" / "person-a" / "a.wav", 1)
-    _wav(root / SAT / "vozes" / "_negativos" / "n.wav", 9)
-    _wav(root / SAT / "vozes" / "_cache" / "c.wav", 9)
-    assert sg.SpeakerGate(_fake).enroll(SAT, str(root)) == {"person-a": 1}
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    _wav(root / SAT / "vozes" / "_negativos" / "atual" / "n.wav", 9)
+    _wav(root / SAT / "vozes" / "_cache" / "atual" / "c.wav", 9)
+    assert sg.SpeakerGate(_fake).enroll(SAT, str(root)) == {"ana": 1}
 
 
 def test_score_picks_best_person(env):
     (env / "m.onnx").write_bytes(b"x")
-    d = env / "enroll" / SAT
-    d.mkdir(parents=True)
-    (d / "person-a.json").write_text(json.dumps({"dim": 2, "vector": [1.0, 0.0]}))
-    (d / "person-b.json").write_text(json.dumps({"dim": 2, "vector": [0.0, 1.0]}))
+    _profile(env, "ana", [1.0, 0.0])
+    _profile(env, "bia", [0.0, 1.0])
     gate = sg.SpeakerGate(_fake)
     r = gate.score(SAT, _pcm(1))
     assert r["available"]
-    assert r["best"] == "person-a" and r["score"] == pytest.approx(1.0) and r["scores"]["person-b"] == pytest.approx(0.0)
+    assert r["best"] == "ana" and r["score"] == pytest.approx(1.0) and r["scores"]["bia"] == pytest.approx(0.0)
     assert gate.score("sat-bbbbbb", _pcm(1))["best"] is None
 
 
-async def _client(env, remote_ok=True):
+def test_score_returns_threshold_default_047(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    assert sg.SpeakerGate(_fake).score(SAT, _pcm(1, 3.0))["threshold"] == 0.47
+
+
+def test_threshold_reads_per_satellite_file(env):
+    d = env / "thresholds"
+    d.mkdir()
+    (d / (SAT + ".json")).write_text(json.dumps({"threshold": 0.6, "calibrated_at": "x", "windows": 10}))
+    gate = sg.SpeakerGate(_fake)
+    assert gate.threshold(SAT) == 0.6
+    assert gate.threshold("sat-bbbbbb") == 0.47
+
+
+def test_refine_ignores_window_below_threshold_plus_005(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0])
+    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(2)) is False  # cos 0.0 < 0.52
+    assert json.loads(path.read_text())["online"]["n"] == 0
+
+
+def test_refine_moves_profile_but_keeps_enroll_anchor(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_fake)
+    assert gate.refine(SAT, "ana", _pcm(1)) is True  # cos 1.0 >= 0.52
+    data = json.loads(path.read_text())
+    assert data["vector"] == pytest.approx([1.0, 0.0])
+    assert data["online"]["n"] == 1
+    assert data["online"]["mean"] == pytest.approx([1.0, 0.0])
+    assert gate.score(SAT, _pcm(1))["scores"]["ana"] == pytest.approx(1.0)
+
+
+def test_refine_running_mean_and_cap(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0], online={"mean": [1.0, 0.0], "n": 199})
+    gate = sg.SpeakerGate(_fake)
+    # online mean [1,0] n=199 + window [1,0] (score 1.0): n goes to the cap of 200, mean stays [1,0]
+    assert gate.refine(SAT, "ana", _pcm(1)) is True
+    data = json.loads(path.read_text())
+    assert data["online"]["n"] == 200
+    assert data["online"]["mean"] == pytest.approx([1.0, 0.0])
+    # at the cap the update is exponential (alpha 1/200): n stays 200
+    assert gate.refine(SAT, "ana", _pcm(1)) is True
+    assert json.loads(path.read_text())["online"]["n"] == 200
+
+
+def test_refine_unknown_person_is_false(env):
+    (env / "m.onnx").write_bytes(b"x")
+    assert sg.SpeakerGate(_fake).refine(SAT, "nobody", _pcm(1)) is False
+
+
+async def _client(env):
     (env / "m.onnx").write_bytes(b"x")
     app = web.Application()
     sg.add_routes(app, sg.SpeakerGate(_fake))
@@ -109,5 +202,23 @@ async def test_route_rejects_bad_sat_id_and_length(env):
     async with await _client(env) as c:
         assert (await c.post("/v1/speaker_gate/score", json=_body(sat="../x"))).status == 400
         assert (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 0.2)))).status == 400
-        assert (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 3.5)))).status == 400
         assert (await c.post("/v1/speaker_gate/score", json={"sat_id": SAT, "pcm16_b64": "!!"})).status == 400
+
+
+async def test_score_route_rejects_more_than_3s(env):
+    async with await _client(env) as c:
+        r = await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 3.5)))
+        assert r.status == 400
+        assert (await r.json())["error"] == "length"
+        assert (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 3.0)))).status == 200
+
+
+async def test_refine_route(env):
+    _profile(env, "ana", [1.0, 0.0])
+    async with await _client(env) as c:
+        ok = await c.post("/v1/speaker_gate/refine", json={"sat_id": SAT, "person": "ana", "pcm16_b64": base64.b64encode(_pcm(1)).decode()})
+        assert ok.status == 200 and (await ok.json())["updated"] is True
+        bad = await c.post("/v1/speaker_gate/refine", json={"sat_id": SAT, "person": "../x", "pcm16_b64": base64.b64encode(_pcm(1)).decode()})
+        assert bad.status == 400
+        dots = await c.post("/v1/speaker_gate/refine", json={"sat_id": SAT, "person": "..", "pcm16_b64": base64.b64encode(_pcm(1)).decode()})
+        assert dots.status == 400
