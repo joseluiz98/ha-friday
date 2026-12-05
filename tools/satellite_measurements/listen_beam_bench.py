@@ -29,6 +29,7 @@ TOLERANCIA_DB = 1.0
 SOBREPOSICAO_MIN = 0.80
 SETORES = 12  # 30-degree sectors for the selected azimuth
 BLOCO_S = 0.5
+PAUSA_S = 2.0  # espera depois de cada troca de roteamento, para o transitório não entrar no bloco
 
 
 def estados(theta_deg: float) -> tuple[dict, dict]:
@@ -54,9 +55,14 @@ def _percentil(valores: list, p: float) -> float:
 
 
 def resumir(rms_db: list, az_rad: list) -> dict:
-    """Per-state summary: RMS percentiles of channel 1 (dB) and the 12-sector histogram of its selected azimuth."""
+    """Per-state summary: RMS percentiles of channel 1 (dB) and the 12-sector histogram of its selected azimuth.
+    Non-finite azimuths (NaN when no beam has speech) are not counted."""
+    if not rms_db:
+        raise ValueError("sem blocos de RMS neste estado: o arecord não gravou nada (ver o log do Pi)")
     hist = [0] * SETORES
     for rad in az_rad:
+        if not math.isfinite(rad):
+            continue
         graus = math.degrees(rad) % 360
         hist[min(SETORES - 1, int(graus // (360 / SETORES)))] += 1
     out = {nome: round(_percentil(rms_db, p), 2) for nome, p in PERCENTIS}
@@ -121,7 +127,7 @@ def _gravar_bloco(link, segundos: float) -> tuple[list, list]:
     fim = time.monotonic() + segundos
     while time.monotonic() < fim:
         sel = link.read("AUDIO_MGR_SELECTED_AZIMUTHS")
-        if sel and len(sel) >= 2 and sel[1] is not None:
+        if sel and len(sel) >= 2 and sel[1] is not None and math.isfinite(float(sel[1])):
             az.append(float(sel[1]))
         time.sleep(0.25)
     arec.terminate()
@@ -129,33 +135,54 @@ def _gravar_bloco(link, segundos: float) -> tuple[list, list]:
     return _canal1_rms_db(bytes(buf)), az
 
 
+def _salvar_bruto(saida: str, theta: float, rms: dict, az: dict) -> None:
+    """The raw per-block data, written after every block: a late failure keeps what was already measured."""
+    os.makedirs(saida, exist_ok=True)
+    bruto = {"theta_deg": theta, **{nome: {"rms_db": rms[nome], "az_rad": az[nome]} for nome in rms}}
+    with open(os.path.join(saida, "dados_brutos.json"), "w") as f:
+        json.dump(bruto, f)
+
+
+def medir(link, rotear, theta: float, ciclos: int, segundos: float, saida: str, pausa_s: float = PAUSA_S,
+          gravar=_gravar_bloco) -> dict:
+    """Runs the A/B blocks. A is written here; B goes through `rotear` (the satellite's own `rotear_ocioso`, which
+    confirms the routing on the board). Restores today's routing at the end, even on failure."""
+    a, _ = estados(theta)
+    rms = {"A": [], "B": []}
+    az = {"A": [], "B": []}
+    try:
+        for _ in range(ciclos):
+            for estado in ("A", "B"):
+                if estado == "A":
+                    _escrever(link, a)
+                elif not rotear(link, theta):
+                    raise RuntimeError("roteamento B recusado pela placa: o feixe de escuta não foi confirmado")
+                time.sleep(pausa_s)
+                r, s = gravar(link, segundos)
+                rms[estado].extend(r)
+                az[estado].extend(s)
+                _salvar_bruto(saida, theta, rms, az)
+    finally:
+        rotear(link, None)  # always back to today's routing
+    return {"A": resumir(rms["A"], az["A"]), "B": resumir(rms["B"], az["B"])}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--theta", type=float, default=178.0, help="listening beam azimuth in degrees")
     ap.add_argument("--ciclos", type=int, default=6)
     ap.add_argument("--segundos", type=float, default=30.0)
-    ap.add_argument("--saida", required=True, help="folder for resultado.json")
+    ap.add_argument("--pausa", type=float, default=PAUSA_S, help="settle delay after each routing switch (s)")
+    ap.add_argument("--saida", required=True, help="folder for resultado.json and dados_brutos.json")
     args = ap.parse_args(argv)
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "satellite", "program"))
     import xvf_link  # noqa: E402  (the satellite's own board link: one lock, never raises)
 
     link = xvf_link.XvfLink()
-    a, b = estados(args.theta)
-    rms = {"A": [], "B": []}
-    az = {"A": [], "B": []}
-    try:
-        for _ in range(args.ciclos):
-            for estado in (a, b):
-                _escrever(link, estado)
-                r, s = _gravar_bloco(link, args.segundos)
-                rms[estado["nome"]].extend(r)
-                az[estado["nome"]].extend(s)
-    finally:
-        xvf_link.rotear_ocioso(link, None)  # always back to today's routing
-    resumo_a = resumir(rms["A"], az["A"])
-    resumo_b = resumir(rms["B"], az["B"])
-    veredito = comparar(resumo_a, resumo_b)
-    resultado = {"theta_deg": args.theta, "A": resumo_a, "B": resumo_b, **veredito}
+    rotear = lambda lk, theta: xvf_link.rotear_ocioso(lk, theta)  # noqa: E731  (B = o feixe de escuta, confirmado)
+    resumos = medir(link, rotear, args.theta, args.ciclos, args.segundos, args.saida, args.pausa)
+    veredito = comparar(resumos["A"], resumos["B"])
+    resultado = {"theta_deg": args.theta, **resumos, **veredito}
     os.makedirs(args.saida, exist_ok=True)
     with open(os.path.join(args.saida, "resultado.json"), "w") as f:
         json.dump(resultado, f, indent=2)
