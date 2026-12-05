@@ -193,11 +193,6 @@ class DecisorTurno:
     def _avancar(self, acoes):
         """Estado ACEITO: transmite, e corta 3 s após a última janela aceita."""
         total = len(self._buf)
-        if self._primeiro:
-            # O primeiro turno nunca é cortado.
-            self._enviar(acoes, self._buf[self._enviado:total])
-            self._enviado = total
-            return
         k = self._ultima
         corte = self._fim_janela(k) + self._win
         if total < corte:

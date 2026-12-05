@@ -74,18 +74,21 @@ class TestDecisorTurno(unittest.TestCase):
         self.assertEqual(tipos(acoes), ["iniciar", "enviar", "parar"])
         self.assertEqual(d.registro()["action"], "forwarded_first_no_match")
 
-    def test_first_turn_accepted_never_trimmed(self):
+    def test_first_turn_accepted_is_trimmed_like_any_accepted_turn(self):
         d = DecisorTurno(True, 0.47)
         d.audio(s(3.0))
-        d.nota(0, 0.60, "jose")
-        d.audio(s(3.0))
+        d.nota(0, 0.60, "jose")          # aceita janela 0 (fim em 3.0 s)
+        d.audio(s(3.0))                  # chega a 6.0 s: janelas 1 e 2 pontuadas
         d.nota(1, 0.10, None)
-        d.audio(s(3.0))          # janela 2 cobre até 6.0 s
-        d.nota(2, 0.10, None)
-        self.assertNotIn("parar", tipos(d.audio(s(4.0))))
-        self.assertIsNone(d.registro()["trimmedAtS"])
-        self.assertEqual(d.fim_da_fala(), [("parar",)])
-        self.assertEqual(d.registro()["action"], "forwarded")
+        acoes = d.nota(2, 0.10, None)    # 3 s após o fim da janela 0 sem aceitar nada
+        self.assertEqual(tipos(acoes), ["parar"])
+        acoes = d.audio(s(1.0))
+        self.assertEqual(tipos(acoes), ["descartado"])
+        self.assertEqual(len(acoes[0][1]), 32000)
+        r = d.registro()
+        self.assertEqual(r["action"], "trimmed")
+        self.assertEqual(r["trimmedAtS"], 6.0)
+        self.assertEqual(d.fim_da_fala(), [])
 
     def test_followup_no_match_until_end_is_dropped(self):
         d = DecisorTurno(False, 0.47)
