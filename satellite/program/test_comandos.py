@@ -330,3 +330,22 @@ class TestAprenderTv(unittest.TestCase):
         r, ef = comandos.executar({"id": "1", "acao": "learn_tv_direction"}, None, None, 0, estado_maestro="parada")
         self.assertTrue(r["ok"])
         self.assertEqual(ef, [("aprender_tv", None)])
+
+
+class TestCalibrarVoz(Base):
+    """Tarefa 13: calibrate_voice_check só com o programa parado (senão `busy`)."""
+
+    def chamar(self, estado):
+        return comandos.executar({"acao": "calibrate_voice_check", "id": "c1"}, self.vol, self.tim, 1000.0,
+                                 estado_maestro=estado)
+
+    def test_parada_aceita_e_pede_a_captura(self):
+        r, ef = self.chamar("parada")
+        self.assertTrue(r["ok"])
+        self.assertEqual(ef, [("calibracao_voz", None)])
+
+    def test_fora_da_parada_recusa_com_busy(self):
+        for estado in ("ouvindo", "conectando", "cortada", "aguardando", None):
+            r, ef = self.chamar(estado)
+            self.assertEqual(r, {"id": "c1", "ok": False, "erro": "busy"}, estado)
+            self.assertEqual(ef, [], estado)

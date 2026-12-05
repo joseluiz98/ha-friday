@@ -32,6 +32,7 @@ import escuta
 import feixe_escuta
 import fusao
 import ouvinte as ouvinte_mod
+import resumo_hora
 from ativacao_detalhes import payload as payload_ativacao
 import negativos
 import palavras as pw
@@ -58,6 +59,9 @@ CFG = "/etc/friday-satelite/config.json"
 ID = "/etc/friday-satelite/id"
 SONS = "/home/jose/satelite/sons"
 TIMERS = "/home/jose/satelite/estado/timers.json"  # spec 2026-10-12 §2: sobrevive a reinício
+CALIBRACAO = "/home/jose/satelite/estado/calibracao.wav"  # Tarefa 13: 60 s do canal 0 para a checagem de voz
+CALIBRACAO_QUADROS = 750  # 750 quadros de 80 ms = 60 s
+CALIBRACAO_SEGUNDOS = 60
 DIRECOES = "/home/jose/satelite/estado/direcoes.ndjson"  # two-beam: where the callers said the word (7 days, for the TV calibration)
 TIMER_VOZ = os.environ.get("FRIDAY_TIMER_VOICE_DIR", "/home/jose/timer_voz")  # spec 2026-11-24: <id>.wav do aviso de cada timer
 # spec 2026-11-24: o aviso genérico de timer vem junto do programa (imagem e OTA), nunca depende do que o bot mandou
@@ -613,6 +617,9 @@ class Satelite:
                     arg = dict(arg, pi_turns=True)
                     self.maestro.turnos_pi(True)
                     self._comecar_dois_feixes()
+            if self._calibracao is not None:  # Tarefa 13: uma conversa aborta a captura da calibração
+                self._calibracao = None
+                print(json.dumps({"calibracao": "cancelada", "motivo": "conversa"}), flush=True)
             arg = self._escuta_ao_conectar(arg)  # Tarefa 12: conversa aberta: o feixe de escuta sai do ar
             self._linha_modo(pi, motivo)
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa
@@ -863,6 +870,13 @@ class Satelite:
                     resposta = dict(resposta, ok=False, erro="a calibração da TV já está em andamento")
                 else:
                     self._comecar_aprender_tv()
+            elif nome == "calibracao_voz":  # Tarefa 13: 60 s do canal 0 (só XVF, só com a conversa fechada: comandos)
+                if self.feixe is None:
+                    resposta = dict(resposta, ok=False, erro="sem a placa XVF3800")
+                elif self._calibracao is not None:
+                    resposta = dict(resposta, ok=False, erro="busy")
+                else:
+                    self._calibracao = []
             elif nome == "apresentacao":
                 self.evento("abrir_apresentacao", arg)
                 if self.maestro.estado != "conectando":
@@ -1147,7 +1161,7 @@ class Satelite:
                                    if pw.PRINCIPAL in por_palavra else {}, datetime.datetime.now(), por_palavra)
                 novo = cfgmod.validar_mudancas(self.cfg, pw.mudancas_de_config(self.cfg, aprovadas))
                 cfgmod.gravar(CFG, novo)
-                self.ao_mudar_config(novo)
+                self.ao_mudar_config(novo, origem="config")
             else:
                 self.vozes.guardar_reprovado(ident, pasta)  # 16/10: o último reprovado fica para diagnóstico
         except Exception as e:
@@ -1225,6 +1239,9 @@ class Satelite:
         self._parada_em = -math.inf  # monotonic do último parada: a taxa de captura espera TAXA_GRACA_S depois
         self.recentes0 = collections.deque(maxlen=PEDACOS_RECENTES)  # canal 0 (feixe de escuta): clipes do canal 0
         self.contexto0 = collections.deque(maxlen=375)
+        self.resumo = resumo_hora.ResumoHora()  # Tarefa 13: contadores da hora do feixe de escuta
+        self._hora_chave, self._amostra_em, self._tique_mono = None, -math.inf, None
+        self._calibracao = None  # Tarefa 13: lista de quadros do canal 0 enquanto a calibração captura
         if self._escuta_on():
             self._escuta_aprender(time.time(), time.monotonic())
             if self.feixe.quer_ligado(time.time()):
@@ -1232,6 +1249,7 @@ class Satelite:
 
     def _escuta_aprender(self, agora_wall, agora_mono):
         res = escuta.aprender(escuta.ARQUIVO, agora_wall)
+        print(json.dumps({"listen_direction": res}), flush=True)  # Tarefa 13: uma linha por dia (e no arranque)
         self._direcao_escuta = res
         self._ultimo_aprender = agora_mono
         self._emitir_avisos(self.feixe.aprendeu(res, agora_wall))
@@ -1432,8 +1450,72 @@ class Satelite:
             }
         return pub
 
+    def _resumo_tique(self, mono):
+        """Tarefa 13: a cada tique, o tempo com o feixe de escuta de fato ligado; a cada segundo, uma amostra; na
+        virada da hora, o resumo da hora que passou. Só no XVF3800 (o MK1 não tem feixe de escuta)."""
+        if self.feixe is None:
+            return
+        dt = 0.0 if self._tique_mono is None else min(mono - self._tique_mono, 1.0)
+        self._tique_mono = mono
+        if self._escuta_real():
+            self.resumo.ligado(dt)
+        if mono - self._amostra_em >= 1.0:
+            self._amostra_em = mono
+            ov = self.ouvinte
+            em_conversa = self._conversa_escuta
+            em_graca = mono - self._parada_em < TAXA_GRACA_S
+            taxa = None if (em_conversa or em_graca) else self.taxa_captura.atual()
+            if ov is None:
+                self.resumo.amostra(taxa, 0.0, None, None)
+            else:
+                self.resumo.amostra(taxa, 0.0 if em_conversa else ov.atraso_s(), ov.cpu_pct(), ov.rss_mb())
+        self._checar_hora(time.localtime())
+
+    def _checar_hora(self, agora_local):
+        """Na virada da hora, fecha o resumo da hora que passou e o imprime (o vcgencmd roda numa thread própria)."""
+        chave = (agora_local.tm_year, agora_local.tm_yday, agora_local.tm_hour)
+        if self._hora_chave is None:  # primeira leitura: a hora em curso não tem o que resumir
+            self._hora_chave = chave
+            return
+        if chave == self._hora_chave:
+            return
+        self._hora_chave = chave
+        snap = self.resumo.fechar(None)
+        threading.Thread(target=self._imprimir_resumo_hora, args=(snap,), daemon=True, name="resumo-hora").start()
+
+    def _imprimir_resumo_hora(self, snap):
+        snap["listen_hour"]["throttled"] = resumo_hora.ler_throttled()
+        print(json.dumps(snap), flush=True)
+
+    def _calibracao_quadro(self, pcm):
+        """Chamado pelo laço de captura a cada quadro do canal 0 (sem I/O): ao chegar a 60 s, a escrita vai à thread."""
+        cal = self._calibracao
+        if cal is None:
+            return
+        cal.append(pcm)
+        if len(cal) >= CALIBRACAO_QUADROS:
+            self._calibracao = None
+            threading.Thread(target=self._gravar_calibracao, args=(cal,), daemon=True, name="calibracao").start()
+
+    def _gravar_calibracao(self, quadros):
+        """WAV 16 kHz mono int16 do canal 0, depois o evento `calibracao` para o agente."""
+        try:
+            os.makedirs(os.path.dirname(CALIBRACAO), exist_ok=True)
+            tmp = CALIBRACAO + ".tmp"
+            with wave.open(tmp, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                w.writeframes(b"".join(quadros))
+            os.replace(tmp, CALIBRACAO)
+        except OSError as e:
+            print(json.dumps({"calibracao_erro": str(e)}), flush=True)
+            return
+        self.emissor.emitir("calibracao", {"arquivo": CALIBRACAO, "segundos": CALIBRACAO_SEGUNDOS})
+
     def tique(self):
         self._escuta_tique()  # Tarefa 12: saúde do worker, aprendizado diário, roteamento ocioso
+        self._resumo_tique(time.monotonic())  # Tarefa 13: amostra por segundo, tempo ligado e virada da hora
         if self.doa_trava is not None and self.doa_trava.travado:  # 17/11: teto de 90 s da trava de feixe
             self.doa_trava.tique()
             if not self.doa_trava.travado:
@@ -1483,12 +1565,16 @@ class Satelite:
             self.emissor.emitir("config", {"mudancas": {"nao_perturbe": bool(valor)}, "origem": "voz"})
         self.evento(nome, valor)
 
-    def ao_mudar_config(self, novo):
+    def ao_mudar_config(self, novo, origem="porta"):
         mudancas = {k: v for k, v in novo.items() if k != "senha_porta_local" and self.cfg.get(k) != v}
         mudou_np = bool(novo.get("nao_perturbe")) != self.maestro.nao_perturbe
         mudou_volume = novo.get("volume_pct") is not None and novo.get("volume_pct") != self.volume.normal
         mudou_mudo = bool(novo.get("mudo")) != bool(self.cfg.get("mudo"))
+        gate_antes = self.cfg.get("voice_gate", True) is not False
         self.cfg = novo
+        gate_agora = novo.get("voice_gate", True) is not False
+        if gate_agora != gate_antes:  # Tarefa 13: troca do portão de voz, qualquer origem
+            self.emissor.emitir("aviso", {"aviso": "voice_gate_switched", "on": gate_agora, "origin": origem})
         if self.feixe is not None:  # Tarefa 12: listen_beam vale na hora; palavra nova vai ao worker
             self._escuta_config(novo, mudancas)
         if any(k in mudancas for k in cfgmod.CHAVES_DOIS_FEIXES):
@@ -1615,8 +1701,11 @@ class Satelite:
 
         def _linha(*a, act=None, **k):  # 27/11: toda decisão tomada no modo música leva a marca (medir os falsos depois)
             # Tarefa 12: campos do feixe de escuta (beam, picos, direção livre; activation_id só se `act`)
-            campos = self._campos_feixe(k.get("palavra") or "friday",
-                                        self._limiar_da_palavra(k.get("palavra"), dp.limiar), act)
+            palavra_l = k.get("palavra") or "friday"
+            campos = self._campos_feixe(palavra_l, self._limiar_da_palavra(k.get("palavra"), dp.limiar), act)
+            if self.feixe is not None and a and a[0] in ("ativou", "sussurro", "sombra", "quase"):  # Tarefa 13
+                (self.resumo.quase if a[0] == "quase" else self.resumo.disparo)(campos["beam"] if campos else "auto",
+                                                                              palavra_l)
             return registro_palavra.linha(*a, music_relaxed=com_musica, extra=campos, **k)
 
         def _payload(*a, **k):
@@ -1666,6 +1755,8 @@ class Satelite:
             x = np.frombuffer(pcm, dtype=np.int16)
             self.recentes.append(pcm)
             self.contexto.append(pcm)
+            if conversa is not None and self._calibracao is not None:  # Tarefa 13: só anexa (sem I/O aqui)
+                self._calibracao_quadro(conversa)
             if fus is not None:  # Tarefa 12: o canal 0 (feixe de escuta) tem os seus próprios clipes e contexto
                 self.recentes0.append(conversa)
                 self.contexto0.append(conversa)
@@ -1729,11 +1820,14 @@ class Satelite:
                     print(json.dumps({"music_relaxed_wake": desvio.active, "voice_threshold": limiar_voz_q}),
                           flush=True)
                 pred = palavra.predict(x)
-                lider_f = "auto"
+                lider_f, lider = "auto", {}
                 if usa_escuta:  # Tarefa 12: o feixe de escuta funde-se ao automático, palavra a palavra (regra única)
                     pred, voz_f, lider = fus.fundir(seq_q, pred, voz)
                     vozes[-1] = voz_f
                     lider_f = lider.get("friday", "auto")
+                if self.feixe is not None:  # Tarefa 13: maior nota por feixe e palavra (mesma regra para toda palavra)
+                    for w_, s_ in pred.items():
+                        self.resumo.nota(lider.get(w_, "auto"), w_, s_)
                 pont = float(pred["friday"])
                 modo_f = self.cfg.get("modo_friday", "ativa")  # spec 2026-10-24: ativa | sombra | desligada
                 ja_evento, nomes_f = False, []  # nomes_f: gravações escolhidas neste quadro (spec 2026-11-03)

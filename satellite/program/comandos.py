@@ -143,6 +143,11 @@ def executar(cmd: dict, ctl, timers, agora: float, vozes=None, sons_dir=None, es
                 raise ValueError("a calibração da TV só começa com o satélite parado")
             r = {}
             efeitos.append(("aprender_tv", None))
+        elif acao == "calibrate_voice_check":  # Tarefa 13: 60 s do canal 0 para a calibração (só com o programa parado)
+            if estado_maestro != "parada":
+                raise ValueError("busy")
+            r = {}
+            efeitos.append(("calibracao_voz", None))
         elif acao == "open_presentation":
             fatos = cmd.get("facts")
             if not isinstance(fatos, dict):

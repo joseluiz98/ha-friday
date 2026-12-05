@@ -28,6 +28,8 @@ class Worker:
     def atraso_s(self): return 0.0
     def reiniciar(self): self.reiniciado += 1; return True
     def parar(self): self.parado += 1
+    def cpu_pct(self): return 0.0
+    def rss_mb(self): return 0.0
 
 
 class Link:
@@ -410,3 +412,102 @@ class TestCapturaFiacao(Base2):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTarefa13(Base2):
+    """Tarefa 13: aviso de troca do portão de voz, captura de calibração, resumo da hora e linha diária do θL."""
+
+    def avisos_gate(self):
+        return [d for t, d in self.s.emissor.eventos if t == "aviso" and d.get("aviso") == "voice_gate_switched"]
+
+    async def test_gate_aviso_so_quando_o_valor_muda(self):
+        self.s.cfg["voice_gate"] = True
+        self.s.ao_mudar_config(dict(self.s.cfg, voice_gate=False))
+        self.assertEqual(self.avisos_gate(), [{"aviso": "voice_gate_switched", "on": False, "origin": "porta"}])
+        self.s.emissor.eventos.clear()
+        self.s.ao_mudar_config(dict(self.s.cfg, voice_gate=False, volume_pct=40))  # outra chave, mesmo valor
+        self.assertEqual(self.avisos_gate(), [])
+
+    async def test_gate_origem_vem_do_rotulo_da_mudanca(self):
+        self.s.cfg["voice_gate"] = False
+        self.s.ao_mudar_config(dict(self.s.cfg, voice_gate=True), origem="config")
+        self.assertEqual(self.avisos_gate(), [{"aviso": "voice_gate_switched", "on": True, "origin": "config"}])
+
+    async def test_calibracao_so_no_xvf(self):
+        self.s.feixe = None  # MK1: sem canal 0
+        resposta = self.s._efeitos_provisionamento([("calibracao_voz", None)], {"id": "c1", "ok": True})
+        self.assertEqual((resposta["ok"], resposta["erro"]), (False, "sem a placa XVF3800"))
+        self.assertIsNone(self.s._calibracao)
+
+    async def test_calibracao_com_outra_em_curso_recusa(self):
+        self.ligar_escuta()
+        self.s._calibracao = []
+        resposta = self.s._efeitos_provisionamento([("calibracao_voz", None)], {"id": "c1", "ok": True})
+        self.assertEqual((resposta["ok"], resposta["erro"]), (False, "busy"))
+
+    async def test_calibracao_junta_750_quadros_e_grava_uma_vez(self):
+        self.ligar_escuta()
+        self.s._efeitos_provisionamento([("calibracao_voz", None)], {"id": "c1", "ok": True})
+        self.assertEqual(self.s._calibracao, [])
+        with mock.patch.object(fs.threading, "Thread") as th:
+            for i in range(749):
+                self.s._calibracao_quadro(b"\x01\x00")
+            self.assertEqual(th.call_count, 0)
+            self.s._calibracao_quadro(b"\x02\x00")
+        self.assertEqual(th.call_count, 1)
+        self.assertEqual(th.call_args.kwargs["target"], self.s._gravar_calibracao)
+        quadros = th.call_args.kwargs["args"][0]
+        self.assertEqual(len(quadros), 750)
+        self.assertEqual(quadros[-1], b"\x02\x00")
+        self.assertIsNone(self.s._calibracao)  # a captura fecha: um arquivo por pedido
+
+    async def test_gravar_calibracao_escreve_wav_e_emite(self):
+        import wave
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        caminho = os.path.join(tmp, "calibracao.wav")
+        with mock.patch.object(fs, "CALIBRACAO", caminho):
+            self.s._gravar_calibracao([b"\x01\x00" * 640] * 3)
+        with wave.open(caminho, "rb") as w:
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, 16000))
+            self.assertEqual(w.getnframes(), 640 * 3)
+        self.assertIn(("calibracao", {"arquivo": caminho, "segundos": 60}), self.s.emissor.eventos)
+
+    async def test_conversa_aborta_a_captura_com_uma_linha(self):
+        self.ligar_escuta()
+        self.s._calibracao = [b"\x01\x00"] * 10
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.s._agir("conectar", None)
+        self.assertIsNone(self.s._calibracao)
+        self.assertEqual(buf.getvalue().count("calibracao"), 1)
+        self.assertNotIn(("calibracao", None), self.s.emissor.eventos)
+
+    async def test_virada_da_hora_imprime_um_resumo(self):
+        self.ligar_escuta()
+        self.s._hora_chave = (2026, 339, 9)
+        with mock.patch.object(fs.threading, "Thread") as th:
+            self.s._checar_hora(time.struct_time((2026, 12, 5, 10, 0, 0, 5, 339, -1)))
+            self.s._checar_hora(time.struct_time((2026, 12, 5, 10, 30, 0, 5, 339, -1)))
+        self.assertEqual(th.call_count, 1)  # uma vez por hora, não a cada tique
+        self.assertEqual(th.call_args.kwargs["args"][0]["listen_hour"]["listen_on_min"], 0.0)
+
+    async def test_imprimir_resumo_traz_throttled(self):
+        self.ligar_escuta()
+        buf = io.StringIO()
+        snap = self.s.resumo.fechar(None)
+        with mock.patch.object(fs.resumo_hora, "ler_throttled", return_value="0x50005"), \
+                contextlib.redirect_stdout(buf):
+            self.s._imprimir_resumo_hora(snap)
+        linha = buf.getvalue().strip()
+        self.assertIn('"listen_hour"', linha)
+        self.assertIn('"throttled": "0x50005"', linha)
+
+    async def test_linha_diaria_do_theta(self):
+        self.ligar_escuta()
+        buf = io.StringIO()
+        with mock.patch.object(fs.escuta, "aprender", return_value={"theta_deg": 178.0, "samples": 20}), \
+                contextlib.redirect_stdout(buf):
+            self.s._escuta_aprender(time.time(), time.monotonic())
+        self.assertIn('"listen_direction": {"theta_deg": 178.0', buf.getvalue())
+
