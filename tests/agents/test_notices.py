@@ -181,3 +181,39 @@ def test_texto_uses_device_name_else_generic():
 def test_texto_unknown_kind_raises():
     with pytest.raises(ValueError):
         texto("nao_existe", {})
+
+
+def test_add_during_in_flight_starts_new_notice(tmp_path):
+    # due() hands X out; while its push is awaited, a same-kind event arrives. It must not merge into X,
+    # or sent([X.id]) would drop the new notice with X.
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("listen_beam_guard", {"state": "on"})
+    [x] = o.due(t[0])
+    t[0] += 5
+    o.add("listen_beam_guard", {"state": "off"})
+    o.sent([x["id"]])
+    assert o.due(t[0]) == []  # the new one follows the per-kind gap after the send
+    t[0] += 3601
+    [n] = o.due(t[0])
+    assert n["id"] != x["id"]
+    assert n["count"] == 1
+    assert n["data"] == {"state": "off"}
+
+
+def test_unacked_handed_out_item_is_replayed_and_survives_restart(tmp_path):
+    path = str(tmp_path / "o.json")
+    t, clock = _clock()
+    o = Outbox(path, clock=clock)
+    o.add("listen_beam_guard", {"state": "on"})
+    [x] = o.due(t[0])
+    # Never acknowledged (link dropped): a restart still sees it, and it is handed out again.
+    o2 = Outbox(path, clock=clock)
+    [again] = o2.due(t[0])
+    assert again["id"] == x["id"]
+    # An event after the restart, while X is still unacknowledged, must not merge into X.
+    o2.add("listen_beam_guard", {"state": "off"})
+    o2.sent([x["id"]])
+    t[0] += 3601
+    [n] = o2.due(t[0])
+    assert n["id"] != x["id"] and n["count"] == 1

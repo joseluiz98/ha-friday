@@ -139,7 +139,8 @@ class Outbox:
         now = self._clock()
         self._prune(now)
         for item in self._pending:
-            if item["kind"] == kind:  # merge into the pending notice of this kind
+            # merge only into a pending notice no consumer has been handed yet; a handed-out one may be mid-send
+            if item["kind"] == kind and not item.get("handed"):
                 item["count"] += 1
                 item["data"] = dict(data)
                 break
@@ -151,6 +152,7 @@ class Outbox:
                     "data": dict(data),
                     "count": 1,
                     "first_at": now,
+                    "handed": False,
                 }
             )
         self._save()
@@ -159,13 +161,15 @@ class Outbox:
         """Notices ready to send now. A kind sent before waits `min_gap_s` after its last send."""
         if now is None:
             now = self._clock()
-        if self._prune(now):
-            self._save()
+        changed = self._prune(now)
         out = []
         for item in self._pending:
             last = self._sent.get(item["kind"])
             if last is not None and now < last + self._min_gap_s:
                 continue
+            if not item.get("handed"):
+                item["handed"] = True  # stays pending until sent(); an unacknowledged one is handed out again
+                changed = True
             out.append(
                 {
                     "id": item["id"],
@@ -176,6 +180,8 @@ class Outbox:
                     "message": texto(item["kind"], item["data"]),
                 }
             )
+        if changed:
+            self._save()
         return out
 
     def sent(self, ids) -> None:
