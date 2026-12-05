@@ -24,7 +24,8 @@ def _wav(path: Path, marker: int, seconds: float = 1.5):
     n = int(seconds * 16000)
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
-        w.writeframes(struct.pack("<%dh" % n, *([marker] + [0] * (n - 1))))
+        # the marker is the first sample (the fake extractor reads it); the rest is voice-level (-20 dBFS), not silence
+        w.writeframes(struct.pack("<%dh" % n, *([marker] + [3277] * (n - 1))))
 
 
 def _fake(model):
@@ -436,3 +437,38 @@ async def test_restart_keeps_online_refinement(env, tmp_path):
     await asyncio.sleep(0.5)
     task.cancel()
     assert json.loads((env / "enroll" / SAT / "ana.json").read_text())["online"]["n"] == 5
+
+
+def _wav_parts(path: Path, parts: list):
+    """A wav made of consecutive constant-level parts: [(seconds, level), ...]."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    samples = []
+    for seconds, level in parts:
+        samples += [round(level * 32767)] * int(seconds * 16000)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes(struct.pack("<%dh" % len(samples), *samples))
+
+
+def test_enroll_uses_only_voiced_windows(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    # 6 s: 3 s at 0.1 (-20 dBFS) then 3 s of silence. Windows start at 0, 1.5 and 3.0 s; the 3.0 s one is all silence
+    # and must be skipped (the 1.5 s one is half loud, about -23 dBFS, and counts).
+    _wav_parts(root / SAT / "vozes" / "ana" / "atual" / "a.wav", [(3.0, 0.1), (3.0, 0.0)])
+    calls = []
+    gate = sg.SpeakerGate(lambda m: (lambda s: calls.append(1) or [1.0, 0.0]))
+    assert gate.enroll(SAT, str(root)) == {"ana": 2}
+    assert len(calls) == 2
+
+
+def test_enroll_writes_no_profile_for_all_silence(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav_parts(root / SAT / "vozes" / "ana" / "atual" / "a.wav", [(3.0, 0.0)])
+    _wav_parts(root / SAT / "vozes" / "bia" / "atual" / "b.wav", [(3.0, 0.1)])
+    gate = sg.SpeakerGate(lambda m: (lambda s: [1.0, 0.0]))
+    res = gate.enroll(SAT, str(root))
+    assert res == {"bia": 1}  # ana has no voiced window: no result entry, no profile file, no crash
+    assert not (env / "enroll" / SAT / "ana.json").exists()
+    assert (env / "enroll" / SAT / "bia.json").exists()

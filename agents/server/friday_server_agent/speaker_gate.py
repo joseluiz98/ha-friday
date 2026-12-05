@@ -46,6 +46,7 @@ _LOG_EVERY_S = 60.0
 _PERSON = re.compile(r"^(?![._])[^/\\\x00]{1,64}$")  # no path pieces, no dotfiles, no "_" program folders
 VOICES_ROOT = os.environ.get("FRIDAY_WAKEWORD_INCOMING", "/srv/wakeword-data/incoming")
 SPEECH_DBFS = -50.0             # a calibration window counts as speech at RMS >= -50 dBFS
+ENROLL_MIN_DBFS = -45.0         # enrollment keeps only windows at RMS >= -45 dBFS (silence and breath are not voice)
 CAL_MIN_SPEECH = 20             # fewer speech windows than this: no calibration
 CAL_PERCENTILE = 0.95
 CAL_LOW, CAL_HIGH = 0.30, 0.80  # a 95th percentile outside this band is refused (out_of_range)
@@ -108,11 +109,12 @@ def _read_wav(path: str) -> list:
         return _wav_floats(f)
 
 
-def _is_speech(window: list) -> bool:
+def _is_speech(window: list, floor_dbfs: float = SPEECH_DBFS) -> bool:
+    """RMS of the window at or above `floor_dbfs` (the one RMS helper: calibration and enrollment both use it)."""
     if not window:
         return False
     mean_square = sum(x * x for x in window) / len(window)
-    return mean_square > 0 and 10 * math.log10(mean_square) >= SPEECH_DBFS  # 10*log10(ms) == 20*log10(rms)
+    return mean_square > 0 and 10 * math.log10(mean_square) >= floor_dbfs  # 10*log10(ms) == 20*log10(rms)
 
 
 def _nearest_rank(values: list, p: float) -> float:
@@ -196,7 +198,7 @@ class SpeakerGate:
                         LOG.warning("speaker gate enroll: skipped a file (%s)", type(err).__name__)
                         continue
                     mtime = max(mtime, os.path.getmtime(path))
-                    embs.extend(_norm(list(ext(w))) for w in _windows(samples))
+                    embs.extend(_norm(list(ext(w))) for w in _windows(samples) if _is_speech(w, ENROLL_MIN_DBFS))
                 if not embs:
                     continue
                 vec = _mean(embs)
