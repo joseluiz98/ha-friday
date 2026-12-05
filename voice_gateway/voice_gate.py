@@ -8,6 +8,7 @@ Janelas: a i-ésima cobre [1.5*i, 1.5*i + 3.0) s do turno, 16 kHz, 16 bit mono.
 """
 import asyncio
 import base64
+import math
 import os
 import re
 import shutil
@@ -81,6 +82,10 @@ class DecisorTurno:
     def falhar(self):
         """Fail open do turno inteiro (ex.: áudio fora do formato 16 kHz mono)."""
         return self._falha_aberta()
+
+    def ajustar_limiar(self, limiar):
+        """I3: o limiar calibrado do agente vale a partir do próximo veredito, também no 1º turno."""
+        self._limiar = float(limiar)
 
     # --- utilitários -------------------------------------------------------
 
@@ -378,6 +383,11 @@ async def _em_thread(fn, *args):
 # fila de avisos de fail open por satélite: sobrevive à conversa e é reenviada no próximo contato (R8)
 _FILAS_FO: dict = {}
 _DRENANDO: set = set()
+# I1: fail open em curso por satélite (sobrevive às conversas); o "start" sai uma vez e o "end" só com nota a tempo
+_FO_ATIVO: dict = {}
+# I2: satélite com o portão indisponível: nome -> instante (relógio) até o qual os turnos não seguram nada
+_INDISP: dict = {}
+INDISPONIVEL_TTL_S = 60.0  # por quanto tempo um turno não tenta o portão depois de vê-lo fora
 
 
 class _Turno:
@@ -394,11 +404,13 @@ class PortaoDeVoz(FrameProcessor):
     Fica entre `turnos_pi` e o `llm`. Fora de turno, o áudio passa direto (preroll do Live). Toda chamada ao
     DecisorTurno e a publicação dos seus quadros acontecem sob um único lock, para a ordem dos quadros valer."""
 
-    def __init__(self, sat_id, pontuar, refinar, ao_registrar, guarda, reportar, sessao="", prazo_s=PRAZO_S):
+    def __init__(self, sat_id, pontuar, refinar, ao_registrar, guarda, reportar, sessao="", prazo_s=PRAZO_S,
+                 indisponivel_ttl_s=INDISPONIVEL_TTL_S, relogio=time.monotonic):
         super().__init__()
         self._sat_id, self._pontuar, self._refinar = sat_id, pontuar, refinar
         self._ao_registrar, self._guarda, self._reportar = ao_registrar, guarda, reportar
         self._sessao, self._prazo_s = sessao or "sessao", prazo_s
+        self._indisp_ttl_s, self._relogio = indisponivel_ttl_s, relogio
         self._lock = asyncio.Lock()
         self._turno = None
         self._n = 0
@@ -407,8 +419,6 @@ class PortaoDeVoz(FrameProcessor):
         self._tarefas = set()
         self._ultimo_descartado = False
         self._fo_avisou = False       # fail open já avisado nesta conversa
-        self._fo_iniciado = False     # "start" foi pedido
-        self._fo_fechado = False
         self._fo_since = None
         self._fo_razao = None
 
@@ -446,8 +456,11 @@ class PortaoDeVoz(FrameProcessor):
                     await self._executar(anterior, anterior.d.prazo(i), "atraso")
                 self._checar_fim(anterior)
             self._n += 1
-            self._turno = _Turno(DecisorTurno(self._n == 1, self._limiar, rate=RATE), self._n, self._limiar)
+            t = _Turno(DecisorTurno(self._n == 1, self._limiar, rate=RATE), self._n, self._limiar)
+            self._turno = t
             self._fo_drenar()
+            if self._indisponivel():  # I2: o portão está fora há pouco: não segura o turno
+                await self._executar(t, t.d.falhar(), "indisponivel")
 
     async def _parar_pi(self, frame):
         async with self._lock:
@@ -532,13 +545,22 @@ class PortaoDeVoz(FrameProcessor):
         if disponivel:
             score, person = r.get("score"), r.get("best")
             razao = "sem_nota"
+        if score is None:
+            self._marcar_indisponivel()
+        else:
+            _INDISP.pop(self._sat_id, None)
         self._fo_drenar()
         async with self._lock:
             tarefa = t.prazos.pop(i, None)
             if tarefa is not None:
                 tarefa.cancel()
-            if disponivel and not self._limiar_definido and isinstance(r.get("threshold"), (int, float)):
+                if score is not None:  # I1: nota a tempo com o portão fora = recuperação
+                    self._recuperou()
+            if disponivel and not self._limiar_definido and isinstance(r.get("threshold"), (int, float)) \
+                    and math.isfinite(r["threshold"]):
                 self._limiar, self._limiar_definido = float(r["threshold"]), True
+                t.d.ajustar_limiar(self._limiar)  # I3: o primeiro veredito já usa o limiar calibrado
+                t.limiar = self._limiar
             if t is not self._turno:
                 return
             if score is None:
@@ -591,19 +613,29 @@ class PortaoDeVoz(FrameProcessor):
 
     def _avisar_fail_open(self, razao):
         self._fo_avisou = True
-        self._fo_iniciado = True
+        if self._sat_id in _FO_ATIVO:  # I1: o portão já estava fora; o "start" desta falha continua valendo
+            return
         self._fo_since = time.strftime("%H:%M")
         self._fo_razao = razao
+        _FO_ATIVO[self._sat_id] = {"since": self._fo_since, "razao": razao}
         logger.warning(f"voice-gate [{self._sessao}] fail open ({razao}) sat={self._sat_id}")
         _FILAS_FO.setdefault(self._sat_id, []).append(("start", self._fo_since, razao))
         self._fo_drenar()
 
-    async def fechar(self):
-        """Fim da conversa: manda o "end" se houve "start". Idempotente."""
-        if self._fo_iniciado and not self._fo_fechado:
-            self._fo_fechado = True
-            _FILAS_FO.setdefault(self._sat_id, []).append(("end", self._fo_since, self._fo_razao))
-            self._fo_drenar()
+    def _recuperou(self):
+        """I1: o "end" sai só quando o portão volta a pontuar a tempo (nunca no fim da conversa)."""
+        ativo = _FO_ATIVO.pop(self._sat_id, None)
+        if ativo is None:
+            return
+        logger.info(f"voice-gate [{self._sessao}] portão voltou sat={self._sat_id}")
+        _FILAS_FO.setdefault(self._sat_id, []).append(("end", ativo["since"], ativo["razao"]))
+        self._fo_drenar()
+
+    def _marcar_indisponivel(self):
+        _INDISP[self._sat_id] = self._relogio() + self._indisp_ttl_s
+
+    def _indisponivel(self):
+        return _INDISP.get(self._sat_id, 0.0) > self._relogio()
 
     def _fo_drenar(self):
         if self._sat_id in _DRENANDO or not _FILAS_FO.get(self._sat_id):

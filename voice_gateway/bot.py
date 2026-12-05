@@ -1913,8 +1913,6 @@ async def bot(runner_args: RunnerArguments):
             ENTREGAS.terminou(entrega.id)
         for tarefa in aquecimento:
             tarefa.cancel()
-        if portao:
-            _manter(asyncio.create_task(portao.fechar()))  # "end" do fail open, se houve "start" (idempotente)
 
 
 def _registrar_ram():

@@ -7,6 +7,8 @@ import unittest
 import wave
 from datetime import datetime, timedelta
 
+
+import voice_gate as vg
 from voice_gate import DecisorTurno, GuardaAudio, PortaoDeVoz
 
 IN_CONTAINER = importlib.util.find_spec("pipecat") is not None  # pipecat only exists in the friday image
@@ -326,6 +328,20 @@ class Reporta:
         return True
 
 
+class Oscila(Pontuar):
+    """Falha enquanto `falhando`; depois pontua como o Pontuar normal."""
+
+    def __init__(self):
+        super().__init__()
+        self.falhando = True
+
+    async def __call__(self, sat_id, pcm_):
+        if self.falhando:
+            self.pedidos.append(pcm_)
+            raise RuntimeError("servidor fora")
+        return await super().__call__(sat_id, pcm_)
+
+
 class Guarda:
     def __init__(self):
         self.gravados = []
@@ -366,8 +382,15 @@ def tipos_de_quadro(saida):
 @unittest.skipUnless(IN_CONTAINER, "needs pipecat: runs in the friday image (scripts/test-all.sh)")
 class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
 
+    def setUp(self):
+        # estado de módulo (fila de avisos e cache de indisponibilidade) não pode vazar entre testes
+        vg._FILAS_FO.clear()
+        vg._FO_ATIVO.clear()
+        vg._DRENANDO.clear()
+        vg._INDISP.clear()
+
     async def montar(self, pontuar=None, reportar=None, prazo_s=1.0, guarda=None, registros=None,
-                     refinar=None):
+                     refinar=None, indisp_ttl_s=60.0):
         self.pontuar = pontuar or Pontuar()
         self.reportar = reportar or Reporta()
         self.guarda = guarda or Guarda()
@@ -379,7 +402,7 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
 
         portao = PortaoDeVoz(SAT, self.pontuar, refinar or refinar_falso,
                              lambda rec, n: self.registros.append((n, rec)), self.guarda, self.reportar,
-                             sessao="sessao-a", prazo_s=prazo_s)
+                             sessao="sessao-a", prazo_s=prazo_s, indisponivel_ttl_s=indisp_ttl_s)
         await portao.setup(FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(),
                                                pipeline_worker=None))
         saida = []
@@ -495,12 +518,64 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bytes_de_audio(self.saida), 128000)
         self.assertEqual(reporta.chamadas, ["start"])
         self.assertEqual(self.registros[0][1]["action"], "fail_open")
-        await g.fechar()
+
+    async def test_fail_open_notice_pairs_with_recovery_not_with_conversation_end(self):
+        # I1: o aviso de fail open é por satélite. Enquanto o portão continua fora, nenhum start novo e
+        # nenhum end; o end só sai quando uma pontuação chega a tempo.
+        pont = Oscila()
+        reporta = Reporta()
+        g = await self.montar(pontuar=pont, reportar=reporta, indisp_ttl_s=0)
+        for _ in range(2):  # duas conversas com o portão fora
+            await self.fala(g)
+            await self.quadro(g, entrada(3.0))
+            await asyncio.sleep(0.01)
+            await self.para(g)
+            await asyncio.sleep(0.01)
+        self.assertEqual(reporta.chamadas, ["start"])
+        pont.falhando = False
+        await self.fala(g)                      # terceira conversa: o agente voltou
+        await self.quadro(g, entrada(3.0))
+        await pont.espera(3)
+        pont.responde(2, 0.60)
+        await asyncio.sleep(0.01)
+        await self.para(g)
         await asyncio.sleep(0.01)
         self.assertEqual(reporta.chamadas, ["start", "end"])
-        await g.fechar()
+
+    async def test_known_unavailable_gate_forwards_live_without_hold(self):
+        # I2: com o portão indisponível (cache de curta duração), o turno segue ao vivo, sem segurar nada
+        reporta = Reporta()
+
+        class Quebrado(Pontuar):
+            async def __call__(self, sat_id, pcm_):
+                self.pedidos.append(pcm_)
+                raise RuntimeError("connection refused")
+        g = await self.montar(pontuar=Quebrado(), reportar=reporta, indisp_ttl_s=60)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
         await asyncio.sleep(0.01)
-        self.assertEqual(reporta.chamadas, ["start", "end"])
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        pedidos = len(self.pontuar.pedidos)
+        antes = len(self.saida)
+        await self.fala(g)                      # segundo turno: não deve pontuar nem segurar
+        await self.quadro(g, entrada(0.5))
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+        self.assertEqual(len(self.pontuar.pedidos), pedidos)
+        self.assertEqual(reporta.chamadas, ["start"])
+
+    async def test_first_turn_is_decided_with_the_calibrated_threshold(self):
+        # I3: o limiar que o agente devolve vale já no primeiro veredito da primeira conversa
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.50, threshold=0.55)
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.registros[0][1]["action"], "forwarded_first_no_match")
+        self.assertEqual(self.registros[0][1]["threshold"], 0.55)
 
     async def test_late_score_over_1s_is_fail_open(self):
         g = await self.montar(prazo_s=0.05)
