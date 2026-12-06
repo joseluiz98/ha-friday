@@ -64,6 +64,9 @@ Both satellites (v0.4.7) got `play_phrases no_server` + `ring` from the agent (M
 
 6. One pulse peak, 80%, for do-not-disturb and errors. The do-not-disturb pulse drops from 100% to 80% (its fixed
    level stays 25%; the error one stays 20%). One shared constant, `PULSE_PEAK`.
+06/12 (owner): the error light's fixed level goes from 20% to 25%, the same as do-not-disturb (items 4 to 6 and the
+table above keep the 01/12 figure).
+
 7. The Jabra transient keeps `0x10`, which looks like an open conversation: not ideal, but it makes the owner go look.
 
 ## Choices made while writing (owner may veto in the plan review)
