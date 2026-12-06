@@ -77,11 +77,11 @@ class ResumoHora:
             out = {"listen_hour": {
                 "wakes": self.wakes,
                 "near": self.near,
-                "max_score": {b: {w: round(v, 2) for w, v in d.items()} for b, d in self.max_score.items()},
-                "min_rate": None if self.taxa_min is None else round(self.taxa_min, 3),
-                "max_queue_s": round(self.atraso_max, 2),
-                "worker_cpu_pct": None if self.cpu_max is None else round(self.cpu_max, 1),
-                "worker_rss_mb": None if self.rss_max is None else round(self.rss_max, 1),
+                "max_score": {b: {w: round(float(v), 2) for w, v in d.items()} for b, d in self.max_score.items()},
+                "min_rate": None if self.taxa_min is None else round(float(self.taxa_min), 3),
+                "max_queue_s": round(float(self.atraso_max), 2),
+                "worker_cpu_pct": None if self.cpu_max is None else round(float(self.cpu_max), 1),
+                "worker_rss_mb": None if self.rss_max is None else round(float(self.rss_max), 1),
                 "throttled": throttled,
                 "listen_on_min": round(self.seg_ligado / 60.0, 1),
             }}

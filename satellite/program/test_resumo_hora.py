@@ -1,6 +1,7 @@
 """ResumoHora (spec tv-proof, Tarefa 13): contadores de uma hora do feixe de escuta. Pura, sem I/O.
 cd /homeassistant/dev/ha-friday-wt-tvproof/satellite/program && python3 -m unittest -q test_resumo_hora
 """
+import json
 import unittest
 
 import resumo_hora
@@ -109,3 +110,31 @@ class TestEscritaConcorrente(unittest.TestCase):
             r.fechar(None)
         th.join()
         self.assertEqual(erros, [])
+
+
+class _F32:
+    """Como numpy.float32: não é subclasse de float, `round` devolve o mesmo tipo e o json recusa."""
+
+    def __init__(self, v):
+        self.v = v
+
+    def __float__(self):
+        return float(self.v)
+
+    def __gt__(self, o):
+        return self.v > float(o)
+
+    def __round__(self, n=None):
+        return _F32(round(self.v, n))
+
+
+class TestJsonComNumpy(unittest.TestCase):
+    """O detector entrega notas em numpy.float32; o resumo da hora tem de sair como JSON (21:00 de 05/12 no MK2)."""
+
+    def test_fechar_serializa_valores_do_tipo_numpy(self):
+        r = resumo_hora.ResumoHora()
+        r.nota("auto", "ana", _F32(0.61))
+        r.nota("listen", "ana", _F32(0.7))
+        r.amostra(_F32(0.99), _F32(0.2), _F32(12.0), _F32(80.0))
+        out = r.fechar(None)
+        self.assertEqual(json.loads(json.dumps(out))["listen_hour"]["max_score"]["auto"]["ana"], 0.61)
