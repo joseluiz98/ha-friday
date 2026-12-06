@@ -100,6 +100,9 @@ accepted, and accepts ~3 s of extra latency on every turn for it **(owner)**.
 - **Shadow and recordings.** Activation and context clips are written from the beam that woke. The ambient recording
   stays on channel 1.
 
+06/12 fix: a conversation without Pi-driven turns (for example with **Only the wake word interrupts** off) also records
+the caller's direction, at its first speech start. Her own voice does not count.
+
 ### Part 2: learned listening direction
 
 - **Source:** the free-beam direction already logged at every wake (`wake_direction.free_deg`, #71), from wakes that

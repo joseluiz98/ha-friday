@@ -192,7 +192,7 @@ class TestXvf(unittest.TestCase):
 
     PULSE = [W("LED_COLOR", 0xCC0000), W("LED_SPEED", ring.SPEED_SLOW), W("LED_BRIGHTNESS", ring.BRIGHTNESS),
              W("LED_EFFECT", 1)]
-    LOW = [W("LED_COLOR", 0x330000), W("LED_EFFECT", 3)]
+    LOW = [W("LED_COLOR", 0x400000), W("LED_EFFECT", 3)]
 
     def fire(self, timer):
         self.t.chamadas.clear()
@@ -236,7 +236,7 @@ class TestXvf(unittest.TestCase):
         self.r.show_maestro("off")
         self.t.chamadas.clear()
         self.r.set_server_down(True)
-        self.assertEqual(set(self.t.chamadas[0][1][1:]), {0x330000})
+        self.assertEqual(set(self.t.chamadas[0][1][1:]), {0x400000})
         self.assertEqual(self.timers, [])
 
     def test_preview_shows_the_full_cycle(self):
@@ -622,7 +622,7 @@ class TestErrorClasses(unittest.TestCase):
 
     def test_values(self):
         self.assertEqual((ring.ERROR_TRANSIENT_S, ring.ERROR_LOW, ring.PULSE_PEAK, ring.ERROR_PULSE_S,
-                          ring.ERROR_PULSE_EVERY_S, ring.COR_ERRO), (5.0, 0.20, 0.8, 2.0, 30.0, 0xFF0000))
+                          ring.ERROR_PULSE_EVERY_S, ring.COR_ERRO), (5.0, 0.25, 0.8, 2.0, 30.0, 0xFF0000))
         self.assertEqual(ring.ESTADOS_DE_FORA, ("off", "setup", "updating"))
 
     def test_transient_lasts_5s_on_every_board(self):

@@ -41,7 +41,7 @@ LED_OFFSET = 5     # 17/11 (bancada): índice do LED 0 em relação a 0° do DOA
 LED_SENTIDO = 1    # 17/11 (bancada): sentido horário
 # spec 2026-12-01: classes de erro, os mesmos tempos em qualquer placa
 ERROR_TRANSIENT_S = 5.0     # quanto dura o erro momentâneo
-ERROR_LOW = 0.20            # nível fixo (baixo) da luz de erro
+ERROR_LOW = 0.25            # nível fixo (baixo) da luz de erro; 06/12 (dono): igual ao do não perturbe
 PULSE_PEAK = 0.8            # pico do pulso
 ERROR_PULSE_S = 2.0         # duração do pulso da luz de erro
 ERROR_PULSE_EVERY_S = 30.0  # intervalo entre pulsos do erro persistente
