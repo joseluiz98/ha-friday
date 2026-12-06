@@ -2,6 +2,7 @@
 # Envio noturno das gravações do satélite para a VM (02/11/2026): a Pi só grava; harvest, notas e prova rodam na VM.
 # Push com chave própria do satélite, que na VM só pode ESCREVER na pasta dele (rrsync -wo em
 # satsync@VM:/srv/wakeword-data/incoming/<sat_id>/). Sem --delete: a retenção mora na VM (30 dias de ambiente).
+# Na Pi, o ambiente só fica até ser conferido na VM (06/12/2026).
 # Leve de propósito (nice 19, ionice ocioso, banda limitada): nunca disputa CPU com a escuta.
 # 08/11: só com o envio inteiro OK grava a marca `.sync_ok` (data e hora) na VM. É o contrato com a VM: quem
 # processa as gravações lá (cache noturno das palavras) acorda com ela; a Pi não sabe quem consome.
@@ -31,6 +32,12 @@ LEGACY=$HOME/.ssh/known_hosts
 [ -s "$KNOWN" ] || [ -s "$LEGACY" ] || { echo "sem a chave de host da VM ($KNOWN): o HA a entrega quando o satélite conecta" >&2; exit 3; }
 SSH="ssh -i $KEY -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 SSH="$SSH -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=$LEGACY -o StrictHostKeyChecking=yes"
+# 06/12/2026: os cartões encheram porque nada apagava o ambiente na Pi. Agora o original do ambiente sai da Pi assim
+# que a cópia na VM for conferida por conteúdo (--checksum), sem prazo de retenção. A lista é fechada ANTES do envio e
+# só leva arquivo parado há 10 min (o bloco em gravação tem 5). Ativações e vozes continuam na Pi.
+AMB=$HOME/gravacoes/ambiente
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+find "$AMB" -maxdepth 1 -type f -name 'ambiente_*.wav' -mmin +10 -printf '%f\n' 2>/dev/null | sort > "$work/ready"
 ok=0
 for src in gravacoes vozes; do
   for tentativa in 1 2 3; do
@@ -43,6 +50,19 @@ for src in gravacoes vozes; do
   done
   [ "$r" = 0 ] || ok=$r
 done
+if [ "$ok" = 0 ] && [ -s "$work/ready" ]; then
+  # Ensaio (-n) com --checksum: a VM compara o conteúdo e devolve o que ainda enviaria. O que NÃO volta está idêntico lá.
+  # A chave da VM é só de escrita (rrsync -wo): a Pi não lê nada de volta.
+  if nice -n 19 ionice -c3 rsync -an --checksum --timeout=600 --files-from="$work/ready" --out-format='%n' -e "$SSH" \
+      "$AMB/" "$VM:gravacoes/ambiente/" > "$work/differs"; then
+    sort "$work/differs" | comm -23 "$work/ready" - > "$work/verified"
+    while IFS= read -r f; do rm -f -- "$AMB/$f"; done < "$work/verified"
+    echo "sync_recordings ambiente: $(wc -l < "$work/verified") de $(wc -l < "$work/ready") conferidos na VM e apagados"
+  else
+    ok=$?
+    echo "sync_recordings: conferência na VM falhou rc=$ok, nada apagado"
+  fi
+fi
 if [ "$ok" = 0 ]; then
   # Em forma de pasta: arquivo->arquivo sobre uma marca que já existe falha no `rrsync -no-del` da VM
   # ("delete_file: unlink(4) failed", rc 23, 09/11); a pasta substitui por renomeação e passa.
