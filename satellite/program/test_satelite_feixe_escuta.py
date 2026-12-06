@@ -256,6 +256,41 @@ class TestHistorico(Base2):
             self.s._agir("avisar_bot", "speech_started")
         reg.assert_not_called()
 
+    def _conversa_no_modo_antigo(self):
+        """Conversa aberta pela palavra sem turnos da Pi (modo v046), pelo caminho real do programa e do maestro."""
+        self.ligar_escuta()
+        self.s.maestro.mudo = False
+        self.s.cfg["only_wake_word_interrupts"] = False  # como no MK2 em 05/12: dois feixes não permitidos
+        self.s._ativacao_pendente = {"activation_id": None, "free_deg": 120.0, "beam": "auto"}
+        self.s._despachar("palavra", {"wake_word": "friday"})
+        self.assertFalse(self.s.maestro.pi_turns)
+        self.assertIsNotNone(self.s._historico_pendente)
+
+    async def test_modo_antigo_grava_a_direcao_na_primeira_fala(self):
+        with mock.patch.object(fs.escuta, "registrar") as reg:
+            self._conversa_no_modo_antigo()
+            reg.assert_not_called()
+            self.s._despachar("fala_comecou")
+            self.s._despachar("fala_parou")
+            self.s._despachar("fala_comecou")
+        reg.assert_called_once()
+        self.assertEqual(reg.call_args[0][1:3], (120.0, "auto"))
+
+    async def test_modo_antigo_fala_em_andamento_ao_conectar_grava(self):
+        with mock.patch.object(fs.escuta, "registrar") as reg:
+            self.s.maestro._detector_falando = True  # "Friday, <pedido>" num fôlego só
+            self._conversa_no_modo_antigo()
+            self.s._despachar("conectou")
+        reg.assert_called_once()
+
+    async def test_modo_antigo_sem_fala_ou_so_a_voz_dela_nao_grava(self):
+        with mock.patch.object(fs.escuta, "registrar") as reg:
+            self._conversa_no_modo_antigo()
+            self.s._despachar("conectou")
+            self.s.maestro._ela_falando = True
+            self.s._despachar("fala_comecou")
+        reg.assert_not_called()
+
     async def test_offer_carries_activation_id_and_voice_gate(self):
         self.ligar_escuta()
         self.s.cfg["voice_gate"] = False

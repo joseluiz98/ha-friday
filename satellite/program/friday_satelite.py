@@ -556,6 +556,8 @@ class Satelite:
         self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
         for tipo, arg in acoes:
             self._agir(tipo, arg)
+        if nome in ("fala_comecou", "conectou"):
+            self._commit_historico_sem_turnos_pi()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
             theta = doa.direcao_da_palavra(self.doa_livre, time.monotonic(), self._tv_cfg(), self.doa_trava.theta_a)
             if theta is not None:
@@ -1408,6 +1410,16 @@ class Satelite:
         pend, self._historico_pendente = self._historico_pendente, None
         if pend is not None:
             self._registrar_historico_escuta(pend)
+
+    def _commit_historico_sem_turnos_pi(self):
+        """Modo antigo (sem turnos da Pi nem sussurro): ninguém manda `speech_started` ao bot, então o primeiro início de
+        fala da conversa aberta grava a direção aqui. A fala dela (ou o recado com o microfone fechado) não conta."""
+        m = self.maestro
+        if m.pi_turns or m.whisper:  # esses modos gravam no `avisar_bot` speech_started
+            return
+        if (m.estado in ESTADOS_DE_CONVERSA and m._alguem_falando and not m._ela_falando and not m._recado
+                and not m._mic_fechado):
+            self._commit_historico()
 
     def _registrar_historico_escuta(self, pend):
         if pend.get("free_deg") is None:
