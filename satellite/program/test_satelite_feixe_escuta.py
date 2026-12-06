@@ -291,6 +291,33 @@ class TestHistorico(Base2):
             self.s._despachar("fala_comecou")
         reg.assert_not_called()
 
+    def _sem_direcao_com_amostras(self, n):
+        """Feixe ligado na config, nada aprendido ainda, `n` amostras já no arquivo (o MK2 em 06/12)."""
+        self.ligar_escuta()
+        self.s.feixe = fs.feixe_escuta.FeixeEscuta(relogio=time.time)
+        for _ in range(n):
+            fs.escuta.registrar(self.arquivo, 170.0, "auto", time.time())
+        self.s._escuta_aprender(time.time(), time.monotonic())
+        self.s.emissor.eventos.clear()
+
+    async def test_each_saved_sample_updates_the_published_direction(self):
+        self._sem_direcao_com_amostras(0)
+        self.s._registrar_historico_escuta({"free_deg": 170.0, "beam": "auto"})
+        self.assertEqual(self.s._com_escuta({})["listen_direction"]["samples"], 1)
+        self.assertIsNone(self.s.feixe.theta_deg)
+
+    async def test_tenth_sample_learns_at_once_without_moving_the_beam_mid_conversation(self):
+        self._sem_direcao_com_amostras(9)
+        self.s._agir("conectar", {"wake_word": "friday"})
+        self.roteios.clear()
+        self.s._registrar_historico_escuta({"free_deg": 170.0, "beam": "auto"})
+        self.s._escuta_tique()
+        pub = self.s._com_escuta({})["listen_direction"]
+        self.assertEqual(pub["samples"], 10)
+        self.assertIsNotNone(pub["deg"])
+        self.assertEqual([d["aviso"] for t, d in self.s.emissor.eventos if t == "aviso"], ["listen_beam_learned"])
+        self.assertEqual([r for r in self.roteios if r is not None], [])
+
     async def test_offer_carries_activation_id_and_voice_gate(self):
         self.ligar_escuta()
         self.s.cfg["voice_gate"] = False
