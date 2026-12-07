@@ -468,11 +468,11 @@ class Orchestrator:
                     self.notifier.queue(nt.format_blocked(tag, error, list(out.get("missing") or [])),
                                         self.store.data["pushes"])
             elif result == "failed" and stage == "rollback":  # the way back failed too: the server may be down
-                self.notifier.queue(nt.format_rollback_failed(tag, error), self.store.data["pushes"])
                 so["attempts"] = retry.Attempts(version=tag, failures=99, exhausted=True, last_stage=stage,
                                                 last_error=error[:200]).to_dict()
-                if info is not None and info.release.prerelease and not self._promoted(tag, now):
-                    self.store.soak_fail(tag)  # a broken way back is the strongest evidence against promotion
+                # a broken way back is the strongest evidence against promotion
+                left = info is not None and info.release.prerelease and self._withdraw(tag, now)
+                self.notifier.queue(nt.format_rollback_failed(tag, error, left), self.store.data["pushes"])
             elif result in ("rolled_back", "failed"):
                 a = retry.Attempts.from_dict(so["attempts"]) if so.get("attempts") else None
                 if a is None or a.version != tag:
@@ -481,10 +481,12 @@ class Orchestrator:
                 retry.record_failure(a, f"{out.get('component', '')} {stage}".strip(), error, now)
                 so["attempts"] = a.to_dict()
                 alpha = info is not None and info.release.prerelease
-                if alpha and (result == "rolled_back" or a.exhausted) and not self._promoted(tag, now):
-                    self.store.soak_fail(tag)
+                left = alpha and (result == "rolled_back" or a.exhausted) and self._withdraw(tag, now)
                 if a.exhausted and not was_exhausted:
                     self.notifier.queue(nt.format_exhausted("o servidor", tag, a.last_stage, error,
+                                                            so.get("installed_tag"), left), self.store.data["pushes"])
+                elif left:  # it will not be offered again: one notice, and never "tries again"
+                    self.notifier.queue(nt.format_withdrawn("o servidor", tag, a.last_stage, error,
                                                             so.get("installed_tag")), self.store.data["pushes"])
                 elif out.get("heavy") and so.get("failure_notified") != f"{tag}:{stage}":
                     retry_at = a.next_at if (self.store.auto_install and not a.exhausted) else None
@@ -876,16 +878,14 @@ class Orchestrator:
                 d["install_requested"] = False
                 # against promotion: a version that broke the device (rolled back) or kept failing (exhausted);
                 # a transient download error does not count, and a version already promoted is not demoted
-                if alpha and (r["result"] == "rolled_back" or a.exhausted) and not self._promoted(r["tag"], now):
-                    rec = self.store.soak().get(r["tag"])
-                    if not (rec and rec.failed) and not a.exhausted:
-                        # FINDING 7 (15/11): the release leaves alpha, so no retry follows and no exhaustion push
-                        self.notifier.queue(nt.format_withdrawn(r["sat_id"], r["tag"], r["stage"], r["error"],
-                                                                d["installed"]), self.store.data["pushes"])
-                    self.store.soak_fail(r["tag"])
+                left = alpha and (r["result"] == "rolled_back" or a.exhausted) and self._withdraw(r["tag"], now)
                 if a.exhausted and not was_exhausted:
-                    self.notifier.queue(nt.format_exhausted(r["sat_id"], r["tag"], r["stage"], r["error"], d["installed"]),
-                                        self.store.data["pushes"])
+                    self.notifier.queue(nt.format_exhausted(r["sat_id"], r["tag"], r["stage"], r["error"],
+                                                            d["installed"], left), self.store.data["pushes"])
+                elif left:
+                    # FINDING 7 (15/11): the release leaves alpha, so no retry follows and no exhaustion push
+                    self.notifier.queue(nt.format_withdrawn(r["sat_id"], r["tag"], r["stage"], r["error"],
+                                                            d["installed"]), self.store.data["pushes"])
             try:
                 self.store.event(r["sat_id"], r["tag"], r["result"], r["stage"], r["error"])
             except OSError as err:
@@ -896,6 +896,15 @@ class Orchestrator:
     def _promoted(self, tag: str, now: float) -> bool:
         s = self.store.soak().get(tag)
         return bool(s and s.started_at is not None and not s.failed and not s.blocked and now - s.started_at >= SOAK_S)
+
+    def _withdraw(self, tag: str, now: float) -> bool:
+        """Marks an alpha as failed; True only when it moves there now, so the owner is told exactly once. A version
+        already promoted is not demoted."""
+        if self._promoted(tag, now):
+            return False
+        rec = self.store.soak().get(tag)
+        self.store.soak_fail(tag)
+        return not (rec is not None and rec.failed)
 
     def install(self, sat_id: str) -> str | None:
         """Manual (HA button or voice): zero the attempts and ask the satellite to install on its next poll."""

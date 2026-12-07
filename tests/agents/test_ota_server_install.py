@@ -820,3 +820,34 @@ def test_three_blocked_polls_write_one_blocked_event(tmp_path):
         w.orch.poll()
     lines = [json.loads(x) for x in Path(w.store.events_path).read_text().splitlines()]
     assert len([e for e in lines if e["event"] == "blocked"]) == 1
+
+
+def test_voice_health_survives_a_corrupt_rotated_log(tmp_path):
+    """07/12: NUL bytes left by a power cut made `docker logs --since` exit 1, and a healthy v0.4.12 was rolled back."""
+    w = World(tmp_path)
+    real = w.inst._run
+
+    def run(cmd, **kw):
+        if cmd[:2] == ["docker", "logs"] and "--tail" not in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "error from daemon in stream: invalid character", None)
+        return real(cmd, **kw)
+
+    w.inst._run = run
+    assert w.inst.apply("v0.3.0", NEW, MANIFEST)["result"] == "installed"
+
+
+def test_evidence_keeps_the_container_log_when_an_old_file_is_corrupt(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile"], ready=False)
+    w.paths["evidence"] = w.inst.paths["evidence"] = str(tmp_path / "share" / "logs" / "friday" / "ota")
+    w.logs = "schema version 24; run openclaw doctor --fix\n"
+    real = w.inst._run
+
+    def run(cmd, **kw):
+        if cmd[:2] == ["docker", "logs"] and "--tail" not in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "error from daemon in stream", None)
+        return real(cmd, **kw)
+
+    w.inst._run = run
+    w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)
+    d = next(Path(w.paths["evidence"]).iterdir())
+    assert "doctor --fix" in (d / "docker-friday.log").read_text()
