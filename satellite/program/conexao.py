@@ -8,6 +8,7 @@ PEDACO_80MS = 2560
 QUADRO_20MS = 640  # 320 amostras S16 a 16 kHz
 BYTES_POR_S = 32000  # 16 kHz S16 mono
 MOTIVOS_ENCERRAR = ("agradecimento",)  # spec 2026-10-15 D6: só motivos conhecidos entram no registro
+VOICE_GATE_VERDICTS = ("accepted", "short", "ended", "dropped")  # spec 2026-12-06
 
 
 def traduzir_rtvi(msg: dict):
@@ -24,6 +25,11 @@ def traduzir_rtvi(msg: dict):
             return ("cerebro_entregando", None)
         if d.get("evento") == "resposta_completa":  # 21/11: Gemini marcou o fim da resposta
             return ("resposta_completa", None)
+        if d.get("evento") == "voice_gate":
+            v = d.get("verdict")
+            if v not in VOICE_GATE_VERDICTS:
+                return None
+            return ("voice_gate", v + "_after_stop" if d.get("turn_ended") else v)
         if d.get("evento") == "encerrar":
             m = d.get("motivo")
             return ("encerrar", m if m in MOTIVOS_ENCERRAR else None)

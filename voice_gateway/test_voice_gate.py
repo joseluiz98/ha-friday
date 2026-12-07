@@ -456,7 +456,7 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         vg._INDISP.clear()
 
     async def montar(self, pontuar=None, reportar=None, prazo_s=1.0, guarda=None, registros=None,
-                     refinar=None, indisp_ttl_s=60.0):
+                     refinar=None, indisp_ttl_s=60.0, avisar=None):
         self.pontuar = pontuar or Pontuar()
         self.reportar = reportar or Reporta()
         self.guarda = guarda or Guarda()
@@ -466,9 +466,16 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         async def refinar_falso(sat_id, pessoa, pcm_):
             self.refinos.append((pessoa, len(pcm_)))
 
+        self.avisos, self.depois_do_stop = [], []
+
+        async def avisar_falso(veredito, turno_acabou):
+            self.avisos.append(veredito)
+            self.depois_do_stop.append(turno_acabou)
+
         portao = PortaoDeVoz(SAT, self.pontuar, refinar or refinar_falso,
                              lambda rec, n: self.registros.append((n, rec)), self.guarda, self.reportar,
-                             sessao="sessao-a", prazo_s=prazo_s, indisponivel_ttl_s=indisp_ttl_s)
+                             sessao="sessao-a", prazo_s=prazo_s, indisponivel_ttl_s=indisp_ttl_s,
+                             avisar=avisar or avisar_falso)
         await portao.setup(FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(),
                                                pipeline_worker=None))
         saida = []
@@ -508,6 +515,97 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio", "stop"])
         self.assertEqual(bytes_de_audio(self.saida), 112000)
         self.assertEqual(self.registros[0][1]["action"], "forwarded")
+
+    # 06/12: the satellite hears each verdict, so dropped audio can count as silence there
+    async def _primeiro_aceito(self, g):
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await asyncio.sleep(0.01)
+
+    async def test_accepted_notice_once_per_segment(self):
+        g = await self.montar()
+        await self._primeiro_aceito(g)
+        await self.quadro(g, entrada(0.5))
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.avisos, ["accepted"])
+
+    async def test_dropped_follow_up_notifies(self):
+        g = await self.montar()
+        await self._primeiro_aceito(g)
+        await self.para(g)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(2)
+        self.pontuar.responde(1, 0.10)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.avisos, ["accepted", "dropped"])
+
+    async def test_trim_notifies_ended(self):
+        g = await self.montar()
+        await self._primeiro_aceito(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(3)
+        self.pontuar.responde(1, 0.10)
+        self.pontuar.responde(2, 0.10)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.avisos, ["accepted", "ended"])
+
+    async def test_short_follow_up_notifies_short(self):
+        g = await self.montar()
+        await self._primeiro_aceito(g)
+        await self.para(g)
+        await self.fala(g)
+        await self.quadro(g, entrada(1.0))
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.avisos, ["accepted", "short"])
+        self.assertEqual(self.depois_do_stop, [False, True])
+
+    async def test_notice_says_whether_the_turn_had_already_ended(self):
+        g = await self.montar()
+        await self._primeiro_aceito(g)
+        await self.para(g)
+        await self.fala(g)
+        await self.quadro(g, entrada(6.0))      # dropped mid-turn
+        await self.pontuar.espera(4)
+        for n in (1, 2, 3):
+            self.pontuar.responde(n, 0.10)
+        await asyncio.sleep(0.01)
+        self.assertEqual((self.avisos[-1], self.depois_do_stop[-1]), ("dropped", False))
+
+    async def test_turn_cut_short_by_the_next_one_sends_no_notice(self):
+        g = await self.montar()
+        await self._primeiro_aceito(g)
+        await self.para(g)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.para(g)                      # its window is still being scored
+        await self.fala(g)                      # the room speaks again at once
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.avisos, ["accepted"])
+
+    async def test_fail_open_notifies_accepted(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.falha(0)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.avisos, ["accepted"])
+
+    async def test_avisar_that_raises_does_not_break_the_turn(self):
+        async def quebrado(veredito, turno_acabou):
+            raise RuntimeError("data channel gone")
+
+        g = await self.montar(avisar=quebrado)
+        await self._primeiro_aceito(g)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio", "stop"])
 
     async def test_dropped_turn_emits_no_activity_frames(self):
         g = await self.montar()

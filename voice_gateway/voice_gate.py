@@ -423,6 +423,7 @@ class _Turno:
     def __init__(self, decisor: DecisorTurno, n: int, limiar: float):
         self.d, self.n, self.limiar = decisor, n, limiar
         self.pi_parou = False         # o Stop da Pi já chegou
+        self.sem_aviso = False        # 06/12: encerrado à força pelo turno seguinte: não é um julgamento de voz
         self.janelas = {}             # i -> pcm (para refinar as janelas aceitas)
         self.prazos = {}              # i -> tarefa do prazo de 1 s
         self.descartado = bytearray()  # áudio descartado/cortado do turno, gravado uma vez no fim
@@ -434,10 +435,11 @@ class PortaoDeVoz(FrameProcessor):
     DecisorTurno e a publicação dos seus quadros acontecem sob um único lock, para a ordem dos quadros valer."""
 
     def __init__(self, sat_id, pontuar, refinar, ao_registrar, guarda, reportar, sessao="", prazo_s=PRAZO_S,
-                 indisponivel_ttl_s=INDISPONIVEL_TTL_S, relogio=time.monotonic):
+                 indisponivel_ttl_s=INDISPONIVEL_TTL_S, relogio=time.monotonic, avisar=None):
         super().__init__()
         self._sat_id, self._pontuar, self._refinar = sat_id, pontuar, refinar
         self._ao_registrar, self._guarda, self._reportar = ao_registrar, guarda, reportar
+        self._avisar = avisar  # 06/12: o satélite ouve cada veredito (descartado conta como silêncio lá)
         self._sessao, self._prazo_s = sessao or "sessao", prazo_s
         self._indisp_ttl_s, self._relogio = indisponivel_ttl_s, relogio
         self._lock = asyncio.Lock()
@@ -486,6 +488,7 @@ class PortaoDeVoz(FrameProcessor):
             self._segmento = False
             anterior = self._turno
             if anterior is not None:  # a Pi abriu outro sem fechar o anterior: o anterior termina já, sem veredito
+                anterior.sem_aviso = True
                 await self._executar(anterior, anterior.d.fim_da_fala())
                 anterior.pi_parou = True
                 for i in anterior.d.pendentes:
@@ -541,6 +544,7 @@ class PortaoDeVoz(FrameProcessor):
             if tipo == "iniciar":
                 if not sem_audio:
                     await self.push_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+                    self._avisar_veredito(t, "short" if t.d.registro()["action"] == "forwarded_short" else "accepted")
             elif tipo == "enviar":
                 pcm = a[1]
                 for ini in range(0, len(pcm), TRECHO):
@@ -572,6 +576,21 @@ class PortaoDeVoz(FrameProcessor):
         self._encerrar(t)
         if not t.pi_parou:  # 05/12 (C): só o Stop da Pi fecha a fala; o decisor fechado não recebe mais áudio
             self._segmento = True
+
+    # ---- veredito para o satélite --------------------------------------------
+
+    def _avisar_veredito(self, t, veredito):
+        # o satélite precisa saber se o veredito é de um turno que ele já encerrou (a fala atual pode ser outra)
+        if self._avisar is not None and not t.sem_aviso:
+            self._segundo_plano(self._avisar_depois(veredito, t.pi_parou))
+
+    async def _avisar_depois(self, veredito, turno_acabou):
+        try:
+            await self._avisar(veredito, turno_acabou)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - o aviso é melhor esforço; o áudio segue
+            logger.warning(f"voice-gate [{self._sessao}] aviso ao satélite falhou ({veredito})")
 
     # ---- janelas: pontuar, prazo e veredito ---------------------------------
 
@@ -645,6 +664,10 @@ class PortaoDeVoz(FrameProcessor):
         t.prazos.clear()
         rec = t.d.registro()
         self._ultimo_descartado = rec["action"] == "dropped"
+        if rec["action"] == "dropped":
+            self._avisar_veredito(t, "dropped")
+        elif rec["action"] == "trimmed":
+            self._avisar_veredito(t, "ended")
         if rec["action"] in ("forwarded", "trimmed"):
             for w in rec["windows"]:
                 if w["score"] >= t.limiar + MARGEM_REFINO and w["person"] and w["i"] in t.janelas:

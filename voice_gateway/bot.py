@@ -1770,7 +1770,8 @@ async def bot(runner_args: RunnerArguments):
     # o portão de voz segura cada turno dirigido pela Pi até o veredito do CAM++ (voice_gate.py)
     guarda_audio = vg.GuardaAudio()
     portao = vg.PortaoDeVoz(satelite_id, vg.cliente_pontuar, vg.cliente_refinar, ao_registrar_portao,
-                            guarda_audio, vg.reportar_fail_open, sessao=sessao) \
+                            guarda_audio, vg.reportar_fail_open, sessao=sessao,
+                            avisar=lambda v, fim: avisar_pi(sm.msg_voice_gate(v, fim))) \
         if pi_turns and sm.voice_gate(corpo) else None
     if portao:
         turnos.ligar_portao(lambda: portao.turnos_abertos)  # I7

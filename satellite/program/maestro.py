@@ -14,6 +14,7 @@ ANUNCIO = "anuncio"  # spec 2026-11-20: anúncio da casa (campainha + fala) toca
 ABERTO = (CONECTANDO, OUVINDO)
 TESTE_SEM_PALAVRA_S = 15.0  # sem nenhuma palavra por tanto tempo: "o microfone está mudo?" (uma vez)
 RECADO_PAUSA_S = 1.5  # v0.3.7: pausa dentro do recado (bot-stopped/started na mesma resposta)
+_SILENCE = ("continuacao", "resposta_curta")  # the quiet-room deadlines the voice gate can restore (06/12)
 
 
 @dataclass
@@ -117,6 +118,13 @@ class Maestro:
         self._resposta_ate = None  # 19/10: resposta do cérebro devolvida e ainda não falada (teto cerebro_fim_s)
         self._mic_fechado = False  # 04/11: microfone fechado esperando a resposta (close_mic_awaiting_reply)
         self._musica_tocando = False  # 04/11: havia música tocando quando ela começou a responder
+        # 06/12 (voice gate): dropped audio counts as silence. `_silence_ref` = (deadline kind, instant the quiet
+        # began); the duration is read from the live setting each time the deadline is applied, never stored
+        self._silence_ref = None
+        self._gate_seen = False         # the gateway sends verdicts in this conversation
+        self._segment_accepted = False  # the speech running now was accepted by the gate
+        self._short_used = False        # one unjudged short fragment already renewed the deadline
+        self._stopped_at = None         # last end of speech that counted
 
     def publico(self) -> dict:
         return {"estado": self.estado, "mudo": self.mudo, "nao_perturbe": self.nao_perturbe, "pendentes": self.pendentes,
@@ -237,6 +245,8 @@ class Maestro:
                     self._abertura["whisper"] = True
         self._prazo = ("espera_inicial", agora + self.a.espera_inicial_s)
         self._mic_fechado = False
+        # 06/12 (final review): a reopen starts a new quiet; nothing from before it may close the conversation
+        self._silence_ref, self._segment_accepted, self._short_used, self._stopped_at = None, False, False, None
         acoes = [("som", "inicio"), ("luz", "ouvindo")]
         if self.estado == PARADA:
             # conversa nova: nada herdado de uma conexão anterior (revisão final I1)
@@ -626,6 +636,7 @@ class Maestro:
             elif (not self._alguem_falando and not self._ela_falando and self._espera_curta_vale()
                   and (self._prazo is None or self._prazo[0] == "resposta")):
                 self._prazo = ("resposta_curta", agora + self.a.espera_resposta_s)
+                self._silence_ref = ("resposta_curta", agora)  # the tool's quiet, not the one before it
             return []
         if nome == "palavra":
             if self._recado and e in ABERTO and self.mudo is False:  # só a palavra ativa corta o recado
@@ -675,6 +686,7 @@ class Maestro:
             if self._recado and e in ABERTO:  # 19/11 (revisão I2): fala da sala no recado não chega a ela nem conta prazo
                 return []
             self._completa = False  # a new utterance: a leftover `resposta_completa` must not reopen the next answer
+            self._segment_accepted = False
             self._alguem_falando = True
             self._fala_desde = agora
             if self._prazo and self._prazo[0] in ("espera_inicial", "continuacao"):
@@ -690,7 +702,9 @@ class Maestro:
                 return []
             if self._mic_fechado:  # 04/11: fala da sala com o microfone fechado: não muda nada
                 return []
-            self._t_fala_parou = agora
+            self._t_fala_parou = self._stopped_at = agora
+            if self._segment_accepted:
+                self._silence_ref = ("resposta_curta", agora)
             if e in ABERTO and not self._ela_falando:
                 if self._espera_curta_vale():
                     self._prazo = ("resposta_curta", agora + self.a.espera_resposta_s)
@@ -700,8 +714,11 @@ class Maestro:
                     self._mic_fechado = True
                     return self._aviso(e, "speech_stopped") + [("cortar", None), ("luz", "cerebro")]
             return self._aviso(e, "speech_stopped")
+        if nome == "voice_gate":
+            return self._voice_gate(agora, valor)
         if nome == "ela_comecou":
             self._ela_falando = True
+            self._silence_ref = None
             reabrir = []
             pausa, self._recado_fim = self._recado_fim is not None, None  # voltou a falar na pausa: o recado continua
             if e == AGUARDANDO:  # a resposta pendente chegou dentro da janela: é um recado também
@@ -757,6 +774,7 @@ class Maestro:
                 return self._fechar(agora, "musica", som="fim")
             if e == OUVINDO:
                 self._prazo = ("continuacao", agora + self.a.continuacao_s)
+                self._silence_ref, self._segment_accepted, self._short_used = ("continuacao", agora), False, False
                 self._completa = False
                 return [("luz", "ouvindo"), ("fim_da_resposta", None)]
             if e == CORTADA:
@@ -835,7 +853,50 @@ class Maestro:
         self._prazo = None
         return [("som", "fim"), ("luz", "cerebro"), ("microfone", False)]
 
-    def _tique(self, agora):
+    def _voice_gate(self, agora, verdict):
+        """Spec 2026-12-06: the gate's verdict on the caller's side. Without verdicts nothing here ever runs."""
+        if self.estado not in ABERTO or self._recado or self._ela_falando:
+            return []
+        self._gate_seen = True
+        verdict, ended = verdict.removesuffix("_after_stop"), verdict.endswith("_after_stop")
+        past = ended and self._alguem_falando  # about an earlier turn: the speech running now is not judged yet
+        if verdict == "accepted" and past:
+            self._short_used = False
+            if self._stopped_at is not None:
+                self._silence_ref = ("resposta_curta", self._stopped_at)
+            return self._apply_silence(agora, close=False)
+        if verdict == "accepted":
+            self._segment_accepted, self._short_used, self._silence_ref = True, False, None
+            if self._alguem_falando:
+                if self._prazo and self._prazo[0] in _SILENCE:
+                    self._prazo = None
+            elif self._stopped_at is not None:  # the verdict came after the end of speech
+                self._silence_ref = ("resposta_curta", self._stopped_at)
+            return []
+        self._segment_accepted = False
+        if verdict == "ended":
+            self._silence_ref = ("resposta_curta", agora)
+        elif verdict == "short" and not self._short_used:
+            self._short_used = True
+            self._silence_ref = ("resposta_curta", self._stopped_at if self._stopped_at is not None else agora)
+        return self._apply_silence(agora, close=not past)
+
+    def _apply_silence(self, agora, close=True):
+        """Restores the quiet-room deadline; if it already passed, expires it now whatever the dropped sound says."""
+        if self._silence_ref is None or not self._espera_curta_vale():
+            return []
+        kind, since = self._silence_ref
+        wait = self.a.continuacao_s if kind == "continuacao" else self.a.espera_resposta_s
+        self._prazo = (kind, since + wait)
+        return self._tique(agora, dropped=True) if close and self._prazo[1] <= agora else []
+
+    def _waiting_verdict(self, agora):
+        """A silence deadline expiring over speech the gate has not judged yet is kept: the next verdict decides."""
+        held = self.pendentes > 0 or (self._resposta_ate is not None and agora < self._resposta_ate)
+        return (self._gate_seen and self._silence_ref is not None and self._alguem_falando and not held
+                and self._espera_curta_vale())  # timer, delivery and tool deadlines stay as they were
+
+    def _tique(self, agora, dropped=False):
         if self._alarme and self.estado == ALARME and agora >= self._alarme["inicio"] + self.a.alarme_max_s:
             return self._encerrar_alarme(agora, "nao_atendido")
         if self.estado == TESTE_PALAVRA:
@@ -847,6 +908,8 @@ class Maestro:
                 and self._fala_desde is not None and agora - self._fala_desde >= self.a.speech_max_s):
             return self._fechar(agora, "fala_longa")
         if not self._prazo or agora < self._prazo[1]:
+            return []
+        if not dropped and self._prazo[0] in _SILENCE and self._waiting_verdict(agora):
             return []
         motivo, e = self._prazo[0], self.estado
         self._prazo = None
@@ -874,11 +937,11 @@ class Maestro:
             self._prazo = ("cerebro_fim", fim)
             return acoes
         if motivo == "resposta_curta":  # D1/D3
-            return [] if self._alguem_falando else self._fechar(agora, "calada")
+            return [] if self._alguem_falando and not dropped else self._fechar(agora, "calada")
         if motivo == "espera_inicial":
             return [] if self._alguem_falando else self._fechar(agora, "sem_fala")
         if motivo == "continuacao":
-            if self._alguem_falando:
+            if self._alguem_falando and not dropped:
                 return []
             return self._fechar(agora, "silencio")
         if motivo == "cerebro_fim":
