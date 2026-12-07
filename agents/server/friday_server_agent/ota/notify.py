@@ -12,21 +12,29 @@ from friday_agent_core.ota import retry
 SEND_TIMEOUT_S = 30
 
 
-def format_exhausted(device: str, tag: str, stage: str, error: str, staying_on: str | None) -> str:
+def _left_alpha(tag: str) -> str:
+    return f"A {tag} saiu do canal alpha e não será oferecida de novo; a próxima versão substitui."
+
+
+def format_exhausted(device: str, tag: str, stage: str, error: str, staying_on: str | None,
+                     withdrawn: bool = False) -> str:
     stay = f"Segue na versão {staying_on}." if staying_on else "Segue na versão anterior."
+    left = f"{_left_alpha(tag)} " if withdrawn else ""
     return (f"F.R.I.D.A.Y.: a atualização {tag} de {device} falhou em {stage} ({error}) "
-            f"depois de 5 tentativas. {stay}")
+            f"depois de 5 tentativas. {left}{stay}")
 
 
 def format_withdrawn(device: str, tag: str, stage: str, error: str, staying_on: str | None) -> str:
     stay = f"Segue na versão {staying_on}." if staying_on else "Segue na versão anterior."
-    return (f"F.R.I.D.A.Y.: a atualização {tag} de {device} falhou em {stage} ({error}) e voltou atrás. "
-            f"A {tag} saiu do canal alpha e não será oferecida de novo; a próxima versão substitui. {stay}")
+    of = "do servidor" if device == "o servidor" else f"de {device}"
+    return (f"F.R.I.D.A.Y.: a atualização {tag} {of} falhou em {stage} ({error}) e voltou atrás. "
+            f"{_left_alpha(tag)} {stay}")
 
 
-def format_rollback_failed(tag: str, error: str) -> str:
+def format_rollback_failed(tag: str, error: str, withdrawn: bool = False) -> str:
+    left = f" {_left_alpha(tag)}" if withdrawn else ""
     return (f"F.R.I.D.A.Y.: a atualização {tag} do servidor falhou e a volta à versão anterior também ({error}). "
-            "O servidor pode estar fora do ar; as tentativas automáticas pararam.")
+            f"O servidor pode estar fora do ar; as tentativas automáticas pararam.{left}")
 
 
 def format_blocked(tag: str, reason: str, missing: list[str]) -> str:

@@ -39,6 +39,7 @@ from friday_agent_core.ota.constants import CONTAINER_HEALTH_TIMEOUT_S, HEALTH_T
 from friday_agent_core.ota.manifest import COMPONENT_ORDER
 
 from .. import collectors
+from ..dockerlog import friday_log
 
 LOG = logging.getLogger("friday_server_agent.ota")
 SHA = re.compile(r"\b[0-9a-f]{40}\b")
@@ -88,11 +89,9 @@ def _http(method: str, url: str, token: str = "", timeout: float = 10) -> tuple[
 
 def _log_tail() -> str | None:
     try:
-        r = subprocess.run(["docker", "logs", "--since", "6h", "friday"], stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, timeout=15, text=True, errors="replace")
+        return friday_log("6h", timeout=15)
     except (OSError, subprocess.SubprocessError):
         return None
-    return r.stdout if r.returncode == 0 else None
 
 
 def version_line_sha(line: str) -> str | None:
@@ -262,11 +261,11 @@ class ServerInstaller:
         code, body = self._http("GET", self.paths["status_url"] + "/v1/status", self._token())
         if code != 200 or not isinstance(body, dict) or not body.get("ready"):
             return False
-        r = self._run(["docker", "logs", "--since", str(int(since)), "friday"], stdout=subprocess.PIPE,
-                      stderr=subprocess.STDOUT, text=True, timeout=30)
-        text = r.stdout or ""
+        text = friday_log(str(int(since)), run=self._run)
+        if text is None:
+            return False
         start = text.rfind("pronto:")  # the old process's shutdown output comes before the new start
-        return r.returncode == 0 and start >= 0 and "Traceback" not in text[start:]
+        return start >= 0 and "Traceback" not in text[start:]
 
     def healthy(self, comp: str, tree: str, line: str, since: float) -> bool:
         if comp == "container":
@@ -379,12 +378,14 @@ class ServerInstaller:
 
     def _keep_evidence(self, run: dict, err: StepFailed) -> None:
         texts = {"run.json": json.dumps({**run, "error": f"{err.stage}: {err.error}"}, indent=1, default=str)}
-        for name, cmd in (("docker-friday.log", ["docker", "logs", "--since", "2h", "friday"]),
-                          ("journal-server-agent.log", ["journalctl", "-u", "friday-server-agent", "--since",
-                                                        "-2h", "--no-pager"])):
+        journal = ["journalctl", "-u", "friday-server-agent", "--since", "-2h", "--no-pager"]
+        for name, read in (
+                ("docker-friday.log", lambda: friday_log("2h", run=self._run, timeout=60) or "(unreadable)"),
+                ("journal-server-agent.log", lambda: self._run(journal, stdout=subprocess.PIPE,
+                                                               stderr=subprocess.STDOUT, text=True,
+                                                               timeout=60).stdout or "")):
             try:
-                r = self._run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
-                texts[name] = r.stdout or ""
+                texts[name] = read()
             except Exception as e:  # noqa: BLE001 - evidence never blocks the way back
                 texts[name] = f"({type(e).__name__})"
         tag = str(run.get("tag") or (run.get("line") or "unknown").split()[0])

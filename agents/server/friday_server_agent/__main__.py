@@ -42,6 +42,7 @@ from .ota import proxmox as otapve
 from .ota import server_install as otasrv
 from .ota import repo as otarepo
 from .ota import store as otastore
+from .dockerlog import friday_log
 from friday_agent_core.ota.constants import POLL_GITHUB_S
 
 LOG = logging.getLogger("friday_server_agent")
@@ -117,10 +118,10 @@ def sample_vm() -> dict:
 
 
 def _log_tail() -> str:
-    r = subprocess.run(["docker", "logs", "--since", "6h", "friday"], stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, timeout=15, text=True, errors="replace",
-                       check=True)  # raises on docker failure: callers fail closed
-    return r.stdout
+    text = friday_log("6h", run=subprocess.run, timeout=15)
+    if text is None:  # raises on docker failure: callers fail closed
+        raise subprocess.CalledProcessError(1, ["docker", "logs", "friday"])
+    return text
 
 
 def read_activity() -> dict | None:
