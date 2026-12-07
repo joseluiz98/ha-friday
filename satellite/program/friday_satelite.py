@@ -1282,7 +1282,7 @@ class Satelite:
 
     def _escuta_aprender(self, agora_wall, agora_mono):
         res = escuta.aprender(escuta.ARQUIVO, agora_wall)
-        print(json.dumps({"listen_direction": res}), flush=True)  # Tarefa 13: uma linha por dia (e no arranque)
+        print(json.dumps({"listen_direction": res}), flush=True)  # arranque, a cada amostra gravada e 1x por dia
         self._direcao_escuta = res
         self._ultimo_aprender = agora_mono
         self._emitir_avisos(self.feixe.aprendeu(res, agora_wall))
@@ -1307,7 +1307,7 @@ class Satelite:
             if self.ouvinte is not None or self._roteado is not None:
                 self._escuta_desligar()
             return
-        if mono - self._ultimo_aprender >= 86400:  # uma vez por dia, e na primeira vez que a escuta fica ligada
+        if mono - self._ultimo_aprender >= 86400:  # sem amostra nova há um dia (poda a janela), e na 1ª vez ligada
             self._escuta_aprender(agora, mono)
         ov = self.ouvinte
         if ov is not None and mono - self._escuta_saude_em >= 1.0:
@@ -1428,6 +1428,9 @@ class Satelite:
             escuta.registrar(escuta.ARQUIVO, pend["free_deg"], pend["beam"], time.time())
         except OSError as e:
             print(json.dumps({"listen_history_erro": str(e)}), flush=True)
+            return
+        if self._escuta_on():  # 06/12: o sensor e o feixe seguem a amostra na hora, não só no cálculo diário
+            self._escuta_aprender(time.time(), time.monotonic())
 
     def _direcao_livre_graus(self, agora):
         if self.doa_livre is None:
