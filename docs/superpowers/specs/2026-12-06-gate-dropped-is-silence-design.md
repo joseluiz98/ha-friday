@@ -1,6 +1,6 @@
 # Dropped audio counts as silence
 
-Date: 2026-12-06. Size: small change on both sides (voice gateway and satellite program). Status: awaiting owner approval.
+Date: 2026-12-06. Size: small change on both sides (voice gateway and satellite program). Status: approved by the owner on 06/12.
 
 ## Intent
 
@@ -37,10 +37,14 @@ Owner: audio the gate drops must behave as silence, as in a quiet room, with no 
 
 ### Satellite: the silence deadline
 
-The satellite remembers the deadline that applies from the last thing that was not dropped, with today's values:
+The satellite remembers the deadline that applies from the last thing that was not dropped, using the existing settings themselves:
 
-- her answer ended: `continuacao_s` (5 s), closes as `silencio`;
-- accepted speech ended (`ended`, or the satellite's own end of speech): `espera_resposta_s` (8 s), closes as `calada`.
+- her answer ended: `continuacao_s` (default 5 s), closes as `silencio`;
+- accepted speech ended (`ended`, or the satellite's own end of speech): `espera_resposta_s` (default 8 s), closes as `calada`.
+
+Owner (06/12): these are the same settings in practice, never copies of their values. The satellite stores only when
+the quiet began; the duration is read from the live setting each time the deadline is applied, so a change made in
+Home Assistant takes effect here exactly as it does for a quiet room.
 
 Rules:
 
@@ -48,7 +52,7 @@ Rules:
 2. The deadline expires while someone is speaking: do not discard it; the next notice decides. A caller's follow-up is
    never closed before its verdict.
 3. `accepted`: the deadline is cleared; everything behaves as today until that speech ends.
-4. `short`: the first one since the last accepted speech or answer of hers renews the deadline (8 s). Later ones count
+4. `short`: the first one since the last accepted speech or answer of hers renews the deadline (`espera_resposta_s`). Later ones count
    as `dropped`, so TV fragments cannot renew it in a row.
 5. These rules apply only to conversations opened by the wake word or the button, the same for every wake word.
 
