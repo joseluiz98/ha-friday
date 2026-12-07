@@ -144,6 +144,11 @@ def msg_pendentes(n: int) -> dict:
     return {"evento": "cerebro_pendente", "pendentes": int(n)}
 
 
+def msg_voice_gate(verdict: str) -> dict:
+    """Spec 2026-12-06: voice gate verdict for the satellite (accepted, short, ended, dropped)."""
+    return {"evento": "voice_gate", "verdict": verdict}
+
+
 # ---- spec 2026-10-15: escuta depois da resposta (itens 1 e 2)
 MSG_ENCERRAR_AGRADECIMENTO = {"evento": "encerrar", "motivo": "agradecimento"}  # D6
 FORA_DO_CONTADOR = {"perguntar_ao_cerebro"}  # já tem o cerebro_pendente

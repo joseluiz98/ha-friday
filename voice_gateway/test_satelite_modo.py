@@ -49,6 +49,7 @@ class TestTextos(unittest.TestCase):
 
     def test_mensagens(self):
         self.assertEqual(sm.msg_pendentes(2), {"evento": "cerebro_pendente", "pendentes": 2})
+        self.assertEqual(sm.msg_voice_gate("dropped"), {"evento": "voice_gate", "verdict": "dropped"})
         self.assertEqual(sm.MSG_ENTREGANDO, {"evento": "cerebro_entregando"})
 
 
