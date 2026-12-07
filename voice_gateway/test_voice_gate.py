@@ -466,10 +466,11 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         async def refinar_falso(sat_id, pessoa, pcm_):
             self.refinos.append((pessoa, len(pcm_)))
 
-        self.avisos = []
+        self.avisos, self.depois_do_stop = [], []
 
-        async def avisar_falso(veredito):
+        async def avisar_falso(veredito, turno_acabou):
             self.avisos.append(veredito)
+            self.depois_do_stop.append(turno_acabou)
 
         portao = PortaoDeVoz(SAT, self.pontuar, refinar or refinar_falso,
                              lambda rec, n: self.registros.append((n, rec)), self.guarda, self.reportar,
@@ -562,6 +563,30 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         await self.para(g)
         await asyncio.sleep(0.01)
         self.assertEqual(self.avisos, ["accepted", "short"])
+        self.assertEqual(self.depois_do_stop, [False, True])
+
+    async def test_notice_says_whether_the_turn_had_already_ended(self):
+        g = await self.montar()
+        await self._primeiro_aceito(g)
+        await self.para(g)
+        await self.fala(g)
+        await self.quadro(g, entrada(6.0))      # dropped mid-turn
+        await self.pontuar.espera(4)
+        for n in (1, 2, 3):
+            self.pontuar.responde(n, 0.10)
+        await asyncio.sleep(0.01)
+        self.assertEqual((self.avisos[-1], self.depois_do_stop[-1]), ("dropped", False))
+
+    async def test_turn_cut_short_by_the_next_one_sends_no_notice(self):
+        g = await self.montar()
+        await self._primeiro_aceito(g)
+        await self.para(g)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.para(g)                      # its window is still being scored
+        await self.fala(g)                      # the room speaks again at once
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.avisos, ["accepted"])
 
     async def test_fail_open_notifies_accepted(self):
         g = await self.montar()
@@ -573,7 +598,7 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.avisos, ["accepted"])
 
     async def test_avisar_that_raises_does_not_break_the_turn(self):
-        async def quebrado(veredito):
+        async def quebrado(veredito, turno_acabou):
             raise RuntimeError("data channel gone")
 
         g = await self.montar(avisar=quebrado)

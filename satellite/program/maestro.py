@@ -245,6 +245,8 @@ class Maestro:
                     self._abertura["whisper"] = True
         self._prazo = ("espera_inicial", agora + self.a.espera_inicial_s)
         self._mic_fechado = False
+        # 06/12 (final review): a reopen starts a new quiet; nothing from before it may close the conversation
+        self._silence_ref, self._segment_accepted, self._short_used, self._stopped_at = None, False, False, None
         acoes = [("som", "inicio"), ("luz", "ouvindo")]
         if self.estado == PARADA:
             # conversa nova: nada herdado de uma conexão anterior (revisão final I1)
@@ -634,6 +636,7 @@ class Maestro:
             elif (not self._alguem_falando and not self._ela_falando and self._espera_curta_vale()
                   and (self._prazo is None or self._prazo[0] == "resposta")):
                 self._prazo = ("resposta_curta", agora + self.a.espera_resposta_s)
+                self._silence_ref = ("resposta_curta", agora)  # the tool's quiet, not the one before it
             return []
         if nome == "palavra":
             if self._recado and e in ABERTO and self.mudo is False:  # só a palavra ativa corta o recado
@@ -855,6 +858,13 @@ class Maestro:
         if self.estado not in ABERTO or self._recado or self._ela_falando:
             return []
         self._gate_seen = True
+        verdict, ended = verdict.removesuffix("_after_stop"), verdict.endswith("_after_stop")
+        past = ended and self._alguem_falando  # about an earlier turn: the speech running now is not judged yet
+        if verdict == "accepted" and past:
+            self._short_used = False
+            if self._stopped_at is not None:
+                self._silence_ref = ("resposta_curta", self._stopped_at)
+            return self._apply_silence(agora, close=False)
         if verdict == "accepted":
             self._segment_accepted, self._short_used, self._silence_ref = True, False, None
             if self._alguem_falando:
@@ -869,16 +879,16 @@ class Maestro:
         elif verdict == "short" and not self._short_used:
             self._short_used = True
             self._silence_ref = ("resposta_curta", self._stopped_at if self._stopped_at is not None else agora)
-        return self._apply_silence(agora)
+        return self._apply_silence(agora, close=not past)
 
-    def _apply_silence(self, agora):
+    def _apply_silence(self, agora, close=True):
         """Restores the quiet-room deadline; if it already passed, expires it now whatever the dropped sound says."""
         if self._silence_ref is None or not self._espera_curta_vale():
             return []
         kind, since = self._silence_ref
         wait = self.a.continuacao_s if kind == "continuacao" else self.a.espera_resposta_s
         self._prazo = (kind, since + wait)
-        return self._tique(agora, dropped=True) if self._prazo[1] <= agora else []
+        return self._tique(agora, dropped=True) if close and self._prazo[1] <= agora else []
 
     def _waiting_verdict(self, agora):
         """A silence deadline expiring over speech the gate has not judged yet is kept: the next verdict decides."""

@@ -137,6 +137,48 @@ class TestDroppedIsSilence(Base):
         self.ev("tique", 43.5)
         self.assertIsNone(self.m._prazo)
 
+    # final review: a verdict about a turn that already ended never judges the speech running now
+    def test_late_accept_does_not_adopt_the_speech_running_now(self):
+        self.answered()
+        self.ev("fala_parou", 39.0)
+        self.ev("fala_comecou", 39.3)            # TV again
+        self.gate("accepted_after_stop", 39.35)  # about the caller's turn that ended at 39
+        self.assertIsNone(closed(self.gate("dropped", 45.3)))
+        self.assertEqual(closed(self.gate("dropped", 47.5)), "calada")
+
+    def test_late_drop_never_closes_over_new_speech(self):
+        self.answered()
+        self.ev("fala_parou", 44.0)
+        self.ev("fala_comecou", 44.4)            # the caller starts
+        self.assertIsNone(closed(self.gate("dropped_after_stop", 44.45)))
+        self.assertIsNone(closed(self.ev("tique", 47.0)))
+        self.gate("accepted", 48.0)
+        self.assertIsNone(closed(self.ev("tique", 80.0)))
+        self.assert_open()
+
+    def test_late_drop_with_the_room_quiet_closes(self):
+        self.answered()
+        self.ev("fala_parou", 44.0)
+        self.assertEqual(closed(self.gate("dropped_after_stop", 44.4)), "silencio")
+
+    def test_reopen_by_wake_word_forgets_the_old_quiet(self):
+        self.answered()
+        self.gate("accepted", 39.0)
+        self.ev("fala_parou", 40.0)
+        self.ev("botao", 41.0)                   # cut
+        self.ev("palavra", 60.0)
+        self.assertIsNone(closed(self.gate("dropped", 60.5)))
+        self.assert_open()
+
+    def test_tool_end_restarts_the_quiet(self):
+        self.answered()
+        self.gate("accepted", 39.0)
+        self.ev("fala_parou", 40.0)
+        self.ev("ferramenta", 41.0, 1)
+        self.ev("ferramenta", 60.0, 0)
+        self.assertIsNone(closed(self.gate("dropped", 61.0)))
+        self.assertEqual(closed(self.gate("dropped", 68.5)), "calada")
+
     def test_without_notices_behaves_as_today(self):
         self.answered(notices=False)
         self.assertIsNone(closed(self.ev("tique", 100.0)))

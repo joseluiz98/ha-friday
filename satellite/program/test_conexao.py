@@ -28,6 +28,9 @@ class TestRtvi(unittest.TestCase):
             self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "voice_gate", "verdict": v}}),
                              ("voice_gate", v))
         self.assertIsNone(traduzir_rtvi({"type": "server-message", "data": {"evento": "voice_gate", "verdict": "x"}}))
+        self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "voice_gate", "verdict": "dropped",
+                                                                           "turn_ended": True}}),
+                         ("voice_gate", "dropped_after_stop"))
 
     def test_resposta_completa(self):  # 21/11: Gemini marked the answer complete
         self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "resposta_completa"}}),

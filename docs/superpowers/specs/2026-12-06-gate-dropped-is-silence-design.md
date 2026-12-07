@@ -35,6 +35,9 @@ Owner: audio the gate drops must behave as silence, as in a quiet room, with no 
 | `ended` | the gate trims an accepted segment while the satellite's turn is still open |
 | `dropped` | a segment is dropped |
 
+Each notice says whether the satellite's turn it judges had already ended (`turn_ended`). A turn the gateway closes by
+force because the next one began sends no notice: that is not a judgement of the voice.
+
 ### Satellite: the silence deadline
 
 The satellite remembers the deadline that applies from the last thing that was not dropped, using the existing settings themselves:
@@ -54,7 +57,10 @@ Rules:
 3. `accepted`: the deadline is cleared; everything behaves as today until that speech ends.
 4. `short`: the first one since the last accepted speech or answer of hers renews the deadline (`espera_resposta_s`). Later ones count
    as `dropped`, so TV fragments cannot renew it in a row.
-5. These rules apply only to conversations opened by the wake word or the button, the same for every wake word.
+5. A notice about a turn that had already ended, arriving while someone is speaking, restores the deadline but never
+   closes the conversation nor counts as accepting the speech running now.
+6. A reopen inside the same connection, and the end of a tool, start a new quiet: nothing earlier can close them.
+7. These rules apply only to conversations opened by the wake word or the button, the same for every wake word.
 
 Compatibility: an old satellite ignores the notices; an old gateway sends none. Both behave as today. With the voice
 gate off, nothing changes. No setting is added.
@@ -62,7 +68,8 @@ gate off, nothing changes. No setting is added.
 ### Accepted costs (owner)
 
 - A follow-up of the caller that the gate does not recognise closes the conversation, as if nothing had been said
-  (Gemini does not hear it today either). The wake word reopens it, and that turn is never dropped.
+  (Gemini does not hear it today either). The wake word opens a new conversation, whose first
+  turn is never dropped. (A reopen inside the same connection is judged as a follow-up, as before this change.)
 - After one `short` fragment from the TV, a caller's "yes" closes with the conversation unless she starts answering
   before the deadline.
 - Not covered: a first turn the gate does not recognise goes live unfiltered until the satellite's end of turn.

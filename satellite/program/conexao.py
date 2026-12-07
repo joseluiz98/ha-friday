@@ -27,7 +27,9 @@ def traduzir_rtvi(msg: dict):
             return ("resposta_completa", None)
         if d.get("evento") == "voice_gate":
             v = d.get("verdict")
-            return ("voice_gate", v) if v in VOICE_GATE_VERDICTS else None
+            if v not in VOICE_GATE_VERDICTS:
+                return None
+            return ("voice_gate", v + "_after_stop" if d.get("turn_ended") else v)
         if d.get("evento") == "encerrar":
             m = d.get("motivo")
             return ("encerrar", m if m in MOTIVOS_ENCERRAR else None)
