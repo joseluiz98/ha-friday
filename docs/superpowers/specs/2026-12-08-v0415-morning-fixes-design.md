@@ -19,7 +19,7 @@ Incident report: `/share/friday/analises/2026-12-08-mk2-bom-dia.md` (outside the
 ## Non-goals
 
 - No change to the wake word models, the voice gate threshold, or what the gate accepts.
-- No server-side voice judge in this release.
+- No server-side check of the end of speech in this release.
 
 ## Waits for the replay (not dropped)
 
@@ -28,7 +28,7 @@ Incident report: `/share/friday/analises/2026-12-08-mk2-bom-dia.md` (outside the
 | Silence-conditioned gain on the satellite's speech detector | Approved; ships with logging of floor, gain and turn length |
 | Whisper mode opens only in silence | Approved. Held because no "silence" number has been measured: the candidate (30 s floor below -55 dBFS) held in only 29% of TV-off windows and could refuse most real whispers. The satellite already measures a floor over about 2 s at each wake; the replay says which measure and number to use |
 | The voice gate accepting the TV (08:51 and 08:55 scored 0.42-0.45, threshold about 0.404) | Mapped, no fix chosen; whisper conversations do not go through the gate at all. The replay measures gate acceptance |
-| VM shadow judge | Considering; ruler decided after the replay |
+| Server-side check of the satellite's "you stopped talking" (log only) | Considering; the bar for letting it act is decided after the replay |
 | Recording the conversation channel | Decided after the replay |
 
 ## Design
