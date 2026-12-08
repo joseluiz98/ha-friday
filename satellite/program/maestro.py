@@ -490,6 +490,12 @@ class Maestro:
         return (self._abertura is not None and self._abertura["como_abriu"] in ("palavra", "botao")
                 and self.ferramentas == 0)
 
+    def _reply_deadline(self, agora):
+        """The wait armed by an end of speech: how long she has to start answering."""
+        if self._espera_curta_vale():
+            return ("resposta_curta", agora + self.a.espera_resposta_s)
+        return ("resposta", agora + self.a.resposta_max_s)
+
     # ---- eventos
     def _trata(self, nome, agora, valor):
         e = self.estado
@@ -687,7 +693,9 @@ class Maestro:
             if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
                 return [("avisar_bot", "speech_started")]
             # 08/12: the word and what came with it ended while connecting. As without Pi-driven turns (the MK1), all
-            # of it goes to the model, which decides; no guess whether there was a request. Deadlines stay as armed.
+            # of it goes to the model, which decides; no guess whether there was a request.
+            if self._prazo and self._prazo[0] == "espera_inicial":  # it ended before the opening: now wait for her
+                self._prazo = self._reply_deadline(agora)
             return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]
         if nome == "fala_quem_chamou":  # two-beam: the caller is speaking: never ages into the continuous-sound cutoff
             if e in ABERTO and self._alguem_falando:
@@ -723,10 +731,7 @@ class Maestro:
             if self._segment_accepted:
                 self._silence_ref = ("resposta_curta", agora)
             if e in ABERTO and not self._ela_falando:
-                if self._espera_curta_vale():
-                    self._prazo = ("resposta_curta", agora + self.a.espera_resposta_s)
-                else:
-                    self._prazo = ("resposta", agora + self.a.resposta_max_s)
+                self._prazo = self._reply_deadline(agora)
                 if e == OUVINDO and self.a.close_mic_awaiting_reply:
                     self._mic_fechado = True
                     return self._aviso(e, "speech_stopped") + [("cortar", None), ("luz", "cerebro")]

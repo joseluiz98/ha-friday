@@ -1442,9 +1442,12 @@ class TestPiTurns(unittest.TestCase):
         m.evento("fala_parou", -0.1)
         m.evento("palavra", 0.0)
         m.turnos_pi(True)
-        deadline = m._prazo
         self.assertEqual(_bot(m.evento("conectou", 0.5)), ["speech_started", "speech_stopped"])
-        self.assertEqual(m._prazo, deadline)
+        # the speech did end: the wait for her answer replaces the initial wait, as after any end of speech
+        self.assertEqual(m._prazo, ("resposta_curta", 0.5 + Ajustes().espera_resposta_s))
+        self.assertEqual(m.evento("tique", Ajustes().espera_inicial_s + 0.1), [])
+        self.assertEqual(m.estado, "ouvindo")
+        self.assertEqual(registro(m.evento("tique", 0.5 + Ajustes().espera_resposta_s))["como_fechou"], "calada")
 
     def test_pi_turns_still_speaking_at_connect_stops_when_the_speech_ends(self):
         m = Maestro(Ajustes())

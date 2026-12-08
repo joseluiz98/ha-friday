@@ -62,8 +62,8 @@ speech arrived before ready. Reproduced: 2 s held became 1.5 s.
 - Satellite side (owner, 08/12): in a Pi-driven conversation opened by the wake word, if the speech already ended when
   the connection opens, the satellite sends the start and then the stop, so a request said in one breath, or a lone wake
   word, reaches the model, which decides. No time threshold. Still speaking: only the start; the stop comes from the
-  speech detector's own end. Reference: the MK1 without Pi turns sends all of that audio to the model. Deadlines are
-  unchanged.
+  speech detector's own end. Reference: the MK1 without Pi turns sends all of that audio to the model. No new deadline:
+  if the initial wait is still armed when the pair goes out, the wait that any end of speech arms replaces it.
 
 **Test.** The real processors in the real order with a fake model service that reproduces Pipecat's pre-roll: 2 s held,
 (a) start before ready, (b) start and stop before ready, (c) start after ready. All bytes arrive, in order, in one window.
