@@ -115,19 +115,23 @@ class PiSpeechTurns(FrameProcessor):
     08/12: até o Live ficar pronto pela primeira vez, o áudio de entrada também fica aqui, e os sinais da Pi só são
     anotados. Na liberação sai, nesta ordem: início (se houve), áudio guardado, fim (se pendente) — o que foi dito
     antes de pronto cai dentro da janela do turno. Se algo foi guardado e o início ainda não veio, a retenção segue
-    (com o áudio ao vivo, até o teto dela) até o primeiro início: o preroll do Live é móvel e perderia o começo."""
+    (com o áudio ao vivo, até o teto dela) até o primeiro início: o preroll do Live é móvel e perderia o começo.
+    Nesse início tardio o preroll é alargado (`widen_preroll`) e o áudio de antes sai ANTES do quadro de início: o
+    portão de voz não o conta no turno (contado, cortava o comando aos 6 s) e o Live o manda dentro da janela."""
 
     def __init__(self, ready=None, ready_timeout_s=10.0, min_audio_s=0.2, stop_timeout_s=3.0, preroll=None,
-                 sat_id=None):
+                 sat_id=None, widen_preroll=None):
         super().__init__()
         # `preroll` = (llm, first_s, after_s): after the first stop the Live preroll drops to `after_s` (pi_turns)
         self._preroll, self._sat_id, self._ja_parou = preroll, sat_id, False
         # retenção até o primeiro "pronto" (ou o primeiro início, se há áudio guardado); a trava mantém a ordem entre
         # o guardado, o ao vivo e os sinais
+        self._widen_preroll, self._widened = widen_preroll, False
         self._released = False
         self._held = RetencaoDeAudio()
         self._has_held_audio = self._was_ready = False
         self._held_start = self._held_stop = False
+        self._late_start, self._frames_after_start = False, 0  # início anotado com o Live já tendo estado pronto
         self._watcher = None
         self._lock = asyncio.Lock()
         self._ready, self._timeout = ready or (lambda: True), ready_timeout_s
@@ -162,10 +166,13 @@ class PiSpeechTurns(FrameProcessor):
             self._bytes_na_janela = 0
         await self.push_frame(UserStartedSpeakingFrame() if falando else UserStoppedSpeakingFrame(),
                               FrameDirection.DOWNSTREAM)
-        if not falando and self._preroll and not self._ja_parou:  # o 1º fim saiu de fato: o preroll fica curto
+        if not falando and not self._ja_parou:  # o primeiro fim saiu de fato: o preroll volta a ser curto
             self._ja_parou = True
-            llm, _primeiro, depois = self._preroll
-            llm._user_audio_preroll_secs = depois
+            if self._preroll:
+                llm, _primeiro, depois = self._preroll
+                llm._user_audio_preroll_secs = depois
+            elif self._widened:
+                self._widen_preroll(1.5)
 
     async def _fim_por_prazo(self):
         await asyncio.sleep(self._stop_timeout)
@@ -232,16 +239,35 @@ class PiSpeechTurns(FrameProcessor):
         self._stop_watcher()
         quadros = self._held.liberar_se_pronto(True)
         if self._held_start:
+            if self._late_start:
+                corte = len(quadros) - min(self._frames_after_start, len(quadros))
+                await self._send_as_preroll(quadros[:corte])
+                quadros = quadros[corte:]
             await self._trocar(True)
         for q in quadros:
             await self._passar(q, FrameDirection.DOWNSTREAM)
         if self._held_stop:
             await self._emitir(False)
 
+    async def _send_as_preroll(self, quadros):
+        """O áudio de antes de um início tardio sai sem turno aberto, com o preroll do Live do tamanho dele."""
+        if not quadros:
+            return
+        if self._widen_preroll:
+            segundos = sum(len(q.audio) / (q.sample_rate * q.num_channels * 2) for q in quadros)
+            # o Pipecat corta em int(bytes_por_segundo * s): sem a folga, o arredondamento pode tirar 1 byte e
+            # desalinhar todas as amostras
+            self._widen_preroll(max(1.5, segundos + 1e-6))
+            self._widened = True
+        for q in quadros:
+            await self._passar(q, FrameDirection.DOWNSTREAM)
+
     async def _signal(self, falando: bool):
         async with self._lock:
             if not self._released:
                 if falando:
+                    if not self._held_start:
+                        self._late_start = self._was_ready or self._ready()
                     self._held_start, self._held_stop = True, False  # falou de novo: o fim pendente some
                 else:
                     self._held_stop = True
@@ -274,6 +300,8 @@ class PiSpeechTurns(FrameProcessor):
                 else:
                     self._held.entrar(frame, False)
                     self._has_held_audio = True
+                    if self._held_start:
+                        self._frames_after_start += 1
                     await self._release_if_ready()
             return
         if isinstance(frame, (EndFrame, CancelFrame)):

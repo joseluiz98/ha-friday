@@ -55,6 +55,8 @@ speech arrived before ready. Reproduced: 2 s held became 1.5 s.
 - If the satellite has reported speech by the time the service is ready: start, then held audio in order, then the stop
   if one is pending.
 - If it has not: the held audio stays recoverable. The pre-roll is as long as what was held until the first turn opens.
+  The pre-roll is widened at that first start, when the held audio is delivered: it goes out just before the start, so
+  the voice gate does not count it in the turn.
 - The pre-roll drops to 0.5 s only after the first turn has actually been flushed, never on receipt of the first stop.
 - Conversations with the server's detection (no Pi turns) behave as today.
 
