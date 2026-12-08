@@ -1940,6 +1940,7 @@ class Satelite:
                 if desvio.set(palavra, com_musica):
                     print(json.dumps({"music_relaxed_wake": desvio.active, "voice_threshold": limiar_voz_q}),
                           flush=True)
+                palavra_modelo.ajustar(palavra, self.cfg)
                 pred = notas_simples(palavra.predict(x))
                 lider_f, lider = "auto", {}
                 if usa_escuta:  # Tarefa 12: o feixe de escuta funde-se ao automático, palavra a palavra (regra única)
@@ -1996,7 +1997,7 @@ class Satelite:
                         self.emissor.emitir("ativacao", _payload(
                             "friday", pont, "conversa", modo="ativa", limiar=dp.limiar, limiar_voz=dp.limiar_voz,
                             voz=max(vozes), nota_verificador=nota_v if consultado else None,
-                            limiar_verificador=self.cfg.get("limiar_verificador") if consultado else None,
+                            limiar_verificador=palavra_modelo.entrada_do_verificador(self.cfg) if consultado else None,
                             razao_sussurro_db=razao_ep, sussurro=sussurro, gravacao=nome))
                         self.loop.call_soon_threadsafe(self.evento, "palavra", self._valor_palavra(
                             sussurro, "friday", pont, nota_v if consultado else None))
@@ -2015,7 +2016,7 @@ class Satelite:
                         self.emissor.emitir("ativacao", _payload(
                             "friday", pont, "sombra", modo="sombra", limiar=dp.limiar, limiar_voz=dp.limiar_voz,
                             voz=max(vozes), nota_verificador=nota_v if consultado else None,
-                            limiar_verificador=self.cfg.get("limiar_verificador") if consultado else None,
+                            limiar_verificador=palavra_modelo.entrada_do_verificador(self.cfg) if consultado else None,
                             razao_sussurro_db=razao_ep, sussurro=dp.ultimo_sussurro, gravacao=nome))
                     elif pont >= dp.limiar > pont_ant:  # cruzou o limiar mas sem voz humana (06/10: música da Echo)
                         print(json.dumps({"palavra_sem_voz": round(pont, 2), "voz": round(max(vozes), 2)}),
@@ -2052,7 +2053,7 @@ class Satelite:
                         self.emissor.emitir("ativacao", _payload(
                             "friday", r_["nota"], "barrada", modo="ativa", limiar=dp.limiar, limiar_voz=dp.limiar_voz,
                             voz=r_["voz"], causa=r_["causa"], nota_verificador=r_["nota_verificador"],
-                            limiar_verificador=self.cfg.get("limiar_verificador"),
+                            limiar_verificador=palavra_modelo.entrada_do_verificador(self.cfg),
                             razao_sussurro_db=r_["razao_sussurro_db"], gravacao=r_["gravacao"]))
                 # spec 2026-10-24: palavras extras (o extrator é compartilhado; cada uma tem detector e modo próprios)
                 for e in self.cfg.get("palavras_extras", []):

@@ -110,6 +110,7 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
                 if palavra_modelo.chave(cfg) != chave_modelo:
                     modelo, _ = palavra_modelo.criar(fabrica, cfg, _avisar)
                     chave_modelo = palavra_modelo.chave(cfg)
+                palavra_modelo.ajustar(modelo, cfg)
     except Exception as e:  # noqa: BLE001 - um erro do modelo vira uma linha na saída, não um processo morto em silêncio
         saida.put(("erro", f"{type(e).__name__}: {e}"))
 
