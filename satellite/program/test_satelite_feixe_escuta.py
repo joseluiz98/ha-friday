@@ -106,9 +106,8 @@ class TestRodada1(Base2):
             self.s._escuta_saude_em = -math.inf
             self.s.tique()
             self.assertIsNotNone(self.s.feixe.retentar_em)
-            guardas = [d for t, d in self.s.emissor.eventos if d.get("aviso") == "listen_beam_guard"]
-            self.assertEqual(guardas[0]["state"], "off")
-            self.assertEqual(guardas[0]["reason"], "overload_rate")
+            self.assertEqual(self.s.feixe.motivo_desligado, "overload_rate")
+            self.assertEqual([d for t, d in self.s.emissor.eventos if t == "aviso"], [])
 
     async def test_historico_pendente_nao_sobra_para_a_proxima_conversa(self):
         self.ligar_escuta()
@@ -432,17 +431,22 @@ class TestCiclo(Base2):
         morto = self.s.ouvinte
         morto.vivo_ = False
         self.s._roteado = 178.0
-        self.s.tique()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.s.tique()
+        self.assertIn('{"listen_beam_pause": "worker_dead", "retry_at": ', out.getvalue())
         self.assertEqual(morto.parado, 1)
         self.assertIsNone(self.s.ouvinte)
         self.assertEqual(self.s.feixe.motivo_desligado, "worker_dead")
         self.assertIn(None, self.roteios)
-        avisos = [d for t, d in self.s.emissor.eventos if t == "aviso"]
-        self.assertEqual(avisos[0]["aviso"], "listen_beam_guard")
-        self.assertEqual(avisos[0]["state"], "off")
+        self.assertEqual([d for t, d in self.s.emissor.eventos if t == "aviso"], [])
         # a guarda passa: o próximo tique cria um worker novo
         self.s.feixe.retentar_em = time.time() - 1
-        self.s.tique()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.s.tique()
+        self.assertIn('{"listen_beam_resume": "worker_dead"}', out.getvalue())
+        self.assertEqual([d for t, d in self.s.emissor.eventos if t == "aviso"], [])
         self.assertIsNotNone(self.s.ouvinte)
         self.assertIsNot(self.s.ouvinte, morto)
         self.assertTrue(self.s.feixe.ligado)

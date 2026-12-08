@@ -15,6 +15,8 @@ import escuta
 TAXA_MINIMA = 0.98
 ATRASO_MAXIMO_S = 1.0
 RETENTATIVA_S = 600.0
+PAUSE_WINDOW_S = 3600.0   # window that counts the pauses, and the quiet time after a notice
+PAUSES_FOR_NOTICE = 3
 
 
 class FeixeEscuta:
@@ -33,8 +35,10 @@ class FeixeEscuta:
         self.retentar_em = None
         self._configurado = ligado_na_config
         self._conversa = False
-        self._avisou_off = False
-        self._avisos = []
+        self._pause_reason = None
+        self._pause_times = []
+        self._noticed_at = None
+        self._journal = []
 
     def configurar(self, ligado: bool) -> None:
         """Chave de configuração do feixe. False = config_off, vence todos os outros motivos."""
@@ -70,7 +74,7 @@ class FeixeEscuta:
     def saude(self, taxa, atraso_s: float, vivo: bool, agora: float) -> list:
         """Avalia a saúde do worker. Dispara a guarda se: worker morto (worker_dead), taxa < 0.98 (overload_rate)
         ou atraso > 1 s (overload_queue), nessa ordem de prioridade. Não estende uma guarda já ativa.
-        Aviso "off" só se o feixe estava ligado."""
+        Toda pausa vira um registro de journal; o aviso só sai na pausa persistente (`_pause_notice`)."""
         if not vivo:
             motivo = "worker_dead"
         elif taxa is not None and taxa < TAXA_MINIMA:
@@ -83,13 +87,21 @@ class FeixeEscuta:
             return []
         self.retentar_em = agora + RETENTATIVA_S
         self.motivo_desligado = motivo
-        eventos = []
-        if self.ligado:
-            self.ligado = False
-            self._avisou_off = True
-            eventos.append({"aviso": "listen_beam_guard", "state": "off",
-                            "reason": motivo, "retry_at": self.retentar_em})
-        return eventos
+        self.ligado = False
+        self._pause_reason = motivo
+        self._journal.append({"listen_beam_pause": motivo, "retry_at": self.retentar_em})
+        return self._pause_notice(motivo, agora)
+
+    def _pause_notice(self, reason: str, agora: float) -> list:
+        """The third pause within an hour is one notice with the count in the window; then silence for an hour."""
+        self._pause_times = [t for t in self._pause_times if agora - t <= PAUSE_WINDOW_S] + [agora]
+        if len(self._pause_times) < PAUSES_FOR_NOTICE:
+            return []
+        if self._noticed_at is not None and agora - self._noticed_at < PAUSE_WINDOW_S:
+            return []
+        self._noticed_at = agora
+        return [{"aviso": "listen_beam_guard", "state": "off", "reason": reason, "retry_at": self.retentar_em,
+                 "pauses": len(self._pause_times)}]
 
     def quer_ligado(self, agora: float = None) -> bool:
         """Feixe deve estar ligado agora? Ordem: config_off, conversation, sem direção, guarda (até retentar_em)."""
@@ -112,14 +124,12 @@ class FeixeEscuta:
                 self.ligado = False
                 return False
             self.retentar_em = None
-            if self._avisou_off:
-                self._avisou_off = False
-                self._avisos.append({"aviso": "listen_beam_guard", "state": "on"})
+            self._journal.append({"listen_beam_resume": self._pause_reason})
         self.ligado = True
         self.motivo_desligado = None
         return True
 
-    def drenar_avisos(self) -> list:
-        """Devolve e esvazia os avisos gerados por quer_ligado (o aviso "on" da guarda)."""
-        out, self._avisos = self._avisos, []
+    def drain_journal(self) -> list:
+        """Returns and empties the pause and return records, for the program's journal (never sent to the owner)."""
+        out, self._journal = self._journal, []
         return out

@@ -1418,7 +1418,8 @@ class Satelite:
     def _escuta_avaliar(self, agora):
         """Decide se o feixe está ligado agora, sobe o worker se precisar e aplica o roteamento ocioso."""
         ligado = self.feixe.quer_ligado(agora)
-        self._emitir_avisos(self.feixe.drenar_avisos())
+        for record in self.feixe.drain_journal():  # pauses and returns: journal only
+            print(json.dumps(record), flush=True)
         if ligado and self.ouvinte is None:  # o worker nasce aqui, e de novo depois de uma guarda
             self.ouvinte = ouvinte_mod.Ouvinte(self.cfg, self.cfg.get("listen_gain_db", 11.0))
             self._ouvinte_erro = None

@@ -86,18 +86,12 @@ class TestGuarda(unittest.TestCase):
         f = _pronto()
         self.assertTrue(f.quer_ligado(T0))
         ev = f.saude(0.97, 0.1, True, T0 + 100)
-        self.assertEqual(ev, [{"aviso": "listen_beam_guard", "state": "off",
-                               "reason": "overload_rate", "retry_at": T0 + 700}])
-        self.assertEqual(set(ev[0]), {"aviso", "state", "reason", "retry_at"})
+        self.assertEqual(ev, [])
         self.assertFalse(f.ligado)
         self.assertFalse(f.quer_ligado(T0 + 699))
         self.assertEqual(f.motivo_desligado, "overload_rate")
         self.assertTrue(f.quer_ligado(T0 + 700))
         self.assertTrue(f.ligado)
-        on = f.drenar_avisos()
-        self.assertEqual(on, [{"aviso": "listen_beam_guard", "state": "on"}])
-        self.assertEqual(set(on[0]), {"aviso", "state"})
-        self.assertEqual(f.drenar_avisos(), [])
 
     def test_rate_at_threshold_is_healthy(self):
         f = _pronto()
@@ -111,14 +105,12 @@ class TestGuarda(unittest.TestCase):
 
     def test_queue_lag_trips_with_overload_queue(self):
         f = _pronto()
-        ev = f.saude(1.0, 1.5, True, T0 + 1)
-        self.assertEqual(ev[0]["reason"], "overload_queue")
+        f.saude(1.0, 1.5, True, T0 + 1)
         self.assertEqual(f.motivo_desligado, "overload_queue")
 
     def test_dead_worker_trips_guard(self):
         f = _pronto()
-        ev = f.saude(None, 0.0, False, T0 + 5)
-        self.assertEqual(ev[0]["reason"], "worker_dead")
+        f.saude(None, 0.0, False, T0 + 5)
         self.assertEqual(f.motivo_desligado, "worker_dead")
         self.assertFalse(f.quer_ligado(T0 + 6))
 
@@ -129,6 +121,64 @@ class TestGuarda(unittest.TestCase):
         self.assertTrue(f.quer_ligado(T0 + 700))
 
 
+def _pause(f, agora):
+    """One pause at `agora` (a dead worker pauses at once), then the program's next tick."""
+    events = f.saude(None, 0.0, False, agora)
+    f.quer_ligado(agora)
+    return events
+
+
+class TestPauseLogAndNotice(unittest.TestCase):
+    def test_every_pause_and_return_is_a_journal_record(self):
+        f = _pronto()
+        self.assertEqual(_pause(f, T0), [])
+        self.assertEqual(f.drain_journal(), [{"listen_beam_pause": "worker_dead", "retry_at": T0 + 600}])
+        self.assertEqual(f.drain_journal(), [])
+        f.quer_ligado(T0 + 600)
+        self.assertEqual(f.drain_journal(), [{"listen_beam_resume": "worker_dead"}])
+        f.quer_ligado(T0 + 601)
+        self.assertEqual(f.drain_journal(), [])
+
+    def test_return_is_logged_when_the_beam_can_actually_come_back(self):
+        f = _pronto()
+        _pause(f, T0)
+        f.drain_journal()
+        f.conversa(True)
+        f.quer_ligado(T0 + 600)
+        self.assertEqual(f.drain_journal(), [])
+        f.conversa(False)
+        f.quer_ligado(T0 + 650)
+        self.assertEqual(f.drain_journal(), [{"listen_beam_resume": "worker_dead"}])
+
+    def test_third_pause_in_an_hour_is_one_notice(self):
+        f = _pronto()
+        self.assertEqual(_pause(f, T0), [])
+        self.assertEqual(_pause(f, T0 + 700), [])
+        self.assertEqual(_pause(f, T0 + 1400), [{"aviso": "listen_beam_guard", "state": "off",
+                                                 "reason": "worker_dead", "retry_at": T0 + 2000, "pauses": 3}])
+
+    def test_quiet_for_an_hour_after_the_notice_then_counts_the_window(self):
+        f = _pronto()
+        for t in (0, 700, 1400):
+            _pause(f, T0 + t)
+        for t in (2100, 2800, 3500, 4200, 4900):
+            self.assertEqual(_pause(f, T0 + t), [], t)
+        [ev] = _pause(f, T0 + 5600)
+        self.assertEqual(ev["pauses"], 6)  # 2100, 2800, 3500, 4200, 4900, 5600
+
+    def test_pauses_older_than_an_hour_do_not_count(self):
+        f = _pronto()
+        for t in (0, 1900, 3800, 5700, 7600):
+            self.assertEqual(_pause(f, T0 + t), [], t)
+
+    def test_pause_without_the_beam_on_also_counts(self):
+        f = _pronto()
+        f.conversa(True)
+        _pause(f, T0)
+        _pause(f, T0 + 700)
+        self.assertEqual(len(_pause(f, T0 + 1400)), 1)
+
+
 class TestRelogio(unittest.TestCase):
     def test_default_clock_is_wall_time_and_retry_at_is_epoch(self):
         import time
@@ -137,9 +187,9 @@ class TestRelogio(unittest.TestCase):
         self.assertLess(abs(agora - time.time()), 5.0)
         f.aprendeu(_aprendido(178.0), agora)
         f.quer_ligado(agora)
-        ev = f.saude(0.5, 0.0, True, agora)
-        self.assertEqual(ev[0]["state"], "off")
-        self.assertLess(abs(ev[0]["retry_at"] - (time.time() + 600)), 5.0)
+        f.saude(None, 0.0, False, agora)
+        [record] = f.drain_journal()
+        self.assertLess(abs(record["retry_at"] - (time.time() + 600)), 5.0)
 
 
 class TestConversaEConfig(unittest.TestCase):
@@ -148,10 +198,10 @@ class TestConversaEConfig(unittest.TestCase):
         f.conversa(True)
         self.assertFalse(f.quer_ligado(T0 + 1))
         self.assertEqual(f.motivo_desligado, "conversation")
-        self.assertEqual(f.drenar_avisos(), [])
+        self.assertEqual(f.drain_journal(), [])
         f.conversa(False)
         self.assertTrue(f.quer_ligado(T0 + 2))
-        self.assertEqual(f.drenar_avisos(), [])
+        self.assertEqual(f.drain_journal(), [])
 
     def test_config_off_wins(self):
         f = _pronto()
