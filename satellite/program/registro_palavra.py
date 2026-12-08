@@ -24,7 +24,8 @@ def linha(tipo, nota, voz, arquivo=None, agora=None, whisper_ratio_db=None, pala
         d["music_relaxed"] = True
     if extra:  # Tarefa 12: campos do feixe de escuta (beam, picos, direção livre, id da ativação), só quando há
         d.update(extra)
-    return json.dumps(d, ensure_ascii=False)
+    # 07/12: rede de segurança além da conversão na fonte: um número do numpy aqui não derruba a captura
+    return json.dumps(d, ensure_ascii=False, default=float)
 
 
 def prefixo_quase_extra(nome: str) -> str:

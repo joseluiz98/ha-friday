@@ -16,7 +16,7 @@ from arbitragem import ESPERA_DISPUTA_S, ClienteDisputa, novo_claim_id
 from conexao import ConexaoFriday
 from detectores import (DetectorBotaoTelefone, DetectorFala, DetectorMudo, DetectorPalavra, DetectorQuemChamou, EnergiaFeixes,
                         EpisodioVerificador, JanelaPi, OuvidoDoisFeixes, RejeicaoEpisodio, ResumoDoisFeixes,
-                        MedidorEco, r1, PicoDaFala, escolher_acao, portao_eco, rms_dbfs, trecho_do_episodio)
+                        MedidorEco, r1, PicoDaFala, escolher_acao, notas_simples, portao_eco, rms_dbfs, trecho_do_episodio)
 from hardware import AltoFalante, Anel, Captura, CapturaDupla, TeclasVolume
 from maestro import Ajustes, Maestro
 from taxa_captura import TaxaCaptura
@@ -1883,7 +1883,7 @@ class Satelite:
                 if desvio.set(palavra, com_musica):
                     print(json.dumps({"music_relaxed_wake": desvio.active, "voice_threshold": limiar_voz_q}),
                           flush=True)
-                pred = palavra.predict(x)
+                pred = notas_simples(palavra.predict(x))
                 lider_f, lider = "auto", {}
                 if usa_escuta:  # Tarefa 12: o feixe de escuta funde-se ao automático, palavra a palavra (regra única)
                     pred, voz_f, lider = fus.fundir(seq_q, pred, voz)

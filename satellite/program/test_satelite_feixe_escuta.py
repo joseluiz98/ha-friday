@@ -514,7 +514,7 @@ class TestCapturaFiacao(Base2):
         self.assertIn("ov.enviar(seq_q, conversa)", corpo)
         self.assertIn("fus.ouvir(ov.resultados())", corpo)
         self.assertIn("fus.fundir(seq_q, pred, voz)", corpo)
-        self.assertLess(corpo.index("pred = palavra.predict(x)"), corpo.index("fus.fundir(seq_q, pred, voz)"))
+        self.assertLess(corpo.index("pred = notas_simples(palavra.predict(x))"), corpo.index("fus.fundir(seq_q, pred, voz)"))
         self.assertNotIn("ouvinte.enviar", corpo.replace("ov.enviar", ""))
 
     async def test_leitor_fila_intocado(self):
