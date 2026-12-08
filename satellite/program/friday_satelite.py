@@ -1405,7 +1405,8 @@ class Satelite:
             em_graca = mono - self._parada_em < TAXA_GRACA_S
             aquecendo = not ov.pronto()  # I4: o worker ainda carrega o modelo: taxa e fila não valem
             taxa = None if (em_conversa or em_graca or aquecendo) else self.taxa_captura.atual()
-            atraso = 0.0 if (em_conversa or aquecendo) else ov.atraso_s()
+            # a fila também não vale logo depois: fechar a conversa reinicia o modelo do worker e a represa
+            atraso = 0.0 if (em_conversa or em_graca or aquecendo) else ov.atraso_s()
             if not vivo:
                 self.ouvinte, self._ouvinte_erro = None, None
                 if ov.vivo():  # erro com o processo ainda de pé: sai numa thread (o parar espera até 2 s)

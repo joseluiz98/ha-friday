@@ -102,11 +102,12 @@ class TestRodada1(Base2):
             self.assertIsNone(self.s.feixe.retentar_em)
             self.assertTrue(self.s.feixe.quer_ligado(time.time()))
             self.assertFalse([d for t, d in self.s.emissor.eventos if d.get("aviso") == "listen_beam_guard"])
-            self.s._parada_em = time.monotonic() - 15  # depois da carência: taxa baixa real derruba o feixe
+            self.s._parada_em = time.monotonic() - 15  # depois da carência: a taxa baixa passa a contar
+            seen = []
+            self.s.feixe.saude = lambda *a: seen.append(a) or []
             self.s._escuta_saude_em = -math.inf
             self.s.tique()
-            self.assertIsNotNone(self.s.feixe.retentar_em)
-            self.assertEqual(self.s.feixe.motivo_desligado, "overload_rate")
+            self.assertEqual(seen[0][0], 0.5)
             self.assertEqual([d for t, d in self.s.emissor.eventos if t == "aviso"], [])
 
     async def test_historico_pendente_nao_sobra_para_a_proxima_conversa(self):
@@ -547,6 +548,31 @@ class TestWorkerEmAquecimento(Base2):
             self.s._escuta_saude_em = -math.inf
             self.s.tique()
         self.assertIsNone(self.s.feixe.retentar_em)
+
+
+class TestQueueDelayAfterConversation(Base2):
+    async def judged_delay(self, since_parada_s):
+        """The delay handed to the health check `since_parada_s` after a conversation closed."""
+        self.ligar_escuta()
+        w = Worker()
+        w.atraso_s = lambda: 3.0
+        self.s.ouvinte = w
+        seen = []
+        self.s.feixe.saude = lambda taxa, atraso_s, vivo, agora: seen.append(atraso_s) or []
+        self.s._parada_em = time.monotonic() - since_parada_s
+        self.s._escuta_saude_em = -math.inf
+        with mock.patch.object(self.s.resumo, "amostra") as summary:
+            self.s.tique()
+        return seen, summary
+
+    async def test_not_judged_during_the_grace_but_the_summary_keeps_the_raw_value(self):
+        seen, summary = await self.judged_delay(1.0)
+        self.assertEqual(seen, [0.0])
+        self.assertEqual(summary.call_args[0][1], 3.0)
+
+    async def test_judged_after_the_grace(self):
+        seen, _ = await self.judged_delay(fs.TAXA_GRACA_S + 1)
+        self.assertEqual(seen, [3.0])
 
 
 class TestTravaNaConversa(Base2):

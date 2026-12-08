@@ -11,6 +11,14 @@ def _aprendido(theta):
             "sectors": [0] * 12, "second_cluster_deg": None}
 
 
+def _feed(f, taxa, atraso_s, start, seconds, vivo=True):
+    """One health sample per second for `seconds` (both ends included), like the program does."""
+    events = []
+    for i in range(int(seconds) + 1):
+        events += f.saude(taxa, atraso_s, vivo, start + i)
+    return events
+
+
 def _pronto(agora=T0):
     f = feixe_escuta.FeixeEscuta(relogio=lambda: agora)
     f.aprendeu(_aprendido(178.0), agora)
@@ -82,33 +90,58 @@ class TestAprendizado(unittest.TestCase):
 
 
 class TestGuarda(unittest.TestCase):
-    def test_guard_trips_on_rate_and_retries_after_600s(self):
+    def test_guard_trips_on_sustained_rate_and_retries_after_600s(self):
         f = _pronto()
-        self.assertTrue(f.quer_ligado(T0))
-        ev = f.saude(0.97, 0.1, True, T0 + 100)
-        self.assertEqual(ev, [])
+        _feed(f, 0.97, 0.1, T0 + 100, 14)
+        self.assertIsNone(f.retentar_em)
+        f.saude(0.97, 0.1, True, T0 + 115)
+        self.assertEqual(f.retentar_em, T0 + 715)
         self.assertFalse(f.ligado)
-        self.assertFalse(f.quer_ligado(T0 + 699))
+        self.assertFalse(f.quer_ligado(T0 + 714))
         self.assertEqual(f.motivo_desligado, "overload_rate")
-        self.assertTrue(f.quer_ligado(T0 + 700))
+        self.assertTrue(f.quer_ligado(T0 + 715))
         self.assertTrue(f.ligado)
 
-    def test_rate_at_threshold_is_healthy(self):
+    def test_queue_delay_trips_only_after_5s(self):
         f = _pronto()
-        self.assertEqual(f.saude(0.98, 0.0, True, T0 + 1), [])
-        self.assertTrue(f.quer_ligado(T0 + 1))
+        _feed(f, 1.0, 1.5, T0 + 1, 4)
+        self.assertIsNone(f.retentar_em)
+        f.saude(1.0, 1.5, True, T0 + 6)
+        self.assertEqual(f.motivo_desligado, "overload_queue")
+        self.assertEqual(f.retentar_em, T0 + 606)
 
-    def test_none_rate_does_not_trip(self):
+    def test_rate_at_threshold_and_delay_at_limit_are_healthy(self):
         f = _pronto()
-        self.assertEqual(f.saude(None, 0.0, True, T0 + 1), [])
-        self.assertTrue(f.quer_ligado(T0 + 1))
+        _feed(f, 0.98, 1.0, T0 + 1, 60)
+        self.assertIsNone(f.retentar_em)
 
-    def test_queue_lag_trips_with_overload_queue(self):
+    def test_good_sample_restarts_the_queue_count(self):
         f = _pronto()
-        f.saude(1.0, 1.5, True, T0 + 1)
+        _feed(f, 1.0, 1.5, T0, 4)
+        f.saude(1.0, 0.2, True, T0 + 5)
+        _feed(f, 1.0, 1.5, T0 + 6, 4)
+        self.assertIsNone(f.retentar_em)
+
+    def test_good_or_missing_rate_restarts_the_rate_count(self):
+        for interruption in (1.0, None):
+            f = _pronto()
+            _feed(f, 0.5, 0.0, T0, 14)
+            f.saude(interruption, 0.0, True, T0 + 15)
+            _feed(f, 0.5, 0.0, T0 + 16, 14)
+            self.assertIsNone(f.retentar_em, interruption)
+
+    def test_each_reason_counts_on_its_own(self):
+        f = _pronto()
+        _feed(f, 0.5, 1.5, T0, 5)  # both bad: the queue gets there first
         self.assertEqual(f.motivo_desligado, "overload_queue")
 
-    def test_dead_worker_trips_guard(self):
+    def test_rate_wins_over_queue_when_both_are_due(self):
+        f = _pronto()
+        _feed(f, 0.5, 0.0, T0, 9)
+        _feed(f, 0.5, 1.5, T0 + 10, 5)
+        self.assertEqual(f.motivo_desligado, "overload_rate")
+
+    def test_dead_worker_trips_at_once(self):
         f = _pronto()
         f.saude(None, 0.0, False, T0 + 5)
         self.assertEqual(f.motivo_desligado, "worker_dead")
@@ -116,9 +149,29 @@ class TestGuarda(unittest.TestCase):
 
     def test_guard_does_not_extend_while_active(self):
         f = _pronto()
-        f.saude(0.5, 0.0, True, T0 + 100)
-        self.assertEqual(f.saude(0.5, 0.0, True, T0 + 200), [])
+        f.saude(None, 0.0, False, T0 + 100)
+        _feed(f, 0.5, 1.5, T0 + 101, 100)
+        f.saude(None, 0.0, False, T0 + 300)
+        self.assertEqual(f.retentar_em, T0 + 700)
         self.assertTrue(f.quer_ligado(T0 + 700))
+
+    def test_counts_start_again_after_a_pause(self):
+        f = _pronto()
+        _feed(f, 1.0, 1.5, T0, 5)
+        _feed(f, 1.0, 1.5, T0 + 6, 598)  # still bad during the whole pause (retry_at = T0 + 605)
+        self.assertEqual(f.retentar_em, T0 + 605)
+        _feed(f, 1.0, 1.5, T0 + 605, 4)
+        self.assertTrue(f.quer_ligado(T0 + 609))
+        f.saude(1.0, 1.5, True, T0 + 610)
+        self.assertEqual(f.retentar_em, T0 + 1210)
+
+    def test_switching_the_beam_off_restarts_the_counts(self):
+        f = _pronto()
+        _feed(f, 1.0, 1.5, T0, 4)
+        f.configurar(False)
+        f.configurar(True)
+        f.saude(1.0, 1.5, True, T0 + 500)
+        self.assertIsNone(f.retentar_em)
 
 
 def _pause(f, agora):
@@ -208,7 +261,7 @@ class TestConversaEConfig(unittest.TestCase):
         f.configurar(False)
         self.assertFalse(f.quer_ligado(T0 + 1))
         self.assertEqual(f.motivo_desligado, "config_off")
-        f.saude(0.5, 0.0, True, T0 + 2)
+        f.saude(None, 0.0, False, T0 + 2)
         self.assertFalse(f.quer_ligado(T0 + 10000))
         self.assertEqual(f.motivo_desligado, "config_off")
         f.configurar(True)

@@ -3,9 +3,16 @@
 Pura (sem I/O): o programa chama `aprendeu` com a direção de escuta.aprender, `conversa` ao abrir/fechar uma
 conversa, `saude` com a saúde do worker do XVF e `quer_ligado` antes de apontar o feixe.
 
-Eventos (dicts com "aviso"): listen_beam_learned (primeira direção), listen_beam_moved (> 20 graus),
-listen_beam_guard (state "off" com reason/retry_at, ou "on" quando a guarda libera). `aprendeu` e `saude` devolvem
-os eventos; `quer_ligado` não tem retorno de evento, então o aviso "on" da guarda fica na fila: `drenar_avisos()`.
+Eventos para o morador (dicts com "aviso"), devolvidos por `aprendeu` e `saude`:
+- listen_beam_learned: só a primeira direção de todas. `announced_deg` guarda a última anunciada; o programa a
+  persiste e a devolve no construtor.
+- listen_beam_moved: mais de 20 graus em relação ao theta anterior ou, sem ele, à direção anunciada.
+- listen_beam_guard (state "off", reason, retry_at, pauses): só na terceira pausa dentro de uma hora; depois, uma
+  hora sem outro. Não há aviso de volta.
+
+Pausa (600 s): worker morto na hora; fila com mais de 1 s de atraso por 5 s seguidos; taxa abaixo de 0.98 por 15 s
+seguidos (a taxa é medida em janelas de 10 s). As contagens recomeçam depois de uma pausa e não correm durante ela.
+Toda pausa e toda volta viram registros que o programa imprime no journal: `drain_journal()`.
 Testes: python3 -m unittest -q test_feixe_escuta
 """
 import time
@@ -15,6 +22,8 @@ import escuta
 TAXA_MINIMA = 0.98
 ATRASO_MAXIMO_S = 1.0
 RETENTATIVA_S = 600.0
+RATE_SUSTAINED_S = 15.0   # two bad 10 s windows in a row
+QUEUE_SUSTAINED_S = 5.0
 PAUSE_WINDOW_S = 3600.0   # window that counts the pauses, and the quiet time after a notice
 PAUSES_FOR_NOTICE = 3
 
@@ -35,6 +44,8 @@ class FeixeEscuta:
         self.retentar_em = None
         self._configurado = ligado_na_config
         self._conversa = False
+        self._rate_bad_since = None
+        self._queue_bad_since = None
         self._pause_reason = None
         self._pause_times = []
         self._noticed_at = None
@@ -43,6 +54,8 @@ class FeixeEscuta:
     def configurar(self, ligado: bool) -> None:
         """Chave de configuração do feixe. False = config_off, vence todos os outros motivos."""
         self._configurado = bool(ligado)
+        if not self._configurado:
+            self._restart_counts()  # no samples while it is off: nothing stays "continuous"
 
     def aprendeu(self, resultado: dict, agora: float) -> list:
         """Recebe o resultado de escuta.aprender. listen_beam_learned só quando nada foi anunciado ainda
@@ -72,25 +85,38 @@ class FeixeEscuta:
             self.motivo_desligado = "conversation"
 
     def saude(self, taxa, atraso_s: float, vivo: bool, agora: float) -> list:
-        """Avalia a saúde do worker. Dispara a guarda se: worker morto (worker_dead), taxa < 0.98 (overload_rate)
-        ou atraso > 1 s (overload_queue), nessa ordem de prioridade. Não estende uma guarda já ativa.
+        """Avalia uma amostra da saúde do worker. Pausa se: worker morto (worker_dead, na hora), taxa < 0.98 por 15 s
+        (overload_rate) ou atraso > 1 s por 5 s (overload_queue), nessa ordem de prioridade. Uma amostra boa (ou taxa
+        None) recomeça a contagem daquele motivo. Não estende uma pausa ativa nem conta durante ela.
         Toda pausa vira um registro de journal; o aviso só sai na pausa persistente (`_pause_notice`)."""
+        if self.retentar_em is not None and agora < self.retentar_em:
+            return []
+        self._rate_bad_since = self._bad_since(self._rate_bad_since, taxa is not None and taxa < TAXA_MINIMA, agora)
+        self._queue_bad_since = self._bad_since(self._queue_bad_since, atraso_s > ATRASO_MAXIMO_S, agora)
         if not vivo:
             motivo = "worker_dead"
-        elif taxa is not None and taxa < TAXA_MINIMA:
+        elif self._rate_bad_since is not None and agora - self._rate_bad_since >= RATE_SUSTAINED_S:
             motivo = "overload_rate"
-        elif atraso_s > ATRASO_MAXIMO_S:
+        elif self._queue_bad_since is not None and agora - self._queue_bad_since >= QUEUE_SUSTAINED_S:
             motivo = "overload_queue"
         else:
             return []
-        if self.retentar_em is not None and agora < self.retentar_em:
-            return []
+        self._restart_counts()
         self.retentar_em = agora + RETENTATIVA_S
         self.motivo_desligado = motivo
         self.ligado = False
         self._pause_reason = motivo
         self._journal.append({"listen_beam_pause": motivo, "retry_at": self.retentar_em})
         return self._pause_notice(motivo, agora)
+
+    @staticmethod
+    def _bad_since(since, bad: bool, agora: float):
+        if not bad:
+            return None
+        return agora if since is None else since
+
+    def _restart_counts(self) -> None:
+        self._rate_bad_since = self._queue_bad_since = None
 
     def _pause_notice(self, reason: str, agora: float) -> list:
         """The third pause within an hour is one notice with the count in the window; then silence for an hour."""
