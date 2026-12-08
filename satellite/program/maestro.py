@@ -91,6 +91,9 @@ class Maestro:
         self.rede_esgotada = False
         # o mudo foi apertado com a luz de rede acesa (tocou o som de erro): ao voltar a rede, desfaz o mudo
         self._mudo_na_falha = False
+        # 08/12: the speech detector's own state, in every state and across conversations (`_detector_falando` is
+        # cleared at each close while the sound may go on, and some states ignore the events). Only `conectou` reads it.
+        self._sound_running = False
         self._zerar()
 
     def _zerar(self):
@@ -490,6 +493,8 @@ class Maestro:
     # ---- eventos
     def _trata(self, nome, agora, valor):
         e = self.estado
+        if nome in ("fala_comecou", "fala_parou"):  # before any state returns early
+            self._sound_running = nome == "fala_comecou"
         if nome == "tique":
             if self._recado_fim is not None and agora >= self._recado_fim:
                 # parou = quando ela de fato parou: os prazos contam dali
@@ -677,10 +682,10 @@ class Maestro:
                 return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]
             if not (self.pi_turns and e in ABERTO and first) or self._start_sent or self._recado or self._mic_fechado:
                 return []
-            if self._alguem_falando:  # two-beam: the stop comes from the speech detector's own end
+            if not self._da_conversa("palavra"):  # two-beam: the turn opens only if someone is speaking right now
+                return [("avisar_bot", "speech_started")] if self._alguem_falando else []
+            if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
                 return [("avisar_bot", "speech_started")]
-            if not self._da_conversa("palavra"):
-                return []
             # 08/12: the word and what came with it ended while connecting. As without Pi-driven turns (the MK1), all
             # of it goes to the model, which decides; no guess whether there was a request. Deadlines stay as armed.
             return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]

@@ -1484,6 +1484,23 @@ class TestPiTurns(unittest.TestCase):
             self.assertEqual(_bot(m.evento("conectou", t + 0.5)), ["speech_started", "speech_stopped"])
             m.evento("encerrar", t + 3)
 
+    def test_pi_turns_sound_running_across_a_close_gets_no_early_stop(self):
+        m = Maestro(Ajustes())
+        m.evento("fala_comecou", 0.0)  # TV or music that does not pause
+        m.evento("palavra", 1.0); m.turnos_pi(True); m.evento("conectou", 1.5)
+        m.evento("encerrar", 5.0)
+        m.evento("palavra", 6.0); m.turnos_pi(True)
+        self.assertEqual(_bot(m.evento("conectou", 6.5)), ["speech_started"])
+        self.assertEqual(_bot(m.evento("fala_parou", 8.0)), ["speech_stopped"])
+
+    def test_pi_turns_end_of_speech_heard_during_an_alarm_is_not_forgotten(self):
+        m = Maestro(Ajustes())
+        m.evento("fala_comecou", 0.0)
+        m.evento("timer_venceu", 0.2, {"id": "t1"})
+        m.evento("fala_parou", 1.0)  # the alarm state ignores speech, but the sound did end
+        m.evento("palavra", 2.0); m.turnos_pi(True)
+        self.assertEqual(_bot(m.evento("conectou", 2.5)), ["speech_started", "speech_stopped"])
+
     def test_pi_turns_button_opening_unchanged(self):
         m = Maestro(Ajustes())
         m.evento("botao", 0.0)
