@@ -505,7 +505,7 @@ class TestActionOnlyTurn(unittest.TestCase):
         tr = rc.Turnos("k", "s", "sat-1")
         tr.ferramenta("x", "{}", "1")
         tr.dois_feixes({"frames": 5, "by": "pause", "tv_active": False})
-        r1 = tr.inicio_de_fala({"tv_active": True}, t(10))  # speech_started da nova fala
+        r1 = tr.speech_start({"tv_active": True}, t(10))  # speech_started da nova fala
         tr.dois_feixes({"frames": 2, "tv_active": False})  # speech_stopped dela
         tr.usuario("oi", t(11)); tr.ela("olá")
         r2 = tr.ela_parou(t(12))

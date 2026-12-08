@@ -160,12 +160,12 @@ class Turnos:
             return None
         return self._turn_line(agora)
 
-    def inicio_de_fala(self, dados, agora: float):
+    def speech_start(self, dados, agora: float):
         """speech_started da Pi: primeiro fecha o turno só de ação (nova_fala), depois aplica a marca de TV da nova
         fala (dois_feixes). Nessa ordem, a marca não cai na linha que está fechando."""
-        linha = self.nova_fala(agora)
+        closed = self.nova_fala(agora)
         self.dois_feixes(dados)
-        return linha
+        return closed
 
     def fechar(self, agora: float):
         """Fim da sessão: a linha pendente (ferramentas, pedido ou fala dela), se houver; senão None."""
