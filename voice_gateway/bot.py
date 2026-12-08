@@ -1004,11 +1004,12 @@ class SegurarFalaDepoisDoVolume(FrameProcessor):
 
 class SeguraAudioAteGemini(FrameProcessor):
     """Segura o áudio de entrada até o Gemini Live ficar pronto (ver retencao.py): sem isso a pré-gravação
-    do satélite, que chega no primeiro segundo, é descartada pelo Pipecat."""
+    do satélite, que chega no primeiro segundo, é descartada pelo Pipecat. Com `ativo=False` o áudio passa direto:
+    nas conversas dirigidas pela Pi quem segura é o PiSpeechTurns, que o solta dentro da janela do turno."""
 
-    def __init__(self, llm):
+    def __init__(self, llm, ativo: bool = True):
         super().__init__()
-        self._llm = llm
+        self._llm, self._ativo = llm, ativo
         self._ret = RetencaoDeAudio()
         self._vigia = None
 
@@ -1026,7 +1027,7 @@ class SeguraAudioAteGemini(FrameProcessor):
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
-        if isinstance(frame, InputAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
+        if self._ativo and isinstance(frame, InputAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
             for q in self._ret.entrar(frame, self._pronto()):
                 await self.push_frame(q, direction)
             if self._vigia is None and not self._pronto():
@@ -1755,6 +1756,7 @@ async def bot(runner_args: RunnerArguments):
     # D7/D8: conversa sussurrada = turnos dirigidos pela Pi e voz do TTS sussurrado (whisper_mode.py)
     turnos_pi = wm.PiSpeechTurns(ready=lambda: bool(getattr(llm, "_ready_for_realtime_input", True)),
                                  preroll=(llm, 1.5, 0.5) if pi_turns else None,
+                                 widen_preroll=lambda s: setattr(llm, "_user_audio_preroll_secs", s),
                                  sat_id=satelite_id) if turnos_pi_ativos else None
 
     def ao_registrar_portao(rec, n):
@@ -1793,7 +1795,7 @@ async def bot(runner_args: RunnerArguments):
     pipeline = Pipeline(
         [
             transport.input(),
-            SeguraAudioAteGemini(llm),
+            SeguraAudioAteGemini(llm, ativo=not turnos_pi_ativos),
             TextoDigitadoParaGemini(),
             user_aggregator,
             SinaisDaConversa(estado, ao_falar=vigia_fala),
