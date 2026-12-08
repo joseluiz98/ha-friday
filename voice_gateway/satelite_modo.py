@@ -2,6 +2,8 @@
 import re
 import time
 import unicodedata
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import local_config
 
@@ -98,6 +100,21 @@ MOTIVO_NAO_PERTURBE = "calada pelo não perturbe"
 # D27: "aprende a minha voz" compete com "lembrar de algo → cérebro" na instrução de sistema; o fato diz onde mora.
 FATO_APRENDIZAGEM = ("Existe um programa de aprendizagem de voz, local, que ensina a casa a reconhecer as palavras de "
                      "ativação de cada pessoa da casa (ferramentas aprendizagem_de_voz e comecar_aprendizagem_de_voz).")
+
+
+# 08/12: a voz não tem relógio; a conversa diz quando começou, no horário de Brasília. Sem locale pt_BR
+# na imagem, os nomes vêm desta tabela (segunda = 0, como weekday()).
+_DIAS_SEMANA = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
+_MESES = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
+          "novembro", "dezembro")
+_FUSO_BRASILIA = ZoneInfo("America/Sao_Paulo")
+
+
+def fato_data_hora(agora: datetime) -> str:
+    """Fato do início da conversa: dia da semana, data e hora em Brasília. `agora` tem de ser aware (UTC ou outro)."""
+    local = agora.astimezone(_FUSO_BRASILIA)
+    return (f"Esta conversa começou em {_DIAS_SEMANA[local.weekday()]}, {local.day} de {_MESES[local.month - 1]} "
+            f"de {local.year}, às {local:%H:%M}, no horário de Brasília.")
 
 
 def music_fact(player, estado) -> str:

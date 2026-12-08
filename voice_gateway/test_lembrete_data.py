@@ -26,10 +26,11 @@ def fato_das_datas():
 
 @unittest.skipUnless(os.path.exists(WS), "needs the production brain workspace (runs on the VM: scripts/test-all.sh)")
 class TestDataDoLembrete(unittest.TestCase):
-    def test_voz_sabe_que_nao_sabe_a_data(self):
+    def test_voz_repassa_datas_nas_palavras_do_dono(self):
         d = descricao_do_pedido()
-        self.assertIn("não sabe a data de hoje", d)
+        self.assertNotIn("não sabe a data de hoje", d)
         self.assertIn("amanhã", d)
+        self.assertIn("nas palavras", d)
 
     def test_voz_nao_pede_para_completar_o_pedido(self):
         # "com todo o contexto necessário" era o convite para a voz completar a data por conta própria

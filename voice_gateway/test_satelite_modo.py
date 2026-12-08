@@ -1,5 +1,7 @@
 """cd /srv/friday/app && python3 -m unittest test_satelite_modo -v"""
 import unittest
+from datetime import datetime, timezone
+
 import satelite_modo as sm
 
 
@@ -993,3 +995,16 @@ class TestTurnMode(unittest.TestCase):
     def test_outros_valores_viram_none(self):
         for corpo in ({}, None, {"turn_mode": "outro"}, {"turn_mode": True}, {"turn_mode": "PI"}):
             self.assertIsNone(sm.turn_mode(corpo), corpo)
+
+
+class TestFatoDataHora(unittest.TestCase):
+    """08/12: a conversa sabe quando começou; a voz não tem relógio, o fato vai no contexto."""
+
+    def test_manha_utc_vira_horario_de_brasilia(self):
+        self.assertEqual(sm.fato_data_hora(datetime(2026, 12, 8, 11, 19, tzinfo=timezone.utc)),
+                         "Esta conversa começou em terça-feira, 8 de dezembro de 2026, às 08:19, no horário de Brasília.")
+
+    def test_virada_do_dia_em_utc_ainda_e_o_dia_anterior_em_brasilia(self):
+        t = sm.fato_data_hora(datetime(2026, 12, 9, 1, 0, tzinfo=timezone.utc))
+        self.assertIn("8 de dezembro", t)
+        self.assertIn("22:00", t)

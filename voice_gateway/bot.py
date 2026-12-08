@@ -188,9 +188,9 @@ def _brain_function(description: str) -> FunctionSchema:
         properties={
             "pedido": {
                 "type": "string",
-                "description": ("O pedido em português, com o que o " + DONO + " disse e o contexto da conversa. O cérebro tem o "
-                                "relógio de Brasília; a voz não sabe a data de hoje, então datas e horas chegam ao "
-                                "cérebro nas palavras do " + DONO + " (\"amanhã\", \"sexta às 9\")."),
+                "description": ("O pedido em português, com o que o " + DONO + " disse e o contexto da conversa. "
+                                "O cérebro resolve as datas: datas e horas chegam a ele nas palavras do " + DONO
+                                + " (\"amanhã\", \"sexta às 9\")."),
             }
         },
         required=["pedido"],
@@ -1337,6 +1337,7 @@ async def bot(runner_args: RunnerArguments):
         "language": Language.PT_BR,
         "system_instruction": SYSTEM_INSTRUCTION
         + ("\n\n" + sm.contexto_satelite(satelite_id, comodo, nao_perturbe[0], fato_musica, alarmes_fato) if eh_satelite else "")
+        + "\n\n" + sm.fato_data_hora(datetime.now(timezone.utc))  # 08/12: a voz não tem relógio; toda conversa leva o início
         + ("\n\n" + preferencias if preferencias else "")
         + ("\n\n" + catalogo if catalogo else "")
         + ("\n\n" + briefing if briefing else "")
