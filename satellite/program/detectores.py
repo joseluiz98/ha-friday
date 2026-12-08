@@ -284,6 +284,12 @@ class DetectorQuemChamou:
         return eff, classe
 
 
+def notas_simples(pred) -> dict:
+    """07/12: as notas saem do modelo em numpy.float32, que o json recusa (`round` mantém o tipo). Converte na saída
+    do modelo, antes de qualquer uso, igual para toda palavra."""
+    return {palavra: float(nota) for palavra, nota in pred.items()}
+
+
 def r1(x):
     return None if x is None else round(float(x), 1)
 

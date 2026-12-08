@@ -183,7 +183,7 @@ class TestMusicTolerantWake(Base):
     async def test_capture_loop_wiring(self):
         import inspect
         fonte = inspect.getsource(fs.Satelite.captura)
-        self.assertLess(fonte.index("desvio.set(palavra, com_musica)"), fonte.index("pred = palavra.predict(x)"))
+        self.assertLess(fonte.index("desvio.set(palavra, com_musica)"), fonte.index("pred = notas_simples(palavra.predict(x))"))
         self.assertIn("dp.limiar, dp.limiar_voz = self.cfg[\"limiar_palavra\"], limiar_voz_q", fonte)
         self.assertIn("det.limiar, det.limiar_voz = e[\"limiar\"], limiar_voz_q", fonte)
         self.assertIn("desvio.forget()", fonte)
@@ -1071,6 +1071,49 @@ class TestRedeEsgotadaLigacao(unittest.TestCase):
         self.assertIn('"undo_mute"', corpo)
         self.assertIn("\"undo_mute\": \"xvf3800\"", corpo)  # 17/11: o pino do XVF desfaz o mudo
 
+
+
+class _F32:
+    """Como numpy.float32: não é subclasse de float, `round` devolve o mesmo tipo, compara como número."""
+
+    def __init__(self, v):
+        self.v = v
+
+    def __float__(self):
+        return float(self.v)
+
+    def __round__(self, n=None):
+        return _F32(round(self.v, n))
+
+    def __gt__(self, o):
+        return self.v > float(o)
+
+    def __lt__(self, o):
+        return self.v < float(o)
+
+    def __ge__(self, o):
+        return self.v >= float(o)
+
+
+class TestNotasDoModeloNoRegistro(unittest.TestCase):
+    """07/12: com o feixe de escuta ligado, toda palavra derrubava o programa (float32 no JSON)."""
+
+    def test_a_captura_converte_a_saida_do_modelo(self):
+        corpo = open(fs.__file__).read().split("    def captura(self):", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("pred = notas_simples(palavra.predict(x))", corpo)
+        self.assertEqual(corpo.count("palavra.predict("), 1)
+
+    def test_nota_do_modelo_ate_a_linha_do_evento(self):
+        fus = fs.fusao.Fusao()
+        for nome in ("ana", "bia"):
+            fus.fundir(0, fs.notas_simples({nome: _F32(0.912)}), 0.9)
+            sat = types.SimpleNamespace(
+                _fusao_ativa=lambda: fus, _escuta_real=lambda: True, _direcao_livre_graus=lambda agora: None,
+                feixe=types.SimpleNamespace(theta_deg=185.0), cfg={"listen_gain_db": 11.0})
+            campos = fs.Satelite._campos_feixe(sat, nome, 0.5, "abc")
+            self.assertIs(type(campos["peak_auto"]), float)
+            linha = fs.registro_palavra.linha("ativou", 0.9, 0.9, extra=campos)
+            self.assertEqual(json.loads(linha)["peak_auto"], 0.91)
 
 if __name__ == "__main__":
     unittest.main()

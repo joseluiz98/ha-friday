@@ -114,3 +114,25 @@ class TestLinhaExtra(unittest.TestCase):
     def test_sem_extra_nao_muda_a_linha(self):
         t = datetime.datetime(2026, 12, 4, 10, 0, 0)
         self.assertEqual(rp.linha("sombra", 0.5, 0.5, None, t), rp.linha("sombra", 0.5, 0.5, None, t, extra=None))
+
+
+class _F32:
+    """Como numpy.float32: não é subclasse de float e o json recusa."""
+
+    def __init__(self, v):
+        self.v = v
+
+    def __float__(self):
+        return float(self.v)
+
+
+class TestRedeDaLinha(unittest.TestCase):
+    """07/12: o registro de um evento nunca derruba a captura por um número do numpy."""
+
+    def test_numero_cru_no_extra_e_gravado(self):
+        d = json.loads(rp.linha("ativou", 0.9, 0.9, extra={"peak_auto": _F32(0.61)}))
+        self.assertEqual(d["peak_auto"], 0.61)
+
+    def test_o_que_nao_e_numero_segue_sendo_erro(self):
+        with self.assertRaises(TypeError):
+            rp.linha("ativou", 0.9, 0.9, extra={"x": object()})
