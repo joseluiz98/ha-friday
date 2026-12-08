@@ -256,35 +256,35 @@ class WiringTest(unittest.TestCase):
     def test_every_voice_tool_is_guarded(self):
         calls = re.findall(r"llm\.register_function\(\s*[^,]+,\s*([^,)\n]+)", self.src)
         self.assertGreater(len(calls), 10)
-        self.assertEqual([c for c in calls if not c.startswith("tomada.tool(")], [])
-        self.assertIn("mcp._call_tool_text = tomada.mcp_call(mcp._call_tool_text)", self.src)
+        self.assertEqual([c for c in calls if not c.startswith("takeover_session.tool(")], [])
+        self.assertIn("mcp._call_tool_text = takeover_session.mcp_call(mcp._call_tool_text)", self.src)
 
     def test_processors_sit_next_to_the_model_and_the_output(self):
         pipeline = self.src[self.src.index("pipeline = Pipeline("):self.src.index("worker = PipelineWorker(")]
-        order = ["*([portao] if portao else [])", "to.DropSupersededInput(tomada)", "\n            llm,",
-                 "to.DropSupersededOutput(tomada)", "transport.output()"]
+        order = ["*([portao] if portao else [])", "to.DropSupersededInput(takeover_session)", "\n            llm,",
+                 "to.DropSupersededOutput(takeover_session)", "transport.output()"]
         places = [pipeline.index(x) for x in order]
         self.assertEqual(places, sorted(places))
         between = pipeline[places[1]:places[2]].split("\n")
-        self.assertEqual([l.strip() for l in between if l.strip()], ["to.DropSupersededInput(tomada),"])  # right before
+        self.assertEqual([l.strip() for l in between if l.strip()], ["to.DropSupersededInput(takeover_session),"])  # right before
 
     def test_session_registers_its_claim_and_unregisters(self):
         run = self.src.index("await runner.run()")
-        self.assertIn("SUPERSEDED.register(claim, ao_ser_substituida)", self.src[run - 200:run])
+        self.assertIn("SUPERSEDED.register(claim, on_superseded)", self.src[run - 200:run])
         finally_block = self.src[run:self.src.index("def _registrar_ram")]
         self.assertIn("SUPERSEDED.unregister(claim)", finally_block)
 
     def test_connecting_after_the_takeover_gets_only_the_closing_message(self):
         start = self.src.index("async def on_client_connected")
         body = self.src[start:self.src.index("async def on_client_disconnected")]
-        check = body.index("if tomada.superseded:")
+        check = body.index("if takeover_session.superseded:")
         self.assertLess(check, body.index("LLMRunFrame()"))
         self.assertLess(check, body.index("context.add_message(inicial)"))
         self.assertIn("sm.MSG_ENCERRAR_TAKEOVER", body[check:body.index("context.add_message(inicial)")])
         self.assertNotIn("runner.cancel", body)
 
     def test_a_brain_answer_is_not_spoken_into_a_superseded_session(self):
-        self.assertIn("if not tomada.superseded and await sp.esperar_silencio(estado):", self.src)
+        self.assertIn("if not takeover_session.superseded and await sp.esperar_silencio(estado):", self.src)
 
 
 if __name__ == "__main__":

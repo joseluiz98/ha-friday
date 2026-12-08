@@ -378,9 +378,9 @@ class Satelite:
             except Exception:  # o cliente nunca levanta; por garantia, nada deixa a Pi muda
                 veredito = {"verdict": "go", "reason": "error"}
             self._espera_disputa_s = time.monotonic() - t0
-            tarde = veredito.get("late_ms", 0)  # takeover: this one was late, so the pre-recording goes back further
-            if isinstance(tarde, (int, float)) and math.isfinite(tarde) and tarde > 0:
-                self._espera_disputa_s += tarde / 1000
+            late_ms = veredito.get("late_ms", 0)  # takeover: this one was late, so the pre-recording goes back further
+            if isinstance(late_ms, (int, float)) and math.isfinite(late_ms) and late_ms > 0:
+                self._espera_disputa_s += late_ms / 1000
             if veredito.get("verdict") == "lost":
                 # o perdedor age como se nunca tivesse ouvido a palavra, em qualquer estado: com alarme tocando ele
                 # segue tocando (a luz já é a do alarme; _restaurar_luz só age parada, pelo filtro do mudo)

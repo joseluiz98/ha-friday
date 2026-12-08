@@ -1400,19 +1400,19 @@ class TestDisputa(Base):
         self.s.recentes.extend(bytes([i]) * 2 for i in range(29))
         self.s.evento("palavra", self.PALAVRA)
         await self.solta(d)
-        enviados = len(F.conexoes[-1].enviados)
-        self.assertGreaterEqual(enviados, int(0.4 / 0.08) + 4 + 10)  # 0.8 s = 10 chunks more
-        self.assertLessEqual(enviados, int(0.4 / 0.08) + 4 + 12)
+        sent = len(F.conexoes[-1].enviados)
+        self.assertGreaterEqual(sent, int(0.4 / 0.08) + 4 + 10)  # 0.8 s = 10 chunks more
+        self.assertLessEqual(sent, int(0.4 / 0.08) + 4 + 12)
         self.assertEqual(self.s._espera_disputa_s, 0)
 
     async def test_a_bad_late_ms_never_loses_the_wake_word(self):
         for bad in (None, "800", float("nan"), -5000):
             d = self.disputa(outros=1)
             d.extra = {"late_ms": bad}
-            antes = len(F.conexoes)
+            before = len(F.conexoes)
             self.s.evento("palavra", self.PALAVRA)
             await self.solta(d)
-            self.assertEqual(len(F.conexoes), antes + 1, bad)
+            self.assertEqual(len(F.conexoes), before + 1, bad)
             self.assertGreaterEqual(len(F.conexoes[-1].enviados), 0)
             self.s.evento("encerrar", "takeover")
 
@@ -1436,9 +1436,9 @@ class TestDisputa(Base):
 
     async def test_capture_time_travels_with_the_frame(self):
         import inspect
-        fonte = inspect.getsource(fs.Satelite.captura)
-        self.assertIn('return pcm, (getattr(cap, "conversa", None), time.monotonic())', fonte)
-        self.assertIn("conversa, self._captured_at = conversa", fonte)
+        source = inspect.getsource(fs.Satelite.captura)
+        self.assertIn('return pcm, (getattr(cap, "conversa", None), time.monotonic())', source)
+        self.assertIn("conversa, self._captured_at = conversa", source)
 
     async def test_preroll_unchanged_when_alone(self):
         self.disputa(outros=0)

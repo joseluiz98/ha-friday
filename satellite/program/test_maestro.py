@@ -391,17 +391,17 @@ class TestEncerrar(Base):
         self.abrir_e_conectar()
         self.m.evento("fala_comecou", 2.0)
         self.m.evento("cerebro_pendente", 2.2, 1)
-        acoes = self.m.evento("encerrar", 2.5, "takeover")
-        self.assertEqual(tipos(acoes), ["luz:parada", "desconectar"])
-        self.assertFalse([a for a in acoes if a[0] == "som"])
-        self.assertEqual(registro(acoes)["como_fechou"], "takeover")
+        actions = self.m.evento("encerrar", 2.5, "takeover")
+        self.assertEqual(tipos(actions), ["luz:parada", "desconectar"])
+        self.assertFalse([a for a in actions if a[0] == "som"])
+        self.assertEqual(registro(actions)["como_fechou"], "takeover")
         self.assertEqual(self.m.estado, "parada")
 
     def test_takeover_while_connecting_closes_silently(self):
         self.m.evento("palavra", 0.0)
-        acoes = self.m.evento("encerrar", 0.4, "takeover")
-        self.assertFalse([a for a in acoes if a[0] == "som"])
-        self.assertIn(("desconectar", None), acoes)
+        actions = self.m.evento("encerrar", 0.4, "takeover")
+        self.assertFalse([a for a in actions if a[0] == "som"])
+        self.assertIn(("desconectar", None), actions)
         self.assertEqual(self.m.estado, "parada")
 
 
