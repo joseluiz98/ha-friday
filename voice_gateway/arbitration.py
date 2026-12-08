@@ -150,6 +150,9 @@ class Arbiter:
         if claim.get("busy") or rnd.taken or rnd.winner not in rnd.candidates:
             return False
         loser = rnd.winner
+        # a busy winner won inside its own open conversation: its claim opened no session that could be closed
+        if rnd.candidates[loser].get("busy"):
+            return False
         gap = _adjusted(sid, claim, self.offsets) - _adjusted(loser, rnd.candidates[loser], self.offsets)
         if gap < TAKEOVER_DB:
             return False

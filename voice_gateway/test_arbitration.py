@@ -156,6 +156,17 @@ class ArbiterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((late["verdict"], late["reason"]), ("lost", "late"))
         self.assertEqual(self.taken, [])
 
+    async def test_a_busy_winner_is_never_taken_over(self):
+        # A won inside its own open conversation: nothing could close it, so two conversations would be left
+        self.taken = []
+        arb = self.make(on_takeover=lambda sid, cid: self.taken.append((sid, cid)))
+        await arb.claim("A", claim("a1", -40, busy=True))
+        self.clock.advance(0.59)
+        late = await arb.claim("B", claim("b1", -10))
+        self.assertEqual((late["verdict"], late["reason"]), ("lost", "late"))
+        self.assertEqual((self.taken, self.events("takeover")), ([], []))
+        self.assertEqual(len(self.events("late_claim")), 1)
+
     async def test_record_only_never_takes_over(self):
         arb, _ = await self.won_by_a()
         late = await arb.claim("B", claim("b1", -10, record_only=True))
