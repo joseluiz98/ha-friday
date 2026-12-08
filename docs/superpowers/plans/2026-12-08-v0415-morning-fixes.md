@@ -186,6 +186,27 @@ A tool that already ran is left alone; log `takeover [session]: tool already ran
 
 ---
 
+### Task 9 (added during execution, before Task 8): A request that ends while the satellite is still connecting reaches the model, as on the MK1 (owner approved 08/12)
+
+**Files:** Modify `satellite/program/maestro.py` (`conectou`, and `_abrir` if state is needed); Test `satellite/program/test_maestro.py`.
+
+**Problem:** in Pi-driven (two-beam) conversations `conectou` sends `speech_started` only if someone is speaking right then. A short request said in one breath with the wake word ("Friday, que horas são?") that ends before the connection opens sends nothing: the gateway holds the audio and it reaches the model only if somebody speaks again. The satellite without Pi-driven turns sends all of that audio to the model, which decides; that is the reference behaviour (owner's choice).
+
+**Rules:**
+- At the connection of a conversation opened by the wake word, with `pi_turns`: someone still speaking -> `speech_started` (as today). Otherwise -> `speech_started` then `speech_stopped` (the order the whisper branch uses). The wake word itself is speech: a lone "Friday" goes to the model too. NO time threshold and no attempt to guess whether there was a request.
+- `speech_stopped` only after the speech has actually ended (the speech detector's own end, 0.8 s of silence): do not mark an end while it is still speaking.
+- Response/close deadlines stay what they are today; do not add or remove timeouts.
+- Unchanged: whisper conversations, conversations without `pi_turns`, button openings, conversations she opens (delivery, timer, presentation). A later `conectou` of the same conversation (if the code can receive one) must not replay the signals. Nothing carries over from a previous conversation.
+- A muted/closed mic or a spoken notice (`_recado`) must not produce the signals.
+- If `speech_started` can already have been sent by another path before `conectou`, no duplicate.
+
+**Failing tests first:** request ends before `conectou` -> [started, stopped]; lone wake word ended before `conectou` -> [started, stopped]; segment ended before the conversation was opened (claim delay) -> [started, stopped]; still speaking -> [started] only, and the later `fala_parou` sends the stop; no `pi_turns` -> unchanged; button opening -> unchanged; second conversation -> nothing carried over.
+
+**Verify:** `cd satellite/program && python3 -m unittest -q test_maestro` and the whole satellite folder; `python3 scripts/public_surface.py` OK. Also add to design §1 (docs/superpowers/specs/2026-12-08-v0415-morning-fixes-design.md) a short rule describing this, with the MK1 as reference.
+**Commit:** `fix(satellite): deliver a request that ended while the conversation was still connecting`
+
+---
+
 ### Task 8: Release preparation (controller)
 
 - [ ] **Step 1:** Finish the draft `docs/release-notes/v0.4.15.md` with the `writing-friday-release-notes` skill (the manifest is already at `0.4.15`), keeping `Behaviour changes` and `House side` true to what merged. Read the memory note `pitfall_ota_server_older.md` and make sure the release does not stall OTA. Commit.
