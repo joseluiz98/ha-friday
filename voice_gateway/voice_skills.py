@@ -1,6 +1,8 @@
 """Habilidades ensinadas à voz (spec 2026-10-23-friday-taught-skills).
 Registro JSON no estado da VM, escrito só pelas rotas do bot (validação em código). A voz vê o catálogo (teto) e pede
-a receita com read_skill; run_skill executa os passos do HA. Lógica pura, só stdlib (teste: test_voice_skills.py)."""
+a receita com read_skill; run_skill executa os passos do HA e os de volume. Lógica pura, só stdlib (teste:
+test_voice_skills.py)."""
+import asyncio
 import json
 import os
 import re
@@ -10,7 +12,10 @@ from dataclasses import dataclass, field
 
 REGISTRY = os.environ.get("FRIDAY_SKILLS_FILE", "/srv/friday/state/skills/skills.json")
 CONFIG = os.environ.get("FRIDAY_SKILLS_CONFIG", "/srv/friday/state/skills/config.json")
-CATALOG_MAX = 1000
+CATALOG_MAX = 2500
+ORIGINAL_MAX = 300  # do pedido de quem ensinou, na linha do catálogo
+DETAIL_MAX = 6000  # do detalhe de cada passo no resultado do run_skill
+VOLUME_TOOL = "volume_do_satelite"
 FORBIDDEN_STEP_TOOLS = {"perguntar_ao_cerebro", "read_skill", "run_skill", "search_skills", "encerrar_conversa"}
 TEACHING = ("demonstration", "direct_rehearsed", "direct")
 DEMO_MAX_CALLS = 10
@@ -22,12 +27,15 @@ DESC_READ_SKILL = ("Devolve a receita de uma habilidade ensinada: os passos (fer
                    "suas ferramentas.")
 DESC_RUN_SKILL = ("Executa de uma vez os passos de Home Assistant de uma habilidade ensinada, exatamente como foram "
                   "guardados, e devolve o resultado de cada passo. Passos de ferramentas da própria voz voltam como "
-                  "não executados.")
+                  "não executados, menos os de volume.")
 DESC_SEARCH_SKILLS = ("Procura, por assunto, entre as habilidades ensinadas que não aparecem na lista desta "
                       "conversa. Devolve id, nome e descrição.")
 CATALOG_HEADER = ("Habilidades que pessoas da casa ensinaram a você (a receita completa de cada uma vem pela "
                   "ferramenta read_skill; podem não se aplicar a esta conversa):")
 NOT_RUN_DETAIL = "ferramenta da própria voz; o run_skill executa só as do Home Assistant"
+SKIPPED_DETAIL = "o volume foi pedido nesta conversa; o da habilidade não se aplica desta vez"
+SCHEDULED_DETAIL = "é aplicado quando a fala desta resposta terminar"
+CUT_NOTE = " [texto cortado]"
 
 
 # ---------------------------------------------------------------- arquivos
@@ -226,6 +234,9 @@ def _linha(s):
     t = f"- {s['name']} (id {s['id']}): {s['description']}"
     if s.get("taught_by") not in (None, "", "unknown"):
         t += f"; ensinada por {s['taught_by']}"
+    request = " ".join(str(s.get("original_request") or "").split())  # uma linha por habilidade
+    if request:  # 08/12: a frase que dispara a habilidade só existe aqui
+        t += f'; pedido de quem ensinou, ao ensinar: "{request[:ORIGINAL_MAX]}"'
     return t
 
 
@@ -317,18 +328,117 @@ def demonstration_block(calls):
     return montar(boas) if boas else ""
 
 
-def run_plan(skill, mcp_names):
-    return [{"tool": p["tool"], "args": p.get("args", {}), "run": p["tool"] in mcp_names}
-            for p in skill.get("steps", [])]
+def requested_volume(args):
+    """O volume pedido para esta execução nos argumentos do run_skill: {"numero": n}, {"percentual": p} ou None. As
+    duas escalas não são proporcionais, então nenhuma vira a outra; as duas juntas a validação do volume recusa."""
+    asked = {k: args[f"volume_{k}"] for k in ("numero", "percentual") if args.get(f"volume_{k}") is not None}
+    return asked or None
 
 
-def run_results(planned, outcomes, name=""):
+def run_plan(skill, mcp_names, volume=None, volume_already_set=False, can_set_volume=True):
+    """Uma entrada por passo: se o bot age nele (`run`) e quando (`when`: "now", "after_reply" ou "skip"). `volume` é o
+    pedido para esta execução: vai primeiro e substitui os de volume da habilidade; a receita guardada não muda."""
+    steps = skill.get("steps", [])
+    others = [i for i, p in enumerate(steps) if p["tool"] != VOLUME_TOOL]
+    last_other = others[-1] if others else None
+    planned = []
+    for i, p in enumerate(steps):
+        run, when = p["tool"] in mcp_names, "now"
+        if p["tool"] == VOLUME_TOOL:
+            run = can_set_volume
+            if volume is not None or volume_already_set:
+                run, when = False, "skip"
+            elif can_set_volume and last_other is not None and i > last_other:
+                when = "after_reply"  # 08/12: um volume de fechamento não pode vir antes da fala
+        planned.append({"tool": p["tool"], "args": p.get("args", {}), "run": run, "when": when})
+    if volume is not None:
+        planned.insert(0, {"tool": VOLUME_TOOL, "args": dict(volume), "run": can_set_volume, "when": "now"})
+    return planned
+
+
+async def execute_plan(planned, ordered, call_mcp, set_volume, defer_volume, asked=False, person_set=lambda: False):
+    """Executa os passos `now` e depois agenda os `after_reply`; devolve {índice: (ok, texto)}.
+    `call_mcp(step)` e `set_volume(args)` são aguardados e `defer_volume(args)` não; cada um devolve (ok, texto).
+    Um volume que a pessoa pede enquanto a habilidade roda vale mais: sem volume pedido para esta execução (`asked`),
+    os passos de volume ainda não aplicados viram `skip` em `planned`."""
+    outcomes = {}
+
+    def overridden(p):
+        if p["tool"] == VOLUME_TOOL and not asked and person_set():
+            p.update(run=False, when="skip")
+            return True
+        return False
+
+    async def one(i, p):
+        if p["tool"] != VOLUME_TOOL:
+            outcomes[i] = await call_mcp(p)
+        elif not overridden(p):
+            outcomes[i] = await set_volume(p["args"])
+
+    now = [(i, p) for i, p in enumerate(planned) if p["run"] and p["when"] == "now"]
+    if ordered:
+        for i, p in now:
+            await one(i, p)
+    else:
+        await asyncio.gather(*[one(i, p) for i, p in now])
+    for i, p in enumerate(planned):
+        if p["run"] and p["when"] == "after_reply" and not overridden(p):
+            outcomes[i] = defer_volume(p["args"])
+    return outcomes
+
+
+def _detail(text):
+    text = str(text)
+    return text if len(text) <= DETAIL_MAX else text[:DETAIL_MAX] + CUT_NOTE
+
+
+def run_results(planned, outcomes, name="", description=""):
     passos = []
     for i, p in enumerate(planned):
-        if not p["run"]:
+        if p["when"] == "skip":
+            status, detail = "skipped", SKIPPED_DETAIL
+        elif not p["run"]:
             status, detail = "not_run", NOT_RUN_DETAIL
+        elif p["when"] == "after_reply" and outcomes.get(i, (True, ""))[0]:
+            status, detail = "scheduled", SCHEDULED_DETAIL
         else:
             ok, texto = outcomes.get(i, (False, "sem resultado"))
-            status, detail = ("ok" if ok else "failed"), str(texto)[:300]
+            status, detail = ("ok" if ok else "failed"), _detail(texto)
         passos.append({"tool": p["tool"], "args": p["args"], "status": status, "detail": detail})
-    return {"skill": name, "steps": passos}
+    return {"skill": name, "description": description, "steps": passos}
+
+
+class DeferredVolume:
+    """Passos de volume que esperam o fim da fala dela. Saem uma vez só, quando depois do último `add` ela começou a
+    falar, o modelo marcou a resposta como completa e a voz dela está parada (os dois últimos em qualquer ordem). Uma
+    pausa numa resposta longa não tem a marca, e uma marca de antes de ela começar a falar não conta."""
+
+    def __init__(self):
+        self._speaking = False
+        self.clear()
+
+    def add(self, args):
+        self._pending.append(dict(args))
+        self._started = self._complete = False
+
+    def clear(self):
+        self._pending, self._started, self._complete = [], False, False
+
+    def voice_started(self):
+        self._speaking = True
+        self._started = bool(self._pending)
+
+    def voice_stopped(self):
+        self._speaking = False
+        return self._take()
+
+    def reply_complete(self):
+        self._complete = self._started
+        return self._take()
+
+    def _take(self):
+        if not (self._pending and self._started and self._complete) or self._speaking:
+            return []
+        pending = self._pending
+        self.clear()
+        return pending

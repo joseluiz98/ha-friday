@@ -445,8 +445,15 @@ DEFINIR_COMODO_FUNCTION = FunctionSchema(
 _ID_SKILL_PROP = {"type": "string", "description": "Id da habilidade, como aparece na lista (k + 6 caracteres)."}
 READ_SKILL_FUNCTION = FunctionSchema(name="read_skill", description=vs.DESC_READ_SKILL,
                                      properties={"id": _ID_SKILL_PROP}, required=["id"])
-RUN_SKILL_FUNCTION = FunctionSchema(name="run_skill", description=vs.DESC_RUN_SKILL,
-                                    properties={"id": _ID_SKILL_PROP}, required=["id"])
+RUN_SKILL_FUNCTION = FunctionSchema(
+    name="run_skill", description=vs.DESC_RUN_SKILL,
+    properties={
+        "id": _ID_SKILL_PROP,
+        "volume_numero": {"type": "integer", "description": "Volume pedido pela pessoa para esta execução, na escala de "
+                                                           "1 a 10; ausente quando ela não pediu."},
+        "volume_percentual": {"type": "integer", "description": "O mesmo, de 0 a 100."},
+    },
+    required=["id"])
 SEARCH_SKILLS_FUNCTION = FunctionSchema(
     name="search_skills", description=vs.DESC_SEARCH_SKILLS,
     properties={"query": {"type": "string", "description": "Assunto da habilidade, em poucas palavras."}},
@@ -1085,6 +1092,23 @@ class RegistroObserver(BaseObserver):
             logger.exception("falha ao gravar o turno no NDJSON")
 
 
+class DeferredVolumeObserver(BaseObserver):
+    """08/12: o volume de fechamento de uma habilidade espera a voz dela parar (voice_skills.DeferredVolume). `apply`
+    recebe o que venceu e não pode bloquear. Só olha a primeira passagem de cada quadro (padrão do RegistroObserver)."""
+
+    def __init__(self, deferred: vs.DeferredVolume, apply):
+        super().__init__()
+        self._deferred, self._apply = deferred, apply
+
+    async def on_push_frame(self, data: FramePushed):
+        if not data.first_push:
+            return
+        if isinstance(data.frame, BotStartedSpeakingFrame):
+            self._deferred.voice_started()
+        elif isinstance(data.frame, BotStoppedSpeakingFrame):
+            self._apply(self._deferred.voice_stopped())
+
+
 class ChamadasObserver(BaseObserver):
     """23/10: chamadas de ferramenta da conversa e se deram certo; é a fonte de uma habilidade ensinada por
     demonstração (o bot anexa as que deram certo ao pedido que vai ao cérebro). Só a primeira passagem de cada quadro."""
@@ -1374,6 +1398,8 @@ async def bot(runner_args: RunnerArguments):
         mcp._call_tool_text = takeover_session.mcp_call(mcp._call_tool_text)
     estado = sp.EstadoDaConversa()
     chamadas = []  # chamadas de ferramenta da conversa (ChamadasObserver): fonte da habilidade ensinada por demonstração
+    deferred_volume = vs.DeferredVolume()  # 08/12: volume de fechamento de uma habilidade, à espera do fim da fala
+    volume_set = [False]  # a pessoa pediu volume nesta conversa: o das habilidades deixa de valer
 
     # 19/10 (caso real 13:59): o Gemini recebeu a resposta do cérebro e não falou; não havia registro do que ele
     # mandou de volta. Depois de cada entrega, as mensagens dele vão resumidas ao log até ela começar a falar.
@@ -1393,6 +1419,7 @@ async def bot(runner_args: RunnerArguments):
                 logger.exception("vigia do Gemini: falha ao resumir a mensagem")
         await _mensagem_original(message)
         if speech_cut.turn_complete(message):  # 21/11: the satellite reopens its mic at her stop, not after a 1.5 s wait
+            apply_deferred_volume_later(deferred_volume.reply_complete())
             try:
                 await avisar_pi({"evento": "resposta_completa"})
             except Exception:
@@ -1586,24 +1613,47 @@ async def bot(runner_args: RunnerArguments):
         if skill is None:
             await params.result_callback({"erro": "não existe habilidade com esse id", "ids": [s.get("id") for s in lista]})
             return
-        plano = vs.run_plan(skill, nomes_mcp)
+        asked = vs.requested_volume(params.arguments)
+        if asked is not None:  # o volume pedido agora também substitui um que ainda esperava o fim da fala
+            deferred_volume.clear()
+        plano = vs.run_plan(skill, nomes_mcp, volume=asked, volume_already_set=volume_set[0],
+                            can_set_volume=eh_satelite)
 
-        async def um(i, passo):
+        async def call_mcp(step):
             if mcp is None:
-                return i, (False, "Home Assistant indisponível")
+                return False, "Home Assistant indisponível"
             try:
                 # _call_tool_text: método do Pipecat 1.12 (fixado na imagem); devolve o texto da resposta do MCP
-                texto = await mcp._call_tool_text(passo["tool"], passo["args"])
-                return i, (vs.call_succeeded(texto), texto)
+                texto = await mcp._call_tool_text(step["tool"], step["args"])
+                return vs.call_succeeded(texto), texto
             except Exception as e:
-                return i, (False, f"{type(e).__name__}: {e}")
+                return False, f"{type(e).__name__}: {e}"
 
-        executar = [(i, p) for i, p in enumerate(plano) if p["run"]]
-        if skill.get("ordered"):
-            saidas = [await um(i, p) for i, p in executar]
-        else:
-            saidas = await asyncio.gather(*[um(i, p) for i, p in executar])
-        r = vs.run_results(plano, dict(saidas), skill["name"])
+        async def set_volume(args):
+            if takeover_session.superseded:  # este caminho não passa pela guarda das ferramentas
+                return False, to.NOT_RUN_TEXT
+            try:
+                command = dict(sm.args_volume(args), acao="volume")
+                r = sm.resultado_volume(await comandar_pi(command))
+            except Exception as e:
+                return False, str(e)
+            logger.info(f"[{sessao}] run_skill volume {command} -> {r}")
+            if not r["aplicado"]:
+                return False, r["erro"]
+            return True, json.dumps({k: r[k] for k in ("volume", "posicao", "percentual")}, ensure_ascii=False)
+
+        def defer_volume(args):
+            if takeover_session.superseded:
+                return False, to.NOT_RUN_TEXT
+            try:
+                deferred_volume.add(sm.args_volume(args))
+            except ValueError as e:
+                return False, str(e)
+            return True, ""
+
+        saidas = await vs.execute_plan(plano, skill.get("ordered"), call_mcp, set_volume, defer_volume,
+                                       asked=asked is not None, person_set=lambda: volume_set[0])
+        r = vs.run_results(plano, saidas, skill["name"], skill.get("description", ""))
         logger.info(f"[{sessao}] run_skill {skill['name']}: " + json.dumps([x["status"] for x in r["steps"]]))
         await _registrar_uso(skill["id"])
         await params.result_callback(r)
@@ -1660,7 +1710,26 @@ async def bot(runner_args: RunnerArguments):
 
     portao_fala = sm.PortaoDeFala(sempre=True)  # 12/11: o marcador também sai em conversa comum
 
+    async def apply_deferred_volume(pending):
+        """O volume de fechamento de uma habilidade, depois da fala. Nada se a conversa acabou, se outro satélite a
+        tomou ou se a pessoa pediu volume."""
+        try:
+            for args in pending:
+                if takeover_session.superseded or not estado.aberta or volume_set[0]:
+                    return
+                command = dict(args, acao="volume")
+                r = sm.resultado_volume(await comandar_pi(command))
+                logger.info(f"[{sessao}] volume de fechamento {command} -> {r}")
+        except Exception:
+            logger.exception(f"[{sessao}] volume de fechamento: falha ao aplicar")
+
+    def apply_deferred_volume_later(pending):
+        if pending:  # em tarefa: a resposta da Pi não pode segurar quem lê o Gemini nem o observer
+            _manter(asyncio.create_task(apply_deferred_volume(pending)))
+
     async def volume_do_satelite(params: FunctionCallParams):
+        volume_set[0] = True  # já no começo: as chamadas podem correr junto com um run_skill
+        deferred_volume.clear()
         try:
             comando = dict(sm.args_volume(params.arguments), acao="volume")
         except ValueError as e:
@@ -1829,6 +1898,7 @@ async def bot(runner_args: RunnerArguments):
         observers=[RegistroObserver(turnos, sem_resposta.respondeu if sem_resposta else None), UsageObserver(ab, sessao, arm, satelite_id if eh_satelite else None, settings_kwargs["model"]), ChamadasObserver(chamadas)]
                   + ([EntregaObserver(entrega.id)] if entrega else [])
                   + ([SinaisDoSatelite(avisar_pi, contador_pi)] if eh_satelite else [])
+                  + ([DeferredVolumeObserver(deferred_volume, apply_deferred_volume_later)] if eh_satelite else [])
                   + [PromessaObserver(sessao, contador_pi if eh_satelite else None, avisar_pi, avisar_gemini,
                                       lambda: na_janela[0] + estado.pendentes > 0)],
         # A inatividade é decidida em on_idle_timeout: com resposta do cérebro a caminho, a conversa fica.
@@ -1894,6 +1964,7 @@ async def bot(runner_args: RunnerArguments):
 
     def on_superseded():
         takeover_session.supersede()
+        deferred_volume.clear()
         if connected[0]:  # antes de conectar, o aviso sai no on_client_connected
             _manter(asyncio.create_task(close_superseded()))
 
@@ -1932,6 +2003,7 @@ async def bot(runner_args: RunnerArguments):
             ab_fim.append(True)
             ab.end(sessao, arm)
         estado.aberta = False
+        deferred_volume.clear()
         await runner.cancel()
 
     claim = sm.claim_id(corpo) if eh_satelite else None
@@ -1945,6 +2017,7 @@ async def bot(runner_args: RunnerArguments):
             ab.end(sessao, arm)
         # Pedidos ao cérebro em andamento NÃO são cancelados: com a conversa fechada, viram push.
         estado.aberta = False
+        deferred_volume.clear()
         ATIVIDADE.closed(sessao)
         if eh_satelite:
             ARBITRO.set_busy(satelite_id, False)
