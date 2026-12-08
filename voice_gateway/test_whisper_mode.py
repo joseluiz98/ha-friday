@@ -454,8 +454,7 @@ class HeldAudioInTurnTest(unittest.IsolatedAsyncioTestCase):
 
     async def mount(self, preroll=True, **kw):
         llm = FakeLLM()
-        p = wm.PiSpeechTurns(ready=lambda: llm.ready, preroll=(llm, 1.5, 0.5) if preroll else None,
-                             widen_preroll=lambda s: setattr(llm, "_user_audio_preroll_secs", s), **kw)
+        p = wm.PiSpeechTurns(ready=lambda: llm.ready, preroll=(llm, 1.5, 0.5) if preroll else None, **kw)
         await ligar(p)
         p.push_frame = llm.push
         return p, llm
@@ -521,34 +520,98 @@ class HeldAudioInTurnTest(unittest.IsolatedAsyncioTestCase):
         await p.started()
         self.assertEqual(bytes(llm.window), joined(frames))
 
-    async def test_widened_preroll_keeps_whole_samples(self):
-        # 4.02 s: int(32000 * (128640 / 32000)) is 128639, which would shift every sample by one byte
+    async def test_live_frames_before_a_late_start_lose_nothing(self):
         p, llm = await self.mount()
-        frames = numbered_frames(201)
-        await self.feed(p, frames)
+        frames = numbered_frames(160)
+        await self.feed(p, frames[:100])
         await self.become_ready(llm)
+        await self.feed(p, frames[100:150])  # 1 s of live audio before the Pi reports the speech
+        self.assertEqual(llm.out, [])
         await p.started()
+        await self.feed(p, frames[150:])
+        self.assertIsInstance(llm.out[0], UserStartedSpeakingFrame)
         self.assertEqual(bytes(llm.window), joined(frames))
+        self.assertEqual(joined(audio_of(llm.out)), joined(frames))  # once, in order
 
-    async def test_stop_without_start_before_ready_keeps_the_held_audio(self):
+    async def test_held_audio_beyond_the_cap_drops_the_oldest(self):
+        p, llm = await self.mount()
+        frames = numbered_frames(600)  # the retention keeps 500
+        await self.feed(p, frames[:300])
+        await self.become_ready(llm)
+        await self.feed(p, frames[300:])
+        await p.started()
+        self.assertEqual(bytes(llm.window), joined(frames[-500:]))
+        self.assertEqual(joined(audio_of(llm.out)), joined(frames[-500:]))
+
+    async def test_stop_without_start_releases_nothing(self):
         p, llm = await self.mount()
         frames = numbered_frames()
         await self.feed(p, frames)
         await p.stopped()
         await self.become_ready(llm)
-        self.assertAlmostEqual(llm.preroll_secs, 2.0, places=3)
+        await p.stopped()
+        self.assertEqual(llm.out, [])
+        self.assertEqual(llm.preroll_secs, 1.5)
+        await p.started()
+        self.assertEqual(bytes(llm.window), joined(frames))
+        self.assertNotIn(UserStoppedSpeakingFrame, [type(f) for f in llm.out])
+
+    async def test_whisper_only_keeps_its_preroll(self):
+        p, llm = await self.mount(preroll=False)
+        frames = numbered_frames()
+        await self.feed(p, frames)
+        await self.become_ready(llm)
+        await p.started()
+        await p.stopped()
+        self.assertEqual(bytes(llm.window), joined(frames))
+        self.assertEqual(llm.preroll_secs, 1.5)
+
+    async def test_ready_with_nothing_held_passes_audio_at_once(self):
+        p, llm = await self.mount()
+        llm.ready = True
+        frames = numbered_frames(3)
+        await self.feed(p, frames)
+        self.assertEqual(joined(audio_of(llm.out)), joined(frames))
+
+    async def test_reconnect_between_ready_and_the_late_start(self):
+        p, llm = await self.mount(ready_timeout_s=0.1)
+        frames = numbered_frames()
+        await self.feed(p, frames[:50])
+        await self.become_ready(llm)
+        llm.ready = False  # reconnecting: the watcher must not release just because no start came
+        await self.feed(p, frames[50:])
+        await asyncio.sleep(0.3)
+        self.assertEqual(llm.out, [])
+        llm.ready = True
         await p.started()
         self.assertEqual(bytes(llm.window), joined(frames))
 
-    async def test_whisper_only_restores_the_preroll_on_the_first_stop(self):
-        p, llm = await self.mount(preroll=False)
-        await self.feed(p, numbered_frames())
-        await self.become_ready(llm)
-        self.assertAlmostEqual(llm.preroll_secs, 2.0, places=3)
+    async def test_never_ready_with_start_and_stop_releases_in_order(self):
+        p, llm = await self.mount(ready_timeout_s=0.1)
+        frames = numbered_frames()
+        before = asyncio.all_tasks()
         await p.started()
-        await self.feed(p, numbered_frames(20))
+        await self.feed(p, frames)
         await p.stopped()
-        self.assertEqual(llm.preroll_secs, 1.5)
+        self.assertEqual(llm.out, [])
+        await asyncio.sleep(0.4)
+        self.assertIsInstance(llm.out[0], UserStartedSpeakingFrame)
+        self.assertIsInstance(llm.out[-1], UserStoppedSpeakingFrame)
+        self.assertEqual(joined(llm.out[1:-1]), joined(frames))
+        self.assertEqual([t for t in asyncio.all_tasks() - before if not t.done()], [])
+
+    async def test_a_failing_watcher_is_logged(self):
+        def ready():
+            if asyncio.current_task() is p._watcher:
+                raise RuntimeError("boom")
+            return False
+
+        p = wm.PiSpeechTurns(ready=ready)
+        await ligar(p)
+        with _CapturaLoguru() as cap:
+            await p.process_frame(numbered_frames(1)[0], D)
+            await asyncio.sleep(0.1)
+        self.assertTrue(any("the ready watcher failed" in m and "boom" in m for m in cap), cap)
 
     async def test_live_frame_right_after_ready_does_not_overtake_the_held_ones(self):
         p, llm = await self.mount()
@@ -613,8 +676,7 @@ class HeldAudioInTurnTest(unittest.IsolatedAsyncioTestCase):
         gate = vg.PortaoDeVoz("sat-aaaaaa", score, nothing, lambda rec, n: None, Store(), nothing)
         await ligar(gate)
         gate.push_frame = llm.push
-        p = wm.PiSpeechTurns(ready=lambda: llm.ready, preroll=(llm, 1.5, 0.5),
-                             widen_preroll=lambda s: setattr(llm, "_user_audio_preroll_secs", s))
+        p = wm.PiSpeechTurns(ready=lambda: llm.ready, preroll=(llm, 1.5, 0.5))
         await ligar(p)
         p.push_frame = gate.process_frame
         return p, llm
@@ -653,7 +715,6 @@ class HeldAudioWiringTest(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py"), encoding="utf-8") as f:
             src = f.read()
         self.assertIn("SeguraAudioAteGemini(llm, ativo=not turnos_pi_ativos)", src)
-        self.assertIn('widen_preroll=lambda s: setattr(llm, "_user_audio_preroll_secs", s)', src)
 
 
 if __name__ == "__main__":

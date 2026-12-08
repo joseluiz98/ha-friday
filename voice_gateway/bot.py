@@ -1756,7 +1756,6 @@ async def bot(runner_args: RunnerArguments):
     # D7/D8: conversa sussurrada = turnos dirigidos pela Pi e voz do TTS sussurrado (whisper_mode.py)
     turnos_pi = wm.PiSpeechTurns(ready=lambda: bool(getattr(llm, "_ready_for_realtime_input", True)),
                                  preroll=(llm, 1.5, 0.5) if pi_turns else None,
-                                 widen_preroll=lambda s: setattr(llm, "_user_audio_preroll_secs", s),
                                  sat_id=satelite_id) if turnos_pi_ativos else None
 
     def ao_registrar_portao(rec, n):

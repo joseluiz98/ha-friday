@@ -114,18 +114,19 @@ class PiSpeechTurns(FrameProcessor):
 
     08/12: até o Live ficar pronto pela primeira vez, o áudio de entrada também fica aqui, e os sinais da Pi só são
     anotados. Na liberação sai, nesta ordem: início (se houve), áudio guardado, fim (se pendente) — o que foi dito
-    antes de pronto cai dentro da janela do turno. Sem início, o preroll do Live é alargado (`widen_preroll`) para o
-    áudio guardado continuar recuperável."""
+    antes de pronto cai dentro da janela do turno. Se algo foi guardado e o início ainda não veio, a retenção segue
+    (com o áudio ao vivo, até o teto dela) até o primeiro início: o preroll do Live é móvel e perderia o começo."""
 
     def __init__(self, ready=None, ready_timeout_s=10.0, min_audio_s=0.2, stop_timeout_s=3.0, preroll=None,
-                 sat_id=None, widen_preroll=None):
+                 sat_id=None):
         super().__init__()
         # `preroll` = (llm, first_s, after_s): after the first stop the Live preroll drops to `after_s` (pi_turns)
         self._preroll, self._sat_id, self._ja_parou = preroll, sat_id, False
-        # retenção até o primeiro "pronto"; a trava mantém a ordem entre o guardado, o ao vivo e os sinais
-        self._widen_preroll, self._widened = widen_preroll, False
+        # retenção até o primeiro "pronto" (ou o primeiro início, se há áudio guardado); a trava mantém a ordem entre
+        # o guardado, o ao vivo e os sinais
         self._released = False
         self._held = RetencaoDeAudio()
+        self._has_held_audio = self._was_ready = False
         self._held_start = self._held_stop = False
         self._watcher = None
         self._lock = asyncio.Lock()
@@ -161,13 +162,10 @@ class PiSpeechTurns(FrameProcessor):
             self._bytes_na_janela = 0
         await self.push_frame(UserStartedSpeakingFrame() if falando else UserStoppedSpeakingFrame(),
                               FrameDirection.DOWNSTREAM)
-        if not falando and not self._ja_parou:  # o primeiro fim saiu de fato: o preroll volta a ser curto
+        if not falando and self._preroll and not self._ja_parou:  # o 1º fim saiu de fato: o preroll fica curto
             self._ja_parou = True
-            if self._preroll:
-                llm, _primeiro, depois = self._preroll
-                llm._user_audio_preroll_secs = depois
-            elif self._widened:
-                self._widen_preroll(1.5)
+            llm, _primeiro, depois = self._preroll
+            llm._user_audio_preroll_secs = depois
 
     async def _fim_por_prazo(self):
         await asyncio.sleep(self._stop_timeout)
@@ -192,37 +190,49 @@ class PiSpeechTurns(FrameProcessor):
             self._depois_de_pronto(self._cadeia if pendente else None, falando))
 
     # ---- retenção até o primeiro "pronto" (todas as chamadas com a trava)
+    def _can_release(self) -> bool:
+        """Com o Live pronto: solta se há um início anotado ou se nenhum áudio ficou guardado."""
+        return self._held_start or not self._has_held_audio
+
     async def _release_if_ready(self):
         if self._ready():
-            await self._release()
-        elif self._watcher is None:
+            self._was_ready = True
+            if self._can_release():
+                await self._release()
+        elif self._watcher is None or self._watcher.done():
             self._watcher = asyncio.get_running_loop().create_task(self._watch())
+            self._watcher.add_done_callback(self._log_watcher)
+
+    def _log_watcher(self, task):
+        if not task.cancelled() and task.exception() is not None:
+            logger.opt(exception=task.exception()).error(f"pi turns: the ready watcher failed (sat={self._sat_id})")
 
     async def _watch(self):
         fim = time.monotonic() + self._timeout
         while not self._ready() and time.monotonic() < fim:
             await asyncio.sleep(0.05)
         async with self._lock:
-            if not self._released and not self._ready():
+            if self._released:
+                return
+            if self._ready():
+                self._was_ready = True
+                if self._can_release():
+                    await self._release()
+            elif self._held_start or not self._was_ready:  # já esteve pronto e sem início: segue guardando
                 logger.warning(f"pi turns: model not ready after {self._timeout:.0f}s; releasing the held audio "
                                f"(sat={self._sat_id})")
-            await self._release()
+                await self._release()
 
-    async def _release(self):
-        if self._released:
-            return
-        self._released = True
+    def _stop_watcher(self):
         if self._watcher is not None and self._watcher is not asyncio.current_task():
             self._watcher.cancel()
+
+    async def _release(self):
+        self._released = True
+        self._stop_watcher()
         quadros = self._held.liberar_se_pronto(True)
         if self._held_start:
             await self._trocar(True)
-        elif quadros and self._widen_preroll:
-            segundos = sum(len(q.audio) / (q.sample_rate * q.num_channels * 2) for q in quadros)
-            # o Pipecat corta em int(bytes_por_segundo * s): sem a folga, o arredondamento pode tirar 1 byte e
-            # desalinhar todas as amostras
-            self._widen_preroll(max(1.5, segundos + 1e-6))
-            self._widened = True
         for q in quadros:
             await self._passar(q, FrameDirection.DOWNSTREAM)
         if self._held_stop:
@@ -256,14 +266,18 @@ class PiSpeechTurns(FrameProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, InputAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
             async with self._lock:
-                if not self._released:
-                    self._held.entrar(frame, False)
-                    await self._release_if_ready()
-                else:
+                if not self._released and not self._held_start and not self._has_held_audio and self._ready():
+                    self._released = True  # pronto sem nada guardado: o áudio passa, como sempre
+                    self._stop_watcher()
+                if self._released:
                     await self._passar(frame, direction)
+                else:
+                    self._held.entrar(frame, False)
+                    self._has_held_audio = True
+                    await self._release_if_ready()
             return
-        if isinstance(frame, (EndFrame, CancelFrame)) and self._watcher is not None:
-            self._watcher.cancel()
+        if isinstance(frame, (EndFrame, CancelFrame)):
+            self._stop_watcher()
         await self.push_frame(frame, direction)
 
 
