@@ -42,6 +42,7 @@ class TestRtvi(unittest.TestCase):
         self.assertEqual(traduzir_rtvi(msg({"evento": "encerrar", "motivo": "agradecimento"})),
                          ("encerrar", "agradecimento"))
         self.assertEqual(traduzir_rtvi(msg({"evento": "encerrar", "motivo": "qualquer"})), ("encerrar", None))
+        self.assertEqual(traduzir_rtvi(msg({"evento": "encerrar", "motivo": "takeover"})), ("encerrar", "takeover"))
 
     def test_comando_vira_evento_com_os_dados(self):
         # spec 2026-10-12 §4: volume e timers chegam como "comando" com id; a Pi responde com o mesmo id

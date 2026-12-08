@@ -163,6 +163,7 @@ class Satelite:
         self._claim_interrompido = False  # botão/timer/mudo durante a espera: a palavra ficou velha mesmo se a conversa fechou
         self._espera_disputa_s = 0.0  # quanto a Pi esperou o veredito; a pré-gravação cobre esse tempo
         self._claim_id = None  # id do aviso da palavra que está abrindo a conversa (vai na oferta ao bot)
+        self._captured_at = None  # time.monotonic() of the capture of the frame being processed
         self.contexto = collections.deque(maxlen=375)  # 20/10: ~30 s antes de cada ativação (tentativas perdidas)
         self.ambiente = ambiente.GravadorAmbiente()  # 02/11: gravação contínua para o retreino (gravar_ambiente_ate)
         # spec 2026-10-12: volume (o gravado, ou o que o aparelho tem) e timers
@@ -337,6 +338,9 @@ class Satelite:
         verificador = valor.get("verifier_score")
         if isinstance(verificador, (int, float)) and not isinstance(verificador, bool) and math.isfinite(verificador):
             claim["verifier_score"] = float(verificador)
+        lag = valor.get("lag_ms")
+        if isinstance(lag, int) and not isinstance(lag, bool):
+            claim["lag_ms"] = lag
         return claim
 
     def _disputar_palavra(self, valor):
@@ -374,6 +378,9 @@ class Satelite:
             except Exception:  # o cliente nunca levanta; por garantia, nada deixa a Pi muda
                 veredito = {"verdict": "go", "reason": "error"}
             self._espera_disputa_s = time.monotonic() - t0
+            tarde = veredito.get("late_ms", 0)  # takeover: this one was late, so the pre-recording goes back further
+            if isinstance(tarde, (int, float)) and math.isfinite(tarde) and tarde > 0:
+                self._espera_disputa_s += tarde / 1000
             if veredito.get("verdict") == "lost":
                 # o perdedor age como se nunca tivesse ouvido a palavra, em qualquer estado: com alarme tocando ele
                 # segue tocando (a luz já é a do alarme; _restaurar_luz só age parada, pelo filtro do mudo)
@@ -416,6 +423,8 @@ class Satelite:
         valor = {"whisper": sussurro, "wake_word": palavra, "score": float(nota), "voice_dbfs": self._voz_dbfs()}
         if nota_verificador is not None:
             valor["verifier_score"] = float(nota_verificador)
+        if self._captured_at is not None:  # 08/12: capture of the triggering frame to detection, log only
+            valor["lag_ms"] = round((time.monotonic() - self._captured_at) * 1000)
         return valor
 
     def _voz_dbfs(self):
@@ -1790,7 +1799,7 @@ class Satelite:
                 pcm = cap.ler()
             primeira = False
             # 01/12: o canal 0 deste quadro (XVF) viaja com o pcm pela fila; Captura de canal único não o tem (None)
-            return pcm, getattr(cap, "conversa", None)
+            return pcm, (getattr(cap, "conversa", None), time.monotonic())  # 08/12: capture time, for lag_ms
 
         def ao_ler(pcm):  # 01/12: taxa e ambiente veem todo quadro, na thread do leitor
             self.taxa_captura.alimentar(len(pcm) // 2, time.monotonic())
@@ -1807,6 +1816,7 @@ class Satelite:
         leitor.iniciar()
         while True:
             pcm, conversa, descartou = leitor.get()  # EOFError da leitura sai daqui, depois da fila (systemd religa)
+            conversa, self._captured_at = conversa  # the pair `ler` sent: channel 0 and the capture time
             self.descartes_captura = leitor.descartes
             seq_q += 1
             fus = self._fusao_ativa() if (dupla and conversa is not None) else None  # Tarefa 12: por quadro (a chave muda a quente)

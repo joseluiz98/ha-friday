@@ -10,6 +10,7 @@ DONO = local_config.owner()  # nome do dono da casa: fica na configuração loca
 _ID = re.compile(r"^sat-[0-9a-f]{6}$")
 MSG_ENTREGANDO = {"evento": "cerebro_entregando"}
 MSG_ENCERRAR = {"evento": "encerrar"}
+MSG_ENCERRAR_TAKEOVER = {"evento": "encerrar", "motivo": "takeover"}  # 08/12: another satellite took the activation
 # 07/10: informação, não ordem nem frase pronta (regra de autonomia da Friday).
 DESCRICAO_ENCERRAR = (
     "Encerra a conversa na hora: a sua fala é cortada, o microfone fecha e a conexão termina, "
@@ -679,6 +680,12 @@ def pi_turns(body) -> bool:
 def voice_gate(body) -> bool:
     """Portão de voz (spec 2026-12-04 tv-proof): liga por padrão; só `voice_gate: false` da Pi o desliga."""
     return not (isinstance(body, dict) and body.get("voice_gate") is False)
+
+
+def claim_id(body) -> str | None:
+    """Id of the wake-word claim this connection came from (satellite offer); the arbiter may supersede it."""
+    v = body.get("claim_id") if isinstance(body, dict) else None
+    return v if isinstance(v, str) and v else None
 
 
 def activation_id(body) -> str | None:

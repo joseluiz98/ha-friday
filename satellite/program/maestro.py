@@ -793,6 +793,8 @@ class Maestro:
         if nome == "encerrar":  # 07/10: "parar" ou conversa que não é com ela; 15/10: motivo "agradecimento" (D6)
             if e == PARADA:
                 return []
+            if valor == "takeover":  # 08/12: another satellite took the activation: close now, silently
+                return self._fechar(agora, "takeover", som=None)
             if valor == "comando_casa" and (not self.a.no_follow_up_after_home_commands or self._alguem_falando):
                 return []  # 04/11: switch desligado ou alguém já falando: a conversa segue normal
             if valor in (None, "agradecimento") and self._fala_nova():  # 25/11: she closed over a new sentence

@@ -1239,7 +1239,7 @@ class DisputaFalsa:
         if self.antes:
             self.antes()
         await self.liberar.wait()
-        return {"verdict": self.veredito, "reason": "teste"}
+        return {"verdict": self.veredito, "reason": "teste", **getattr(self, "extra", {})}
     async def registrar(self, claim): self.registros.append(claim)
     async def fechar(self): pass
 
@@ -1393,6 +1393,52 @@ class TestDisputa(Base):
         await self.solta(d)
         self.assertGreaterEqual(len(F.conexoes[-1].enviados), int(0.4 / 0.08) + 4)  # pelo menos o de sempre
         self.assertEqual(self.s._espera_disputa_s, 0)
+
+    async def test_preroll_grows_by_how_late_the_takeover_was(self):
+        d = self.disputa(outros=1)
+        d.extra = {"reason": "takeover", "late_ms": 800}
+        self.s.recentes.extend(bytes([i]) * 2 for i in range(29))
+        self.s.evento("palavra", self.PALAVRA)
+        await self.solta(d)
+        enviados = len(F.conexoes[-1].enviados)
+        self.assertGreaterEqual(enviados, int(0.4 / 0.08) + 4 + 10)  # 0.8 s = 10 chunks more
+        self.assertLessEqual(enviados, int(0.4 / 0.08) + 4 + 12)
+        self.assertEqual(self.s._espera_disputa_s, 0)
+
+    async def test_a_bad_late_ms_never_loses_the_wake_word(self):
+        for bad in (None, "800", float("nan"), -5000):
+            d = self.disputa(outros=1)
+            d.extra = {"late_ms": bad}
+            antes = len(F.conexoes)
+            self.s.evento("palavra", self.PALAVRA)
+            await self.solta(d)
+            self.assertEqual(len(F.conexoes), antes + 1, bad)
+            self.assertGreaterEqual(len(F.conexoes[-1].enviados), 0)
+            self.s.evento("encerrar", "takeover")
+
+    async def test_claim_carries_the_detection_lag(self):
+        d = self.disputa(outros=1)
+        self.s.evento("palavra", dict(self.PALAVRA, lag_ms=140))
+        await self.solta(d)
+        self.assertEqual(d.claims[0]["lag_ms"], 140)
+
+    async def test_claim_without_a_valid_lag_omits_it(self):
+        for lag in (None, "140", True, 1.5):
+            self.assertNotIn("lag_ms", fs.Satelite._claim_de(dict(self.PALAVRA, lag_ms=lag), False), lag)
+        self.assertEqual(fs.Satelite._claim_de(dict(self.PALAVRA, lag_ms=0), False)["lag_ms"], 0)
+
+    async def test_word_value_measures_the_lag_from_the_capture(self):
+        self.assertNotIn("lag_ms", self.s._valor_palavra(False, "friday", 0.8))
+        self.s._captured_at = fs.time.monotonic() - 0.25
+        lag = self.s._valor_palavra(False, "friday", 0.8)["lag_ms"]
+        self.assertIsInstance(lag, int)
+        self.assertTrue(240 <= lag < 1000, lag)
+
+    async def test_capture_time_travels_with_the_frame(self):
+        import inspect
+        fonte = inspect.getsource(fs.Satelite.captura)
+        self.assertIn('return pcm, (getattr(cap, "conversa", None), time.monotonic())', fonte)
+        self.assertIn("conversa, self._captured_at = conversa", fonte)
 
     async def test_preroll_unchanged_when_alone(self):
         self.disputa(outros=0)

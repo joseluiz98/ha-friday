@@ -62,6 +62,7 @@ import anuncios as an
 import timer_voz as tvz
 import parar_timers as pt
 from arbitration import Arbiter, load_offsets
+import takeover as to
 import voice_gate as vg
 import whisper_mode as wm
 import memory_views as mv
@@ -135,7 +136,10 @@ ANNOUNCE_CACHE = an.Cache(os.environ.get("FRIDAY_ANNOUNCE_CACHE", "/srv/friday/s
 TOKEN_REMINDER_ARQ = os.environ.get("FRIDAY_TOKEN_REMINDER", "/srv/friday/state/reminder_webhook.token")
 # 04/11 (minor 13 de 19/10): conversas abertas e turnos do cérebro, para a porta de status e o agente do HA
 # Arbitragem entre satélites (spec 2026-11-16-satellite-arbitration): um árbitro por processo do gateway.
-ARBITRO = Arbiter(offsets=load_offsets(cc.arbitration_offsets_path()), log=cc.write_arbitration_record)
+# 08/12: avisos que perderam a conversa para um satélite que ouviu bem melhor; a sessão aberta por eles se registra
+SUPERSEDED = to.Superseded()
+ARBITRO = Arbiter(offsets=load_offsets(cc.arbitration_offsets_path()), log=cc.write_arbitration_record,
+                  on_takeover=lambda sid, claim_id: SUPERSEDED.mark(claim_id))
 ARBITRO_OFFSETS = cc.OffsetsReloader()
 # Presence (every 4 s per satellite) and claims (0.3 s budget) authenticate against this in-memory copy, refreshed in
 # the background; they never wait for the SMB read (final review 16/11).
@@ -1364,6 +1368,9 @@ async def bot(runner_args: RunnerArguments):
     logger.info(f"sessão do cérebro desta conexão: {sessao} (janela da voz: {LIVE_TRIGGER_TOKENS} tokens)")
     if eh_satelite:
         logger.info("quadros de fim de ferramenta: " + ", ".join(q.__name__ for q in _QUADROS_FIM_DE_FERRAMENTA))
+    tomada = to.Session(sessao)  # 08/12: substituída por outro satélite = nada entra, roda ou é falado
+    if mcp is not None:  # vale para as ferramentas do HA chamadas pelo modelo e para os passos do run_skill
+        mcp._call_tool_text = tomada.mcp_call(mcp._call_tool_text)
     estado = sp.EstadoDaConversa()
     chamadas = []  # chamadas de ferramenta da conversa (ChamadasObserver): fonte da habilidade ensinada por demonstração
 
@@ -1447,7 +1454,7 @@ async def bot(runner_args: RunnerArguments):
                                                 sm.MOTIVO_NAO_PERTURBE, datetime.now().timestamp(),
                                                 whisper=turnos.whisper))
                 return
-            if await sp.esperar_silencio(estado):
+            if not tomada.superseded and await sp.esperar_silencio(estado):
                 logger.info(f"cérebro [{sessao}] resposta em segundo plano entregue na conversa")
                 await avisar_pi(sm.MSG_ENTREGANDO)
                 if eh_satelite:
@@ -1539,7 +1546,7 @@ async def bot(runner_args: RunnerArguments):
 
     llm.register_function(
         "perguntar_ao_cerebro",
-        cerebro_desta_sessao,
+        tomada.tool(cerebro_desta_sessao),
         timeout_secs=FUNCAO_TIMEOUT_SECS,
         cancel_on_interruption=False,
     )
@@ -1604,10 +1611,10 @@ async def bot(runner_args: RunnerArguments):
         await params.result_callback({"habilidades": vs.search(vs.load(), params.arguments.get("query", ""))})
 
     if habilidades:
-        llm.register_function("read_skill", read_skill)
-        llm.register_function("run_skill", run_skill, cancel_on_interruption=False, timeout_secs=60)
+        llm.register_function("read_skill", tomada.tool(read_skill))
+        llm.register_function("run_skill", tomada.tool(run_skill), cancel_on_interruption=False, timeout_secs=60)
         if cortou:
-            llm.register_function("search_skills", search_skills)
+            llm.register_function("search_skills", tomada.tool(search_skills))
 
     async def encerrar_conversa(params: FunctionCallParams):
         segurando = pelo_telegram.segurando(na_janela[0] + estado.pendentes)
@@ -1728,7 +1735,7 @@ async def bot(runner_args: RunnerArguments):
         await params.result_callback(r)
 
     if apresentacao:  # só a conversa de apresentação tem a ferramenta
-        llm.register_function("definir_comodo", definir_comodo)
+        llm.register_function("definir_comodo", tomada.tool(definir_comodo))
 
     async def instalar_atualizacao(params: FunctionCallParams):
         r = sm.resultado_instalar_atualizacao(await pedir_instalacao(satelite_id))
@@ -1736,19 +1743,20 @@ async def bot(runner_args: RunnerArguments):
         await params.result_callback(r)
 
     if eh_satelite:
-        llm.register_function("encerrar_conversa", encerrar_conversa)
-        llm.register_function("instalar_atualizacao", instalar_atualizacao)
-        llm.register_function("mandar_resposta_pelo_telegram", mandar_resposta_pelo_telegram,
+        llm.register_function("encerrar_conversa", tomada.tool(encerrar_conversa))
+        llm.register_function("instalar_atualizacao", tomada.tool(instalar_atualizacao))
+        llm.register_function("mandar_resposta_pelo_telegram", tomada.tool(mandar_resposta_pelo_telegram),
                               cancel_on_interruption=False)
-        llm.register_function("nao_perturbe", alternar_nao_perturbe)
-        llm.register_function("volume_do_satelite", volume_do_satelite, cancel_on_interruption=False)
+        llm.register_function("nao_perturbe", tomada.tool(alternar_nao_perturbe))
+        llm.register_function("volume_do_satelite", tomada.tool(volume_do_satelite), cancel_on_interruption=False)
         for nome_da_ferramenta in sm.ACAO_DA_FERRAMENTA:
-            llm.register_function(nome_da_ferramenta, timer_do_satelite)
+            llm.register_function(nome_da_ferramenta, tomada.tool(timer_do_satelite))
         # um "ok" dito por cima não pode cancelar o comando depois de ele já ter ido aos satélites
-        llm.register_function("parar_timers", parar_timers, cancel_on_interruption=False)
-        llm.register_function("aprendizagem_de_voz", aprendizagem_de_voz)
+        llm.register_function("parar_timers", tomada.tool(parar_timers), cancel_on_interruption=False)
+        llm.register_function("aprendizagem_de_voz", tomada.tool(aprendizagem_de_voz))
         # um "ok" dito por cima não pode cancelar o comando depois de a Pi já ter agendado (D28)
-        llm.register_function("comecar_aprendizagem_de_voz", comecar_aprendizagem_de_voz, cancel_on_interruption=False)
+        llm.register_function("comecar_aprendizagem_de_voz", tomada.tool(comecar_aprendizagem_de_voz),
+                              cancel_on_interruption=False)
 
     context = LLMContext()
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(context)
@@ -1801,9 +1809,11 @@ async def bot(runner_args: RunnerArguments):
             SinaisDaConversa(estado, ao_falar=vigia_fala),
             *([turnos_pi] if turnos_pi else []),
             *([portao] if portao else []),
+            to.DropSupersededInput(tomada),
             llm,
             SegurarFalaDepoisDoVolume(portao_fala, sessao, ao_decidir=portao_decidiu),
             *([voz_sussurrada] if voz_sussurrada else []),
+            to.DropSupersededOutput(tomada),
             transport.output(),
             assistant_aggregator,
         ]
@@ -1828,7 +1838,8 @@ async def bot(runner_args: RunnerArguments):
     )
     async def _vigiar_sem_resposta():
         await asyncio.sleep(sem_resposta.prazo_s + 0.1)
-        sem_resposta.verificar(time.monotonic(), ignorar=lambda: bool(portao and portao.ultimo_descartado))
+        sem_resposta.verificar(time.monotonic(),
+                               ignorar=lambda: tomada.superseded or bool(portao and portao.ultimo_descartado))
 
     if worker.rtvi:
         @worker.rtvi.event_handler("on_client_message")
@@ -1872,13 +1883,30 @@ async def bot(runner_args: RunnerArguments):
 
     ab_fim = []  # lista: o evento `end` do A/B sai uma vez só
 
+    # 08/12: outro satélite tomou esta ativação. A conexão é aceita e o satélite é avisado para fechar; recusar ou
+    # derrubar tocaria o som de erro nele.
+    conectado = [False]
+
+    async def encerrar_substituida():
+        await worker.queue_frames([_quadros.InterruptionWorkerFrame()])  # corta a fala já a caminho
+        await avisar_pi(sm.MSG_ENCERRAR_TAKEOVER)
+
+    def ao_ser_substituida():
+        tomada.supersede()
+        if conectado[0]:  # antes de conectar, o aviso sai no on_client_connected
+            _manter(asyncio.create_task(encerrar_substituida()))
+
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         logger.info("cliente conectado")
+        conectado[0] = True
         ATIVIDADE.opened(sessao)
         if eh_satelite:
             ARBITRO.set_busy(satelite_id, True)
         ab.start(sessao, arm, satelite_id if eh_satelite else None)
+        if tomada.superseded:  # substituída antes de conectar: sem contexto nem abertura, só o aviso para fechar
+            await avisar_pi(sm.MSG_ENCERRAR_TAKEOVER)
+            return
         if AQUECER_A_CADA_SECS > 0:
             aquecimento.append(asyncio.create_task(manter_cerebro_quente()))
         # satélite: nada de cumprimento; conversa aberta pela Pi: o que aconteceu (entrega ou timer), e ela fala
@@ -1905,9 +1933,12 @@ async def bot(runner_args: RunnerArguments):
         estado.aberta = False
         await runner.cancel()
 
+    claim = sm.claim_id(corpo) if eh_satelite else None
     try:
+        SUPERSEDED.register(claim, ao_ser_substituida)  # roda na hora se o aviso já foi superado
         await runner.run()
     finally:
+        SUPERSEDED.unregister(claim)
         if not ab_fim:  # conversa encerrada sem o evento de desconexão (inatividade): fecha a janela do A/B
             ab_fim.append(True)
             ab.end(sessao, arm)

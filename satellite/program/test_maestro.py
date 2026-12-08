@@ -385,6 +385,24 @@ class TestEncerrar(Base):
 
     def test_parada_ignora(self):
         self.assertEqual(self.m.evento("encerrar", 1.0), [])
+        self.assertEqual(self.m.evento("encerrar", 1.0, "takeover"), [])
+
+    def test_takeover_closes_silently_even_with_someone_speaking(self):
+        self.abrir_e_conectar()
+        self.m.evento("fala_comecou", 2.0)
+        self.m.evento("cerebro_pendente", 2.2, 1)
+        acoes = self.m.evento("encerrar", 2.5, "takeover")
+        self.assertEqual(tipos(acoes), ["luz:parada", "desconectar"])
+        self.assertFalse([a for a in acoes if a[0] == "som"])
+        self.assertEqual(registro(acoes)["como_fechou"], "takeover")
+        self.assertEqual(self.m.estado, "parada")
+
+    def test_takeover_while_connecting_closes_silently(self):
+        self.m.evento("palavra", 0.0)
+        acoes = self.m.evento("encerrar", 0.4, "takeover")
+        self.assertFalse([a for a in acoes if a[0] == "som"])
+        self.assertIn(("desconectar", None), acoes)
+        self.assertEqual(self.m.estado, "parada")
 
 
 class TestNaoPerturbe(Base):

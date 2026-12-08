@@ -1,18 +1,21 @@
 """Wake-word arbiter between satellites (spec 2026-11-16-satellite-arbitration, section 5.2).
 
 When several satellites hear the same wake word, each one sends a claim; the arbiter opens a short round, picks one
-winner and tells every claimant `go` or `lost`. Pure logic: no FastAPI, no Pipecat. The gateway wraps it in HTTP
-routes. It uses its own clock (arrival time), never the satellites'.
+winner and tells every claimant `go` or `lost`. A claim arriving after the round closed loses, unless it is much louder
+than the winner: then it takes the conversation over (spec 2026-12-08-v0415-morning-fixes, section 2). Pure logic: no
+FastAPI, no Pipecat. The gateway wraps it in HTTP routes. It uses its own clock (arrival time), never the satellites'.
 
 The winning criterion lives in `pick` only, so it can be swapped without touching the round mechanics.
 """
 import asyncio, json, logging, math, time, uuid
+from collections.abc import Callable
 
 TIE_DB = 1.0  # voice gap below this counts as a tie, decided by the wake-word score
 # How long a round waits for the other satellites. Satellites up to v0.4.4 give up on the answer after 0.3 s and act as
 # `go` (network time included), so this stays under that budget until they all run a newer program. Measured 24/11:
 # 24 two-satellite rounds closed in 27-194 ms, so the old 0.2 s cut the tail off (a real activation lost the round).
 WINDOW_S = 0.25
+TAKEOVER_DB = 6.0  # a late claim this much louder than the winner (offsets applied) takes over; once per round
 
 
 def _num(value, default: float) -> float:
@@ -22,6 +25,12 @@ def _num(value, default: float) -> float:
     except (TypeError, ValueError):
         return default
     return number if math.isfinite(number) else default
+
+
+def _lag(claim: dict) -> dict:
+    """The satellite's detection lag (capture of the triggering frame to detection), for the log only."""
+    lag = claim.get("lag_ms")
+    return {"lag_ms": lag} if isinstance(lag, int) and not isinstance(lag, bool) else {}
 
 
 def _adjusted(sid: str, claim: dict, offsets: dict) -> float:
@@ -44,16 +53,19 @@ class _Round:
         self.done = asyncio.Event()
         self.timer = None
         self.winner = None
+        self.taken = False  # a late claim already took this round over
         self.other_busy: dict[str, bool] = {}  # per sid, taken when its claim arrived (log only)
 
 
 class Arbiter:
     def __init__(self, clock=time.monotonic, window_s=WINDOW_S, same_activation_s=1.5, online_s=30.0,
-                 offsets: dict | None = None, log=None):
+                 offsets: dict | None = None, log=None,
+                 on_takeover: Callable[[str, str | None], None] | None = None):
         self._clock = clock
         self.window_s, self.same_activation_s, self.online_s = window_s, same_activation_s, online_s
         self.offsets = dict(offsets or {})
         self._log = log
+        self._on_takeover = on_takeover  # called as (loser_sid, loser_claim_id)
         self._seen: dict[str, float] = {}
         self._busy: set[str] = set()  # sids with a conversation open; shown in the log only, never weighs in
         self._round: _Round | None = None
@@ -85,7 +97,7 @@ class Arbiter:
         return bool(self._busy - {sid})
 
     def _candidate(self, sid: str, claim: dict, other_busy: bool) -> dict:
-        return {"sid": sid, "claim_id": claim.get("claim_id"), "wake_word": claim.get("wake_word"),
+        return {**_lag(claim), "sid": sid, "claim_id": claim.get("claim_id"), "wake_word": claim.get("wake_word"),
                 "score": _num(claim.get("score"), 0.0), "voice_dbfs": _num(claim.get("voice_dbfs"), -120.0),
                 "offset_db": _num(self.offsets.get(sid), 0.0), "busy": bool(claim.get("busy", False)) or sid in self._busy,
                 "other_busy": other_busy}
@@ -106,10 +118,12 @@ class Arbiter:
             last = self._last
             if (last is not None and sid not in last.candidates
                     and self._clock() - last.start < self.same_activation_s):
+                delay_ms = round((self._clock() - last.start) * 1000)
                 self._emit({"event": "late_claim", "ts": time.time(), "round_id": last.id, "sid": sid,
-                            "winner": last.winner, "delay_ms": round((self._clock() - last.start) * 1000),
-                            "score": _num(claim.get("score"), 0.0),
-                            "voice_dbfs": _num(claim.get("voice_dbfs"), -120.0)})
+                            "winner": last.winner, "delay_ms": delay_ms, "score": _num(claim.get("score"), 0.0),
+                            "voice_dbfs": _num(claim.get("voice_dbfs"), -120.0), **_lag(claim)})
+                if self._take_over(last, sid, claim, delay_ms):
+                    return {"verdict": "go", "reason": "takeover", "round_id": last.id, "late_ms": delay_ms}
                 return {"verdict": "lost", "reason": "late", "round_id": last.id}
             if not (self._online() - {sid}):
                 round_id = uuid.uuid4().hex[:12]
@@ -130,6 +144,26 @@ class Arbiter:
             return {"verdict": "go", "reason": "only_one_heard" if len(rnd.candidates) == 1 else "best",
                     "round_id": rnd.id}
         return {"verdict": "lost", "reason": "best", "round_id": rnd.id}
+
+    def _take_over(self, rnd: _Round, sid: str, claim: dict, delay_ms: int) -> bool:
+        """Give a closed round to a late claim that heard the person much better. True when it did."""
+        if claim.get("busy") or rnd.taken or rnd.winner not in rnd.candidates:
+            return False
+        loser = rnd.winner
+        gap = _adjusted(sid, claim, self.offsets) - _adjusted(loser, rnd.candidates[loser], self.offsets)
+        if gap < TAKEOVER_DB:
+            return False
+        loser_claim_id = rnd.candidates[loser].get("claim_id")
+        rnd.candidates[sid] = claim
+        rnd.winner, rnd.taken = sid, True
+        self._emit({"event": "takeover", "ts": time.time(), "round_id": rnd.id, "sid": sid, "loser": loser,
+                    "delay_ms": delay_ms, "gap_db": round(gap, 1)})
+        if self._on_takeover is not None:
+            try:
+                self._on_takeover(loser, loser_claim_id)
+            except Exception:
+                logging.exception("arbitration: takeover callback failed")
+        return True
 
     async def _expire(self, rnd: _Round) -> None:
         await asyncio.sleep(self.window_s)
