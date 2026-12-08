@@ -104,16 +104,16 @@ FATO_APRENDIZAGEM = ("Existe um programa de aprendizagem de voz, local, que ensi
 
 # 08/12: a voz não tem relógio; a conversa diz quando começou, no horário de Brasília. Sem locale pt_BR
 # na imagem, os nomes vêm desta tabela (segunda = 0, como weekday()).
-_DIAS_SEMANA = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
-_MESES = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
+_WEEKDAYS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
+_MONTHS = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
           "novembro", "dezembro")
-_FUSO_BRASILIA = ZoneInfo("America/Sao_Paulo")
+_BRASILIA_TZ = ZoneInfo("America/Sao_Paulo")
 
 
 def fato_data_hora(agora: datetime) -> str:
     """Fato do início da conversa: dia da semana, data e hora em Brasília. `agora` tem de ser aware (UTC ou outro)."""
-    local = agora.astimezone(_FUSO_BRASILIA)
-    return (f"Esta conversa começou em {_DIAS_SEMANA[local.weekday()]}, {local.day} de {_MESES[local.month - 1]} "
+    local = agora.astimezone(_BRASILIA_TZ)
+    return (f"Esta conversa começou em {_WEEKDAYS[local.weekday()]}, {local.day} de {_MONTHS[local.month - 1]} "
             f"de {local.year}, às {local:%H:%M}, no horário de Brasília.")
 
 

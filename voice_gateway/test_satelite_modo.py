@@ -1000,11 +1000,11 @@ class TestTurnMode(unittest.TestCase):
 class TestFatoDataHora(unittest.TestCase):
     """08/12: a conversa sabe quando começou; a voz não tem relógio, o fato vai no contexto."""
 
-    def test_manha_utc_vira_horario_de_brasilia(self):
+    def test_utc_morning_becomes_brasilia_time(self):
         self.assertEqual(sm.fato_data_hora(datetime(2026, 12, 8, 11, 19, tzinfo=timezone.utc)),
                          "Esta conversa começou em terça-feira, 8 de dezembro de 2026, às 08:19, no horário de Brasília.")
 
-    def test_virada_do_dia_em_utc_ainda_e_o_dia_anterior_em_brasilia(self):
+    def test_utc_day_rollover_is_still_the_previous_day_in_brasilia(self):
         t = sm.fato_data_hora(datetime(2026, 12, 9, 1, 0, tzinfo=timezone.utc))
         self.assertIn("8 de dezembro", t)
         self.assertIn("22:00", t)

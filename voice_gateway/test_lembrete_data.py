@@ -1,5 +1,6 @@
 import unittest
-"""Datas dos lembretes (23/10/2026): a voz não sabe a data de hoje e o cérebro sabe. Em 22/10 às 23:20 a voz trocou o
+"""Desde 08/12 a voz também é avisada de quando a conversa começou (satelite_modo.fato_data_hora).
+Datas dos lembretes (23/10/2026): a voz não sabe a data de hoje e o cérebro sabe. Em 22/10 às 23:20 a voz trocou o
 "amanhã" do Alex por "24 de outubro" e o lembrete foi para o dia errado. Os dois lados precisam dizer o mesmo fato:
 a voz repassa datas nas palavras do Alex, o cérebro resolve, confere e diz o dia da semana.
 python3 -m unittest test_lembrete_data"""
@@ -26,7 +27,7 @@ def fato_das_datas():
 
 @unittest.skipUnless(os.path.exists(WS), "needs the production brain workspace (runs on the VM: scripts/test-all.sh)")
 class TestDataDoLembrete(unittest.TestCase):
-    def test_voz_repassa_datas_nas_palavras_do_dono(self):
+    def test_voice_passes_dates_in_the_owners_words(self):
         d = descricao_do_pedido()
         self.assertNotIn("não sabe a data de hoje", d)
         self.assertIn("amanhã", d)
