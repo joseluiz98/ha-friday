@@ -595,7 +595,7 @@ class HeldAudioInTurnTest(unittest.IsolatedAsyncioTestCase):
         await p.stopped()
         self.assertIsInstance(llm.out[-1], UserStoppedSpeakingFrame)
 
-    async def test_held_turn_goes_through_the_voice_gate(self):
+    async def mount_with_gate(self):
         for state in (vg._FILAS_FO, vg._FO_ATIVO, vg._DRENANDO, vg._INDISP):
             state.clear()
 
@@ -617,15 +617,33 @@ class HeldAudioInTurnTest(unittest.IsolatedAsyncioTestCase):
                              widen_preroll=lambda s: setattr(llm, "_user_audio_preroll_secs", s))
         await ligar(p)
         p.push_frame = gate.process_frame
+        return p, llm
+
+    def assert_one_whole_turn(self, llm, frames):
+        self.assertEqual(bytes(llm.window), joined(frames))
+        self.assertEqual(joined(audio_of(llm.out)), joined(frames))  # once, in order
+        self.assertIsInstance(llm.out[-1], UserStoppedSpeakingFrame)
+
+    async def test_held_turn_goes_through_the_voice_gate(self):
+        p, llm = await self.mount_with_gate()
         frames = numbered_frames()
         await p.started()
         await self.feed(p, frames)
         await p.stopped()
         await self.become_ready(llm)
-        self.assertEqual(bytes(llm.window), joined(frames))
-        self.assertEqual(joined(audio_of(llm.out)), joined(frames))  # once, in order
+        self.assert_one_whole_turn(llm, frames)
         self.assertIsInstance(llm.out[0], UserStartedSpeakingFrame)
-        self.assertIsInstance(llm.out[-1], UserStoppedSpeakingFrame)
+
+    async def test_start_after_ready_goes_through_the_voice_gate(self):
+        p, llm = await self.mount_with_gate()
+        frames = numbered_frames(110)
+        await self.feed(p, frames[:100])
+        await self.become_ready(llm)
+        await p.started()
+        await self.feed(p, frames[100:])
+        await p.stopped()
+        await asyncio.sleep(0.2)
+        self.assert_one_whole_turn(llm, frames)
 
 
 class HeldAudioWiringTest(unittest.TestCase):
