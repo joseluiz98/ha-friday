@@ -1,6 +1,6 @@
-# v0.4.15: the fixes from the 08/12 morning that do not wait for the replay
+# v0.4.15: the fixes from the 08/12 morning
 
-Date: 2026-12-08. Size: project (voice gateway, satellite program, one house package). Status: draft, awaiting the owner.
+Date: 2026-12-08. Size: project (voice gateway, satellite program, one house package). Status: approved by the owner on 08/12 (no paid model check for now).
 
 ## Intent
 
@@ -15,21 +15,22 @@ Incident report: `/share/friday/analises/2026-12-08-mk2-bom-dia.md` (outside the
 2. The satellite that heard the person much better answers, even if its notice arrives late.
 3. "Bom dia" runs the routine the person taught, with its curiosity, the whole agenda and the volumes at the right moments.
 4. She knows the date and time, and speaks of events as finished, ongoing or upcoming.
+5. In a quiet room, soft speech is not missed; in a noisy one, normal speech is not taken for a whisper.
 
 ## Non-goals
 
 - No change to the wake word models, the voice gate threshold, or what the gate accepts.
 - No server-side check of the end of speech in this release.
 
-## Waits for the replay (not dropped)
+## Later (not in this release)
 
-| Item | What is already decided |
+| Item | Note |
 |---|---|
-| Silence-conditioned gain on the satellite's speech detector | Approved; ships with logging of floor, gain and turn length |
-| Whisper mode opens only in silence | Approved. Held because no "silence" number has been measured: the candidate (30 s floor below -55 dBFS) held in only 29% of TV-off windows and could refuse most real whispers. The satellite already measures a floor over about 2 s at each wake; the replay says which measure and number to use |
-| The voice gate accepting the TV (08:51 and 08:55 scored 0.42-0.45, threshold about 0.404) | Mapped, no fix chosen; whisper conversations do not go through the gate at all. The replay measures gate acceptance |
-| Server-side check of the satellite's "you stopped talking" (log only) | Considering; the bar for letting it act is decided after the replay |
-| Recording the conversation channel | Decided after the replay |
+| Server-side check of the satellite's "you stopped talking" (log only) | After v0.4.15 |
+| Recording the conversation channel | Decided together with that check |
+| Friction detector (same request repeated) | After that check |
+| The voice gate accepting the TV (08:51 and 08:55 scored 0.42-0.45, threshold about 0.404) | Mapped, no fix chosen |
+| Whisper: voicing check from the Alexa paper | Recorded in the project's evolution ideas |
 
 ## Design
 
@@ -82,7 +83,7 @@ Today a notice after the round closed always loses. On 08/12 the living-room one
 - Each notice also carries the satellite's detection lag (capture of the triggering frame to detection), log only.
 - Accepted risk: the first satellite may play its start sound before giving way.
 
-**Open (owner): does the first winner close silently (proposed, needs the new satellite program) or with the end sound?**
+Owner: the first winner closes silently (needs the new satellite program).
 
 ### 3. Date and time in the voice (gateway; reverses the 23/10 choice)
 
@@ -98,8 +99,7 @@ Today a notice after the round closed always loses. On 08/12 the living-room one
 show ("bom dia" alone: 0 of 4). Each catalog line adds the teaching request, quoted and labelled as what the person
 said when teaching, up to 300 characters; the catalog ceiling grows from 1000 to 2500. Alternative not taken: a new
 trigger field written by the brain (cleaner, but needs a brain change and a backfill).
-This is a hypothesis about the model. Paid check before the release, **only with the owner's OK**: 10 "bom dia"
-openings with the candidate, stopping at the first failure, about R$ 3.
+This is a hypothesis about the model. Owner (08/12): no paid check for now; it ships unmeasured and the live test decides.
 
 **4.2 The result carries the description**, so the curiosity it asks for is not lost.
 
@@ -107,7 +107,7 @@ openings with the candidate, stopping at the first failure, about R$ 3.
 It runs every step before she speaks, so a closing volume would land before the greeting. Rule: volume steps that come
 after the last other step are applied when her reply ends (a routine with only volume steps applies them at once);
 the result states that as a fact.
-**Open (owner): is that the meaning of "starts at 70%, ends at 60%"?**
+Owner: confirmed (everything spoken at 70%, then 60%).
 
 **4.4 A volume asked now wins.** `run_skill` takes an optional `volume_percentual`; when given, or when the person
 already changed the volume in this conversation, the routine's own volume steps are skipped that time. The saved
@@ -120,16 +120,40 @@ routine does not change.
 
 | Where the state is computed | Trade-off |
 |---|---|
-| **In `script.calendar_events`** (pick) | Voice, routine and brain get it alike; lives in `/config/packages`, outside the release |
+| **In `script.calendar_events`** (chosen by the owner) | Voice, routine and brain get it alike; lives in `/config/packages`, outside the release |
 | In the gateway | Ships with the release; the brain does not get it |
 
-Tests: `/config/tools/friday_calendar`; apply with `script.reload`, with the owner's OK.
+Tests: `/config/tools/friday_calendar`; apply with `script.reload`.
 
-## Proposed, not yet approved
+### 6. Quiet room: gain for the speech detector, and when a wake counts as a whisper (satellite)
 
-- **Log tool-only turns.** A successful turn with no speech is missing from the conversation log. Recommended: yes, small.
-- **Friction detector** (same request repeated within a short time, log only). Recommended: leave for after the replay,
-  which will show how often it happens.
+**Noise floor.** 20th percentile of the level of the 80 ms chunks of channel 1 over the 30 s before the wake word
+(digital silence left out). With less than 8 s of history the room counts as not quiet. **Quiet = floor below -50 dBFS.**
+
+**Gain.** In a quiet room, +12 dB on what the end-of-speech detector hears, with the detector's state reset at the wake,
+for that conversation. Nothing else changes: the wake word, its voice check and the audio sent keep their level.
+Only conversations where the satellite drives the turns are affected.
+
+**Whisper.** A wake counts as a whisper only in a quiet room. Otherwise it is an ordinary wake: normal voice check,
+normal reply voice, and the voice gate applies. This does not stop the TV from waking her.
+
+**Log.** Floor, whether the gain was applied and each turn's length; floor on every whisper decision.
+
+**Evidence** (offline replay of the living-room ambient audio, 75 activations confirmed by the conversation log):
+
+| Floor | Words heard, today -> with gain | Speech openings outside the request |
+|---|---|---|
+| below -55 (10) | 79% -> 91% | 59 -> 90 |
+| -55 to -50 (42) | 92% -> 98% | 293 -> 332 |
+| -50 or more (23) | 89% -> 99% | 178 -> 200 |
+
+Limits: the replay has no two-beam caller filter; requests lost entirely are not in the log. The numbers come from the
+living room only; the other satellite uses the same ones until measured. At -50 or more were 45 of 135 activations:
+a real whisper then may not wake her.
+
+### 7. Turns without speech are logged (gateway)
+
+A turn where she only acts (tools, no speech) gets its line in the conversation log, with the tools and what was heard.
 
 ## Constraints
 
