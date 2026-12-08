@@ -43,6 +43,7 @@ import ring
 from emissor import Emissor
 import timers as tm
 from whisper import noise_floor_rms, whisper_ratio_db
+from room_floor import RoomFloor, amplify, is_quiet
 import volume as vol
 import escala
 from mixer_fino import MixerFino
@@ -79,6 +80,10 @@ def para_apos_de(cfg: dict) -> int:
 
 def _arred(valor):
     return None if valor is None else round(valor, 2)
+
+
+def _tenth(valor):
+    return None if valor is None else round(valor, 1)
 
 
 TAXA_GRACA_S = 12.0  # depois do parada, a taxa de captura não conta por esse tempo (uma janela de 10 s + margem)
@@ -156,6 +161,10 @@ class Satelite:
         self.piso_conversa = 0.0  # piso de ruído do trecho da palavra (spec 2026-10-20), usado na conversa sussurrada
         # a espera do veredito da disputa (0,3 s) não pode abrir buraco na pré-gravação, nem na maior (ver PEDACOS_RECENTES)
         self.recentes = collections.deque(maxlen=PEDACOS_RECENTES)
+        # spec 2026-12-08 §6: noise floor of the room (fed by the capture thread) and the gain of the conversation
+        self.room_floor, self._floor_at_wake = RoomFloor(), None
+        self._turn_gain_db = None  # set at connect; the capture thread reads it every frame
+        self._turn_gain_seq, self._vad_end_seq = 0, 0  # a new gain asks the capture thread to reset its second VAD
         # spec 2026-11-16: disputa entre satélites (quem ouviu melhor responde). Presença a cada 4 s no `principal`.
         self.disputa = ClienteDisputa(self.cfg.get("endereco_friday"), self.cfg.get("senha_porta_local", ""))
         self._estado_do_claim = None  # estado do maestro quando o aviso saiu: o veredito `go` só vale se ainda for esse
@@ -420,12 +429,39 @@ class Satelite:
 
     def _valor_palavra(self, sussurro, palavra, nota, nota_verificador=None):
         """Valor do evento `palavra` de uma palavra ATIVA (a sombra nunca emite): vai ao maestro e à disputa."""
+        self._floor_at_wake = self.room_floor.floor_dbfs()  # 08/12: the room as it was at this wake
         valor = {"whisper": sussurro, "wake_word": palavra, "score": float(nota), "voice_dbfs": self._voz_dbfs()}
         if nota_verificador is not None:
             valor["verifier_score"] = float(nota_verificador)
         if self._captured_at is not None:  # 08/12: capture of the triggering frame to detection, log only
             valor["lag_ms"] = round((time.monotonic() - self._captured_at) * 1000)
         return valor
+
+    def _whisper_threshold(self, floor):
+        """08/12: a wake counts as a whisper only in a quiet room; otherwise the whisper rule is off for it."""
+        return self.cfg.get("whisper_min_ratio_db") if is_quiet(floor, self.cfg.get("quiet_floor_dbfs")) else None
+
+    def _start_quiet_gain(self):
+        """08/12: wake-word conversation with Pi turns: in a quiet room the end-of-speech detector hears with gain."""
+        floor, threshold = self._floor_at_wake, self.cfg.get("quiet_floor_dbfs")
+        gain = self.cfg.get("quiet_gain_db")
+        if not (floor is not None and threshold is not None and floor < threshold and gain):
+            gain = None
+        if gain is not None:
+            self._turn_gain_seq += 1  # before the gain itself: the capture thread must see the new number with it
+        self._turn_gain_db = gain
+        print(json.dumps({"quiet_room": {"floor_dbfs": _tenth(floor), "gain_db": gain}}), flush=True)
+
+    def _end_speech_prob(self, voz, pcm, vad_end):
+        """Capture thread: what the end-of-speech detector gets for this frame. Without a gain, the wake VAD's value;
+        with one, a second VAD on the amplified frame, reset when the gain starts. Nothing else hears the gain."""
+        gain = self._turn_gain_db
+        if gain is None:
+            return voz
+        if self._vad_end_seq != self._turn_gain_seq:
+            self._vad_end_seq = self._turn_gain_seq
+            vad_end.reset_states()
+        return float(vad_end.predict(np.frombuffer(amplify(pcm, gain), dtype=np.int16), frame_size=640))
 
     def _voz_dbfs(self):
         """Volume do ~1 s antes da detecção (últimos 12 pedaços); qualquer falha = silêncio (-120)."""
@@ -631,6 +667,7 @@ class Satelite:
         elif tipo == "conectar":  # arg: None (palavra/botão) ou {"timer": ...}/{"entrega": id} (spec 2026-10-12)
             com_voz = arg is None or arg.get("whisper") or arg.get("wake_word")
             motivo, pi, desbloqueado = cfgmod.motivo_v046(self.cfg, self.placa, arg), False, False
+            self._turn_gain_db = None
             if arg is not None and arg.get("wake_word"):  # 17/11: DOA v0 — trava na direção de quem disse a palavra
                 pi = self._travar_na_palavra(motivo is None)
                 if pi:  # two-beam: the Pi drives the turns of this conversation
@@ -642,6 +679,8 @@ class Satelite:
                     arg = dict(arg, pi_turns=True, turn_mode="pi_unlocked")
                     self.maestro.turnos_pi(True)
                     self._comecar_dois_feixes()
+                if pi or desbloqueado:
+                    self._start_quiet_gain()
             if self._calibracao is not None:  # Tarefa 13: uma conversa aborta a captura da calibração
                 self._calibracao = None
                 print(json.dumps({"calibracao": "cancelada", "motivo": "conversa"}), flush=True)
@@ -695,6 +734,7 @@ class Satelite:
             # Botão vermelho (spec 2026-11-04): para o som na hora, avisa o bot (cancela ferramentas e cérebro) e
             # fecha a conexão depois de 0,3 s, para a mensagem sair. O `desconectar` seguinte não encontra conexão.
             self.alto.parar_ja()
+            self._turn_gain_db = None
             velha, self.conexao = self.conexao, None
             if velha:
                 velha.silenciar()
@@ -705,6 +745,7 @@ class Satelite:
         elif tipo == "desconectar":
             self.microfone_aberto = self.guardando_pausa = False
             self.conversa_sussurrada = False
+            self._turn_gain_db = None
             if self.conexao:
                 asyncio.ensure_future(self.conexao.fechar()); self.conexao = None
                 self.emissor.emitir("conversa", {"estado": "fechada"})
@@ -1761,6 +1802,8 @@ class Satelite:
                           "registra_barradas": espiao is not None,
                           "palavras": sorted(palavra_modelo.carregadas(palavra))}), flush=True)
         vad = VAD()
+        vad_end = VAD()  # 08/12: hears the amplified audio, for the end of speech only (_end_speech_prob)
+        turn_start = None  # frame number where the current stretch of speech began, for the `turn_s` line
         dp = DetectorPalavra(self.cfg["limiar_palavra"], self.cfg["limiar_voz_palavra"],
                              limiar_sussurro=self.cfg.get("whisper_min_ratio_db"))
         df, dm = DetectorFala(), DetectorMudo(desconhecido=True)
@@ -1779,6 +1822,9 @@ class Satelite:
             if self.feixe is not None and a and a[0] in ("ativou", "sussurro", "sombra", "quase"):  # Tarefa 13
                 (self.resumo.quase if a[0] == "quase" else self.resumo.disparo)(campos["beam"] if campos else "auto",
                                                                               palavra_l)
+            floor = self.room_floor.floor_dbfs()  # 08/12: why a wake was or was not taken as a whisper
+            if floor is not None:
+                campos = dict(campos or {}, floor_dbfs=round(floor, 1))
             return registro_palavra.linha(*a, music_relaxed=com_musica, extra=campos, **k)
 
         def _payload(*a, **k):
@@ -1828,6 +1874,7 @@ class Satelite:
                 palavra.reset()
             x = np.frombuffer(pcm, dtype=np.int16)
             self.recentes.append(pcm)
+            self.room_floor.feed(pcm)
             self.contexto.append(pcm)
             if conversa is not None and self._calibracao is not None:  # Tarefa 13: só anexa (sem I/O aqui)
                 self._calibracao_quadro(conversa)
@@ -1841,7 +1888,7 @@ class Satelite:
                 time.monotonic(), self.cfg.get("music_hold_s", music_wake.HOLD_DEFAULT_S))
             limiar_voz_q = music_wake.voice_threshold(self.cfg, com_musica)
             dp.limiar, dp.limiar_voz = self.cfg["limiar_palavra"], limiar_voz_q
-            dp.limiar_sussurro = self.cfg.get("whisper_min_ratio_db")
+            dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())
             if palavra_modelo.chave(self.cfg) != chave_modelo:  # D13: cadastro aprovado ou PUT /config
                 chave_modelo = palavra_modelo.chave(self.cfg)
                 palavra, com_verificador = palavra_modelo.criar(Model, self.cfg, aviso)
@@ -1911,7 +1958,8 @@ class Satelite:
                 else:
                     if pont < 0.2:
                         razao_ep, calculou = None, False
-                    elif (pont >= dp.limiar and dp.armado and not calculou and dp.limiar_sussurro is not None):
+                    elif (pont >= dp.limiar and dp.armado  # 08/12: measured and logged even in a noisy room
+                          and not calculou and self.cfg.get("whisper_min_ratio_db") is not None):
                         trecho = b"".join(self._janela_palavra(listen=lider_f == "listen"))  # ~2 s até a palavra; roda só aqui, uma vez por episódio
                         razao_ep, piso_ep, calculou = whisper_ratio_db(trecho), noise_floor_rms(trecho), True
                     disparou = dp.alimentar(pont, max(vozes), razao_ep)
@@ -1930,7 +1978,8 @@ class Satelite:
                     acao = escolher_acao(modo_f, disparou, False)
                     if acao == "evento":
                         ja_evento = True
-                        print(json.dumps({"palavra_nota": round(pont, 2), "voz": round(max(vozes), 2)}), flush=True)
+                        print(json.dumps({"palavra_nota": round(pont, 2), "voz": round(max(vozes), 2),
+                                          "floor_dbfs": _tenth(self.room_floor.floor_dbfs())}), flush=True)
                         nome = None
                         act = self._nova_ativacao()  # Tarefa 12: id da ativação (só com o feixe de escuta)
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
@@ -2020,7 +2069,8 @@ class Satelite:
                     if acao == "evento":
                         ja_evento = True
                         print(json.dumps({"palavra_nota": round(nota_e, 2), "voz": round(max(vozes), 2),
-                                          "palavra": nome_e}), flush=True)
+                                          "palavra": nome_e, "floor_dbfs": _tenth(self.room_floor.floor_dbfs())}),
+                              flush=True)
                         nome = None
                         act_e = self._nova_ativacao()  # Tarefa 12: id da ativação (só com o feixe de escuta)
                         if self.cfg.get("gravar_ativacoes") and gravando is None:
@@ -2084,10 +2134,11 @@ class Satelite:
                 if modo_f == "desligada" and extras_pred:  # só as extras precisam do trecho; a Friday não é registrada
                     quadro = (pont, False, 0.0, max(vozes), False)
                 pont_ant = pont
-            prob_fala = voz
+            prob_fala = self._end_speech_prob(voz, pcm, vad_end)
             if self.fala_em_andamento:
                 self.fala_em_andamento = False
                 df.iniciar_falando()
+                turn_start = seq_q  # a whispered conversation emits no fala_comecou
             limiar_ws = self.cfg.get("whisper_min_ratio_db")
             if self.conversa_sussurrada and limiar_ws is not None:  # D7: sussurro quase não tem VAD; só nesta conversa
                 r = whisper_ratio_db(pcm, floor_rms=self.piso_conversa, min_frames=2)
@@ -2108,6 +2159,11 @@ class Satelite:
             else:
                 df.max_quadros = None
             fala = df.alimentar(prob_fala)
+            if fala == "fala_comecou":
+                turn_start = seq_q
+            elif fala == "fala_parou" and turn_start is not None:
+                print(json.dumps({"turn_s": round((seq_q - turn_start) * 0.08, 2)}), flush=True)
+                turn_start = None
             if ouvido is not None and fala:
                 payload, linhas = ouvido.fala(fala, agora, df.parou_por_teto, *self._beam_deg())
                 self._fim_payload = payload if payload is not None else self._fim_payload
