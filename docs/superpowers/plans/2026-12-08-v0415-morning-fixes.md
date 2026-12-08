@@ -20,6 +20,7 @@
 - Test commands. Satellite (HAOS): `cd satellite/program && python3 -m unittest -q <module>`. Gateway modules without Pipecat: `cd voice_gateway && python3 -m unittest -q <module>`. Tests that need Pipecat are skipped locally and run by `bash scripts/test-all.sh` (copies the tree to the VM and uses the friday image): a skipped test is not a pass.
 - Values from the spec: takeover margin **6 dB**; late window **1.5 s**; quiet floor **-50 dBFS** (20th percentile of 80 ms chunks over **30 s**, at least **8 s** of history); gain **+12 dB**; catalog ceiling **2500**; teaching request **300** chars; step detail **6000** chars.
 - Stop and ask when the code does not match what a task describes.
+- `docs/releasing.md` binds every task: do not remove or rename an entity, service, event, setting or voice tool (stop and ask); report any behaviour change or house-side step so it goes into `docs/release-notes/v0.4.15.md`. `python3 scripts/public_surface.py` must say OK.
 - Models: implementers `haiku`, per-task reviewers `sonnet`, final branch review `opus` (owner's standing choice).
 
 ## Review Focus
@@ -187,7 +188,7 @@ A tool that already ran is left alone; log `takeover [session]: tool already ran
 
 ### Task 8: Release preparation (controller)
 
-- [ ] **Step 1:** Write `docs/release-notes/v0.4.15.md` with the `writing-friday-release-notes` skill; bump `custom_components/friday/manifest.json` to `0.4.15`. Read the memory note `pitfall_ota_server_older.md` and make sure the release does not stall OTA. Commit.
+- [ ] **Step 1:** Finish the draft `docs/release-notes/v0.4.15.md` with the `writing-friday-release-notes` skill (the manifest is already at `0.4.15`), keeping `Behaviour changes` and `House side` true to what merged. Read the memory note `pitfall_ota_server_older.md` and make sure the release does not stall OTA. Commit.
 - [ ] **Step 2 (ask the owner first):** in the brain workspace `AGENTS.md`, change only the clause of "Dates in reminder requests" that says the voice does not know today's date, to say it passes dates on in the owner's own words. Then `bash scripts/test-all.sh` → `ALL GREEN`.
 - [ ] **Step 3:** Final review of the whole branch (`opus`), fix findings.
 - [ ] **Step 4 (owner's OK):** push, PR ready for review, merge, tag, alpha. Live checks from the spec, plus on the Pi: no capture drops during a conversation with gain.
