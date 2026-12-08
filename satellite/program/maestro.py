@@ -675,7 +675,9 @@ class Maestro:
                 return []
             return self._abrir(agora, "botao" if e == PARADA else self._abertura["como_abriu"])
         if nome == "conectou":
-            first, self._connected = not self._connected, True
+            first = not self._connected
+            if e in ABERTO:  # a discarded connection may still report late (red button): it must not count
+                self._connected = True
             if e == CONECTANDO:
                 self.estado = OUVINDO
             if self.whisper and e in ABERTO:
@@ -692,6 +694,8 @@ class Maestro:
                 return [("avisar_bot", "speech_started")] if self._alguem_falando else []
             if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
                 return [("avisar_bot", "speech_started")]
+            # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again
+            self._alguem_falando, self._fala_desde = False, None
             # 08/12: the word and what came with it ended while connecting. As without Pi-driven turns (the MK1), all
             # of it goes to the model, which decides; no guess whether there was a request.
             if self._prazo and self._prazo[0] == "espera_inicial":  # it ended before the opening: now wait for her

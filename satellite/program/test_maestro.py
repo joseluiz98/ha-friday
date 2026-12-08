@@ -1503,6 +1503,31 @@ class TestPiTurns(unittest.TestCase):
         m.evento("fala_parou", 1.0)  # the alarm state ignores speech, but the sound did end
         m.evento("palavra", 2.0); m.turnos_pi(True)
         self.assertEqual(_bot(m.evento("conectou", 2.5)), ["speech_started", "speech_stopped"])
+        # nobody is speaking any more: the armed wait closes the conversation and the alarm comes back
+        deadline = 2.5 + Ajustes().espera_resposta_s
+        self.assertEqual(m.evento("tique", deadline - 0.1), [])
+        self.assertEqual(registro(m.evento("tique", deadline))["como_fechou"], "calada")
+        self.assertEqual(m.estado, "alarme")
+
+    def test_pi_turns_pair_after_an_alarm_is_not_stopped_twice(self):
+        m = Maestro(Ajustes(only_wake_word_interrupts=True))
+        m.evento("fala_comecou", 0.0)
+        m.evento("timer_venceu", 0.2, {"id": "t1"})
+        m.evento("fala_parou", 1.0)
+        m.evento("palavra", 2.0); m.turnos_pi(True)
+        m.evento("conectou", 2.5)
+        self.assertEqual(_bot(m.evento("ela_comecou", 3.0)), [])
+
+    def test_pi_turns_late_connect_of_a_discarded_connection_does_not_silence_the_next(self):
+        for speaking, expected in ((False, ["speech_started", "speech_stopped"]), (True, ["speech_started"])):
+            m = Maestro(Ajustes())
+            m.evento("palavra", 0.0); m.turnos_pi(True)
+            m.evento("botao", 0.5, "vermelho")
+            self.assertEqual(m.evento("conectou", 0.6), [])  # the red button's connection completes late
+            m.evento("palavra", 5.0); m.turnos_pi(True)
+            if speaking:
+                m.evento("fala_comecou", 5.1)
+            self.assertEqual(_bot(m.evento("conectou", 5.5)), expected, speaking)
 
     def test_pi_turns_button_opening_unchanged(self):
         m = Maestro(Ajustes())
