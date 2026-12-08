@@ -137,6 +137,10 @@ class Turnos:
             r = self._linha_do_portao(self._speaker_gate, agora)
             self._novo()
             return r
+        return self._linha_do_turno(agora)
+
+    def _linha_do_turno(self, agora: float):
+        """Fecha o turno pendente numa linha (com o que houver: pedido, fala dela, ferramentas) e começa outro."""
         self.numero += 1
         dur = int(round((agora - self._t_usuario) * 1000)) if self._t_usuario else None
         two_beam = None
@@ -148,6 +152,19 @@ class Turnos:
                    self._fala_do_usuario(), two_beam, self.pi_turns, self._speaker_gate, self.turn_mode)
         self._novo()
         return r
+
+    def nova_fala(self, agora: float):
+        """A Pi ouviu uma nova fala (speech_started). Um turno só com ferramentas e sem fala dela ainda está aberto
+        porque o BotStoppedSpeaking nunca veio (ela só agiu): fecha-o aqui. Qualquer outro caso, não mexe."""
+        if not self._ferramentas or self._ela:
+            return None
+        return self._linha_do_turno(agora)
+
+    def fechar(self, agora: float):
+        """Fim da sessão: a linha pendente (ferramentas, pedido ou fala dela), se houver; senão None."""
+        if not (self._ferramentas or self._usuario or self._ela):
+            return None
+        return self._linha_do_turno(agora)
 
 
 def linha_avulsa(chave, sessao, alvo, pedido, resposta, erro, agora, whisper=False):

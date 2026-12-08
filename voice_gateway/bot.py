@@ -1933,6 +1933,9 @@ async def bot(runner_args: RunnerArguments):
                 await worker.queue_frames([_quadros.InterruptionWorkerFrame()])
             elif msg.type == "speech_started" and turnos_pi:  # D7: a Pi percebeu a fala (inclusive sussurrada)
                 turnos.dois_feixes(msg.data)
+                linha = turnos.nova_fala(datetime.now().timestamp())  # 08/12: turno só de ação, sem fala dela
+                if linha:
+                    GRAVADOR.enviar(linha)
                 await turnos_pi.started()
             elif msg.type == "speech_stopped" and turnos_pi:
                 turnos.dois_feixes(msg.data)
@@ -2017,6 +2020,9 @@ async def bot(runner_args: RunnerArguments):
         if not ab_fim:  # conversa encerrada sem o evento de desconexão (inatividade): fecha a janela do A/B
             ab_fim.append(True)
             ab.end(sessao, arm)
+        linha = turnos.fechar(datetime.now().timestamp())  # 08/12: turno pendente (ação sem fala, ou pedido sem resposta)
+        if linha:
+            GRAVADOR.enviar(linha)
         # Pedidos ao cérebro em andamento NÃO são cancelados: com a conversa fechada, viram push.
         estado.aberta = False
         deferred_volume.clear()

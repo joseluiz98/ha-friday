@@ -445,3 +445,52 @@ class TestTurnModeNoRegistro(unittest.TestCase):
         tr = rc.Turnos("k", "s", "sat-1", pi_turns=True)
         tr.usuario("oi", t(1)); tr.ela("olá")
         self.assertEqual(tr.ela_parou(t(3))["turnMode"], "pi")
+
+
+class TestTurnoSoDeAcao(unittest.TestCase):
+    """Task 5 (08/12): ferramentas sem nenhuma fala dela não fecham o turno pelo BotStoppedSpeaking; a próxima
+    fala da Pi, ou o fim da sessão, fecham a linha pendente."""
+
+    def test_nova_fala_fecha_turno_so_com_ferramenta(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.ferramenta("x", "{}", "1")
+        r = tr.nova_fala(10.0)
+        self.assertEqual(r["tools"], [{"name": "x", "summary": "{}"}])
+        self.assertEqual(r["response"], "")
+        self.assertIsNone(tr.nova_fala(11.0))
+
+    def test_fechar_devolve_a_linha_se_nova_fala_nao_rodou(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.ferramenta("x", "{}", "1")
+        r = tr.fechar(10.0)
+        self.assertEqual(r["tools"], [{"name": "x", "summary": "{}"}])
+        self.assertIsNone(tr.fechar(11.0))
+
+    def test_so_texto_do_usuario_nao_fecha_na_nova_fala(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.usuario("oi", t(1))
+        self.assertIsNone(tr.nova_fala(t(2)))
+        r = tr.fechar(t(3))
+        self.assertEqual(r["prompt"], "oi")
+
+    def test_ferramenta_com_fala_dela_nao_fecha_na_nova_fala(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.ferramenta("x", "{}", "1")
+        tr.ela("Pronto.")
+        self.assertIsNone(tr.nova_fala(t(2)))
+        self.assertEqual(tr.ela_parou(t(3))["response"], "Pronto.")
+
+    def test_fechar_depois_de_ela_parou_devolve_none(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.usuario("oi", t(1)); tr.ela("olá")
+        tr.ela_parou(t(3))
+        self.assertIsNone(tr.fechar(t(4)))
+
+    def test_sessao_vazia_nao_grava_nada(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        self.assertIsNone(tr.fechar(t(1)))
+        self.assertIsNone(tr.nova_fala(t(2)))
+
+
+if __name__ == "__main__":
+    unittest.main()
