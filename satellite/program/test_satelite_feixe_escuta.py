@@ -335,6 +335,64 @@ class TestHistorico(Base2):
         self.assertEqual(reg.call_args[0][1:3], (30.0, "auto"))
 
 
+class TestAnnouncedDirection(Base2):
+    """The last announced direction survives a program restart (file next to the direction history)."""
+
+    def announced_file(self):
+        return os.path.join(os.path.dirname(self.arquivo), "listen_beam_announced.json")
+
+    def start_program_listening(self, deg):
+        """What the program does at start on an XVF3800: build the beam and learn from the history."""
+        with open(self.arquivo, "w") as f:
+            f.write("".join(json.dumps({"t": time.time(), "deg": deg, "beam": "auto"}) + "\n" for _ in range(12)))
+        self.s.xvf = Link()
+        self.s.cfg["listen_beam"] = True
+        self.s.emissor.eventos.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.s._escuta_init()
+        return [d["aviso"] for t, d in self.s.emissor.eventos if t == "aviso"], out.getvalue()
+
+    async def test_learned_only_once_across_restarts(self):
+        avisos, _ = self.start_program_listening(175.0)
+        self.assertEqual(avisos, ["listen_beam_learned"])
+        with open(self.announced_file()) as f:
+            self.assertEqual(json.load(f), {"deg": 175.0})
+        avisos, _ = self.start_program_listening(175.0)
+        self.assertEqual(avisos, [])
+        self.assertFalse(os.path.exists(self.announced_file() + ".tmp"))
+
+    async def test_restart_with_far_direction_is_moved_and_saved(self):
+        self.start_program_listening(175.0)
+        avisos, _ = self.start_program_listening(255.0)
+        self.assertEqual(avisos, ["listen_beam_moved"])
+        with open(self.announced_file()) as f:
+            self.assertEqual(json.load(f), {"deg": 255.0})
+
+    async def test_unchanged_direction_does_not_rewrite_the_file(self):
+        self.start_program_listening(175.0)
+        with mock.patch.object(fs.os, "replace", side_effect=AssertionError("rewritten")):
+            self.s._escuta_aprender(time.time(), time.monotonic())
+
+    async def test_unreadable_file_counts_as_nothing_announced_and_prints_one_line(self):
+        for content in ("{not json", "[1]", '{"deg": "x"}', '{"deg": true}', '{"deg": NaN}', "{}"):
+            with open(self.announced_file(), "w") as f:
+                f.write(content)
+            avisos, out = self.start_program_listening(175.0)
+            self.assertEqual(avisos, ["listen_beam_learned"], content)
+            self.assertEqual(out.count("listen_beam_announced_error"), 1, content)
+
+    async def test_missing_file_prints_nothing(self):
+        _, out = self.start_program_listening(175.0)
+        self.assertNotIn("listen_beam_announced_error", out)
+
+    async def test_unwritable_file_prints_one_line_and_never_raises(self):
+        os.mkdir(self.announced_file() + ".tmp")  # the temporary file cannot be opened
+        avisos, out = self.start_program_listening(175.0)
+        self.assertEqual(avisos, ["listen_beam_learned"])
+        self.assertEqual(out.count("listen_beam_announced_error"), 1)
+
+
 class TestCiclo(Base2):
     async def test_parada_resumes_and_routes_idle(self):
         self.ligar_escuta(theta=178.0)

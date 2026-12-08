@@ -24,15 +24,15 @@ class FeixeEscuta:
     padrão é time.time, para que o aviso de pausa traga uma hora local correta.
     """
 
-    def __init__(self, relogio=time.time, ligado_na_config: bool = True):
+    def __init__(self, relogio=time.time, ligado_na_config: bool = True, announced_deg: float = None):
         self.relogio = relogio
         self.theta_deg = None
+        self.announced_deg = announced_deg  # last direction told to the owner; the program persists it
         self.ligado = False
         self.motivo_desligado = "no_direction"
         self.retentar_em = None
         self._configurado = ligado_na_config
         self._conversa = False
-        self._avisou_aprendido = False
         self._avisou_off = False
         self._avisos = []
 
@@ -41,22 +41,22 @@ class FeixeEscuta:
         self._configurado = bool(ligado)
 
     def aprendeu(self, resultado: dict, agora: float) -> list:
-        """Recebe o resultado de escuta.aprender. Primeira direção: listen_beam_learned (uma vez na vida do objeto).
-        Depois, mudança de mais de 20 graus: listen_beam_moved. Sem direção (None): theta volta a None."""
+        """Recebe o resultado de escuta.aprender. listen_beam_learned só quando nada foi anunciado ainda
+        (`announced_deg`). Depois, mudança de mais de 20 graus: listen_beam_moved, medida contra o theta anterior ou,
+        sem ele (reinício, direção perdida), contra o anunciado. Sem direção (None): theta volta a None e o anunciado
+        fica."""
         novo = resultado.get("theta_deg")
-        eventos = []
         if novo is None:
-            # Direção perdida: a próxima aprendizagem volta a avisar (sem tipo de aviso novo para isso).
             self.theta_deg = None
-            self._avisou_aprendido = False
-            return eventos
-        anterior = self.theta_deg
-        if anterior is None:
-            if not self._avisou_aprendido:
-                self._avisou_aprendido = True
-                eventos.append({"aviso": "listen_beam_learned", "deg": novo, "t": agora})
-        elif escuta.moveu(anterior, novo):
-            eventos.append({"aviso": "listen_beam_moved", "from_deg": anterior, "to_deg": novo, "t": agora})
+            return []
+        eventos = []
+        referencia = self.theta_deg if self.theta_deg is not None else self.announced_deg
+        if self.announced_deg is None:
+            self.announced_deg = novo
+            eventos.append({"aviso": "listen_beam_learned", "deg": novo, "t": agora})
+        elif escuta.moveu(referencia, novo):
+            self.announced_deg = novo
+            eventos.append({"aviso": "listen_beam_moved", "from_deg": referencia, "to_deg": novo, "t": agora})
         self.theta_deg = novo
         return eventos
 

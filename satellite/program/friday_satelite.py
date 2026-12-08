@@ -89,6 +89,38 @@ def _tenth(valor):
 TAXA_GRACA_S = 12.0  # depois do parada, a taxa de captura não conta por esse tempo (uma janela de 10 s + margem)
 
 
+def _announced_direction_path():
+    """Next to the direction history (computed at call time: tests move escuta.ARQUIVO)."""
+    return os.path.join(os.path.dirname(os.path.expanduser(escuta.ARQUIVO)), "listen_beam_announced.json")
+
+
+def _load_announced_direction():
+    """Last direction told to the owner, in degrees, or None. A missing file is silent; an unreadable one prints."""
+    try:
+        with open(_announced_direction_path()) as f:
+            deg = json.load(f)["deg"]
+        if isinstance(deg, bool) or not math.isfinite(deg):
+            raise ValueError("deg is not a finite number")
+        return float(deg)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as e:
+        print(json.dumps({"listen_beam_announced_error": f"read: {e}"}), flush=True)
+        return None
+
+
+def _save_announced_direction(deg):
+    """Atomic write. Never raises: a failure prints one line."""
+    path = _announced_direction_path()
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            json.dump({"deg": float(deg)}, f)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        print(json.dumps({"listen_beam_announced_error": f"write: {e}"}), flush=True)
+
+
 class Satelite:
     ATRASO_FINO_S = 0.4  # o Fine se ouve ~0,4 s depois (buffer); medido na bancada
 
@@ -1310,7 +1342,8 @@ class Satelite:
 
     def _escuta_init(self):
         self.feixe = (feixe_escuta.FeixeEscuta(relogio=time.time,
-                                               ligado_na_config=bool(self.cfg.get("listen_beam", True)))
+                                               ligado_na_config=bool(self.cfg.get("listen_beam", True)),
+                                               announced_deg=_load_announced_direction())
                       if self.xvf is not None else None)
         self.fusao = fusao.Fusao() if self.feixe is not None else None
         self.ouvinte, self._ouvinte_erro = None, None  # worker do feixe de escuta (processo) e último erro dele
@@ -1335,7 +1368,11 @@ class Satelite:
         print(json.dumps({"listen_direction": res}), flush=True)  # arranque, a cada amostra gravada e 1x por dia
         self._direcao_escuta = res
         self._ultimo_aprender = agora_mono
-        self._emitir_avisos(self.feixe.aprendeu(res, agora_wall))
+        announced_before = self.feixe.announced_deg
+        events = self.feixe.aprendeu(res, agora_wall)
+        if self.feixe.announced_deg != announced_before:  # only then: this runs on every recorded sample
+            _save_announced_direction(self.feixe.announced_deg)
+        self._emitir_avisos(events)
 
     def _escuta_config(self, novo, mudancas):
         self.feixe.configurar(bool(novo.get("listen_beam", True)))
