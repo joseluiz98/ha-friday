@@ -1417,11 +1417,112 @@ class TestPiTurns(unittest.TestCase):
         m.turnos_pi(True)
         self.assertEqual(_bot(m.evento("conectou", 0.5)), ["speech_started"])
 
-    def test_pi_turns_connect_without_speech_sends_nothing(self):
+    def test_pi_turns_lone_wake_word_ended_before_connect_sends_the_pair(self):
+        m = Maestro(Ajustes())
+        m.evento("fala_comecou", -0.9)
+        m.evento("palavra", 0.0)
+        m.turnos_pi(True)
+        self.assertEqual(m.evento("fala_parou", 0.3), [])  # nothing to the bot before the connection
+        self.assertEqual(_bot(m.evento("conectou", 0.5)), ["speech_started", "speech_stopped"])
+
+    def test_pi_turns_request_ended_before_connect_keeps_the_deadline(self):
+        m = Maestro(Ajustes())
+        m.evento("fala_comecou", -0.5)
+        m.evento("palavra", 0.0)
+        m.turnos_pi(True)
+        m.evento("fala_parou", 1.8)
+        deadline = m._prazo
+        self.assertEqual(_bot(m.evento("conectou", 2.0)), ["speech_started", "speech_stopped"])
+        self.assertEqual(deadline, ("resposta_curta", 1.8 + Ajustes().espera_resposta_s))
+        self.assertEqual(m._prazo, deadline)
+
+    def test_pi_turns_segment_ended_before_the_conversation_opened(self):  # claim delay
+        m = Maestro(Ajustes())
+        m.evento("fala_comecou", -2.0)
+        m.evento("fala_parou", -0.1)
+        m.evento("palavra", 0.0)
+        m.turnos_pi(True)
+        deadline = m._prazo
+        self.assertEqual(_bot(m.evento("conectou", 0.5)), ["speech_started", "speech_stopped"])
+        self.assertEqual(m._prazo, deadline)
+
+    def test_pi_turns_still_speaking_at_connect_stops_when_the_speech_ends(self):
+        m = Maestro(Ajustes())
+        m.evento("fala_comecou", -0.5)
+        m.evento("palavra", 0.0)
+        m.turnos_pi(True)
+        self.assertEqual(_bot(m.evento("conectou", 0.5)), ["speech_started"])
+        self.assertEqual(_bot(m.evento("fala_parou", 2.0)), ["speech_stopped"])
+
+    def test_pi_turns_speech_resumed_before_connect_sends_only_the_start(self):
         m = Maestro(Ajustes())
         m.evento("palavra", 0.0)
         m.turnos_pi(True)
+        m.evento("fala_comecou", 0.1); m.evento("fala_parou", 1.0); m.evento("fala_comecou", 1.2)
+        self.assertEqual(_bot(m.evento("conectou", 1.5)), ["speech_started"])
+
+    def test_pi_turns_second_connect_replays_nothing(self):
+        m = Maestro(Ajustes())
+        m.evento("palavra", 0.0)
+        m.turnos_pi(True)
+        m.evento("conectou", 0.5)
+        self.assertEqual(m.evento("conectou", 0.6), [])
+        m.evento("fala_comecou", 1.0)
+        self.assertEqual(m.evento("conectou", 1.1), [])
+
+    def test_pi_turns_each_conversation_gets_its_own_signals(self):
+        m = Maestro(Ajustes())
+        m.evento("palavra", 0.0)
+        m.turnos_pi(True)
+        m.evento("fala_comecou", 0.1)
+        self.assertEqual(_bot(m.evento("conectou", 0.5)), ["speech_started"])
+        m.evento("encerrar", 3.0)  # closes with the speech still running
+        m.evento("fala_parou", 3.5)
+        for t in (10.0, 20.0):
+            m.evento("palavra", t)
+            m.turnos_pi(True)
+            self.assertEqual(_bot(m.evento("conectou", t + 0.5)), ["speech_started", "speech_stopped"])
+            m.evento("encerrar", t + 3)
+
+    def test_pi_turns_button_opening_unchanged(self):
+        m = Maestro(Ajustes())
+        m.evento("botao", 0.0)
+        m.turnos_pi(True)
         self.assertEqual(m.evento("conectou", 0.5), [])
+
+    def test_without_pi_turns_a_wake_word_connect_sends_nothing(self):
+        m = Maestro(Ajustes())
+        m.evento("palavra", 0.0)
+        m.evento("fala_comecou", 0.1); m.evento("fala_parou", 1.0)
+        self.assertEqual(m.evento("conectou", 1.5), [])
+
+    def test_pi_turns_conversations_she_opens_send_nothing(self):
+        delivery, presentation = Maestro(Ajustes()), Maestro(Ajustes())
+        delivery.campainha("e1", 0.0)
+        presentation.evento("mudo", 0.0, False)
+        presentation.evento("abrir_apresentacao", 0.0, "x")
+        for m in (delivery, presentation):
+            self.assertEqual(m.estado, "conectando")
+            m.turnos_pi(True)
+            self.assertEqual(_bot(m.evento("conectou", 0.5)), [])
+
+    def test_pi_turns_muted_or_cut_before_connect_sends_nothing(self):
+        for event, value in (("mudo", True), ("botao", None)):
+            m = Maestro(Ajustes())
+            m.evento("palavra", 0.0)
+            m.turnos_pi(True)
+            m.evento(event, 0.2, value)
+            self.assertEqual(_bot(m.evento("conectou", 0.5)), [], event)
+
+    def test_pi_turns_start_already_sent_before_connect_is_not_repeated(self):
+        m = Maestro(Ajustes())
+        m.evento("palavra", 0.0)
+        m.turnos_pi(True)
+        m.evento("botao", 0.1)  # cut and reopened while still connecting: the conversation is already listening
+        m.evento("palavra", 0.2)
+        self.assertEqual(_bot(m.evento("fala_comecou", 0.3)), ["speech_started"])
+        self.assertEqual(_bot(m.evento("conectou", 0.5)), [])
+        self.assertEqual(_bot(m.evento("fala_parou", 1.5)), ["speech_stopped"])
 
     def test_pi_turns_off_by_default_no_events(self):
         m = Maestro(Ajustes())

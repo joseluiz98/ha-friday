@@ -1885,6 +1885,9 @@ class TestDoisFeixesLigacao(TestXvf3800):
         with contextlib.redirect_stdout(buf):
             s.evento("palavra", dict(self.PALAVRA))
             s.evento("conectou")
+        # 08/12: with no speech running, the connection sends the word's own turn; the tests look at what follows it
+        self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"])
+        F.mensagens.clear()
         return s, self._linhas(buf.getvalue())
 
     async def test_two_beam_mode_decided_at_connect(self):
@@ -1915,6 +1918,26 @@ class TestDoisFeixesLigacao(TestXvf3800):
         linhas = self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
         self.assertNotIn("pi_turns", F.conexoes[-1].dados)
         self.assertEqual(next(l["two_beam_mode"]["reason"] for l in linhas if "two_beam_mode" in l), "not_permitted")
+
+    async def test_request_ended_before_connect_sends_the_pair_and_closes_the_window(self):
+        import contextlib, io
+        for before_opening in (True, False):  # claim delay: the segment ends before the conversation opens
+            s = self._satelite()
+            F.mensagens.clear()
+            with contextlib.redirect_stdout(io.StringIO()):
+                s.evento("fala_comecou")
+                if before_opening:
+                    s.evento("fala_parou")
+                s.evento("palavra", dict(self.PALAVRA))
+                if not before_opening:
+                    s._fim_payload, _ = s.ouvido.fala("fala_parou", fs.time.monotonic(), False, *s._beam_deg())
+                    s.evento("fala_parou")
+                self.assertEqual(F.mensagens, [])  # not connected yet
+                s.evento("conectou")
+            self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"], before_opening)
+            self.assertEqual(F.mensagens[-1][1]["by"], "pause")
+            self.assertFalse(s.janela_pi.aberta)
+            self.assertIsNone(s._fim_payload)
 
     async def test_speech_stopped_payload_has_stats_and_reason(self):
         s, _ = self._conversa()
@@ -1972,7 +1995,7 @@ class TestDoisFeixesLigacao(TestXvf3800):
         linhas += self._imprimindo(tres_turnos)
         resumos = [l["two_beam_summary"] for l in linhas if "two_beam_summary" in l]
         self.assertEqual(len(resumos), 1)
-        self.assertEqual((resumos[0]["turns"], resumos[0]["by"]["pause"], resumos[0]["release"]), (3, 3, "closed"))
+        self.assertEqual((resumos[0]["turns"], resumos[0]["by"]["pause"], resumos[0]["release"]), (4, 4, "closed"))  # +1: the word's
         self.assertEqual(resumos[0]["frames"]["caller"], 12)
         chaves = {k for l in linhas for k in l if k.startswith("two_beam")}
         self.assertEqual(chaves, {"two_beam_mode", "two_beam_summary"})  # never per-frame lines
@@ -2065,8 +2088,8 @@ class TestDoisFeixesLigacao(TestXvf3800):
         s._fim_payload, _ = s.ouvido.fala("fala_parou", t + 1, False, *s._beam_deg())
         s.evento("fala_parou")  # the detector's own stop is swallowed by the recado
         resumo = s.ouvido.fechar(t + 2, 1.0, "closed")["two_beam_summary"]
-        self.assertEqual(resumo["turns"], 1)
-        self.assertEqual(sum(resumo["by"].values()), 1)
+        self.assertEqual(resumo["turns"], 2)  # the word's turn at connect, then this one
+        self.assertEqual(sum(resumo["by"].values()), 2)
 
     async def test_follow_up_reaim_is_dropped_when_the_turn_began_meanwhile(self):
         s, _ = self._conversa()

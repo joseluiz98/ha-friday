@@ -105,6 +105,8 @@ class Maestro:
         self.mudo_software = False  # v0.3.7: mudo pela config; o anel leva o bit do mudo (sem ele, o programa o retém)
         self._prazo = None  # (motivo, instante)
         self.pi_turns = False  # two-beam: the Pi's speech start/stop drive the bot's turns (set by turnos_pi at connect)
+        self._connected = False  # 08/12: this conversation's `conectou` already arrived
+        self._start_sent = False  # 08/12: a `speech_started` already went out before it
         self._alguem_falando = False
         self._fala_desde = None  # R13: instante em que a fala contínua atual começou
         # 25/11: what the speech detector hears now, in any state (even while a recado ignores it), and since when; a
@@ -471,7 +473,10 @@ class Maestro:
     def _aviso(self, e, tipo):
         """D7: em conversa sussurrada aberta, o início/fim da fala vai ao bot (o Live roda sem VAD do servidor)."""
         # revisão final (20/10): só com a conexão aberta; o que aconteceu antes vai no `conectou`
-        return [("avisar_bot", tipo)] if (self.whisper or self.pi_turns) and e == OUVINDO else []
+        if not ((self.whisper or self.pi_turns) and e == OUVINDO):
+            return []
+        self._start_sent = self._start_sent or tipo == "speech_started"
+        return [("avisar_bot", tipo)]
 
     def _da_conversa(self, como):
         return self._abertura is not None and self._abertura["como_abriu"] == como
@@ -659,6 +664,7 @@ class Maestro:
                 return []
             return self._abrir(agora, "botao" if e == PARADA else self._abertura["como_abriu"])
         if nome == "conectou":
+            first, self._connected = not self._connected, True
             if e == CONECTANDO:
                 self.estado = OUVINDO
             if self.whisper and e in ABERTO:
@@ -669,9 +675,15 @@ class Maestro:
                         self._prazo = None
                     return [("avisar_bot", "speech_started")]
                 return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]
-            if self.pi_turns and e in ABERTO:  # two-beam: the turn opens only if someone is speaking right now
-                return [("avisar_bot", "speech_started")] if self._alguem_falando else []
-            return []
+            if not (self.pi_turns and e in ABERTO and first) or self._start_sent or self._recado or self._mic_fechado:
+                return []
+            if self._alguem_falando:  # two-beam: the stop comes from the speech detector's own end
+                return [("avisar_bot", "speech_started")]
+            if not self._da_conversa("palavra"):
+                return []
+            # 08/12: the word and what came with it ended while connecting. As without Pi-driven turns (the MK1), all
+            # of it goes to the model, which decides; no guess whether there was a request. Deadlines stay as armed.
+            return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]
         if nome == "fala_quem_chamou":  # two-beam: the caller is speaking: never ages into the continuous-sound cutoff
             if e in ABERTO and self._alguem_falando:
                 self._fala_desde = agora
