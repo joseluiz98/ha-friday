@@ -32,7 +32,9 @@ DESC_SEARCH_SKILLS = ("Procura, por assunto, entre as habilidades ensinadas que 
                       "conversa. Devolve id, nome e descrição.")
 CATALOG_HEADER = ("Habilidades que pessoas da casa ensinaram a você (a receita completa de cada uma vem pela "
                   "ferramenta read_skill; podem não se aplicar a esta conversa):")
-NOT_RUN_DETAIL = "ferramenta da própria voz; o run_skill executa só as do Home Assistant"
+NOT_RUN_DETAIL = "ferramenta da própria voz; o run_skill executa as do Home Assistant e as de volume"
+NO_VOLUME_DETAIL = "nesta conversa não há volume para ajustar"
+UNCONFIRMED_VOLUME_DETAIL = "o volume não foi confirmado"
 SKIPPED_DETAIL = "o volume foi pedido nesta conversa; o da habilidade não se aplica desta vez"
 SCHEDULED_DETAIL = "é aplicado quando a fala desta resposta terminar"
 CUT_NOTE = " [texto cortado]"
@@ -398,7 +400,7 @@ def run_results(planned, outcomes, name="", description=""):
         if p["when"] == "skip":
             status, detail = "skipped", SKIPPED_DETAIL
         elif not p["run"]:
-            status, detail = "not_run", NOT_RUN_DETAIL
+            status, detail = "not_run", NO_VOLUME_DETAIL if p["tool"] == VOLUME_TOOL else NOT_RUN_DETAIL
         elif p["when"] == "after_reply" and outcomes.get(i, (True, ""))[0]:
             status, detail = "scheduled", SCHEDULED_DETAIL
         else:

@@ -277,6 +277,8 @@ class TestRunPlanVolume(unittest.TestCase):
         self.assertEqual([p["run"] for p in plan], [False, True, True, False])
         r = vs.run_results(plan, {1: (True, "ok"), 2: (True, "ok")})
         self.assertEqual([s["status"] for s in r["steps"]], ["not_run", "ok", "ok", "not_run"])
+        self.assertEqual(r["steps"][0]["detail"], "nesta conversa não há volume para ajustar")
+        self.assertEqual(r["steps"][3]["detail"], "nesta conversa não há volume para ajustar")
 
     def test_requested_volume_keeps_the_scale(self):
         self.assertIsNone(vs.requested_volume({"id": "k1"}))
@@ -503,7 +505,8 @@ class TestExecucao(unittest.TestCase):
         self.assertEqual([p["run"] for p in plano], [True, False, True])
         res = vs.run_results(plano, {0: (True, "ok"), 2: (False, "boom" * 200)}, "Modo Leitura")
         self.assertEqual([s["status"] for s in res["steps"]], ["ok", "not_run", "failed"])
-        self.assertEqual(res["steps"][1]["detail"], "ferramenta da própria voz; o run_skill executa só as do Home Assistant")
+        self.assertEqual(res["steps"][1]["detail"],
+                         "ferramenta da própria voz; o run_skill executa as do Home Assistant e as de volume")
         self.assertEqual(res["steps"][2]["detail"], "boom" * 200)
         self.assertEqual(res["skill"], "Modo Leitura")
 

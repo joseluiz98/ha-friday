@@ -1615,6 +1615,7 @@ async def bot(runner_args: RunnerArguments):
             return
         asked = vs.requested_volume(params.arguments)
         if asked is not None:  # o volume pedido agora também substitui um que ainda esperava o fim da fala
+            volume_set[0] = True  # e vale para o resto da conversa; nesta execução quem manda é o `volume=`
             deferred_volume.clear()
         plano = vs.run_plan(skill, nomes_mcp, volume=asked, volume_already_set=volume_set[0],
                             can_set_volume=eh_satelite)
@@ -1636,10 +1637,11 @@ async def bot(runner_args: RunnerArguments):
                 command = dict(sm.args_volume(args), acao="volume")
                 r = sm.resultado_volume(await comandar_pi(command))
             except Exception as e:
-                return False, str(e)
+                logger.warning(f"[{sessao}] run_skill volume {args} falhou: {type(e).__name__}: {e}")
+                return False, vs.UNCONFIRMED_VOLUME_DETAIL
             logger.info(f"[{sessao}] run_skill volume {command} -> {r}")
             if not r["aplicado"]:
-                return False, r["erro"]
+                return False, vs.UNCONFIRMED_VOLUME_DETAIL
             return True, json.dumps({k: r[k] for k in ("volume", "posicao", "percentual")}, ensure_ascii=False)
 
         def defer_volume(args):

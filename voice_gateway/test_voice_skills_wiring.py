@@ -59,6 +59,19 @@ class TestFiacao(unittest.TestCase):
             self.assertIn(part, t)
         self.assertNotIn("portao_fala", t)  # a resposta silenciosa da ferramenta de volume seguraria a fala dela
 
+    def test_volume_asked_through_run_skill_is_remembered(self):
+        t = self.piece("if asked is not None:", "plano = vs.run_plan(")
+        self.assertIn("volume_set[0] = True", t)
+        self.assertIn("deferred_volume.clear()", t)
+
+    def test_failed_volume_step_gives_a_neutral_fact(self):
+        t = self.piece("async def set_volume(args):", "def defer_volume(args):")
+        self.assertEqual(t.count("return False, vs.UNCONFIRMED_VOLUME_DETAIL"), 2)
+        self.assertNotIn("str(e)", t)
+        self.assertNotIn('return False, r["erro"]', t)
+        import voice_skills as vs
+        self.assertEqual(vs.UNCONFIRMED_VOLUME_DETAIL, "o volume não foi confirmado")
+
     def test_person_volume_call_wins_from_its_start(self):
         t = self.piece("async def volume_do_satelite(params", "try:")
         self.assertIn("volume_set[0] = True", t)
