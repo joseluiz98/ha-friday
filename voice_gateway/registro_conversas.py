@@ -137,9 +137,9 @@ class Turnos:
             r = self._linha_do_portao(self._speaker_gate, agora)
             self._novo()
             return r
-        return self._linha_do_turno(agora)
+        return self._turn_line(agora)
 
-    def _linha_do_turno(self, agora: float):
+    def _turn_line(self, agora: float):
         """Fecha o turno pendente numa linha (com o que houver: pedido, fala dela, ferramentas) e começa outro."""
         self.numero += 1
         dur = int(round((agora - self._t_usuario) * 1000)) if self._t_usuario else None
@@ -158,13 +158,20 @@ class Turnos:
         porque o BotStoppedSpeaking nunca veio (ela só agiu): fecha-o aqui. Qualquer outro caso, não mexe."""
         if not self._ferramentas or self._ela:
             return None
-        return self._linha_do_turno(agora)
+        return self._turn_line(agora)
+
+    def inicio_de_fala(self, dados, agora: float):
+        """speech_started da Pi: primeiro fecha o turno só de ação (nova_fala), depois aplica a marca de TV da nova
+        fala (dois_feixes). Nessa ordem, a marca não cai na linha que está fechando."""
+        linha = self.nova_fala(agora)
+        self.dois_feixes(dados)
+        return linha
 
     def fechar(self, agora: float):
         """Fim da sessão: a linha pendente (ferramentas, pedido ou fala dela), se houver; senão None."""
         if not (self._ferramentas or self._usuario or self._ela):
             return None
-        return self._linha_do_turno(agora)
+        return self._turn_line(agora)
 
 
 def linha_avulsa(chave, sessao, alvo, pedido, resposta, erro, agora, whisper=False):
