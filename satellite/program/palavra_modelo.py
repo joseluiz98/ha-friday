@@ -16,6 +16,23 @@ def _mtime(caminho):
         return None
 
 
+def entrada_do_verificador(cfg):
+    """Nota base a partir da qual o verificador decide: o `limiar_verificador`, nunca acima do menor limiar de uma
+    palavra que tem verificador (08/12: palavra em 0,42 e verificador em 0,5 abriam conversa sem consultá-lo). A
+    entrada é uma só no openWakeWord, por isso vale o menor entre as palavras."""
+    limiares = [cfg.get("limiar_verificador"), cfg.get("limiar_palavra") if cfg.get("verificador") else None]
+    limiares += [e.get("limiar") for e in _extras(cfg) if e.get("verificador")]
+    validos = [x for x in limiares if isinstance(x, (int, float))]
+    return min(validos) if validos else None
+
+
+def ajustar(modelo, cfg):
+    """Aplica a entrada no modelo vivo: calibrar o limiar da palavra vale no quadro seguinte, sem recarregar."""
+    v = entrada_do_verificador(cfg)
+    if v is not None:
+        modelo.custom_verifier_threshold = v
+
+
 def chave(cfg):
     """Muda quando o .pkl é trocado no mesmo caminho (revisão final I2: o 2º cadastro aprovado) ou quando uma
     palavra extra entra, sai ou tem o .onnx trocado (spec 2026-10-24). NÃO inclui `modo` nem `limiar`: trocar o
@@ -78,7 +95,7 @@ def criar(fabrica, cfg, avisar, carregar=_carregar_pkl):
     conferência das chaves fica dentro do laço que carrega os modelos), então o modelo nasce só com o da Friday e o
     de cada extra entra depois em `custom_verifier_models`, que é o que o predict consulta. Um .pkl de extra quebrado
     é avisado e não tira o da Friday. O limiar do verificador é um só (custom_verifier_threshold) para todas."""
-    v, lv = cfg.get("verificador"), cfg.get("limiar_verificador")
+    v, lv = cfg.get("verificador"), entrada_do_verificador(cfg)
     extras = _verificadores_extras(cfg, avisar)
     kw = {"custom_verifier_threshold": lv} if (v or extras) else {}
     modelo, com = None, False

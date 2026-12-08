@@ -235,3 +235,28 @@ class TestVerificadorDaExtra(unittest.TestCase):
             self.assertNotEqual(pm.chave(sem), antes)
             os.utime(vs, ns=(os.stat(vs).st_mtime_ns + 10**9,) * 2)
             self.assertNotEqual(pm.chave(cfg), antes)
+class EntradaDoVerificadorTest(unittest.TestCase):
+    """08/12: com a palavra em 0,42 e o verificador a partir de 0,5, a conversa abria sem ele opinar."""
+    def cfg(self, **kw):
+        return {"verificador": "/v.pkl", "limiar_verificador": 0.5, "limiar_palavra": 0.6, "palavras_extras": [], **kw}
+
+    def test_acompanha_o_menor_limiar_de_palavra_com_verificador(self):
+        e = pm.entrada_do_verificador
+        self.assertEqual(e(self.cfg()), 0.5)
+        self.assertEqual(e(self.cfg(limiar_palavra=0.42)), 0.42)
+        self.assertEqual(e(self.cfg(limiar_verificador=0.3, limiar_palavra=0.42)), 0.3)
+        extra = {"nome": "sexta_feira", "arquivo": "/s.onnx", "limiar": 0.4, "modo": "ativa", "verificador": "/s.pkl"}
+        self.assertEqual(e(self.cfg(limiar_palavra=0.42, palavras_extras=[extra])), 0.4)
+        # palavra sem verificador não puxa a entrada para baixo
+        self.assertEqual(e(self.cfg(palavras_extras=[dict(extra, verificador=None)])), 0.5)
+        self.assertEqual(e(self.cfg(verificador=None, limiar_palavra=0.2, palavras_extras=[extra])), 0.4)
+
+    def test_ajustar_muda_o_modelo_sem_recarregar(self):
+        class M: custom_verifier_threshold = 0.5
+        m = M()
+        pm.ajustar(m, self.cfg(limiar_palavra=0.42))
+        self.assertEqual(m.custom_verifier_threshold, 0.42)
+        pm.ajustar(m, self.cfg(limiar_palavra=0.7))
+        self.assertEqual(m.custom_verifier_threshold, 0.5)
+
+
