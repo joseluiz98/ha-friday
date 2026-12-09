@@ -1,5 +1,7 @@
-"""Two CPU fixes for openWakeWord 0.6.0 on the satellite (Pi 3), applied to `AudioFeatures` before any Model is built.
-Each process that builds one calls `aplicar` itself (friday_satelite and the `spawn`ed ouvinte inherit nothing).
+"""Two CPU fixes for openWakeWord 0.6.0 on the satellite (Pi 3), applied to `AudioFeatures` before the Model is built.
+The two processes that listen live call `aplicar` themselves: friday_satelite and the `spawn`ed ouvinte, which inherits
+nothing. Other processes that build a Model (treino_verificador.py, run apart by the program) do not call it and run the
+upstream code: same features, more CPU.
 
 1. `_streaming_melspectrogram` (spec 2026-12-01-satellite-capture-realtime, Task 1): upstream copies the whole deque
    (160 000 samples) to use ~3 000, `list(self.raw_data_buffer)[-n-480:]` (utils.py:397), 39% of the capture on the MK2

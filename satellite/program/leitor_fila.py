@@ -63,9 +63,10 @@ class LeitorFila:
 
 
 class LimitaReset:
-    """Zera o modelo de palavra no máximo uma vez a cada `intervalo` s. O reset do openWakeWord recalcula ~40 embeddings
-    (trava a CPU); com a fila cheia cada `get()` avisaria descarte, e zerar a cada quadro nunca deixaria a fila esvaziar.
-    O primeiro descarte sempre zera."""
+    """Resets the wake word model at most once every `intervalo` s. With the queue full every `get()` reports a drop,
+    and each reset throws away what the model had heard: resetting at every frame would leave it nothing to detect on.
+    Upstream openWakeWord also recomputes the embeddings of 4 s of noise at each reset, which on its own would keep the
+    queue from draining; with `oww_patch` applied the reset only copies them. The first drop always resets."""
 
     def __init__(self, intervalo=5.0):
         self.intervalo = intervalo
