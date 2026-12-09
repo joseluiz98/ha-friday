@@ -6,6 +6,7 @@ import json
 import os
 import re
 import unittest
+from types import SimpleNamespace
 
 import satelite_modo as sm
 import takeover as to
@@ -13,6 +14,8 @@ import voice_skills as vs
 
 IN_CONTAINER = importlib.util.find_spec("pipecat") is not None  # pipecat only exists in the friday image
 if IN_CONTAINER:
+    from mcp.client.session_group import StreamableHttpParameters
+    from mcp.types import TextContent
     from pipecat.frames.frames import (
         InputAudioRawFrame,
         InputTextRawFrame,
@@ -24,6 +27,8 @@ if IN_CONTAINER:
         UserStartedSpeakingFrame,
         UserStoppedSpeakingFrame,
     )
+    from pipecat.services.llm_service import LLMService
+    from pipecat.services.mcp_service import MCPClient
 
     import whisper_mode as wm
     from test_whisper_mode import D, FakeLLM, audio_of, joined, ligar, numbered_frames
@@ -240,6 +245,50 @@ class GuardedToolsTest(unittest.IsolatedAsyncioTestCase):
         busy.supersede()
         found = [l.strip() for l in lines if "tool already ran" in l]
         self.assertEqual(found, ["takeover [voz-busy]: tool already ran"])
+
+
+@unittest.skipUnless(IN_CONTAINER, "needs pipecat: runs in the friday image (scripts/test-all.sh)")
+class SupersededHomeToolTest(unittest.IsolatedAsyncioTestCase):
+    """The Home Assistant tools through Pipecat's own path: schemas from `MCPClient.tools()`, handlers registered by the
+    model service, and the guard put on the client afterwards, as bot.py does. Only the MCP server session is fake."""
+
+    class Server:
+        def __init__(self):
+            self.calls = []
+
+        async def list_tools(self):
+            tool = SimpleNamespace(name="HassTurnOn", description="turns on",
+                                   input_schema={"type": "object", "properties": {}})
+            return SimpleNamespace(tools=[tool])
+
+        async def call_tool(self, name, arguments=None):
+            self.calls.append(name)
+            return SimpleNamespace(content=[TextContent(type="text", text="done")])
+
+    async def call(self, llm):
+        results = []
+
+        async def result_callback(result, *, properties=None):
+            results.append(result)
+
+        await llm._functions["HassTurnOn"].handler(SimpleNamespace(
+            function_name="HassTurnOn", arguments={}, tool_call_id="call-1", result_callback=result_callback))
+        return results
+
+    async def test_registered_handler_of_a_superseded_session_does_not_reach_the_server(self):
+        mcp = MCPClient(server_params=StreamableHttpParameters(url="http://127.0.0.1:9/api/mcp"))
+        server = self.Server()
+        mcp._active_session, mcp._session_requested = server, True  # already "connected": nothing opens a socket
+        tools = await mcp.tools()
+        session = to.Session("voz-x")
+        mcp._call_tool_text = session.mcp_call(mcp._call_tool_text)  # after the schemas exist, as in bot.py
+        llm = LLMService()
+        llm._register_advertised_tool_handlers(tools)  # what the service does with the context's tools
+        self.assertEqual(await self.call(llm), ["done"])  # control: this path does reach the server
+        self.assertEqual(server.calls, ["HassTurnOn"])
+        session.supersede()
+        self.assertEqual(await self.call(llm), [to.NOT_RUN_TEXT])
+        self.assertEqual(server.calls, ["HassTurnOn"])
 
 
 class WiringTest(unittest.TestCase):
