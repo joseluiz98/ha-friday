@@ -1971,6 +1971,20 @@ class TestDoisFeixesLigacao(TestXvf3800):
             s.evento("conectou")
         self.assertEqual(len(self._history_of(steps)), 1)
 
+    async def test_sound_carrying_on_from_a_closed_conversation_does_not_commit(self):
+        def steps(s, commits):
+            s.evento("fala_comecou")  # a TV that keeps going
+            s.evento("palavra", dict(self.PALAVRA))
+            s.evento("conectou")
+            commits.clear()
+            s.evento("botao", "vermelho")
+            s._ativacao_pendente = {"activation_id": None, "free_deg": 200.0, "beam": "auto"}
+            s.evento("palavra", dict(self.PALAVRA))
+            F.mensagens.clear()
+            s.evento("conectou")
+            self.assertEqual([m[0] for m in F.mensagens], ["speech_started"])  # the turn still opens
+        self.assertEqual(self._history_of(steps), [])
+
     async def test_whisper_pair_at_connect_still_commits_the_direction(self):
         def steps(s, commits):
             s.evento("palavra", {"whisper": True, "wake_word": "friday"})

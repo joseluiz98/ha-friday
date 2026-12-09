@@ -94,8 +94,9 @@ class Maestro:
         # 08/12: the speech detector's own state, in every state and across conversations (`_detector_falando` is
         # cleared at each close while the sound may go on, and some states ignore the events). Only `conectou` reads it.
         self._sound_running = False
-        # v0.4.15: the `speech_started` of the last event only replays speech that was over before the connection, with
-        # nobody speaking for the maestro: the program must not take it as the caller speaking (direction history)
+        # v0.4.15: the `speech_started` of the last event, sent at the connection with nobody speaking for the maestro
+        # (speech already over, or sound left running by a closed conversation): the program must not take it as the
+        # caller speaking (direction history)
         self.start_replays_ended_speech = False
         self._zerar()
 
@@ -697,6 +698,8 @@ class Maestro:
             if not self._da_conversa("palavra"):  # two-beam: the turn opens only if someone is speaking right now
                 return [("avisar_bot", "speech_started")] if self._alguem_falando else []
             if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
+                # nobody speaking for the maestro: sound carrying on from before a close, not this caller
+                self.start_replays_ended_speech = not self._alguem_falando
                 return [("avisar_bot", "speech_started")]
             # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again
             self.start_replays_ended_speech = not self._alguem_falando  # read before it is cleared
