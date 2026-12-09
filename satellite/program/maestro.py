@@ -91,6 +91,13 @@ class Maestro:
         self.rede_esgotada = False
         # o mudo foi apertado com a luz de rede acesa (tocou o som de erro): ao voltar a rede, desfaz o mudo
         self._mudo_na_falha = False
+        # 08/12: the speech detector's own state, in every state and across conversations (`_detector_falando` is
+        # cleared at each close while the sound may go on, and some states ignore the events). Only `conectou` reads it.
+        self._sound_running = False
+        # v0.4.15: the `speech_started` of the last event, sent at the connection with nobody speaking for the maestro
+        # (speech already over, or sound left running by a closed conversation): the program must not take it as the
+        # caller speaking (direction history)
+        self.start_replays_ended_speech = False
         self._zerar()
 
     def _zerar(self):
@@ -105,6 +112,8 @@ class Maestro:
         self.mudo_software = False  # v0.3.7: mudo pela config; o anel leva o bit do mudo (sem ele, o programa o retém)
         self._prazo = None  # (motivo, instante)
         self.pi_turns = False  # two-beam: the Pi's speech start/stop drive the bot's turns (set by turnos_pi at connect)
+        self._connected = False  # 08/12: this conversation's `conectou` already arrived
+        self._start_sent = False  # 08/12: a `speech_started` already went out before it
         self._alguem_falando = False
         self._fala_desde = None  # R13: instante em que a fala contínua atual começou
         # 25/11: what the speech detector hears now, in any state (even while a recado ignores it), and since when; a
@@ -136,6 +145,7 @@ class Maestro:
                 "net_exhausted": self.rede_esgotada}
 
     def evento(self, nome: str, agora: float, valor=None) -> list:
+        self.start_replays_ended_speech = False
         acoes = self._trata(nome, agora, valor)
         if self._sem_fim:
             acoes = [a for a in acoes if a != ("som", "fim")]
@@ -471,7 +481,10 @@ class Maestro:
     def _aviso(self, e, tipo):
         """D7: em conversa sussurrada aberta, o início/fim da fala vai ao bot (o Live roda sem VAD do servidor)."""
         # revisão final (20/10): só com a conexão aberta; o que aconteceu antes vai no `conectou`
-        return [("avisar_bot", tipo)] if (self.whisper or self.pi_turns) and e == OUVINDO else []
+        if not ((self.whisper or self.pi_turns) and e == OUVINDO):
+            return []
+        self._start_sent = self._start_sent or tipo == "speech_started"
+        return [("avisar_bot", tipo)]
 
     def _da_conversa(self, como):
         return self._abertura is not None and self._abertura["como_abriu"] == como
@@ -482,9 +495,17 @@ class Maestro:
         return (self._abertura is not None and self._abertura["como_abriu"] in ("palavra", "botao")
                 and self.ferramentas == 0)
 
+    def _reply_deadline(self, agora):
+        """The wait armed by an end of speech: how long she has to start answering."""
+        if self._espera_curta_vale():
+            return ("resposta_curta", agora + self.a.espera_resposta_s)
+        return ("resposta", agora + self.a.resposta_max_s)
+
     # ---- eventos
     def _trata(self, nome, agora, valor):
         e = self.estado
+        if nome in ("fala_comecou", "fala_parou"):  # before any state returns early
+            self._sound_running = nome == "fala_comecou"
         if nome == "tique":
             if self._recado_fim is not None and agora >= self._recado_fim:
                 # parou = quando ela de fato parou: os prazos contam dali
@@ -659,6 +680,9 @@ class Maestro:
                 return []
             return self._abrir(agora, "botao" if e == PARADA else self._abertura["como_abriu"])
         if nome == "conectou":
+            first = not self._connected
+            if e in ABERTO:  # a discarded connection may still report late (red button): it must not count
+                self._connected = True
             if e == CONECTANDO:
                 self.estado = OUVINDO
             if self.whisper and e in ABERTO:
@@ -669,9 +693,22 @@ class Maestro:
                         self._prazo = None
                     return [("avisar_bot", "speech_started")]
                 return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]
-            if self.pi_turns and e in ABERTO:  # two-beam: the turn opens only if someone is speaking right now
+            if not (self.pi_turns and e in ABERTO and first) or self._start_sent or self._recado or self._mic_fechado:
+                return []
+            if not self._da_conversa("palavra"):  # two-beam: the turn opens only if someone is speaking right now
                 return [("avisar_bot", "speech_started")] if self._alguem_falando else []
-            return []
+            if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
+                # nobody speaking for the maestro: sound carrying on from before a close, not this caller
+                self.start_replays_ended_speech = not self._alguem_falando
+                return [("avisar_bot", "speech_started")]
+            # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again
+            self.start_replays_ended_speech = not self._alguem_falando  # read before it is cleared
+            self._alguem_falando, self._fala_desde = False, None
+            # 08/12: the word and what came with it ended while connecting. As without Pi-driven turns (the MK1), all
+            # of it goes to the model, which decides; no guess whether there was a request.
+            if self._prazo and self._prazo[0] == "espera_inicial":  # it ended before the opening: now wait for her
+                self._prazo = self._reply_deadline(agora)
+            return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]
         if nome == "fala_quem_chamou":  # two-beam: the caller is speaking: never ages into the continuous-sound cutoff
             if e in ABERTO and self._alguem_falando:
                 self._fala_desde = agora
@@ -706,10 +743,7 @@ class Maestro:
             if self._segment_accepted:
                 self._silence_ref = ("resposta_curta", agora)
             if e in ABERTO and not self._ela_falando:
-                if self._espera_curta_vale():
-                    self._prazo = ("resposta_curta", agora + self.a.espera_resposta_s)
-                else:
-                    self._prazo = ("resposta", agora + self.a.resposta_max_s)
+                self._prazo = self._reply_deadline(agora)
                 if e == OUVINDO and self.a.close_mic_awaiting_reply:
                     self._mic_fechado = True
                     return self._aviso(e, "speech_stopped") + [("cortar", None), ("luz", "cerebro")]
@@ -793,6 +827,8 @@ class Maestro:
         if nome == "encerrar":  # 07/10: "parar" ou conversa que não é com ela; 15/10: motivo "agradecimento" (D6)
             if e == PARADA:
                 return []
+            if valor == "takeover":  # 08/12: another satellite took the activation: close now, silently
+                return self._fechar(agora, "takeover", som=None)
             if valor == "comando_casa" and (not self.a.no_follow_up_after_home_commands or self._alguem_falando):
                 return []  # 04/11: switch desligado ou alguém já falando: a conversa segue normal
             if valor in (None, "agradecimento") and self._fala_nova():  # 25/11: she closed over a new sentence

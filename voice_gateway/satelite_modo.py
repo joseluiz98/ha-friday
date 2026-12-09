@@ -2,6 +2,8 @@
 import re
 import time
 import unicodedata
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import local_config
 
@@ -10,6 +12,7 @@ DONO = local_config.owner()  # nome do dono da casa: fica na configuração loca
 _ID = re.compile(r"^sat-[0-9a-f]{6}$")
 MSG_ENTREGANDO = {"evento": "cerebro_entregando"}
 MSG_ENCERRAR = {"evento": "encerrar"}
+MSG_ENCERRAR_TAKEOVER = {"evento": "encerrar", "motivo": "takeover"}  # 08/12: another satellite took the activation
 # 07/10: informação, não ordem nem frase pronta (regra de autonomia da Friday).
 DESCRICAO_ENCERRAR = (
     "Encerra a conversa na hora: a sua fala é cortada, o microfone fecha e a conexão termina, "
@@ -97,6 +100,21 @@ MOTIVO_NAO_PERTURBE = "calada pelo não perturbe"
 # D27: "aprende a minha voz" compete com "lembrar de algo → cérebro" na instrução de sistema; o fato diz onde mora.
 FATO_APRENDIZAGEM = ("Existe um programa de aprendizagem de voz, local, que ensina a casa a reconhecer as palavras de "
                      "ativação de cada pessoa da casa (ferramentas aprendizagem_de_voz e comecar_aprendizagem_de_voz).")
+
+
+# 08/12: a voz não tem relógio; a conversa diz quando começou, no horário de Brasília. Sem locale pt_BR
+# na imagem, os nomes vêm desta tabela (segunda = 0, como weekday()).
+_WEEKDAYS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
+_MONTHS = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
+          "novembro", "dezembro")
+_BRASILIA_TZ = ZoneInfo("America/Sao_Paulo")
+
+
+def fato_data_hora(agora: datetime) -> str:
+    """Fato do início da conversa: dia da semana, data e hora em Brasília. `agora` tem de ser aware (UTC ou outro)."""
+    local = agora.astimezone(_BRASILIA_TZ)
+    return (f"Esta conversa começou em {_WEEKDAYS[local.weekday()]}, {local.day} de {_MONTHS[local.month - 1]} "
+            f"de {local.year}, às {local:%H:%M}, no horário de Brasília.")
 
 
 def music_fact(player, estado) -> str:
@@ -679,6 +697,12 @@ def pi_turns(body) -> bool:
 def voice_gate(body) -> bool:
     """Portão de voz (spec 2026-12-04 tv-proof): liga por padrão; só `voice_gate: false` da Pi o desliga."""
     return not (isinstance(body, dict) and body.get("voice_gate") is False)
+
+
+def claim_id(body) -> str | None:
+    """Id of the wake-word claim this connection came from (satellite offer); the arbiter may supersede it."""
+    v = body.get("claim_id") if isinstance(body, dict) else None
+    return v if isinstance(v, str) and v else None
 
 
 def activation_id(body) -> str | None:

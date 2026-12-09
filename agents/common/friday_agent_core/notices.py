@@ -77,6 +77,10 @@ def texto(kind: str, data: dict) -> str:
     if kind == "listen_beam_guard":
         if data.get("state") == "off":
             quando = _hora(data.get("retry_at"))
+            pauses = data.get("pauses")
+            if pauses is not None:
+                again = f"; tenta de novo às {quando}" if quando else ""
+                return f"{s} pausou {pauses} vezes na última hora os ajustes automáticos do lado de escuta{again}."
             ate = f" até {quando}" if quando else ""
             return f"{s} pausou os ajustes automáticos do lado de escuta{ate}."
         return f"{s} voltou a ajustar sozinho o lado de escuta."

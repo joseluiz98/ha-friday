@@ -30,6 +30,10 @@ PADROES = {
     # spec 2026-10-20: razão 2-6 kHz / 100-600 Hz (dB) a partir da qual a palavra é sussurro; None desliga.
     # 5,5 = calibração de 20/10 (dados_sussurro/calibracao_20261020.md)
     "whisper_min_ratio_db": 5.5,
+    # spec 2026-12-08 §6 (room_floor.py): sala quieta = piso de ruído abaixo deste valor (dBFS). Só nela a palavra vale
+    # como sussurro e o detector de fim de fala ouve com `quiet_gain_db` a mais (0 = sem ganho). None desliga a regra
+    # do sussurro (vale como antes) e o ganho
+    "quiet_floor_dbfs": -50.0, "quiet_gain_db": 12.0,
     # spec 2026-10-21 §6.2/§11: ducking da música (% do controle `Music` enquanto se fala; 0–25) e quanto
     # esperar depois do fim da conversa/alerta para a música voltar a 100%
     "music_duck_percent": 15, "music_restore_s": 1.0,
@@ -92,6 +96,7 @@ _REGRAS = {
     "espera_resposta_s": ((int, float), 2, 30),
     "verificador": ((str, type(None)), 1, 200), "limiar_verificador": ((int, float), 0.05, 0.99),
     "whisper_min_ratio_db": ((int, float, type(None)), -10, 40),
+    "quiet_floor_dbfs": ((int, float, type(None)), -90, -20), "quiet_gain_db": ((int, float), 0, 24),
     "music_duck_percent": ((int,), 0, 25), "music_restore_s": ((int, float), 0, 10),
     "agente_url": ((str, type(None)), 1, 200),
     "mudo": ((bool,), None, None), "sons_turno": ((bool,), None, None), "xvf_sys_delay": ((int,), 0, 256), "beam_lock": ((bool,), None, None),

@@ -445,3 +445,73 @@ class TestTurnModeNoRegistro(unittest.TestCase):
         tr = rc.Turnos("k", "s", "sat-1", pi_turns=True)
         tr.usuario("oi", t(1)); tr.ela("olá")
         self.assertEqual(tr.ela_parou(t(3))["turnMode"], "pi")
+
+
+class TestActionOnlyTurn(unittest.TestCase):
+    """Task 5 (08/12): ferramentas sem nenhuma fala dela não fecham o turno pelo BotStoppedSpeaking; a próxima
+    fala da Pi, ou o fim da sessão, fecham a linha pendente."""
+
+    def test_nova_fala_closes_tool_only_turn(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.ferramenta("x", "{}", "1")
+        r = tr.nova_fala(10.0)
+        self.assertEqual(r["tools"], [{"name": "x", "summary": "{}"}])
+        self.assertEqual(r["response"], "")
+        self.assertIsNone(tr.nova_fala(11.0))
+
+    def test_fechar_returns_pending_line_when_nova_fala_never_ran(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.ferramenta("x", "{}", "1")
+        r = tr.fechar(10.0)
+        self.assertEqual(r["tools"], [{"name": "x", "summary": "{}"}])
+        self.assertIsNone(tr.fechar(11.0))
+
+    def test_user_text_alone_is_not_closed_by_nova_fala(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.usuario("oi", t(1))
+        self.assertIsNone(tr.nova_fala(t(2)))
+        r = tr.fechar(t(3))
+        self.assertEqual(r["prompt"], "oi")
+
+    def test_tool_with_her_text_is_not_closed_by_nova_fala(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.ferramenta("x", "{}", "1")
+        tr.ela("Pronto.")
+        self.assertIsNone(tr.nova_fala(t(2)))
+        self.assertEqual(tr.ela_parou(t(3))["response"], "Pronto.")
+
+    def test_fechar_after_ela_parou_returns_none(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.usuario("oi", t(1)); tr.ela("olá")
+        tr.ela_parou(t(3))
+        self.assertIsNone(tr.fechar(t(4)))
+
+    def test_empty_session_writes_nothing(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        self.assertIsNone(tr.fechar(t(1)))
+        self.assertIsNone(tr.nova_fala(t(2)))
+
+
+    def test_user_text_and_tool_keep_prompt_on_nova_fala(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.usuario("apaga a luz", t(1))
+        tr.ferramenta("HassTurnOff", "light.sala", "1")
+        r = tr.nova_fala(t(2))
+        self.assertEqual(r["prompt"], "apaga a luz")
+        self.assertEqual(r["response"], "")
+        self.assertEqual(r["tools"], [{"name": "HassTurnOff", "summary": "light.sala"}])
+
+    def test_tv_flag_of_new_utterance_stays_out_of_closed_turn(self):
+        tr = rc.Turnos("k", "s", "sat-1")
+        tr.ferramenta("x", "{}", "1")
+        tr.dois_feixes({"frames": 5, "by": "pause", "tv_active": False})
+        r1 = tr.speech_start({"tv_active": True}, t(10))  # speech_started da nova fala
+        tr.dois_feixes({"frames": 2, "tv_active": False})  # speech_stopped dela
+        tr.usuario("oi", t(11)); tr.ela("olá")
+        r2 = tr.ela_parou(t(12))
+        self.assertEqual(r1["twoBeam"]["tv_active"], False)
+        self.assertEqual(r2["twoBeam"]["tv_active"], True)
+
+
+if __name__ == "__main__":
+    unittest.main()

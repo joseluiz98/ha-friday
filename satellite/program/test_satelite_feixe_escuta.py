@@ -102,13 +102,13 @@ class TestRodada1(Base2):
             self.assertIsNone(self.s.feixe.retentar_em)
             self.assertTrue(self.s.feixe.quer_ligado(time.time()))
             self.assertFalse([d for t, d in self.s.emissor.eventos if d.get("aviso") == "listen_beam_guard"])
-            self.s._parada_em = time.monotonic() - 15  # depois da carência: taxa baixa real derruba o feixe
+            self.s._parada_em = time.monotonic() - 15  # depois da carência: a taxa baixa passa a contar
+            seen = []
+            self.s.feixe.saude = lambda *a: seen.append(a) or []
             self.s._escuta_saude_em = -math.inf
             self.s.tique()
-            self.assertIsNotNone(self.s.feixe.retentar_em)
-            guardas = [d for t, d in self.s.emissor.eventos if d.get("aviso") == "listen_beam_guard"]
-            self.assertEqual(guardas[0]["state"], "off")
-            self.assertEqual(guardas[0]["reason"], "overload_rate")
+            self.assertEqual(seen[0][0], 0.5)
+            self.assertEqual([d for t, d in self.s.emissor.eventos if t == "aviso"], [])
 
     async def test_historico_pendente_nao_sobra_para_a_proxima_conversa(self):
         self.ligar_escuta()
@@ -335,6 +335,64 @@ class TestHistorico(Base2):
         self.assertEqual(reg.call_args[0][1:3], (30.0, "auto"))
 
 
+class TestAnnouncedDirection(Base2):
+    """The last announced direction survives a program restart (file next to the direction history)."""
+
+    def announced_file(self):
+        return os.path.join(os.path.dirname(self.arquivo), "listen_beam_announced.json")
+
+    def start_program_listening(self, deg):
+        """What the program does at start on an XVF3800: build the beam and learn from the history."""
+        with open(self.arquivo, "w") as f:
+            f.write("".join(json.dumps({"t": time.time(), "deg": deg, "beam": "auto"}) + "\n" for _ in range(12)))
+        self.s.xvf = Link()
+        self.s.cfg["listen_beam"] = True
+        self.s.emissor.eventos.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.s._escuta_init()
+        return [d["aviso"] for t, d in self.s.emissor.eventos if t == "aviso"], out.getvalue()
+
+    async def test_learned_only_once_across_restarts(self):
+        avisos, _ = self.start_program_listening(175.0)
+        self.assertEqual(avisos, ["listen_beam_learned"])
+        with open(self.announced_file()) as f:
+            self.assertEqual(json.load(f), {"deg": 175.0})
+        avisos, _ = self.start_program_listening(175.0)
+        self.assertEqual(avisos, [])
+        self.assertFalse(os.path.exists(self.announced_file() + ".tmp"))
+
+    async def test_restart_with_far_direction_is_moved_and_saved(self):
+        self.start_program_listening(175.0)
+        avisos, _ = self.start_program_listening(255.0)
+        self.assertEqual(avisos, ["listen_beam_moved"])
+        with open(self.announced_file()) as f:
+            self.assertEqual(json.load(f), {"deg": 255.0})
+
+    async def test_unchanged_direction_does_not_rewrite_the_file(self):
+        self.start_program_listening(175.0)
+        with mock.patch.object(fs.os, "replace", side_effect=AssertionError("rewritten")):
+            self.s._escuta_aprender(time.time(), time.monotonic())
+
+    async def test_unreadable_file_counts_as_nothing_announced_and_prints_one_line(self):
+        for content in ("{not json", "[1]", '{"deg": "x"}', '{"deg": true}', '{"deg": NaN}', "{}"):
+            with open(self.announced_file(), "w") as f:
+                f.write(content)
+            avisos, out = self.start_program_listening(175.0)
+            self.assertEqual(avisos, ["listen_beam_learned"], content)
+            self.assertEqual(out.count("listen_beam_announced_error"), 1, content)
+
+    async def test_missing_file_prints_nothing(self):
+        _, out = self.start_program_listening(175.0)
+        self.assertNotIn("listen_beam_announced_error", out)
+
+    async def test_unwritable_file_prints_one_line_and_never_raises(self):
+        os.mkdir(self.announced_file() + ".tmp")  # the temporary file cannot be opened
+        avisos, out = self.start_program_listening(175.0)
+        self.assertEqual(avisos, ["listen_beam_learned"])
+        self.assertEqual(out.count("listen_beam_announced_error"), 1)
+
+
 class TestCiclo(Base2):
     async def test_parada_resumes_and_routes_idle(self):
         self.ligar_escuta(theta=178.0)
@@ -374,17 +432,22 @@ class TestCiclo(Base2):
         morto = self.s.ouvinte
         morto.vivo_ = False
         self.s._roteado = 178.0
-        self.s.tique()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.s.tique()
+        self.assertIn('{"listen_beam_pause": "worker_dead", "retry_at": ', out.getvalue())
         self.assertEqual(morto.parado, 1)
         self.assertIsNone(self.s.ouvinte)
         self.assertEqual(self.s.feixe.motivo_desligado, "worker_dead")
         self.assertIn(None, self.roteios)
-        avisos = [d for t, d in self.s.emissor.eventos if t == "aviso"]
-        self.assertEqual(avisos[0]["aviso"], "listen_beam_guard")
-        self.assertEqual(avisos[0]["state"], "off")
+        self.assertEqual([d for t, d in self.s.emissor.eventos if t == "aviso"], [])
         # a guarda passa: o próximo tique cria um worker novo
         self.s.feixe.retentar_em = time.time() - 1
-        self.s.tique()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.s.tique()
+        self.assertIn('{"listen_beam_resume": "worker_dead"}', out.getvalue())
+        self.assertEqual([d for t, d in self.s.emissor.eventos if t == "aviso"], [])
         self.assertIsNotNone(self.s.ouvinte)
         self.assertIsNot(self.s.ouvinte, morto)
         self.assertTrue(self.s.feixe.ligado)
@@ -485,6 +548,31 @@ class TestWorkerEmAquecimento(Base2):
             self.s._escuta_saude_em = -math.inf
             self.s.tique()
         self.assertIsNone(self.s.feixe.retentar_em)
+
+
+class TestQueueDelayAfterConversation(Base2):
+    async def judged_delay(self, since_parada_s):
+        """The delay handed to the health check `since_parada_s` after a conversation closed."""
+        self.ligar_escuta()
+        w = Worker()
+        w.atraso_s = lambda: 3.0
+        self.s.ouvinte = w
+        seen = []
+        self.s.feixe.saude = lambda taxa, atraso_s, vivo, agora: seen.append(atraso_s) or []
+        self.s._parada_em = time.monotonic() - since_parada_s
+        self.s._escuta_saude_em = -math.inf
+        with mock.patch.object(self.s.resumo, "amostra") as summary:
+            self.s.tique()
+        return seen, summary
+
+    async def test_not_judged_during_the_grace_but_the_summary_keeps_the_raw_value(self):
+        seen, summary = await self.judged_delay(1.0)
+        self.assertEqual(seen, [0.0])
+        self.assertEqual(summary.call_args[0][1], 3.0)
+
+    async def test_judged_after_the_grace(self):
+        seen, _ = await self.judged_delay(fs.TAXA_GRACA_S + 1)
+        self.assertEqual(seen, [3.0])
 
 
 class TestTravaNaConversa(Base2):

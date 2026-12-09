@@ -204,6 +204,19 @@ def test_texto_guard_off_without_retry_at_has_no_time():
     )
 
 
+def test_texto_guard_with_pause_count():
+    sala = {"device": "satélite da sala", "state": "off", "reason": "overload_rate", "pauses": 3}
+    epoch = 1_700_000_000
+    hora = time.strftime("%H:%M", time.localtime(epoch))
+    assert texto("listen_beam_guard", {**sala, "retry_at": epoch}) == (
+        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta; "
+        f"tenta de novo às {hora}."
+    )
+    assert texto("listen_beam_guard", sala) == (
+        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta."
+    )
+
+
 def test_texto_unknown_kind_raises():
     with pytest.raises(ValueError):
         texto("nao_existe", {})

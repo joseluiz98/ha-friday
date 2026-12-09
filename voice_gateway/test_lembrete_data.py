@@ -1,7 +1,8 @@
 import unittest
-"""Datas dos lembretes (23/10/2026): a voz não sabe a data de hoje e o cérebro sabe. Em 22/10 às 23:20 a voz trocou o
+"""Desde 08/12 a voz também é avisada de quando a conversa começou (satelite_modo.fato_data_hora).
+Datas dos lembretes (23/10/2026): a voz não sabia a data de hoje e o cérebro sabe. Em 22/10 às 23:20 a voz trocou o
 "amanhã" do Alex por "24 de outubro" e o lembrete foi para o dia errado. Os dois lados precisam dizer o mesmo fato:
-a voz repassa datas nas palavras do Alex, o cérebro resolve, confere e diz o dia da semana.
+a voz repassa datas nas palavras do Alex, o cérebro resolve, confere e diz o dia da semana. A voz não resolve datas, mesmo sabendo quando a conversa começou.
 python3 -m unittest test_lembrete_data"""
 import os, re, unittest
 
@@ -26,10 +27,11 @@ def fato_das_datas():
 
 @unittest.skipUnless(os.path.exists(WS), "needs the production brain workspace (runs on the VM: scripts/test-all.sh)")
 class TestDataDoLembrete(unittest.TestCase):
-    def test_voz_sabe_que_nao_sabe_a_data(self):
+    def test_voice_passes_dates_in_the_owners_words(self):
         d = descricao_do_pedido()
-        self.assertIn("não sabe a data de hoje", d)
+        self.assertNotIn("não sabe a data de hoje", d)
         self.assertIn("amanhã", d)
+        self.assertIn("nas palavras", d)
 
     def test_voz_nao_pede_para_completar_o_pedido(self):
         # "com todo o contexto necessário" era o convite para a voz completar a data por conta própria
@@ -38,7 +40,7 @@ class TestDataDoLembrete(unittest.TestCase):
     def test_cerebro_tem_o_fato(self):
         f = fato_das_datas()
         self.assertTrue(f, "o AGENTS.md não tem o fato das datas dos lembretes")
-        for trecho in ("does not know today's date", "disagree", "midnight", "weekday"):
+        for trecho in ("does not resolve dates", "disagree", "midnight", "weekday"):
             self.assertIn(trecho, f)
 
     def test_fato_num_lugar_so(self):

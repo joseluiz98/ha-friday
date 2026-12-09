@@ -82,7 +82,7 @@ class ArbiterTest(unittest.IsolatedAsyncioTestCase):
         r = await arb.claim("A", claim("a1", -30))
         self.assertEqual(r["reason"], "only_one_heard")
         self.clock.advance(0.5)
-        late = await arb.claim("B", claim("b1", -20))
+        late = await arb.claim("B", claim("b1", -25))
         self.assertEqual((late["verdict"], late["reason"]), ("lost", "late"))
         self.assertEqual(late["round_id"], r["round_id"])
 
@@ -90,14 +90,114 @@ class ArbiterTest(unittest.IsolatedAsyncioTestCase):
         arb = self.make()
         r = await arb.claim("A", claim("a1", -30))
         self.clock.advance(0.35)
-        await arb.claim("B", claim("b1", -20, score=0.47))
+        await arb.claim("B", claim("b1", -25, score=0.47))
         rec = [l for l in self.logs if l.get("event") == "late_claim"]
         self.assertEqual(len(rec), 1)
         rec = rec[0]
         self.assertEqual((rec["sid"], rec["winner"], rec["round_id"]), ("B", "A", r["round_id"]))
         self.assertEqual(rec["delay_ms"], 350)
-        self.assertEqual((rec["score"], rec["voice_dbfs"]), (0.47, -20))
+        self.assertEqual((rec["score"], rec["voice_dbfs"]), (0.47, -25))
         self.assertIn("ts", rec)
+
+    async def won_by_a(self, **kw):
+        """A wins a round alone at -40 dBFS; the clock then sits 0.59 s after the round opened."""
+        self.taken = []
+        arb = self.make(on_takeover=lambda sid, cid: self.taken.append((sid, cid)), **kw)
+        first = await arb.claim("A", claim("a1", -40))
+        self.clock.advance(0.59)
+        return arb, first
+
+    def events(self, name):
+        return [l for l in self.logs if l.get("event") == name]
+
+    async def test_late_claim_much_louder_takes_over(self):
+        arb, first = await self.won_by_a()
+        late = await arb.claim("B", claim("b1", -34, lag_ms=410))
+        self.assertEqual((late["verdict"], late["reason"]), ("go", "takeover"))
+        self.assertEqual(late["round_id"], first["round_id"])
+        self.assertEqual(late["late_ms"], 590)
+        self.assertEqual(self.taken, [("A", "a1")])
+        (rec,) = self.events("takeover")
+        self.assertEqual((rec["round_id"], rec["sid"], rec["loser"], rec["delay_ms"], rec["gap_db"]),
+                         (first["round_id"], "B", "A", 590, 6.0))
+        (notice,) = self.events("late_claim")  # the notice itself is logged as any late one
+        self.assertEqual((notice["winner"], notice["voice_dbfs"], notice["lag_ms"]), ("A", -34, 410))
+
+    async def test_late_claim_under_margin_still_loses(self):
+        arb, _ = await self.won_by_a()
+        late = await arb.claim("B", claim("b1", -34.5))
+        self.assertEqual((late["verdict"], late["reason"]), ("lost", "late"))
+        self.assertNotIn("late_ms", late)
+        self.assertEqual((self.taken, self.events("takeover")), ([], []))
+
+    async def test_takeover_margin_counts_the_offsets(self):
+        arb, _ = await self.won_by_a(offsets={"A": 5})  # A counts as -35: B at -30 is only 5 dB above it
+        self.assertEqual((await arb.claim("B", claim("b1", -30)))["verdict"], "lost")
+        self.assertEqual(self.taken, [])
+
+    async def test_only_one_takeover_per_round(self):
+        arb, first = await self.won_by_a()
+        await arb.claim("B", claim("b1", -34))
+        again = await arb.claim("B", claim("b2", -34))
+        self.assertEqual(len(self.taken), 1)
+        self.assertEqual(again["verdict"], "go")  # same satellite twice: a new round, as before
+        self.assertNotEqual(again["round_id"], first["round_id"])
+
+    async def test_a_third_satellite_cannot_take_a_round_already_taken(self):
+        arb, _ = await self.won_by_a(sids=("A", "B", "C"), window_s=0.05)
+        await arb.claim("B", claim("b1", -34))
+        third = await arb.claim("C", claim("c1", -10))
+        self.assertEqual((third["verdict"], third["reason"]), ("lost", "late"))
+        self.assertEqual(self.taken, [("A", "a1")])
+
+    async def test_busy_late_claim_never_takes_over(self):
+        arb, _ = await self.won_by_a()
+        late = await arb.claim("B", claim("b1", -10, busy=True))
+        self.assertEqual((late["verdict"], late["reason"]), ("lost", "late"))
+        self.assertEqual(self.taken, [])
+
+    async def test_a_busy_winner_is_never_taken_over(self):
+        # A won inside its own open conversation: nothing could close it, so two conversations would be left
+        self.taken = []
+        arb = self.make(on_takeover=lambda sid, cid: self.taken.append((sid, cid)))
+        await arb.claim("A", claim("a1", -40, busy=True))
+        self.clock.advance(0.59)
+        late = await arb.claim("B", claim("b1", -10))
+        self.assertEqual((late["verdict"], late["reason"]), ("lost", "late"))
+        self.assertEqual((self.taken, self.events("takeover")), ([], []))
+        self.assertEqual(len(self.events("late_claim")), 1)
+
+    async def test_record_only_never_takes_over(self):
+        arb, _ = await self.won_by_a()
+        late = await arb.claim("B", claim("b1", -10, record_only=True))
+        self.assertEqual((late["verdict"], late["reason"]), ("go", "record_only"))
+        self.assertEqual(self.taken, [])
+
+    async def test_takeover_after_same_activation_window_is_a_new_round(self):
+        arb, first = await self.won_by_a()
+        self.clock.advance(1.5)
+        arb.presence("A")
+        new = await arb.claim("B", claim("b1", -10))
+        self.assertEqual((new["verdict"], new["reason"]), ("go", "only_one_heard"))
+        self.assertNotEqual(new["round_id"], first["round_id"])
+        self.assertEqual(self.taken, [])
+
+    async def test_a_failing_takeover_callback_still_answers(self):
+        def boom(sid, cid):
+            raise RuntimeError("callback")
+        arb = self.make(on_takeover=boom)
+        await arb.claim("A", claim("a1", -40))
+        with self.assertLogs(level="ERROR"):
+            late = await arb.claim("B", claim("b1", -34))
+        self.assertEqual(late["verdict"], "go")
+
+    async def test_lag_ms_goes_into_the_candidate_record(self):
+        arb = self.make()
+        await asyncio.gather(arb.claim("A", claim("a1", -30, lag_ms=120)), arb.claim("B", claim("b1", -24, lag_ms="x")))
+        (rec,) = [l for l in self.logs if "candidates" in l]
+        by_sid = {c["sid"]: c for c in rec["candidates"]}
+        self.assertEqual(by_sid["A"]["lag_ms"], 120)
+        self.assertNotIn("lag_ms", by_sid["B"])
 
     async def test_default_window_fits_the_satellites_old_budget(self):
         # satellites up to v0.4.4 give up after 0.3 s and act as `go`; a window near that budget would double-wake

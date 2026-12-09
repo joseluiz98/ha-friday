@@ -62,6 +62,7 @@ import anuncios as an
 import timer_voz as tvz
 import parar_timers as pt
 from arbitration import Arbiter, load_offsets
+import takeover as to
 import voice_gate as vg
 import whisper_mode as wm
 import memory_views as mv
@@ -135,7 +136,10 @@ ANNOUNCE_CACHE = an.Cache(os.environ.get("FRIDAY_ANNOUNCE_CACHE", "/srv/friday/s
 TOKEN_REMINDER_ARQ = os.environ.get("FRIDAY_TOKEN_REMINDER", "/srv/friday/state/reminder_webhook.token")
 # 04/11 (minor 13 de 19/10): conversas abertas e turnos do cérebro, para a porta de status e o agente do HA
 # Arbitragem entre satélites (spec 2026-11-16-satellite-arbitration): um árbitro por processo do gateway.
-ARBITRO = Arbiter(offsets=load_offsets(cc.arbitration_offsets_path()), log=cc.write_arbitration_record)
+# 08/12: avisos que perderam a conversa para um satélite que ouviu bem melhor; a sessão aberta por eles se registra
+SUPERSEDED = to.Superseded()
+ARBITRO = Arbiter(offsets=load_offsets(cc.arbitration_offsets_path()), log=cc.write_arbitration_record,
+                  on_takeover=lambda sid, claim_id: SUPERSEDED.mark(claim_id))
 ARBITRO_OFFSETS = cc.OffsetsReloader()
 # Presence (every 4 s per satellite) and claims (0.3 s budget) authenticate against this in-memory copy, refreshed in
 # the background; they never wait for the SMB read (final review 16/11).
@@ -184,9 +188,9 @@ def _brain_function(description: str) -> FunctionSchema:
         properties={
             "pedido": {
                 "type": "string",
-                "description": ("O pedido em português, com o que o " + DONO + " disse e o contexto da conversa. O cérebro tem o "
-                                "relógio de Brasília; a voz não sabe a data de hoje, então datas e horas chegam ao "
-                                "cérebro nas palavras do " + DONO + " (\"amanhã\", \"sexta às 9\")."),
+                "description": ("O pedido em português, com o que o " + DONO + " disse e o contexto da conversa. "
+                                "O cérebro resolve as datas: datas e horas chegam a ele nas palavras do " + DONO
+                                + " (\"amanhã\", \"sexta às 9\")."),
             }
         },
         required=["pedido"],
@@ -441,8 +445,15 @@ DEFINIR_COMODO_FUNCTION = FunctionSchema(
 _ID_SKILL_PROP = {"type": "string", "description": "Id da habilidade, como aparece na lista (k + 6 caracteres)."}
 READ_SKILL_FUNCTION = FunctionSchema(name="read_skill", description=vs.DESC_READ_SKILL,
                                      properties={"id": _ID_SKILL_PROP}, required=["id"])
-RUN_SKILL_FUNCTION = FunctionSchema(name="run_skill", description=vs.DESC_RUN_SKILL,
-                                    properties={"id": _ID_SKILL_PROP}, required=["id"])
+RUN_SKILL_FUNCTION = FunctionSchema(
+    name="run_skill", description=vs.DESC_RUN_SKILL,
+    properties={
+        "id": _ID_SKILL_PROP,
+        "volume_numero": {"type": "integer", "description": "Volume pedido pela pessoa para esta execução, na escala de "
+                                                           "1 a 10; ausente quando ela não pediu."},
+        "volume_percentual": {"type": "integer", "description": "O mesmo, de 0 a 100."},
+    },
+    required=["id"])
 SEARCH_SKILLS_FUNCTION = FunctionSchema(
     name="search_skills", description=vs.DESC_SEARCH_SKILLS,
     properties={"query": {"type": "string", "description": "Assunto da habilidade, em poucas palavras."}},
@@ -1004,11 +1015,12 @@ class SegurarFalaDepoisDoVolume(FrameProcessor):
 
 class SeguraAudioAteGemini(FrameProcessor):
     """Segura o áudio de entrada até o Gemini Live ficar pronto (ver retencao.py): sem isso a pré-gravação
-    do satélite, que chega no primeiro segundo, é descartada pelo Pipecat."""
+    do satélite, que chega no primeiro segundo, é descartada pelo Pipecat. Com `ativo=False` o áudio passa direto:
+    nas conversas dirigidas pela Pi quem segura é o PiSpeechTurns, que o solta dentro da janela do turno."""
 
-    def __init__(self, llm):
+    def __init__(self, llm, ativo: bool = True):
         super().__init__()
-        self._llm = llm
+        self._llm, self._ativo = llm, ativo
         self._ret = RetencaoDeAudio()
         self._vigia = None
 
@@ -1026,7 +1038,7 @@ class SeguraAudioAteGemini(FrameProcessor):
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
-        if isinstance(frame, InputAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
+        if self._ativo and isinstance(frame, InputAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
             for q in self._ret.entrar(frame, self._pronto()):
                 await self.push_frame(q, direction)
             if self._vigia is None and not self._pronto():
@@ -1078,6 +1090,23 @@ class RegistroObserver(BaseObserver):
                     GRAVADOR.enviar(linha)
         except Exception:
             logger.exception("falha ao gravar o turno no NDJSON")
+
+
+class DeferredVolumeObserver(BaseObserver):
+    """08/12: o volume de fechamento de uma habilidade espera a voz dela parar (voice_skills.DeferredVolume). `apply`
+    recebe o que venceu e não pode bloquear. Só olha a primeira passagem de cada quadro (padrão do RegistroObserver)."""
+
+    def __init__(self, deferred: vs.DeferredVolume, apply):
+        super().__init__()
+        self._deferred, self._apply = deferred, apply
+
+    async def on_push_frame(self, data: FramePushed):
+        if not data.first_push:
+            return
+        if isinstance(data.frame, BotStartedSpeakingFrame):
+            self._deferred.voice_started()
+        elif isinstance(data.frame, BotStoppedSpeakingFrame):
+            self._apply(self._deferred.voice_stopped())
 
 
 class ChamadasObserver(BaseObserver):
@@ -1332,6 +1361,7 @@ async def bot(runner_args: RunnerArguments):
         "language": Language.PT_BR,
         "system_instruction": SYSTEM_INSTRUCTION
         + ("\n\n" + sm.contexto_satelite(satelite_id, comodo, nao_perturbe[0], fato_musica, alarmes_fato) if eh_satelite else "")
+        + "\n\n" + sm.fato_data_hora(datetime.now(timezone.utc))  # 08/12: a voz não tem relógio; toda conversa leva o início
         + ("\n\n" + preferencias if preferencias else "")
         + ("\n\n" + catalogo if catalogo else "")
         + ("\n\n" + briefing if briefing else "")
@@ -1363,8 +1393,13 @@ async def bot(runner_args: RunnerArguments):
     logger.info(f"sessão do cérebro desta conexão: {sessao} (janela da voz: {LIVE_TRIGGER_TOKENS} tokens)")
     if eh_satelite:
         logger.info("quadros de fim de ferramenta: " + ", ".join(q.__name__ for q in _QUADROS_FIM_DE_FERRAMENTA))
+    takeover_session = to.Session(sessao)  # 08/12: substituída por outro satélite = nada entra, roda ou é falado
+    if mcp is not None:  # vale para as ferramentas do HA chamadas pelo modelo e para os passos do run_skill
+        mcp._call_tool_text = takeover_session.mcp_call(mcp._call_tool_text)
     estado = sp.EstadoDaConversa()
     chamadas = []  # chamadas de ferramenta da conversa (ChamadasObserver): fonte da habilidade ensinada por demonstração
+    deferred_volume = vs.DeferredVolume()  # 08/12: volume de fechamento de uma habilidade, à espera do fim da fala
+    volume_set = [False]  # a pessoa pediu volume nesta conversa: o das habilidades deixa de valer
 
     # 19/10 (caso real 13:59): o Gemini recebeu a resposta do cérebro e não falou; não havia registro do que ele
     # mandou de volta. Depois de cada entrega, as mensagens dele vão resumidas ao log até ela começar a falar.
@@ -1384,6 +1419,7 @@ async def bot(runner_args: RunnerArguments):
                 logger.exception("vigia do Gemini: falha ao resumir a mensagem")
         await _mensagem_original(message)
         if speech_cut.turn_complete(message):  # 21/11: the satellite reopens its mic at her stop, not after a 1.5 s wait
+            apply_deferred_volume_later(deferred_volume.reply_complete())
             try:
                 await avisar_pi({"evento": "resposta_completa"})
             except Exception:
@@ -1446,7 +1482,7 @@ async def bot(runner_args: RunnerArguments):
                                                 sm.MOTIVO_NAO_PERTURBE, datetime.now().timestamp(),
                                                 whisper=turnos.whisper))
                 return
-            if await sp.esperar_silencio(estado):
+            if not takeover_session.superseded and await sp.esperar_silencio(estado):
                 logger.info(f"cérebro [{sessao}] resposta em segundo plano entregue na conversa")
                 await avisar_pi(sm.MSG_ENTREGANDO)
                 if eh_satelite:
@@ -1538,7 +1574,7 @@ async def bot(runner_args: RunnerArguments):
 
     llm.register_function(
         "perguntar_ao_cerebro",
-        cerebro_desta_sessao,
+        takeover_session.tool(cerebro_desta_sessao),
         timeout_secs=FUNCAO_TIMEOUT_SECS,
         cancel_on_interruption=False,
     )
@@ -1577,24 +1613,49 @@ async def bot(runner_args: RunnerArguments):
         if skill is None:
             await params.result_callback({"erro": "não existe habilidade com esse id", "ids": [s.get("id") for s in lista]})
             return
-        plano = vs.run_plan(skill, nomes_mcp)
+        asked = vs.requested_volume(params.arguments)
+        if asked is not None:  # o volume pedido agora também substitui um que ainda esperava o fim da fala
+            volume_set[0] = True  # e vale para o resto da conversa; nesta execução quem manda é o `volume=`
+            deferred_volume.clear()
+        plano = vs.run_plan(skill, nomes_mcp, volume=asked, volume_already_set=volume_set[0],
+                            can_set_volume=eh_satelite)
 
-        async def um(i, passo):
+        async def call_mcp(step):
             if mcp is None:
-                return i, (False, "Home Assistant indisponível")
+                return False, "Home Assistant indisponível"
             try:
                 # _call_tool_text: método do Pipecat 1.12 (fixado na imagem); devolve o texto da resposta do MCP
-                texto = await mcp._call_tool_text(passo["tool"], passo["args"])
-                return i, (vs.call_succeeded(texto), texto)
+                texto = await mcp._call_tool_text(step["tool"], step["args"])
+                return vs.call_succeeded(texto), texto
             except Exception as e:
-                return i, (False, f"{type(e).__name__}: {e}")
+                return False, f"{type(e).__name__}: {e}"
 
-        executar = [(i, p) for i, p in enumerate(plano) if p["run"]]
-        if skill.get("ordered"):
-            saidas = [await um(i, p) for i, p in executar]
-        else:
-            saidas = await asyncio.gather(*[um(i, p) for i, p in executar])
-        r = vs.run_results(plano, dict(saidas), skill["name"])
+        async def set_volume(args):
+            if takeover_session.superseded:  # este caminho não passa pela guarda das ferramentas
+                return False, to.NOT_RUN_TEXT
+            try:
+                command = dict(sm.args_volume(args), acao="volume")
+                r = sm.resultado_volume(await comandar_pi(command))
+            except Exception as e:
+                logger.warning(f"[{sessao}] run_skill volume {args} falhou: {type(e).__name__}: {e}")
+                return False, vs.UNCONFIRMED_VOLUME_DETAIL
+            logger.info(f"[{sessao}] run_skill volume {command} -> {r}")
+            if not r["aplicado"]:
+                return False, vs.UNCONFIRMED_VOLUME_DETAIL
+            return True, json.dumps({k: r[k] for k in ("volume", "posicao", "percentual")}, ensure_ascii=False)
+
+        def defer_volume(args):
+            if takeover_session.superseded:
+                return False, to.NOT_RUN_TEXT
+            try:
+                deferred_volume.add(sm.args_volume(args))
+            except ValueError as e:
+                return False, str(e)
+            return True, ""
+
+        saidas = await vs.execute_plan(plano, skill.get("ordered"), call_mcp, set_volume, defer_volume,
+                                       asked=asked is not None, person_set=lambda: volume_set[0])
+        r = vs.run_results(plano, saidas, skill["name"], skill.get("description", ""))
         logger.info(f"[{sessao}] run_skill {skill['name']}: " + json.dumps([x["status"] for x in r["steps"]]))
         await _registrar_uso(skill["id"])
         await params.result_callback(r)
@@ -1603,10 +1664,10 @@ async def bot(runner_args: RunnerArguments):
         await params.result_callback({"habilidades": vs.search(vs.load(), params.arguments.get("query", ""))})
 
     if habilidades:
-        llm.register_function("read_skill", read_skill)
-        llm.register_function("run_skill", run_skill, cancel_on_interruption=False, timeout_secs=60)
+        llm.register_function("read_skill", takeover_session.tool(read_skill))
+        llm.register_function("run_skill", takeover_session.tool(run_skill), cancel_on_interruption=False, timeout_secs=60)
         if cortou:
-            llm.register_function("search_skills", search_skills)
+            llm.register_function("search_skills", takeover_session.tool(search_skills))
 
     async def encerrar_conversa(params: FunctionCallParams):
         segurando = pelo_telegram.segurando(na_janela[0] + estado.pendentes)
@@ -1651,7 +1712,26 @@ async def bot(runner_args: RunnerArguments):
 
     portao_fala = sm.PortaoDeFala(sempre=True)  # 12/11: o marcador também sai em conversa comum
 
+    async def apply_deferred_volume(pending):
+        """O volume de fechamento de uma habilidade, depois da fala. Nada se a conversa acabou, se outro satélite a
+        tomou ou se a pessoa pediu volume."""
+        try:
+            for args in pending:
+                if takeover_session.superseded or not estado.aberta or volume_set[0]:
+                    return
+                command = dict(args, acao="volume")
+                r = sm.resultado_volume(await comandar_pi(command))
+                logger.info(f"[{sessao}] volume de fechamento {command} -> {r}")
+        except Exception:
+            logger.exception(f"[{sessao}] volume de fechamento: falha ao aplicar")
+
+    def apply_deferred_volume_later(pending):
+        if pending:  # em tarefa: a resposta da Pi não pode segurar quem lê o Gemini nem o observer
+            _manter(asyncio.create_task(apply_deferred_volume(pending)))
+
     async def volume_do_satelite(params: FunctionCallParams):
+        volume_set[0] = True  # já no começo: as chamadas podem correr junto com um run_skill
+        deferred_volume.clear()
         try:
             comando = dict(sm.args_volume(params.arguments), acao="volume")
         except ValueError as e:
@@ -1727,7 +1807,7 @@ async def bot(runner_args: RunnerArguments):
         await params.result_callback(r)
 
     if apresentacao:  # só a conversa de apresentação tem a ferramenta
-        llm.register_function("definir_comodo", definir_comodo)
+        llm.register_function("definir_comodo", takeover_session.tool(definir_comodo))
 
     async def instalar_atualizacao(params: FunctionCallParams):
         r = sm.resultado_instalar_atualizacao(await pedir_instalacao(satelite_id))
@@ -1735,19 +1815,20 @@ async def bot(runner_args: RunnerArguments):
         await params.result_callback(r)
 
     if eh_satelite:
-        llm.register_function("encerrar_conversa", encerrar_conversa)
-        llm.register_function("instalar_atualizacao", instalar_atualizacao)
-        llm.register_function("mandar_resposta_pelo_telegram", mandar_resposta_pelo_telegram,
+        llm.register_function("encerrar_conversa", takeover_session.tool(encerrar_conversa))
+        llm.register_function("instalar_atualizacao", takeover_session.tool(instalar_atualizacao))
+        llm.register_function("mandar_resposta_pelo_telegram", takeover_session.tool(mandar_resposta_pelo_telegram),
                               cancel_on_interruption=False)
-        llm.register_function("nao_perturbe", alternar_nao_perturbe)
-        llm.register_function("volume_do_satelite", volume_do_satelite, cancel_on_interruption=False)
+        llm.register_function("nao_perturbe", takeover_session.tool(alternar_nao_perturbe))
+        llm.register_function("volume_do_satelite", takeover_session.tool(volume_do_satelite), cancel_on_interruption=False)
         for nome_da_ferramenta in sm.ACAO_DA_FERRAMENTA:
-            llm.register_function(nome_da_ferramenta, timer_do_satelite)
+            llm.register_function(nome_da_ferramenta, takeover_session.tool(timer_do_satelite))
         # um "ok" dito por cima não pode cancelar o comando depois de ele já ter ido aos satélites
-        llm.register_function("parar_timers", parar_timers, cancel_on_interruption=False)
-        llm.register_function("aprendizagem_de_voz", aprendizagem_de_voz)
+        llm.register_function("parar_timers", takeover_session.tool(parar_timers), cancel_on_interruption=False)
+        llm.register_function("aprendizagem_de_voz", takeover_session.tool(aprendizagem_de_voz))
         # um "ok" dito por cima não pode cancelar o comando depois de a Pi já ter agendado (D28)
-        llm.register_function("comecar_aprendizagem_de_voz", comecar_aprendizagem_de_voz, cancel_on_interruption=False)
+        llm.register_function("comecar_aprendizagem_de_voz", takeover_session.tool(comecar_aprendizagem_de_voz),
+                              cancel_on_interruption=False)
 
     context = LLMContext()
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(context)
@@ -1755,6 +1836,7 @@ async def bot(runner_args: RunnerArguments):
     # D7/D8: conversa sussurrada = turnos dirigidos pela Pi e voz do TTS sussurrado (whisper_mode.py)
     turnos_pi = wm.PiSpeechTurns(ready=lambda: bool(getattr(llm, "_ready_for_realtime_input", True)),
                                  preroll=(llm, 1.5, 0.5) if pi_turns else None,
+                                 widen_preroll=lambda s: setattr(llm, "_user_audio_preroll_secs", s),
                                  sat_id=satelite_id) if turnos_pi_ativos else None
 
     def ao_registrar_portao(rec, n):
@@ -1793,15 +1875,17 @@ async def bot(runner_args: RunnerArguments):
     pipeline = Pipeline(
         [
             transport.input(),
-            SeguraAudioAteGemini(llm),
+            SeguraAudioAteGemini(llm, ativo=not turnos_pi_ativos),
             TextoDigitadoParaGemini(),
             user_aggregator,
             SinaisDaConversa(estado, ao_falar=vigia_fala),
             *([turnos_pi] if turnos_pi else []),
             *([portao] if portao else []),
+            to.DropSupersededInput(takeover_session),
             llm,
             SegurarFalaDepoisDoVolume(portao_fala, sessao, ao_decidir=portao_decidiu),
             *([voz_sussurrada] if voz_sussurrada else []),
+            to.DropSupersededOutput(takeover_session),
             transport.output(),
             assistant_aggregator,
         ]
@@ -1816,6 +1900,7 @@ async def bot(runner_args: RunnerArguments):
         observers=[RegistroObserver(turnos, sem_resposta.respondeu if sem_resposta else None), UsageObserver(ab, sessao, arm, satelite_id if eh_satelite else None, settings_kwargs["model"]), ChamadasObserver(chamadas)]
                   + ([EntregaObserver(entrega.id)] if entrega else [])
                   + ([SinaisDoSatelite(avisar_pi, contador_pi)] if eh_satelite else [])
+                  + ([DeferredVolumeObserver(deferred_volume, apply_deferred_volume_later)] if eh_satelite else [])
                   + [PromessaObserver(sessao, contador_pi if eh_satelite else None, avisar_pi, avisar_gemini,
                                       lambda: na_janela[0] + estado.pendentes > 0)],
         # A inatividade é decidida em on_idle_timeout: com resposta do cérebro a caminho, a conversa fica.
@@ -1826,7 +1911,8 @@ async def bot(runner_args: RunnerArguments):
     )
     async def _vigiar_sem_resposta():
         await asyncio.sleep(sem_resposta.prazo_s + 0.1)
-        sem_resposta.verificar(time.monotonic(), ignorar=lambda: bool(portao and portao.ultimo_descartado))
+        sem_resposta.verificar(time.monotonic(),
+                               ignorar=lambda: takeover_session.superseded or bool(portao and portao.ultimo_descartado))
 
     if worker.rtvi:
         @worker.rtvi.event_handler("on_client_message")
@@ -1846,7 +1932,9 @@ async def bot(runner_args: RunnerArguments):
                 logger.info(f"fala cortada pela palavra [{sessao}]: geração em curso descartada={armou}")
                 await worker.queue_frames([_quadros.InterruptionWorkerFrame()])
             elif msg.type == "speech_started" and turnos_pi:  # D7: a Pi percebeu a fala (inclusive sussurrada)
-                turnos.dois_feixes(msg.data)
+                closed = turnos.speech_start(msg.data, datetime.now().timestamp())  # 08/12: turno só de ação
+                if closed:
+                    GRAVADOR.enviar(closed)
                 await turnos_pi.started()
             elif msg.type == "speech_stopped" and turnos_pi:
                 turnos.dois_feixes(msg.data)
@@ -1870,13 +1958,31 @@ async def bot(runner_args: RunnerArguments):
 
     ab_fim = []  # lista: o evento `end` do A/B sai uma vez só
 
+    # 08/12: outro satélite tomou esta ativação. A conexão é aceita e o satélite é avisado para fechar; recusar ou
+    # derrubar tocaria o som de erro nele.
+    connected = [False]
+
+    async def close_superseded():
+        await worker.queue_frames([_quadros.InterruptionWorkerFrame()])  # corta a fala já a caminho
+        await avisar_pi(sm.MSG_ENCERRAR_TAKEOVER)
+
+    def on_superseded():
+        takeover_session.supersede()
+        deferred_volume.clear()
+        if connected[0]:  # antes de conectar, o aviso sai no on_client_connected
+            _manter(asyncio.create_task(close_superseded()))
+
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         logger.info("cliente conectado")
+        connected[0] = True
         ATIVIDADE.opened(sessao)
         if eh_satelite:
             ARBITRO.set_busy(satelite_id, True)
         ab.start(sessao, arm, satelite_id if eh_satelite else None)
+        if takeover_session.superseded:  # substituída antes de conectar: sem contexto nem abertura, só o aviso para fechar
+            await avisar_pi(sm.MSG_ENCERRAR_TAKEOVER)
+            return
         if AQUECER_A_CADA_SECS > 0:
             aquecimento.append(asyncio.create_task(manter_cerebro_quente()))
         # satélite: nada de cumprimento; conversa aberta pela Pi: o que aconteceu (entrega ou timer), e ela fala
@@ -1901,16 +2007,24 @@ async def bot(runner_args: RunnerArguments):
             ab_fim.append(True)
             ab.end(sessao, arm)
         estado.aberta = False
+        deferred_volume.clear()
         await runner.cancel()
 
+    claim = sm.claim_id(corpo) if eh_satelite else None
     try:
+        SUPERSEDED.register(claim, on_superseded)  # roda na hora se o aviso já foi superado
         await runner.run()
     finally:
+        SUPERSEDED.unregister(claim)
         if not ab_fim:  # conversa encerrada sem o evento de desconexão (inatividade): fecha a janela do A/B
             ab_fim.append(True)
             ab.end(sessao, arm)
+        pending = turnos.fechar(datetime.now().timestamp())  # 08/12: turno pendente (ação sem fala, ou pedido sem resposta)
+        if pending:
+            GRAVADOR.enviar(pending)
         # Pedidos ao cérebro em andamento NÃO são cancelados: com a conversa fechada, viram push.
         estado.aberta = False
+        deferred_volume.clear()
         ATIVIDADE.closed(sessao)
         if eh_satelite:
             ARBITRO.set_busy(satelite_id, False)

@@ -11,13 +11,24 @@ SemVer needs a public API to decide what is breaking. Here it is **what the owne
 - re-flash an SD card or re-provision a device;
 - change a configuration (Home Assistant, `config.json`, `local.env`) for things to keep working;
 - lose a setting or a stored value;
-- lose an entity, service or event that automations use (a rename counts as a removal);
+- lose an entity, service or event, **whether or not anything uses it today** (a rename counts as a removal);
+- lose or rename a voice tool that a taught routine uses (routines are stored with the tool's name);
 - an `UPDATE_PROTOCOL` change that leaves devices on older stable releases unable to update
   (see `COMPAT_STABLE_RELEASES` in `agents/common/friday_agent_core/ota/constants.py`).
 
 The version number does not replace the compatibility contracts that already exist. `UPDATE_PROTOCOL`, the numbered
 satellite migrations (`satellite/migrations/NNNN_*.sh`) and the agent protocol (`docs/protocol.md`) keep their own
 numbers. The release version only says what the owner can expect.
+
+**Not breaking, but never silent:**
+
+- **A behaviour change** that needs nothing from the owner stays a PATCH and is listed under `## Behaviour changes`.
+- **A step the maintainer does in the house** outside the release (a package, a brain fact, a one-time script) does
+  not bump the number and is listed under `## House side`. If the owner has to do it, it is breaking.
+
+`scripts/public_surface.py` enforces what can be read from the sources (CI `release-notes` job and
+`scripts/test-all.sh`). It does not see names built at run time, behaviour changes or house steps: those are the
+author's and the reviewer's check on every PR.
 
 ## Which number to bump
 
@@ -57,9 +68,11 @@ Release notes follow the Home Assistant style, in this order:
 
 1. **Breaking changes**: what the owner must do, step by step. Always present when the major (or `0.MINOR`)
    is bumped; omitted otherwise.
-2. **New features**.
-3. **Fixes**.
-4. **Promotion gate (stable)**, on a pre-release: what has to be proven in alpha before promotion.
+2. **Behaviour changes**: what acts differently with nothing to do. Always present; "None." when empty.
+3. **New features**.
+4. **Fixes**.
+5. **House side**: steps done by the maintainer outside the release. Always present; "None." when empty.
+6. **Promotion gate (stable)**, on a pre-release: what has to be proven in alpha before promotion.
 
 ## Heavy release
 

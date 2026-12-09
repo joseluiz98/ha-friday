@@ -518,6 +518,28 @@ class TestFeixeDeEscuta(unittest.TestCase):
             self.assertNotIn("activation_id", c.dados_conexao("sat-1", {}, {"wake_word": "friday", "activation_id": v}))
 
 
+class TestQuietRoom(unittest.TestCase):
+    """spec 2026-12-08 §6: noise floor threshold and gain for the end-of-speech detector."""
+
+    def test_defaults(self):
+        self.assertEqual(c.PADROES["quiet_floor_dbfs"], -50.0)
+        self.assertEqual(c.PADROES["quiet_gain_db"], 12.0)
+
+    def test_floor_accepts_null_and_its_range(self):
+        for ok in (None, -90, -55.5, -20):
+            self.assertEqual(c.validar_mudancas(dict(c.PADROES), {"quiet_floor_dbfs": ok})["quiet_floor_dbfs"], ok)
+        for bad in (0, -91, -19, True, "-50"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                c.validar_mudancas(dict(c.PADROES), {"quiet_floor_dbfs": bad})
+
+    def test_gain_range(self):
+        for ok in (0, 6.5, 24):
+            self.assertEqual(c.validar_mudancas(dict(c.PADROES), {"quiet_gain_db": ok})["quiet_gain_db"], ok)
+        for bad in (-1, 25, None, True, "12"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                c.validar_mudancas(dict(c.PADROES), {"quiet_gain_db": bad})
+
+
 class TestPiTurnsSemTrava(unittest.TestCase):
     """Tarefa 13b: a chave `pi_turns_without_lock` (Pi, padrão ligada)."""
 

@@ -1,5 +1,5 @@
 """cd /srv/friday/app && python3 -m unittest test_voice_skills -v"""
-import json, os, tempfile, unittest
+import asyncio, json, os, tempfile, unittest
 import voice_skills as vs
 
 INV_TEXT = "Static Context:\n- names: Luz Quarto, Luz do quarto\n  domain: light\n  areas: Bedroom, Quarto\n"
@@ -205,6 +205,241 @@ class TestCatalogo(unittest.TestCase):
             self.assertNotIn(palavra, t)
 
 
+class TestCatalogRequest(unittest.TestCase):
+    def test_line_quotes_the_teaching_request(self):
+        sk, _ = vs.upsert([], boa(), NOW)
+        self.assertIn('; ensinada por Alex; pedido de quem ensinou, ao ensinar: "modo leitura é luz do quarto"',
+                      vs.catalog(sk)[0])
+
+    def test_no_request_no_suffix(self):
+        sk, _ = vs.upsert([], boa(original_request=""), NOW)
+        self.assertNotIn("pedido de quem ensinou", vs.catalog(sk)[0])
+
+    def test_request_is_cut_at_300_and_stays_on_one_line(self):
+        sk, _ = vs.upsert([], boa(original_request="a" * 299 + "bc"), NOW)
+        self.assertIn('ao ensinar: "' + "a" * 299 + 'b"', vs.catalog(sk)[0])
+        sk, _ = vs.upsert([], boa(original_request="bom dia\né isto"), NOW)
+        self.assertEqual(len(vs.catalog(sk)[0].splitlines()), 2)
+        self.assertEqual(vs.ORIGINAL_MAX, 300)
+
+    def test_three_long_requests_fit(self):
+        sk = []
+        for i in range(3):
+            sk, _ = vs.upsert(sk, boa(name=f"Rotina {i}", original_request="p" * 200), NOW)
+        self.assertFalse(vs.catalog(sk)[1])
+        self.assertEqual(vs.CATALOG_MAX, 2500)
+
+
+def vol(**kw):
+    return {"tool": "volume_do_satelite", "args": kw}
+
+
+def ha(area="Quarto"):
+    return {"tool": "intent__HassTurnOn", "args": {"area": area}}
+
+
+ROUTINE = {"steps": [vol(percentual=70), ha(), ha("Bedroom"), vol(percentual=60)]}
+MCP = {"intent__HassTurnOn"}
+
+
+def whens(plan):
+    return [p["when"] for p in plan]
+
+
+class TestRunPlanVolume(unittest.TestCase):
+    def test_closing_volume_waits_for_the_reply(self):
+        plan = vs.run_plan(ROUTINE, MCP)
+        self.assertEqual(whens(plan), ["now", "now", "now", "after_reply"])
+        self.assertTrue(all(p["run"] for p in plan))
+        self.assertEqual(set(plan[0]), {"tool", "args", "run", "when"})
+
+    def test_only_volume_routine_applies_now(self):
+        self.assertEqual(whens(vs.run_plan({"steps": [vol(numero=4), vol(percentual=60)]}, MCP)), ["now", "now"])
+
+    def test_asked_volume_goes_first_and_the_routine_ones_are_skipped(self):
+        plan = vs.run_plan(ROUTINE, MCP, volume={"numero": 3})
+        self.assertEqual(whens(plan), ["now", "skip", "now", "now", "skip"])
+        self.assertEqual(plan[0], {"tool": "volume_do_satelite", "args": {"numero": 3}, "run": True, "when": "now"})
+        self.assertEqual([p["run"] for p in plan], [True, False, True, True, False])
+        self.assertEqual(ROUTINE["steps"][0], vol(percentual=70))  # a receita guardada não muda
+
+    def test_asked_volume_wins_over_one_already_set(self):
+        plan = vs.run_plan(ROUTINE, MCP, volume={"percentual": 20}, volume_already_set=True)
+        self.assertEqual(whens(plan), ["now", "skip", "now", "now", "skip"])
+
+    def test_volume_already_set_skips_both(self):
+        plan = vs.run_plan(ROUTINE, MCP, volume_already_set=True)
+        self.assertEqual(whens(plan), ["skip", "now", "now", "skip"])
+        self.assertEqual([p["run"] for p in plan], [False, True, True, False])
+
+    def test_session_without_volume_does_not_run_it(self):
+        plan = vs.run_plan(ROUTINE, MCP, can_set_volume=False)
+        self.assertEqual([p["run"] for p in plan], [False, True, True, False])
+        r = vs.run_results(plan, {1: (True, "ok"), 2: (True, "ok")})
+        self.assertEqual([s["status"] for s in r["steps"]], ["not_run", "ok", "ok", "not_run"])
+        self.assertEqual(r["steps"][0]["detail"], "nesta conversa não há volume para ajustar")
+        self.assertEqual(r["steps"][3]["detail"], "nesta conversa não há volume para ajustar")
+
+    def test_requested_volume_keeps_the_scale(self):
+        self.assertIsNone(vs.requested_volume({"id": "k1"}))
+        self.assertIsNone(vs.requested_volume({"volume_numero": None}))
+        self.assertEqual(vs.requested_volume({"volume_numero": 3}), {"numero": 3})
+        self.assertEqual(vs.requested_volume({"volume_percentual": 0}), {"percentual": 0})
+        self.assertEqual(vs.requested_volume({"volume_numero": 3, "volume_percentual": 50}),
+                         {"numero": 3, "percentual": 50})  # a validação do volume recusa
+
+
+class TestRunResultsDetail(unittest.TestCase):
+    def test_carries_description_and_statuses(self):
+        plan = vs.run_plan(ROUTINE, MCP)
+        r = vs.run_results(plan, {0: (True, "v"), 1: (True, "ok"), 2: (False, "x")}, "Bom dia", "Conte uma curiosidade.")
+        self.assertEqual((r["skill"], r["description"]), ("Bom dia", "Conte uma curiosidade."))
+        self.assertEqual([s["status"] for s in r["steps"]], ["ok", "ok", "failed", "scheduled"])
+        self.assertEqual(r["steps"][3]["detail"], "é aplicado quando a fala desta resposta terminar")
+
+    def test_skipped_detail(self):
+        r = vs.run_results(vs.run_plan({"steps": [vol(numero=2)]}, MCP, volume_already_set=True), {})
+        self.assertEqual((r["steps"][0]["status"], r["steps"][0]["detail"]),
+                         ("skipped", "o volume foi pedido nesta conversa; o da habilidade não se aplica desta vez"))
+
+    def test_long_detail(self):
+        plan = vs.run_plan({"steps": [ha(), ha()]}, MCP)
+        r = vs.run_results(plan, {0: (True, "a" * 4000), 1: (True, "b" * 7000)})
+        self.assertEqual(r["steps"][0]["detail"], "a" * 4000)
+        self.assertEqual(r["steps"][1]["detail"], "b" * 6000 + " [texto cortado]")
+        self.assertEqual(vs.DETAIL_MAX, 6000)
+
+    def test_description_of_the_tool(self):
+        self.assertTrue(vs.DESC_RUN_SKILL.endswith(
+            "Passos de ferramentas da própria voz voltam como não executados, menos os de volume."))
+
+
+class TestDeferredVolume(unittest.TestCase):
+    A, B = {"percentual": 60}, {"numero": 2}
+
+    def setUp(self):
+        self.d = vs.DeferredVolume()
+        self.d.add(self.A)
+
+    def test_nothing_before_she_speaks(self):
+        self.assertEqual(self.d.reply_complete(), [])
+        self.assertEqual(self.d.voice_stopped(), [])
+
+    def test_complete_left_from_before_the_reply_does_not_count(self):
+        self.assertEqual(self.d.reply_complete(), [])
+        self.d.voice_started()
+        self.assertEqual(self.d.voice_stopped(), [])
+
+    def test_pause_does_not_fire(self):
+        self.d.voice_started()
+        self.assertEqual(self.d.voice_stopped(), [])
+        self.d.voice_started()
+        self.assertEqual(self.d.reply_complete(), [])  # completa, ainda falando
+        self.assertEqual(self.d.voice_stopped(), [self.A])
+
+    def test_complete_then_stop_once(self):
+        self.d.voice_started()
+        self.assertEqual(self.d.reply_complete(), [])
+        self.assertEqual(self.d.voice_stopped(), [self.A])
+        self.assertEqual(self.d.voice_stopped(), [])
+        self.assertEqual(self.d.reply_complete(), [])
+
+    def test_stop_then_complete_once(self):
+        self.d.add(self.B)
+        self.d.voice_started()
+        self.assertEqual(self.d.voice_stopped(), [])
+        self.assertEqual(self.d.reply_complete(), [self.A, self.B])
+        self.assertEqual(self.d.reply_complete(), [])
+
+    def test_voice_before_add_does_not_count(self):
+        d = vs.DeferredVolume()
+        d.voice_started()
+        d.add(self.A)
+        self.assertEqual(d.reply_complete(), [])
+        self.assertEqual(d.voice_stopped(), [])  # era a fala que já estava em curso
+        d.voice_started()
+        d.voice_stopped()
+        self.assertEqual(d.reply_complete(), [self.A])
+
+    def test_clear_empties(self):
+        self.d.voice_started()
+        self.d.clear()
+        self.assertEqual(self.d.reply_complete(), [])
+        self.assertEqual(self.d.voice_stopped(), [])
+
+    def test_session_ends_before_the_reply(self):
+        self.d.clear()
+        self.d.clear()
+        self.assertEqual((self.d.voice_started(), self.d.voice_stopped(), self.d.reply_complete()), (None, [], []))
+
+
+class TestExecutePlan(unittest.TestCase):
+    """A execução do run_skill: o que roda já, o que espera e um volume que a pessoa pede enquanto roda."""
+
+    def setUp(self):
+        self.log, self.person, self.deferred = [], False, vs.DeferredVolume()
+
+    def run_it(self, skill, volume=None, ordered=True, on_mcp=None, superseded=False):
+        plan = vs.run_plan(skill, MCP, volume=volume)
+
+        async def call_mcp(step):
+            self.log.append(("mcp", step["args"]["area"]))
+            if on_mcp:
+                on_mcp()
+            return True, "ok"
+
+        async def set_volume(args):
+            self.log.append(("volume", args))
+            return True, "feito"
+
+        def defer(args):
+            if superseded:
+                return False, "nada foi feito"
+            self.deferred.add(args)
+            return True, ""
+
+        out = asyncio.run(vs.execute_plan(plan, ordered, call_mcp, set_volume, defer,
+                                          asked=volume is not None, person_set=lambda: self.person))
+        return [s["status"] for s in vs.run_results(plan, out)["steps"]]
+
+    def fire(self):
+        self.deferred.voice_started()
+        self.deferred.reply_complete()
+        return self.deferred.voice_stopped()
+
+    def test_ordered_run_and_deferred(self):
+        self.assertEqual(self.run_it(ROUTINE), ["ok", "ok", "ok", "scheduled"])
+        self.assertEqual(self.log, [("volume", {"percentual": 70}), ("mcp", "Quarto"), ("mcp", "Bedroom")])
+        self.assertEqual(self.fire(), [{"percentual": 60}])
+
+    def test_unordered_runs_all_now_steps(self):
+        self.assertEqual(self.run_it(ROUTINE, ordered=False), ["ok", "ok", "ok", "scheduled"])
+        self.assertEqual(len(self.log), 3)
+
+    def test_person_changes_volume_while_the_routine_runs(self):
+        def person():
+            self.person = True
+        self.assertEqual(self.run_it(ROUTINE, on_mcp=person), ["ok", "ok", "ok", "skipped"])
+        self.assertEqual(self.fire(), [])
+
+    def test_person_changes_volume_before_a_later_volume_step(self):
+        def person():
+            self.person = True
+        skill = {"steps": [ha(), vol(percentual=70), ha("Bedroom")]}
+        self.assertEqual(self.run_it(skill, on_mcp=person), ["ok", "skipped", "ok"])
+        self.assertNotIn(("volume", {"percentual": 70}), self.log)
+
+    def test_asked_volume_still_applies_after_an_earlier_change(self):
+        self.person = True
+        self.assertEqual(self.run_it(ROUTINE, volume={"numero": 3}), ["ok", "skipped", "ok", "ok", "skipped"])
+        self.assertEqual(self.log[0], ("volume", {"numero": 3}))
+        self.assertEqual(self.fire(), [])
+
+    def test_superseded_session_schedules_nothing(self):
+        self.assertEqual(self.run_it(ROUTINE, superseded=True), ["ok", "ok", "ok", "failed"])
+        self.assertEqual(self.fire(), [])
+
+
 class TestBusca(unittest.TestCase):
     def test_search_acha_por_assunto_sem_acento(self):
         sk, _ = vs.upsert([], boa(), NOW)
@@ -270,8 +505,9 @@ class TestExecucao(unittest.TestCase):
         self.assertEqual([p["run"] for p in plano], [True, False, True])
         res = vs.run_results(plano, {0: (True, "ok"), 2: (False, "boom" * 200)}, "Modo Leitura")
         self.assertEqual([s["status"] for s in res["steps"]], ["ok", "not_run", "failed"])
-        self.assertEqual(res["steps"][1]["detail"], "ferramenta da própria voz; o run_skill executa só as do Home Assistant")
-        self.assertEqual(len(res["steps"][2]["detail"]), 300)
+        self.assertEqual(res["steps"][1]["detail"],
+                         "ferramenta da própria voz; o run_skill executa as do Home Assistant e as de volume")
+        self.assertEqual(res["steps"][2]["detail"], "boom" * 200)
         self.assertEqual(res["skill"], "Modo Leitura")
 
     def test_tool_schemas(self):

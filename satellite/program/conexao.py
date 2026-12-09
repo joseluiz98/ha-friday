@@ -7,7 +7,7 @@ from maestro import RECADO_PAUSA_S
 PEDACO_80MS = 2560
 QUADRO_20MS = 640  # 320 amostras S16 a 16 kHz
 BYTES_POR_S = 32000  # 16 kHz S16 mono
-MOTIVOS_ENCERRAR = ("agradecimento",)  # spec 2026-10-15 D6: só motivos conhecidos entram no registro
+MOTIVOS_ENCERRAR = ("agradecimento", "takeover")  # spec 2026-10-15 D6: só motivos conhecidos entram no registro
 VOICE_GATE_VERDICTS = ("accepted", "short", "ended", "dropped")  # spec 2026-12-06
 
 
