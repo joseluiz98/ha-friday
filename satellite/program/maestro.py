@@ -94,6 +94,9 @@ class Maestro:
         # 08/12: the speech detector's own state, in every state and across conversations (`_detector_falando` is
         # cleared at each close while the sound may go on, and some states ignore the events). Only `conectou` reads it.
         self._sound_running = False
+        # v0.4.15: the `speech_started` of the last event only replays speech that was over before the connection, with
+        # nobody speaking for the maestro: the program must not take it as the caller speaking (direction history)
+        self.start_replays_ended_speech = False
         self._zerar()
 
     def _zerar(self):
@@ -141,6 +144,7 @@ class Maestro:
                 "net_exhausted": self.rede_esgotada}
 
     def evento(self, nome: str, agora: float, valor=None) -> list:
+        self.start_replays_ended_speech = False
         acoes = self._trata(nome, agora, valor)
         if self._sem_fim:
             acoes = [a for a in acoes if a != ("som", "fim")]
@@ -695,6 +699,7 @@ class Maestro:
             if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
                 return [("avisar_bot", "speech_started")]
             # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again
+            self.start_replays_ended_speech = not self._alguem_falando  # read before it is cleared
             self._alguem_falando, self._fala_desde = False, None
             # 08/12: the word and what came with it ended while connecting. As without Pi-driven turns (the MK1), all
             # of it goes to the model, which decides; no guess whether there was a request.

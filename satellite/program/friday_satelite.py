@@ -830,7 +830,9 @@ class Satelite:
         elif tipo == "aviso_nao_atendido":
             asyncio.ensure_future(self._avisar_nao_atendido(arg))
         elif tipo == "avisar_bot":
-            if arg == "speech_started":  # Tarefa 12: o início da primeira fala grava a direção do disparo (uma vez)
+            # Tarefa 12: o início da primeira fala grava a direção do disparo (uma vez). A replayed start of speech
+            # already over at the connection does not: it may be a false wake, and the history keeps 7 days
+            if arg == "speech_started" and not self.maestro.start_replays_ended_speech:
                 self._commit_historico()
             if self.conexao:
                 dados = {}
@@ -1897,7 +1899,7 @@ class Satelite:
                 self.cfg["gravar_ambiente_ate"] = self.cfg["gravar_ambiente_janela"] = None  # só na memória
 
         leitor = LeitorFila(ler, ao_ler, avisar=aviso)
-        limita_reset = LimitaReset(5.0)  # 01/12 (review): o reset custa ~40 embeddings; no máximo um a cada 5 s
+        limita_reset = LimitaReset(5.0)  # 01/12 (review): no máximo um reset a cada 5 s (ver LimitaReset)
         leitor.iniciar()
         while True:
             pcm, conversa, descartou = leitor.get()  # EOFError da leitura sai daqui, depois da fila (systemd religa)
@@ -2202,7 +2204,8 @@ class Satelite:
             if fala == "fala_comecou":
                 turn_start = seq_q
             elif fala == "fala_parou" and turn_start is not None:
-                print(json.dumps({"turn_s": round((seq_q - turn_start) * 0.08, 2)}), flush=True)
+                if self.maestro.estado in ESTADOS_DE_CONVERSA:  # not for every sound heard in the room all day
+                    print(json.dumps({"turn_s": round((seq_q - turn_start) * 0.08, 2)}), flush=True)
                 turn_start = None
             if ouvido is not None and fala:
                 payload, linhas = ouvido.fala(fala, agora, df.parou_por_teto, *self._beam_deg())

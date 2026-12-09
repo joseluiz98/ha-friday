@@ -1939,6 +1939,47 @@ class TestDoisFeixesLigacao(TestXvf3800):
             self.assertFalse(s.janela_pi.aberta)
             self.assertIsNone(s._fim_payload)
 
+    def _history_of(self, steps):
+        """Runs `steps(s)` on a two-beam satellite with a wake direction waiting for the history; the commits made."""
+        import contextlib, io
+        s = self._satelite()
+        s._ativacao_pendente = {"activation_id": None, "free_deg": 120.0, "beam": "auto"}
+        commits = []
+        with mock.patch.object(s, "_registrar_historico_escuta", side_effect=commits.append), \
+                contextlib.redirect_stdout(io.StringIO()):
+            steps(s, commits)
+        return commits
+
+    async def test_replayed_pair_of_ended_speech_does_not_commit_the_direction(self):
+        def steps(s, commits):
+            s.evento("fala_comecou")
+            s.evento("palavra", dict(self.PALAVRA))
+            s.evento("fala_parou")  # ended while connecting: a lone, maybe false, wake
+            s.evento("conectou")
+            self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"])
+            self.assertEqual(commits, [])
+            s.evento("fala_comecou")  # real speech afterwards still records the wake direction, once
+            self.assertEqual(len(commits), 1)
+            s.evento("fala_parou")
+            s.evento("fala_comecou")
+        self.assertEqual(len(self._history_of(steps)), 1)
+
+    async def test_speech_running_at_connect_commits_the_direction(self):
+        def steps(s, commits):
+            s.evento("fala_comecou")
+            s.evento("palavra", dict(self.PALAVRA))
+            s.evento("conectou")
+        self.assertEqual(len(self._history_of(steps)), 1)
+
+    async def test_whisper_pair_at_connect_still_commits_the_direction(self):
+        def steps(s, commits):
+            s.evento("palavra", {"whisper": True, "wake_word": "friday"})
+            s.fala_em_andamento = False
+            s.evento("fala_parou")
+            s.evento("conectou")
+            self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"])
+        self.assertEqual(len(self._history_of(steps)), 1)
+
     async def test_speech_stopped_payload_has_stats_and_reason(self):
         s, _ = self._conversa()
         t = fs.time.monotonic()
@@ -2225,6 +2266,8 @@ class TestQuietRoom(TestXvf3800):
         self.assertIn("prob_fala = self._end_speech_prob(voz, pcm, vad_end)", body)
         self.assertIn("voz = float(vad.predict(x, frame_size=640))", body)  # the wake word keeps its level
         self.assertEqual(body.count('"turn_s"'), 1)
+        self.assertIn('if self.maestro.estado in ESTADOS_DE_CONVERSA:  # not for every sound heard in the room all day\n'
+                      '                    print(json.dumps({"turn_s"', body)
         self.assertIn("df.iniciar_falando()\n                turn_start = seq_q", body)
         self.assertIn("floor_dbfs", source.split("while True:", 1)[0])  # the activation/whisper log line
 
