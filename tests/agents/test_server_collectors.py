@@ -70,7 +70,8 @@ def test_proxmox_metrics_maps_fields():
     assert empty == {"host_memory_usage_pct": None, "host_memory_usage_pct_attributes": None, "nvme_temperature": None, "last_backup": None,
                      "last_backup_attributes": None, "backup_oldest_guest": None,
                      "backup_oldest_guest_attributes": None, "backup_storage_used_pct": None,
-                     "backup_storage_used_pct_attributes": None}
+                     "backup_storage_used_pct_attributes": None, "backup_space_short": None,
+                     "backup_space_short_attributes": None}
 
 
 def _run(end, *lines):
@@ -101,6 +102,43 @@ def test_backup_oldest_guest_falls_back_to_logged_ids_without_guest_list():
     m = c.backup_guest_metrics([_run(1763017000, "INFO: Finished Backup of VM 102 (00:00:13)")], {})
     assert m["backup_oldest_guest"] == "2025-11-13T06:56:40+00:00"
     assert c.backup_guest_metrics([], {}) == {"backup_oldest_guest": None, "backup_oldest_guest_attributes": None}
+
+
+def test_backup_space_short_when_next_run_does_not_fit():
+    # 11/12/2026: VM 101 grew 11 -> 20 GB, an aborted run left 19 GB behind, and the disk filled. The newest
+    # archive of each guest (a failed run has none for that guest) is what the next run will write before pruning.
+    runs = [_run(1765434000, "ERROR: Backup of VM 101 failed", "INFO: archive file size: 544MB",
+                 "INFO: Finished Backup of VM 102 (00:00:13)"),
+            _run(1765261000, "INFO: archive file size: 19.94GB", "INFO: Finished Backup of VM 101 (00:05:10)",
+                 "INFO: archive file size: 546MB", "INFO: Finished Backup of VM 102 (00:00:14)")]
+    m = c.backup_space_metrics(runs, {"data": {"total": 114e9, "used": 98e9, "avail": 16e9}})
+    assert m == {"backup_space_short": True,
+                 "backup_space_short_attributes": {"next_run_gb": 20.5, "available_gb": 16.0}}
+    m = c.backup_space_metrics(runs, {"data": {"total": 114e9, "used": 80e9, "avail": 34e9}})
+    assert m["backup_space_short"] is False
+    # 10% margin: an archive grows a little each night
+    assert c.backup_space_metrics(runs, {"data": {"avail": 21e9}})["backup_space_short"] is True
+
+
+def test_backup_space_unknown_without_sizes_or_storage():
+    none = {"backup_space_short": None, "backup_space_short_attributes": None}
+    assert c.backup_space_metrics([], {"data": {"avail": 1e9}}) == none
+    assert c.backup_space_metrics([_run(1, "INFO: archive file size: 1GB", "INFO: Finished Backup of VM 1 (0)")],
+                                  {}) == none
+
+
+def test_recordings_volume_missing():
+    # 11/12/2026: after a host crash the VM came up before the HDD was mounted on the host and virtiofs exported the
+    # empty folder underneath: every satellite upload failed for two nights. The sentinel lives only on the HDD.
+    assert c.recordings_volume_metrics(True) == {"recordings_volume_missing": False}
+    assert c.recordings_volume_metrics(False) == {"recordings_volume_missing": True}
+    assert c.recordings_volume_metrics(None) == {"recordings_volume_missing": None}
+    d = {x["key"]: x for x in c.capabilities(proxmox=False)}
+    assert d["recordings_volume_missing"]["platform"] == "binary_sensor"
+    assert d["recordings_volume_missing"]["device_class"] == "problem"
+    b = {x["key"]: x for x in c.capabilities(proxmox=True)}["backup_space_short"]
+    assert b["platform"] == "binary_sensor" and b["device_class"] == "problem" and b["available"] is True
+    assert {x["key"]: x for x in c.capabilities(proxmox=False)}["backup_space_short"]["available"] is False
 
 
 def test_backup_storage_used_pct():
@@ -171,7 +209,8 @@ def test_capabilities_keys_match_metrics():
     keys = {d["key"] for d in c.capabilities(proxmox=True)}
     produced = set(c.status_metrics({})) | set(c.proxmox_metrics({}, {}, {})) | set(
         c.vm_metrics(MEMINFO, "0 0 0", (1, 1, 1, 1), "1 1", 1)) | set(
-        c.wakeword_pipeline_metrics(None, None)) | set(c.tts_health_metrics({}, 0.0))
+        c.wakeword_pipeline_metrics(None, None)) | set(c.tts_health_metrics({}, 0.0)) | set(
+        c.recordings_volume_metrics(None))
     attrs = {k for k in produced if k.endswith("_attributes")}
     assert produced - attrs <= keys
     assert {k.removesuffix("_attributes") for k in attrs} <= keys
