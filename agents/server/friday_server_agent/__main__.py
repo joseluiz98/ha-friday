@@ -60,6 +60,8 @@ ACTIVITY_FILE = os.environ.get("FRIDAY_ACTIVITY_FILE", "/srv/friday/state/activi
 # every satellite, and keeps {"<sat_id>": "<YYYY-MM-DD>"} of each satellite's newest cached day in the registry (18-19/11).
 TTS_HEALTH_FILE = os.environ.get("FRIDAY_TTS_HEALTH", "/srv/friday/state/tts-health.json")  # written by the bot (tts_saude.py)
 WAKEWORD_CACHE_STAMP = os.environ.get("FRIDAY_WAKEWORD_CACHE_STAMP", "/srv/friday/state/wwt-featcache.ok")
+# 11/12/2026: created once on the recordings HDD itself; absent = the VM sees the empty folder under the host mount
+RECORDINGS_SENTINEL = os.environ.get("FRIDAY_RECORDINGS_SENTINEL", "/srv/recordings/.friday-recordings-volume")
 WAKEWORD_CACHE_REGISTRY = os.environ.get("FRIDAY_WAKEWORD_CACHE_REGISTRY", "/srv/friday/state/wwt-featcache.json")
 
 
@@ -114,7 +116,14 @@ def sample_vm() -> dict:
                            (v.f_frsize, v.f_blocks, v.f_bfree, v.f_bavail),
                            _proc("uptime"), os.cpu_count() or 1, cpu_pct=CPU.update(_proc("stat"))),
             **c.wakeword_pipeline_metrics(_mtime(WAKEWORD_CACHE_STAMP), _read_json(WAKEWORD_CACHE_REGISTRY)),
-            **c.tts_health_metrics(_tts_state(), time.time())}
+            **c.tts_health_metrics(_tts_state(), time.time()),
+            **c.recordings_volume_metrics(_recordings_sentinel())}
+
+
+def _recordings_sentinel() -> bool | None:
+    if not os.path.isdir(os.path.dirname(RECORDINGS_SENTINEL)):
+        return None
+    return os.path.isfile(RECORDINGS_SENTINEL)
 
 
 def _log_tail() -> str:

@@ -153,7 +153,8 @@ def proxmox_metrics(node_status: dict, smart: dict, last_vzdump: dict, backup_ru
     status = data[0].get("status") if data else None
     return {"host_memory_usage_pct": mem_pct, "host_memory_usage_pct_attributes": mem_attrs, "nvme_temperature": int(found[0]) if found else None,
             "last_backup": backup, "last_backup_attributes": {"status": status} if status else None,
-            **backup_guest_metrics(backup_runs or [], guests or {}), **backup_storage_metrics(storage or {})}
+            **backup_guest_metrics(backup_runs or [], guests or {}), **backup_storage_metrics(storage or {}),
+            **backup_space_metrics(backup_runs or [], storage or {})}
 
 
 _FINISHED = re.compile(r"Finished Backup of VM (\d+)")
@@ -192,6 +193,45 @@ def backup_storage_metrics(storage: dict) -> dict:
     return {"backup_storage_used_pct": round(used * 100 / total, 1),
             "backup_storage_used_pct_attributes": {"available_gb": round(avail / 1e9, 1)}
             if isinstance(avail, (int, float)) else None}
+
+
+_ARCHIVE = re.compile(r"archive file size: ([\d.]+)\s*([KMGT]?)B")
+_UNIT = {"": 1, "K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
+BACKUP_MARGIN = 1.1  # an archive grows a little each night
+
+
+def backup_space_metrics(runs: list, storage: dict) -> dict:
+    """11/12/2026: VM 101 grew from 11 to 20 GB, an aborted run left 19 GB behind and the backup disk filled; the
+    used-% sensor only crossed its line when it was too late. vzdump writes the new archive BEFORE pruning the old
+    one, so the next run fits only if the free space holds one more archive of every guest. Size = the newest
+    "archive file size" of each guest in the task logs (an archive line belongs to the next "Finished Backup of VM
+    N" line; a failed guest has none). State = True when available < sizes x margin, None when unknown."""
+    newest: dict[str, float] = {}
+    for _task, lines in runs:  # newest run first
+        size = None
+        for line in lines:
+            a = _ARCHIVE.search(line)
+            if a:
+                size = float(a.group(1)) * _UNIT[a.group(2)]
+                continue
+            f = _FINISHED.search(line)
+            if f and size is not None:
+                newest.setdefault(f.group(1), size)
+                size = None
+    avail = (storage.get("data") or {}).get("avail")
+    if not newest or not isinstance(avail, (int, float)):
+        return {"backup_space_short": None, "backup_space_short_attributes": None}
+    need = sum(newest.values())
+    return {"backup_space_short": avail < need * BACKUP_MARGIN,
+            "backup_space_short_attributes": {"next_run_gb": round(need / 1e9, 1),
+                                              "available_gb": round(avail / 1e9, 1)}}
+
+
+def recordings_volume_metrics(sentinel_present: bool | None) -> dict:
+    """11/12/2026: after a host crash the VM started before the recordings HDD was mounted on the host, and virtiofs
+    exported the empty folder underneath: the satellites' uploads (recordings and voices) failed for two nights.
+    The sentinel file exists only on the HDD; None = this server has no recordings folder at all."""
+    return {"recordings_volume_missing": None if sentinel_present is None else not sentinel_present}
 
 
 def stamp_iso(mtime: float | None) -> str | None:
@@ -268,6 +308,10 @@ def capabilities(proxmox: bool) -> list[dict]:
           **diag),
         s("backup_storage_used_pct", "Proxmox backup storage used", unit="%", icon="mdi:harddisk",
           available=proxmox, **m, **diag),
+        s("backup_space_short", "Proxmox backup space short", platform="binary_sensor", device_class="problem",
+          available=proxmox, **diag),
+        s("recordings_volume_missing", "Recordings volume missing", platform="binary_sensor",
+          device_class="problem", **diag),
         *cost.descriptors(),
         cost.BUDGET_DESCRIPTOR,
         {**VOICE_DESCRIPTOR, "available": True},
