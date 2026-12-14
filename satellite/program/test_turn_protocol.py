@@ -3,6 +3,7 @@ program numbers the turns, reports the room and applies the server's decision.
 cd satellite/program && python3 -m unittest test_turn_protocol -v"""
 import asyncio
 import unittest
+from unittest import mock
 
 import configuracao as cfgmod
 import test_satelite_ligacao as tl
@@ -459,6 +460,103 @@ class Ligacao(tl.Base):
         self.assertEqual((d["turn_id"], d["fallback"]), (1, True))
         self.assertIn("room", d)
         self.assertEqual(len(self.msgs("end_candidate")), 7)  # 0.5 s .. 1.92 s, then the limit
+
+    async def test_green_button_sends_a_forced_candidate_and_the_decision_ends_the_turn(self):
+        """Plan Task 8: the maestro's `end_candidate_forced` becomes the message; the server's `green` decision ends
+        the turn like any other, the conversation stays open."""
+        await self.abrir_por_palavra()
+        await self.quadros([0.9] * 3)
+        self.s._despachar("botao", "verde")
+        (tipo, d), = self.msgs("end_candidate")
+        self.assertTrue(d["forced"])
+        self.assertEqual((d["turn_id"], d["pause_seq"]), (1, 1))  # the pause the server counts, or it drops the candidate
+        self.assertIsInstance(d["silence_s"], float)
+        self.assertIsInstance(d["since_open_s"], float)
+        self.assertEqual(self.s.maestro.estado, "ouvindo")  # nothing closed on the Pi
+        self.assertTrue(self.s.proto.aberto)
+        self.s._de_fora("turn_decision", {"turn_id": 1, "source": "green"})
+        await self.quadros([0.9])
+        self.assertEqual(self.msgs("speech_stopped"), [])
+        self.assertFalse(self.s.proto.aberto)
+        self.assertEqual(self.s.maestro.estado, "ouvindo")
+        self.assertEqual(self.s.maestro._prazo[0], "resposta_curta")
+
+    async def test_forced_candidate_after_a_proposal_keeps_the_pause_count(self):
+        await self.abrir_por_palavra()
+        await self.quadros([0.9] * 3 + [0.0] * 6 + [0.9] + [0.0] * 2)  # a proposal, speech again: second pause
+        self.s._despachar("botao", "verde")
+        forcados = [d for _, d in self.msgs("end_candidate") if d["forced"]]
+        self.assertEqual([d["pause_seq"] for d in forcados], [2])
+
+    async def test_green_button_end_sends_no_closing_silence_but_other_cuts_do(self):
+        self.s.cfg["close_mic_awaiting_reply"] = True
+        self.s.maestro.a.close_mic_awaiting_reply = True
+        await self.abrir_por_palavra()
+        await self.quadros([0.9] * 3)
+        with mock.patch.object(tl.Conexao, "enviar_silencio") as silencio:
+            self.s._despachar("botao", "verde")
+            self.s._de_fora("turn_decision", {"turn_id": 1, "source": "green"})
+            await self.quadros([0.9])
+            silencio.assert_not_called()
+            self.assertFalse(self.s.microfone_aberto)  # the mic closed awaiting her answer, as for any end of turn
+            self.s._agir("cortar", None)  # any other cut (mute, delivery, ...) keeps its silence
+            silencio.assert_called_once_with(1.5)
+
+    async def test_model_decision_with_closed_mic_keeps_the_silence(self):
+        self.s.maestro.a.close_mic_awaiting_reply = True
+        await self.abrir_por_palavra()
+        await self.quadros([0.9] * 3 + [0.0] * 6)
+        with mock.patch.object(tl.Conexao, "enviar_silencio") as silencio:
+            self.s._de_fora("turn_decision", {"turn_id": 1, "source": "model"})
+            await self.quadros([0.0])
+            silencio.assert_called_once_with(1.5)
+
+    async def test_green_button_with_no_open_turn_sends_nothing(self):
+        await self.abrir_por_palavra()
+        self.s.maestro._alguem_falando = True  # the maestro thinks someone talks; the Pi has no turn open
+        self.s.proto._fechar()
+        self.s._despachar("botao", "verde")
+        self.assertEqual(self.msgs("end_candidate"), [])
+
+    async def test_green_button_while_she_speaks_opens_the_next_turn_by_button(self):
+        await self.abrir_por_palavra()
+        await self.quadros([0.9] * 3)
+        self.s._despachar("botao", "verde")
+        self.s._de_fora("turn_decision", {"turn_id": 1, "source": "green"})
+        await self.quadros([0.9])
+        self.s._despachar("ela_comecou")
+        self.assertTrue(self.s.maestro._recado)
+        self.s._despachar("botao", "verde")
+        self.assertEqual(F.cortes, 1)  # `cortar_fala`: the rest of her answer is dropped, as for the word
+        self.assertFalse(self.s.maestro._recado)
+        await self.quadros([0.9] * 3)
+        speech = self.msgs("speech_started")
+        self.assertEqual([d["turn_id"] for _, d in speech], [1, 2])
+        self.assertEqual(speech[1][1]["opened_by"], "green")
+
+    async def test_green_button_in_the_quiet_window_marks_the_next_turn_as_the_button_s(self):
+        await self.abrir_por_palavra()
+        await self.quadros([0.9] * 3)
+        self.s._despachar("botao", "verde")
+        self.s._de_fora("turn_decision", {"turn_id": 1, "source": "green"})
+        await self.quadros([0.9])
+        self.s._despachar("botao", "verde")  # quiet window: reopens the mic
+        self.assertEqual(self.s.maestro.estado, "ouvindo")
+        self.assertTrue(self.s.microfone_aberto)
+        await self.quadros([0.9] * 3)
+        speech = self.msgs("speech_started")
+        self.assertEqual(speech[-1][1]["opened_by"], "green")
+
+    async def test_button_while_muted_plays_error_sound_without_a_light_write_on_a_held_jabra(self):
+        """The error sound lights the ring; on a Jabra muted by its own button a light write unmutes the mic, so the ring
+        is held (`_atualizar_retencao` runs before the actions) and the write never happens (test_ring covers the hold)."""
+        escritas = []
+        self.s.anel.set_held = lambda on: escritas.append(("held", on))
+        self.s.anel.flash_error = lambda *a, **k: escritas.append(("flash_error",))
+        self.s._despachar("mudo", True)
+        escritas.clear()
+        self.s._despachar("botao", "vermelho")
+        self.assertEqual(escritas, [("held", True), ("flash_error",)])  # the hold first, then the (held) flash
 
     async def test_stale_decision_after_the_fallback_is_dropped(self):
         await self.abrir_por_palavra()

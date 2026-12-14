@@ -38,6 +38,7 @@ class ProtocoloTurnos:
         self._n_apos, self._falou = 0, False
         self._pausa, self._candidato = 1, False
         self._decisao = None
+        self.fonte_aplicada = None    # o `source` da última decisão aplicada (a thread de captura o lê logo depois)
         self.sala = RelatorioSala()
 
     def zerar(self):
@@ -116,15 +117,16 @@ class ProtocoloTurnos:
     def _fechar(self):
         self.aberto, self._ref, self._n_apos, self._falou, self._candidato = False, None, 0, False, False
 
-    def proposta(self, agora, silencio_s):
-        """Dados do `end_candidate`, ou None (sem turno aberto ou sem aceite)."""
+    def proposta(self, agora, silencio_s, forced=False):
+        """Dados do `end_candidate`, ou None (sem turno aberto ou sem aceite). `forced` = o botão verde (spec parte 4):
+        o servidor encerra na hora, sem modelo; leva o mesmo `pause_seq` das propostas (senão ele a descarta)."""
         with self._l:
             if not (self.aberto and self._aceita):
                 return None
             self._candidato = True
             return {"turn_id": self.turn_id, "pause_seq": self._pausa, "silence_s": round(silencio_s, 2),
                     "since_open_s": round(max(0.0, agora - self._t0), 2),
-                    "spoke_after_wake": self._falou or self._aberto_por == "follow", "forced": False,
+                    "spoke_after_wake": self._falou or self._aberto_por == "follow", "forced": bool(forced),
                     "room": self.sala.resumo()}
 
     def retomada(self):
@@ -135,10 +137,10 @@ class ProtocoloTurnos:
             self._candidato, self._pausa = False, self._pausa + 1
             return {"turn_id": self.turn_id}
 
-    def decisao(self, turn_id):
-        """`turn_decision end` do servidor (laço asyncio); quem aplica é a thread de captura."""
+    def decisao(self, turn_id, fonte=None):
+        """`turn_decision end` do servidor (laço asyncio); quem aplica é a thread de captura. `fonte` = o `source`."""
         with self._l:
-            self._decisao = turn_id
+            self._decisao = (turn_id, fonte)
 
     # ---- quadros (thread de captura)
     def quadro(self, agora, fala, floor_dbfs, offbeam_db, music):
@@ -155,7 +157,8 @@ class ProtocoloTurnos:
         Pi já fechou esse turno pelo limite absoluto e a decisão chegou velha). Fecha o turno."""
         with self._l:
             d, self._decisao = self._decisao, None
-            if d is None or not (falando and self.aberto and d == self.turn_id):
+            if d is None or not (falando and self.aberto and d[0] == self.turn_id):
                 return False
+            self.fonte_aplicada = d[1]
             self._fechar()
             return True

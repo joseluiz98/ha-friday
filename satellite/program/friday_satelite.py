@@ -167,7 +167,7 @@ class Satelite:
         self.ouvido, self.janela_pi = None, JanelaPi()
         # spec 2026-12-14: turn protocol of the open conversation (ids, proposals, decisions); `_stop_fallback`: the
         # next `speech_stopped` is the detector's absolute fallback (the Pi's 2.0 s), not a cut
-        self.proto, self._stop_fallback = ProtocoloTurnos(), False
+        self.proto, self._stop_fallback, self._fim_verde = ProtocoloTurnos(), False, False
         self._fim_payload, self._reaim_ativo = None, False
         self.doa_regra = doa.Regra(self.doa_livre, self.doa_trava, ligada=lambda: bool(self.cfg.get("beam_lock", True)),
                                    dois_feixes=lambda: self._dois_feixes_pedido, tv=self._tv_cfg,
@@ -640,11 +640,12 @@ class Satelite:
         elif nome == "fim_decidido":  # the server ended the turn: the window it had open at the bot is closed
             self._fim_payload = None
             self.janela_pi.aberta = False
+            self._fim_verde = valor == "green"  # the green button's end: no 1.5 s of silence behind it (spec parte 4)
         acoes = self.maestro.evento(nome, time.monotonic(), valor)
         self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
         for tipo, arg in acoes:
             self._agir(tipo, arg)
-        self._stop_fallback = False
+        self._stop_fallback = self._fim_verde = False
         if nome in ("fala_comecou", "conectou"):
             self._commit_historico_sem_turnos_pi()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
@@ -752,7 +753,7 @@ class Satelite:
             self.emissor.emitir("conversa", {"estado": "aberta"})
             asyncio.ensure_future(self.conexao.abrir())
         elif tipo == "cortar":
-            if self.conexao:
+            if self.conexao and not self._fim_verde:  # the green button of a protocol conversation ends the turn without it
                 self.conexao.enviar_silencio(1.5)
             if (self.dois_feixes and self.janela_pi.aberta) or self.proto.aberto:  # the green button during her speech: the window must close
                 self._fim_payload = None
@@ -777,8 +778,8 @@ class Satelite:
             self.guardando_pausa = bool(arg) and self.conexao is not None
         elif tipo == "fim_da_resposta":  # 21/11: a primeira resposta terminou: solta a trava de feixe
             self._doa_evento("fim_da_resposta")
-        elif tipo == "parar_fala":  # v0.3.7: a palavra cortou o recado: para o som e descarta o resto da fala dela
-            self.proto.marcar_abertura("wake", time.monotonic())  # (no-op sem protocolo) o turno que vem é da palavra
+        elif tipo == "parar_fala":  # v0.3.7: a palavra (ou o botão verde, arg "green") cortou o recado: para o som e descarta o resto da fala dela
+            self.proto.marcar_abertura("green" if arg == "green" else "wake", time.monotonic())  # (no-op sem protocolo) o turno que vem é de quem cortou
             self.alto.parar_ja()
             if self.conexao:
                 self.conexao.cortar_fala()
@@ -851,6 +852,11 @@ class Satelite:
                 self.ducker.ramp_to(10, self.cfg["alarm_ramp_s"], time.monotonic())
         elif tipo == "aviso_nao_atendido":
             asyncio.ensure_future(self._avisar_nao_atendido(arg))
+        elif tipo == "abertura_turno":  # the green button reopened the mic of an open conversation: the next turn is the button's
+            self.proto.marcar_abertura(arg, time.monotonic())
+        elif tipo == "avisar_bot" and arg == ("end_candidate_forced", None):
+            # spec 2026-12-14 parte 4: "terminei". A proposta com `forced`; quem encerra é a decisão do servidor
+            self._candidato_forcado()
         elif tipo == "avisar_bot":
             # Tarefa 12: o início da primeira fala grava a direção do disparo (uma vez). A replayed start of speech
             # already over at the connection does not: it may be a false wake, and the history keeps 7 days
@@ -1754,7 +1760,7 @@ class Satelite:
             self.proto.quadro(time.monotonic(), prob_fala >= df.limiar, *self._sala_agora(com_musica))
             if modo == "ativo" and self.proto.aplicar_decisao(df.falando):
                 df.encerrar()
-                decidiu = True
+                decidiu = self.proto.fonte_aplicada or True  # the server's `source`, for the maestro's event
         return modo, decidiu
 
     def _turnos_depois(self, df, fala, decidiu):
@@ -1774,7 +1780,7 @@ class Satelite:
         but the program, not a message, tells the bot. The Pi's absolute fallback (2.0 s of silence, no decision) is
         told apart from a ceiling cut."""
         if decidiu:
-            self.loop.call_soon_threadsafe(self.evento, "fim_decidido")
+            self.loop.call_soon_threadsafe(self.evento, "fim_decidido", decidiu if isinstance(decidiu, str) else None)
         if fala:
             fallback = modo == "ativo" and fala == "fala_parou" and not df.parou_por_teto
             self.loop.call_soon_threadsafe(self.evento, fala, "fallback" if fallback else None)
@@ -1784,6 +1790,15 @@ class Satelite:
         dados = self.proto.proposta(time.monotonic(), silencio_s)
         if dados is not None and self.conexao:
             self.conexao.enviar_mensagem("end_candidate", dados)
+
+    def _candidato_forcado(self):
+        """The green button while the caller talks (loop thread): an `end_candidate` with `forced: true` at the current
+        pause. The silence the detector saw is not at hand here, and the server ends at once without reading it."""
+        dados = self.proto.proposta(time.monotonic(), 0.0, forced=True)
+        if dados is None or not self.conexao:
+            print(json.dumps({"botao_verde": "sem_turno_aberto"}), flush=True)  # nothing to end at the server: no dead air
+            return
+        self.conexao.enviar_mensagem("end_candidate", dados)
 
     def _retomada(self):
         """Capture thread -> loop: speech again after a proposal, in the same turn."""
@@ -1806,7 +1821,7 @@ class Satelite:
             self.comando(valor)
             return
         if nome == "turn_decision":  # spec 2026-12-14: quem encerra o turno é a thread de captura (antes do próximo quadro)
-            self.proto.decisao(valor["turn_id"])
+            self.proto.decisao(valor["turn_id"], valor.get("source"))
             return
         if nome == "turn_protocol":  # o servidor aceitou: a partir daqui há propostas e decisões
             if not self.proto.aceitar():

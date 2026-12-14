@@ -191,7 +191,15 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
     the Pi sends only when a candidate of that pause went out. `since_open_s` runs from the wake-word detection (the
     button press), not from the message, for the turn the word or button opened, so the grace is measured from the
     word. `spoke_after_wake` is true once two speech frames are seen after the detection time + 0.1 s (the press time
-    for the button); always true in `follow` turns. `forced` is always false for now (MK1 green button: Task 8).
+    for the button); always true in `follow` turns. `forced` is true only for the green button (see *Buttons*).
+  - *Buttons* (conversations that speak the protocol; without it the green button cuts and closes after her answer, as
+    before). The green button never closes the conversation. While the caller talks it sends `end_candidate` with
+    `forced: true` (the current `pause_seq`, `silence_s` 0.0) and changes nothing locally: the gateway ends the turn at
+    once (`source: green`) and the decision ends it on the Pi like any other, without the 1.5 s of silence the generic
+    cut sends. In a quiet follow-up window it plays the start sound, reopens the mic and restarts the open wait; the
+    next turn is `opened_by: green`. While she speaks it cuts her like the wake word (`parar_fala`), and the next turn
+    is `opened_by: green`. While muted any button plays the error sound (mute unknown at start: silent). The red button
+    is unchanged (hangs up, in every state).
   - *Decision.* `turn_decision` is applied by the capture thread before the next frame: it ends the detector's speech
     and the maestro does what it does at the end of speech today (sound, light, state, reply deadline) **without
     sending `speech_stopped`**: the gateway already closed the turn, and a second stop would run its stop path twice.
