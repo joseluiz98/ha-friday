@@ -657,3 +657,18 @@ their tests.
   Ends: model 42 and pi_fallback 2 in all; guardrail 6 (base, A) / 8 (B). None reaches p90 ≤ 1.2.
 - **Owner decision (14/12): guardrail 1.2 s** (`TurnArbiter` default; on the Pi's grid 1.2 s is a proposal point) and
   the `dialogues` p90 limit becomes **1.45 s**. Measured: 5/40 split, median 0.86 s, p90 1.41 s: **pass**.
+- **Task 10, other three sets with the 1.2 s guardrail (14/12): STOPPED on `friday_pause` (owner decides).** Cases cut
+  from the living-room ambient recordings (08:00–22:00), labelled from local Whisper word times (wake end = end of the
+  wake word, so the Pi detection time is approximated by it − 0.1 s).
+  - `friday_pause` (08–11/12, wake + pause 0.8–2.5 s + speech back): 36 cases. Arbiter: `grace_empty` 0 (pass),
+    **one turn 23/36 (FAIL: each one turn)**, 5 split. Today's detector: one turn 1/36. In 12 of the 13 failures the
+    model ends the pause right after the wake word (prob 0.39–0.66): the grace was already left, because ≥ 2 speech
+    frames counted after the wake-word end + 0.1 s (the tail of the wake word). Detection 0.2 / 0.3 s later than the
+    word end: 29/36 and 30/36. `grace_s` not lowered (the rule needs every case in one turn).
+  - `short_commands` (wake + one word, 04–13/12): **only 6 cases found** in the ambient recordings. `grace_empty` 0;
+    5/6 one turn (6/6 with detection +0.2 s); median end delay 0.85 s.
+  - `guided_tv` (43 requests, TV talking): split 1 vs today 3 (pass); the Pi/model ended only 5 requests within 8 s
+    after their end (today 10); the rest stay open while the TV talks, so the turn end there comes from the voice gate
+    (not simulated): p90 not measurable by this replay.
+  - The delay p90 of the ambient sets (~4.3 s) reflects speech after the request (other people, TV) in the word-based
+    request end; not used as a criterion.
