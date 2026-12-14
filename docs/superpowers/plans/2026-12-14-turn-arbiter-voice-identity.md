@@ -1,0 +1,538 @@
+# Turn arbiter and voice identity (v0.5.0) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The VM decides when a caller's turn ends (LiveKit v1-mini, grace after the wake word, gate ends) while the Pi
+proposes and keeps its limits; the voice gate moves to ECAPA, accepts the conversation's caller and learns new voices;
+the MK1 green button stops closing conversations; the voice moves to Gemini 4 Live; a labelling page ships.
+
+**Architecture:** A pure decision core (`voice_gateway/turn_arbiter.py`) fed by new Pi messages over the existing RTVI
+data channel and by the voice gate's verdicts; it calls a LiveKit adapter (`voice_gateway/turn_model.py`) once per
+pause and drives the existing `PiSpeechTurns` stop path. The Pi gets a proposal mode in `DetectorFala` and a per-turn
+room report. Voice identity stays in the server agent (`speaker_gate.py`), with a new learned-voices module beside it.
+A capability handshake keeps a mixed fleet on today's path.
+
+**Tech Stack:** Python 3 (Pipecat in the `friday` image, aiohttp server agent, Pi program on Debian 13), SpeechBrain
+ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home Assistant custom integration (panel).
+
+**Spec:** `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md` (read it whole before any task).
+
+## Global Constraints
+
+- Repo `/config/dev/ha-friday`; work in the worktree `/homeassistant/dev/ha-friday-wt-turnarb`, branch
+  `feat/turn-arbiter-identity` created from `docs/turn-arbiter-design` after `git fetch` and a rebase on `origin/master`.
+- Release number **0.5.0** (breaking: stored values dropped). Notes file `docs/release-notes/v0.5.0.md` (renamed from
+  `v0.4.16.md`); manifest `0.5.0`. One PR, **ready** (not draft), merged and tagged only after the owner's OK.
+- **No new Home Assistant settings** (switch/select/number). The voice model select already exists and only gains an
+  option. **No shadow mode**: every piece ships on.
+- Nothing edited in production; tests: `bash scripts/test-all.sh` must print `ALL GREEN` before each task's commit
+  that touches more than one component (unit suites per task otherwise). Temp files only under `$TMPDIR`.
+- Values pinned by the spec: `proposal_pause_s` 0.5; candidates every 0.25 s (3 frames of 80 ms); arbiter guardrail
+  1.5 s; Pi fallback absolute at `silence_s` 2.0; `grace_s` start 2.0; wake-word end = Pi detection time + 0.1 s; model
+  threshold = package value for `pt` (0.3074 in 0.3.2); fail_open / model_off end at `silence_s` ≥ 0.8; model calls
+  ≤ 2 at once, 1 thread each; quiet room = turn `floor_dbfs` ≤ −50 dBFS, off-beam energy below the TV level, no music.
+- State file for the model: `/srv/friday/state/turn-model-mode`, content `on` | `off`, missing = `on`, read at the
+  start of every conversation.
+- Learned voices: cluster cut at the gate threshold; profile at ≥ 6 windows, ≥ 3 conversations, ≥ 2 days; merge at
+  cosine ≥ threshold + 0.1; expiry 30 days; no audio stored.
+- New routes, folders, variables and notice kinds in English; owner-facing texts in Portuguese, plain, first person,
+  no mechanism words ("satélite", "modelo", "servidor") in anything a model reads (skill designing-for-friday §14).
+- Never print secrets (tokens under `/srv/friday/state/`, `local.env`, `satellites.json`); satellite data only via
+  `/share/friday/sat_info.sh`.
+- Never two heavy jobs on a Pi; heavy measurement on the VM at `nice 15` unless the owner allows the whole machine.
+- Paid Gemini runs only with the owner's OK (size + estimate in R$).
+- Keep `/srv/nobackup/stdemo` (40 dialogues) and `/srv/nobackup/voicelock2` (04/12 guided set, `gui2.pkl` ECAPA
+  reference vectors) until merge.
+- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; PR body ends with
+  `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+
+## Review Focus
+
+1. **A short command right after the wake word** ("Friday, luz", ~0.3 s, sometimes in the same Pi segment as the wake
+   word) must end at the normal delay, never `grace_empty` — Task 4 test `test_short_command_in_wake_segment_leaves_grace`.
+2. **A stale proposal after speech resumed** (data channel late against audio) must not end the turn — Task 4 test
+   `test_candidate_from_older_pause_is_ignored`.
+3. **A conversation where only one side speaks the protocol** (old MK1 on stable, new gateway; or the reverse) keeps
+   today's behaviour, turns end — Task 6 test `test_no_handshake_keeps_server_vad` and Task 7 test
+   `test_without_turn_protocol_pi_closes_at_pause`.
+4. **The TV or a phone video starting after "Friday"** must keep the turn out of learned voices and out of the
+   conversation reference — Task 7 test `test_room_report_flags_tv_started_mid_turn`, Task 13 test
+   `test_turn_with_loud_room_report_is_not_collected`.
+5. **Two satellites closing turns at once** must not wait on each other's model call — Task 5 test
+   `test_two_predictions_run_concurrently`.
+
+---
+
+## Phase 0: release frame
+
+### Task 1: Move the open release to 0.5.0 (model: sonnet)
+
+**Files:**
+- Rename: `docs/release-notes/v0.4.16.md` → `docs/release-notes/v0.5.0.md` (title `# F.R.I.D.A.Y. 0.5.0: …`)
+- Modify: `custom_components/friday/manifest.json` (`"version": "0.5.0"`), any other place
+  `tests/test_versioning.py` checks.
+- Test: `tests/test_versioning.py`, `scripts/test_check_release_notes.sh`, `python3 scripts/public_surface.py`
+
+- [ ] **Step 1:** `git mv` the notes file; keep its #87 content; add the empty sections the skill
+  writing-friday-release-notes requires (`## Breaking changes` with a placeholder line "Filled by Task 16",
+  `## Behaviour changes`, `## House side`).
+- [ ] **Step 2:** Bump the manifest; run `python3 -m pytest tests/test_versioning.py -q` (or the repo's unittest
+  equivalent) and `bash scripts/test_check_release_notes.sh`. Expected: pass.
+- [ ] **Step 3:** Commit `chore: open v0.5.0 (carries #87)`.
+
+## Phase A: Pipecat and Gemini 4
+
+### Task 2: Pipecat audit and upgrade (model: opus)
+
+**Files:**
+- Create: `docs/notes/pipecat-gemini-version-branches.md` (the audit: every branch on model name/version in Pipecat's
+  Gemini Live service, file:line in the new version, what it does for 3.8 and for 4)
+- Modify: `server/image/Dockerfile:23` (`pipecat-ai[...]==<new>`), `voice_gateway/requirements.lock`
+- Modify as needed: `voice_gateway/whisper_mode.py` (`PiSpeechTurns`), `voice_gateway/bot.py` (uses of
+  `_ready_for_realtime_input`, `_user_audio_preroll_secs`, `GeminiVADParams`, `_QUADROS_FIM_DE_FERRAMENTA`)
+- Test: `voice_gateway/test_gemini_version_paths.py` (new)
+
+**Interfaces:**
+- Produces: `voice_gateway/gemini_compat.py` with `def is_gemini_3_or_later(model: str) -> bool` and, only if the
+  chosen Pipecat release still compares `== 3`, a subclass hook that our `GeminiLiveLLMService` construction uses.
+
+- [ ] **Step 1:** Read Pipecat's Gemini Live service on PyPI for 1.12.0 and every later release; write the audit doc.
+  Pick the first release where `gemini-4-live` takes the same path as 3.x; if none, keep the newest compatible release
+  and plan the override.
+- [ ] **Step 2: Write failing tests** in `test_gemini_version_paths.py`, one per audited branch, with a fake websocket
+  that records the setup message: for `gemini-3.8-*` and `gemini-4-live` the setup carries the 3.x-path fields
+  (activity handling with VAD disabled, audio formats, context compression, session resumption) and not the 2.5 ones.
+- [ ] **Step 3:** Upgrade the pin and the lock; port private attributes our code uses (list each in the audit doc,
+  with the new name or the replacement). Add `gemini_compat.py` only if needed.
+- [ ] **Step 4:** Run the voice gateway suite in the friday image (the `voice gateway` step of `scripts/test-all.sh`).
+  Expected: all pass, new tests included.
+- [ ] **Step 5:** Commit `build(image): upgrade Pipecat for Gemini 4 Live`.
+
+### Task 3: Gemini 4 Live as the voice model (model: sonnet)
+
+**Files:**
+- Modify: `voice_gateway/models.py` (option + default), `voice_gateway/voice_settings.py` (one-time migration),
+  `custom_components/friday/select.py` / `strings.json` / `translations/*` only if the option list lives there.
+- Test: `voice_gateway/test_voice_settings.py`
+
+**Interfaces:**
+- Consumes: Task 2 (`gemini-4-live` takes the 3.x path).
+- Produces: `migrate_voice_model(settings: dict) -> tuple[dict, bool]` in `voice_settings.py` (returns the new dict
+  and whether it changed); the migration marker key `"migrated_to_gemini4": true` in `voice-settings.json`.
+
+- [ ] **Step 1: Failing tests** `test_saved_38_migrates_once` (a saved 3.8 becomes `gemini-4-live` and the marker is
+  set), `test_choosing_38_after_migration_is_kept` (with the marker set, 3.8 stays), `test_default_is_gemini4`.
+- [ ] **Step 2:** Implement; run `test_voice_settings.py`; commit `feat(voice): Gemini 4 Live by default, saved 3.8
+  migrated once`.
+- [ ] **Step 3 (owner gate, controller):** ask the owner for the paid check (4–6 sessions: opening message, a delivery,
+  a tool call, a wake-word barge-in) with an estimate in R$; run it only after the OK; record the result in the PR.
+
+## Phase B: the turn protocol
+
+### Task 4: Pure turn arbiter core (model: opus)
+
+**Files:**
+- Create: `voice_gateway/turn_arbiter.py`
+- Test: `voice_gateway/test_turn_arbiter.py`
+
+**Interfaces:**
+- Produces (no asyncio, no I/O):
+  - `@dataclass(frozen=True) class Action: kind: str  # "ask_model" | "end"`; `turn_id: int`; `source: str = ""`;
+    `pause_seq: int = 0`
+  - `class TurnArbiter:`
+    - `__init__(self, *, model_on: bool, threshold: float, grace_s: float = 2.0, guardrail_s: float = 1.5,
+      fallback_pause_s: float = 0.8)`
+    - `open_turn(self, turn_id: int, opened_by: str) -> None` — `opened_by` ∈ `"wake" | "green" | "follow"`
+    - `on_candidate(self, turn_id: int, pause_seq: int, silence_s: float, since_open_s: float,
+      spoke_after_wake: bool, forced: bool) -> list[Action]`
+    - `on_speech_resumed(self, turn_id: int) -> None` (increments the expected pause sequence)
+    - `on_model_result(self, turn_id: int, pause_seq: int, prob: float | None) -> list[Action]` (`None` = model error)
+    - `on_gate(self, turn_id: int, verdict: str, turn_ended: bool) -> list[Action]`
+    - `on_hard_end(self, turn_id: int, source: str) -> list[Action]`
+    - `ended(self, turn_id: int) -> bool`
+  - Sources: `model`, `guardrail`, `grace_empty`, `gate_trim`, `gate_drop`, `gate_short`, `green`, `pi_fallback`,
+    `hard`, `fail_open`, `model_off`. One `end` per turn at most.
+
+- [ ] **Step 1: Write the failing tests** (each asserts the exact returned actions):
+  - `test_first_candidate_asks_model_once` — candidate pause_seq 1, silence 0.5 → `[Action("ask_model", 1, pause_seq=1)]`;
+    a second candidate of the same pause (silence 0.75) → `[]`.
+  - `test_model_above_threshold_ends` — `on_model_result(1, 1, 0.31)` with threshold 0.3074 → `end/model`.
+  - `test_model_below_threshold_waits_until_guardrail` — prob 0.2 → `[]`; candidate silence 1.25 → `[]`;
+    silence 1.5 → `end/guardrail`.
+  - `test_candidate_from_older_pause_is_ignored` — after `on_speech_resumed`, a candidate or model result with the old
+    pause_seq returns `[]`.
+  - `test_old_turn_id_is_ignored` — messages for turn 1 after `open_turn(2, ...)` return `[]`.
+  - `test_grace_holds_until_speech_after_wake` — opened_by "wake", spoke_after_wake False, silence 0.5,
+    since_open 0.9 → `[]` (no model call).
+  - `test_grace_expires_empty` — spoke_after_wake False, since_open 2.0 → `end/grace_empty`.
+  - `test_short_command_in_wake_segment_leaves_grace` — spoke_after_wake True with since_open 0.6 and silence 0.5 →
+    `ask_model`.
+  - `test_follow_turn_has_no_grace` — opened_by "follow", spoke_after_wake False → `ask_model`.
+  - `test_green_forced_ends_now` — forced True → `end/green`, no model call.
+  - `test_model_off_ends_at_point_eight` — `model_on=False`: silence 0.5 → `[]`; 0.75 → `[]`; 1.0 → `end/model_off`
+    (first candidate with silence ≥ 0.8).
+  - `test_model_error_fails_open_at_point_eight` — `on_model_result(..., None)` then candidate silence 1.0 →
+    `end/fail_open`.
+  - `test_gate_ended_turn_ends` — `on_gate(1, "dropped", True)` → `end/gate_drop`; `"trimmed"` → `gate_trim`;
+    `"forwarded_short"` → `gate_short` (verdict names: read `voice_gate.py` and use the real ones).
+  - `test_hard_end_wins_and_only_once` — `on_hard_end(1, "pi_fallback")` → `end/pi_fallback`; any later call → `[]`.
+- [ ] **Step 2:** Run `cd voice_gateway && python3 -m unittest -q test_turn_arbiter`. Expected: fails (module missing).
+- [ ] **Step 3:** Implement `turn_arbiter.py` with the signatures above (state per turn: pause_seq expected, model
+  asked for this pause, last prob, ended).
+- [ ] **Step 4:** Run the test again. Expected: OK.
+- [ ] **Step 5:** Commit `feat(voice): turn arbiter core`.
+
+### Task 5: LiveKit v1-mini adapter and hot switch (model: sonnet)
+
+**Files:**
+- Create: `voice_gateway/turn_model.py`, `voice_gateway/test_turn_model.py`,
+  `voice_gateway/fixtures/turn_model_golden.wav` (a synthetic or licence-free clip, no household audio) and
+  `voice_gateway/fixtures/turn_model_golden.json` (`{"prob": <recorded>, "package": "0.3.2"}`)
+- Modify: `server/image/Dockerfile` (install pinned `livekit-agents` and `livekit-local-inference` into `/opt/pc`,
+  download the model at build time into the image, never into the repo), `voice_gateway/requirements.lock`,
+  `THIRD_PARTY_NOTICES.md` (or the repo's third-party notes file): LiveKit Model License + "used inside Pipecat under a
+  written permission from LiveKit"; "no training on outputs".
+
+**Interfaces:**
+- Produces:
+  - `MODE_FILE = "/srv/friday/state/turn-model-mode"`; `def model_mode(path: str = MODE_FILE) -> bool` (True unless the
+    file's stripped content is `off`).
+  - `class TurnModel:` `def __init__(self, max_concurrent: int = 2)`; `def load(self) -> None` (loads once, sets one
+    intra-op thread per call, warms with one dummy call); `async def predict(self, pcm16: bytes, rate: int = 16000) ->
+    tuple[float, float]` (probability, call ms; raises on failure); `threshold: float` (package `EOT_THRESHOLDS["pt"]`).
+  - All LiveKit imports (including the private `_LocalTransport`) live only in this module.
+
+- [ ] **Step 1: Failing tests:** `test_mode_file_missing_is_on`, `test_mode_file_off_is_off` (content `"off\n"`),
+  `test_golden_probability` (skipped outside the friday image; inside it, `predict(golden)` within 1e-3 of the JSON),
+  `test_two_predictions_run_concurrently` (with a fake backend sleeping 0.2 s, two concurrent `predict` calls finish
+  in < 0.35 s), `test_third_prediction_waits` (three calls with `max_concurrent=2` take ≥ 0.4 s).
+- [ ] **Step 2:** Implement; record the golden probability by running once in the image; run the tests in the image.
+- [ ] **Step 3:** Measure the call time with one thread on the VM (10 calls on a 6 s clip); write the median in the PR
+  notes section of the plan's progress log. If it exceeds 300 ms, stop and tell the controller.
+- [ ] **Step 4:** Commit `feat(voice): LiveKit v1-mini adapter with a hot switch`.
+
+### Task 6: Wire the arbiter into the gateway (model: opus)
+
+**Files:**
+- Modify: `voice_gateway/bot.py` (connection setup ~1298–1385, pipeline ~1837–1885, `ao_msg_da_pi` ~1918–1945,
+  gate callback `avisar=`), `voice_gateway/satelite_modo.py` (message helpers), `voice_gateway/voice_gate.py` only if a
+  hook is needed to observe verdicts.
+- Create: `voice_gateway/turn_audio.py` (ring buffer of the current turn's PCM: `class TurnAudio: add(pcm: bytes);
+  start_turn(); snapshot() -> bytes` keeping 0.5 s before the turn start).
+- Test: `voice_gateway/test_turn_wiring.py`, `voice_gateway/test_satelite_modo.py`
+
+**Interfaces:**
+- Consumes: Task 4 `TurnArbiter`, `Action`; Task 5 `TurnModel`, `model_mode()`.
+- Produces (messages, documented in `docs/protocol.md` under a new "Turn protocol" section):
+  - Pi → VM client-messages: `speech_started {turn_id}`; `end_candidate {turn_id, pause_seq, silence_s, since_open_s,
+    spoke_after_wake, forced, room}`; `speech_resumed {turn_id}`; `speech_stopped {turn_id, fallback: true, room}`.
+    `room = {floor_dbfs: float|null, offbeam_db: float|null, music: bool}`.
+  - VM → Pi: `sm.MSG_TURN_PROTOCOL = {"evento": "turn_protocol", "version": 1}` sent on client connect when the
+    connection body has `turn_proposals: 1` and the conversation is in scope; `sm.msg_turn_decision(turn_id: int,
+    source: str) -> dict` = `{"evento": "turn_decision", "turn_id": .., "decision": "end", "source": ..}`.
+  - `sm.turn_proposals(corpo) -> bool`.
+- In scope = `turn_proposals(corpo)` and not whisper and not (`entrega` or `timer` or `apresentacao`). In scope:
+  `GeminiVADParams(disabled=True)` (MK1 included), `PiSpeechTurns` active, arbiter active. Out of scope: today's code
+  path untouched.
+- On `Action("end")`: `await turnos_pi.stopped()` then `avisar_pi(msg_turn_decision(...))`; on `ask_model`:
+  `TurnModel.predict(turn_audio.snapshot())` in a task, result into `on_model_result`. The model is read through
+  `model_mode()` once per conversation. Gate verdicts reach `arbiter.on_gate` through the existing `avisar` callback.
+- Log line per end: `turn [<sessao>] id=<n> source=<s> prob=<p|-> call_ms=<ms|-> silence_s=<x> delay_ms=<ms>`.
+
+- [ ] **Step 1: Failing tests** (fakes for the RTVI messages, the Live service and the model):
+  `test_no_handshake_keeps_server_vad` (body without `turn_proposals`: VAD params not disabled for MK1, no
+  `turn_protocol` sent), `test_handshake_sent_and_vad_disabled_in_scope`, `test_whisper_and_delivery_out_of_scope`,
+  `test_end_calls_stopped_then_tells_pi` (order: `stopped()` before the `turn_decision` message),
+  `test_gate_drop_ends_turn_on_pi_side`, `test_pi_fallback_stopped_is_honoured`, `test_model_off_file_skips_model`.
+- [ ] **Step 2:** Implement; run the voice gateway suite in the image. Expected: all pass.
+- [ ] **Step 3:** Commit `feat(voice): the server ends caller turns (turn arbiter wired)`.
+
+### Task 7: Pi proposals, turn ids and room report (model: opus)
+
+**Files:**
+- Modify: `satellite/program/detectores.py` (`DetectorFala`), `satellite/program/friday_satelite.py` (reader loop
+  ~2178–2215, `_agir("avisar_bot", ...)`, event dispatch ~620–760, connection body ~700–725),
+  `satellite/program/maestro.py` (events `fala_pausa`, `fim_decidido`), `satellite/program/conexao.py` (nothing beyond
+  `enviar_mensagem` if it suffices).
+- Test: `satellite/program/test_detectores.py`, `satellite/program/test_maestro.py`,
+  `satellite/program/test_turn_protocol.py` (new)
+
+**Interfaces:**
+- Consumes: Task 6 messages.
+- Produces:
+  - `DetectorFala(..., proposta_apos=None, proposta_cada=3)`: with `proposta_apos` set (frames; 0.5 s → 6) `alimentar`
+    returns `"fala_pausa"` at `proposta_apos` silent frames and every `proposta_cada` after, until `para_apos` (set to
+    25 = 2.0 s in protocol mode) returns `"fala_parou"`; `pausa_seq: int` increments per pause; `def encerrar(self) ->
+    None` ends the current speech (next `alimentar` starts clean).
+  - `class RelatorioSala` in `detectores.py`: `iniciar(); alimentar(floor_dbfs, offbeam_db, music); resumo() -> dict`
+    (max floor, max off-beam, any music during the turn).
+  - Maestro: `"fala_pausa"` changes nothing; `"fim_decidido"` behaves as `"fala_parou"` does today (sound, light,
+    state, reply deadline).
+  - Pi sends `turn_proposals: 1` in the connection body when the conversation is opened by the wake word or the green
+    button, is not whispered, and `only_wake_word_interrupts` is on; uses proposals only after receiving
+    `turn_protocol`. Applies `turn_decision end` through a thread-safe flag read by the reader loop before
+    `DetectorFala.alimentar` (calls `encerrar()`).
+  - `spoke_after_wake`: true once ≥ 2 speech frames are seen after the wake-word detection time + 0.1 s in the first
+    turn (always true in follow-up turns).
+
+- [ ] **Step 1: Failing tests:**
+  - `test_detector_proposes_at_half_second_and_every_three_frames` (6 silent frames → `fala_pausa`, frames 9 and 12 →
+    `fala_pausa`, frame 25 → `fala_parou`).
+  - `test_speech_inside_pause_resets_sequence` (speech after a proposal → `pausa_seq` + 1 on the next pause, and the
+    loop emits `speech_resumed`).
+  - `test_without_turn_protocol_pi_closes_at_pause` (no handshake: `fala_parou` at `end_of_speech_pause_s`, no
+    proposals sent).
+  - `test_turn_decision_end_closes_like_today` (maestro gets `fim_decidido`; same actions as `fala_parou` today).
+  - `test_fallback_is_absolute` (no `turn_decision`: `fala_parou` at frame 25 even if proposals were sent;
+    `speech_stopped` carries `fallback: true`).
+  - `test_turn_id_increments_on_barge_in_and_new_turn`.
+  - `test_spoke_after_wake_counts_speech_in_wake_segment` (one Pi segment covering wake word + command: frames after
+    wake end + 0.1 s count).
+  - `test_room_report_flags_tv_started_mid_turn` (floor −60 at the wake, −40 two seconds later → `resumo()["floor_dbfs"]
+    == -40`).
+- [ ] **Step 2:** Implement; run `cd satellite/program && python3 -m unittest -q`. Expected: `OK`.
+- [ ] **Step 3:** Commit `feat(satellite): propose the end of turn and report the room`.
+
+### Task 8: MK1 buttons (model: sonnet)
+
+**Files:**
+- Modify: `satellite/program/maestro.py` (~434–453 `_cortar`/`_apos_resposta_cortada`, ~670–682 button handling),
+  `satellite/program/friday_satelite.py` (~735–760: `enviar_silencio` only off the green path of protocol
+  conversations; error sound when muted).
+- Test: `satellite/program/test_maestro.py` (replace `test_botao_ouvindo_corta_e_fecha_depois_da_resposta`,
+  `test_corte_sem_continuacao_mesmo_com_tempo`, `test_verde_ouvindo_mantem_o_corte_de_hoje`).
+
+**Interfaces:**
+- Consumes: Task 7 (`end_candidate forced`, turn ids, `fim_decidido`).
+- Produces: maestro action `("avisar_bot", ("end_candidate_forced", None))` translated by `friday_satelite.py` into the
+  `end_candidate` message with `forced: true`.
+
+- [ ] **Step 1: Failing tests** (one per row of the spec's Part 4 table):
+  `test_green_while_caller_talks_ends_turn_keeps_conversation` (no `desconectar`, state stays a conversation state,
+  follow-up window armed after her answer), `test_green_in_quiet_window_reopens_mic_and_restarts_window`,
+  `test_green_while_she_speaks_interrupts_like_wake_word` (`parar_fala` + `cortar_fala`, new turn id),
+  `test_button_while_muted_plays_error_sound` (green and red), `test_green_without_protocol_keeps_old_cut` (legacy
+  path unchanged when the handshake did not happen), `test_red_unchanged_in_every_state`.
+- [ ] **Step 2:** Implement; run the satellite suite; commit `fix(satellite): green button ends the turn and keeps the
+  conversation`.
+
+### Task 9: Silero 6.2 on the Pi, if it fits (model: sonnet; measurement by the controller)
+
+**Files:**
+- Modify (only if it fits): `satellite/program/friday_satelite.py` (VAD source used by `_end_speech_prob`), the
+  satellite vault manifest and assets for `silero_v6.2.onnx`, `satellite/program/test_*` touching the VAD.
+- Create: `tools/satellite_measurements/vad_cpu_bench.py` (runs the current VAD and Silero 6.2 on 60 s of recorded
+  audio at 32 ms frames, prints CPU % of one core for each).
+
+- [ ] **Step 1 (controller, MK2, light job, nothing else running on that Pi):** run the bench on the MK2 with the
+  listening-beam worker up. Pass = Silero 6.2 costs ≤ 5% of one core more than today.
+- [ ] **Step 2a (pass):** swap the VAD for Silero 6.2 behind the same `prob` interface (keep the quiet-room gain and the
+  caller/TV classification in front); test `test_vad_frame_interface_unchanged`; ship the asset through the vault
+  manifest (satellite image propagation rule: master image next generation).
+- [ ] **Step 2b (fail):** keep today's VAD; write "Pi keeps the current VAD" in the progress log; Task 10 then replays
+  with it.
+- [ ] **Step 3:** Commit `feat(satellite): Silero 6.2 for end-of-speech` (2a) or the bench only (2b).
+
+### Task 10: Turn replay and acceptance 1 (model: opus)
+
+**Files:**
+- Create: `tools/turn_replay/replay.py`, `tools/turn_replay/README.md`, `tests/tools/test_turn_replay.py`
+  (synthetic audio only).
+
+**Interfaces:**
+- Consumes: Task 4 `TurnArbiter`, Task 5 `TurnModel`, Task 7 `DetectorFala` (imported from `satellite/program`), the
+  Pi's VAD as shipped by Task 9.
+- Produces: `python3 tools/turn_replay/replay.py --set {dialogues,friday_pause,guided_tv,short_commands}
+  --data <dir> --out <json>` printing split count, median and p90 delay, sources; runs inside the friday image on the
+  VM.
+
+- [ ] **Step 1: Failing test** `test_replay_counts_a_split` (synthetic: tone–gap 0.9 s–tone with the model faked to
+  0.1 → 1 split; faked to 0.9 → 0 splits).
+- [ ] **Step 2:** Implement; the Pi candidates come from feeding `DetectorFala` (protocol mode) with the shipped VAD's
+  per-frame probabilities; the model is the real `TurnModel` with one thread per call.
+- [ ] **Step 3 (controller, VM, data never copied into the repo):**
+  - `dialogues` on `/srv/nobackup/stdemo` → pass: ≤ 6/40 split (target 2), median ≤ 0.9 s, p90 ≤ 1.2 s.
+  - `friday_pause`: cut the 08–11/12 cases from the living-room ambient recordings
+    (`/srv/wakeword-data/incoming/<MK2 id>/gravacoes/ambiente`, 08:00–22:00 only) → pass: 0 `grace_empty`, each one
+    turn.
+  - `guided_tv`: 04/12 guided requests (`/srv/nobackup/voicelock2/gui`) → no request split more than today; p90 ≤ 1.2 s
+    plus the gate hold.
+  - `short_commands`: one-word commands after the wake word (cut from ambient or recorded by the owner on request) →
+    never `grace_empty`, delay like any request.
+  - Lower `grace_s` only if every `friday_pause` case stays one turn at the lower value.
+- [ ] **Step 4:** Write the numbers into the PR description draft; if any pass criterion fails, stop and report to the
+  controller (D1: the owner decides).
+- [ ] **Step 5:** Commit `test(tools): turn replay`.
+
+## Phase C: voice identity
+
+### Task 11: ECAPA in the speaker gate (model: opus)
+
+**Files:**
+- Create: `tools/speaker_gate/export_ecapa.py` (exports SpeechBrain `spkrec-ecapa-voxceleb` to ONNX with its Fbank
+  done outside the graph in numpy, and checks equality), update `tools/speaker_gate/fetch_model.sh`.
+- Modify: `agents/server/friday_server_agent/speaker_gate.py` (`MODEL`, `_default_factory`, `DEFAULT_THRESHOLD`,
+  `THRESHOLD_LO/HI`, `CAL_LOW/HIGH`, migration), `voice_gateway/voice_gate.py:35` (`LIMIAR_INICIAL`),
+  `agents/server/requirements.lock` (onnxruntime if needed), third-party notes (SpeechBrain licence).
+- Test: `tests/agents/test_speaker_gate.py`
+
+**Interfaces:**
+- Produces: `_default_factory(model: str) -> Extractor` returning 192-d ECAPA vectors; `migrate_from_campp(sat_ids:
+  list[str]) -> None` (moves `thresholds/<sat>.json` to `.campp`, deletes CAM++ profiles, re-enrols, writes a marker
+  `BASE/model.json = {"model": "ecapa"}`; runs at agent start when the marker is missing).
+
+- [ ] **Step 1 (controller + implementer, VM):** export; for every vector in `/srv/nobackup/voicelock2/gui2.pkl`
+  (ECAPA from SpeechBrain), the ONNX path gives cosine ≥ 0.999 on the same audio. Fail → use PyTorch CPU in the server
+  agent environment instead and note the size.
+- [ ] **Step 2 (VM):** fit the threshold: 95th percentile of the best score over the TV-only windows of 04/12 with the
+  ECAPA profiles; at that threshold report the owner's barred % (same/other position) for ECAPA and CAM++ (CAM++ at its
+  own 95th percentile). Pass = ECAPA bars fewer. Fail → stop and report.
+- [ ] **Step 3: Failing tests:** `test_migration_moves_campp_thresholds_aside`, `test_migration_runs_once`,
+  `test_threshold_defaults_to_fitted_ecapa_value`, `test_clamps_follow_ecapa_range`.
+- [ ] **Step 4:** Implement; run `bash scripts/test.sh` (agents suite on the VM). Commit `feat(voice): ECAPA speaker
+  check`.
+
+### Task 12: Conversation reference (model: sonnet)
+
+**Files:**
+- Modify: `voice_gateway/voice_gate.py` (`PortaoDeVoz`: keep the first turn's scored-window vectors' mean when the room
+  report of that turn is quiet; send it with follow-up scores), `agents/server/friday_server_agent/speaker_gate.py`
+  (`score` accepts an optional `reference` vector and a `reference_threshold`; returns `person: "conversation"` when it
+  wins), `voice_gateway/bot.py` (pass the room report of turn 1 to the gate).
+- Test: `voice_gateway/test_voice_gate.py`, `tests/agents/test_speaker_gate.py`
+
+**Interfaces:**
+- Consumes: Task 7 `room` payload, Task 11 vectors. Score response gains `vector: list[float]` for each scored window
+  (needed to build the reference).
+- Produces: `REFERENCE_THRESHOLD` constant in `voice_gate.py`, chosen in Step 1.
+
+- [ ] **Step 1 (VM):** on the TV-only windows of 04/12, pick the reference threshold so its TV acceptance is ≤ the
+  profile's at the Task 11 threshold (references built from the owner's quiet requests in the guided set's quiet
+  block); record both numbers.
+- [ ] **Step 2: Failing tests:** `test_reference_built_only_from_quiet_first_turn`, `test_no_reference_from_short_first_turn`
+  (< 1.5 s), `test_follow_up_accepted_by_reference`, `test_reference_dropped_with_conversation`.
+- [ ] **Step 3:** Implement; run both suites; commit `feat(voice): accept the caller of the conversation in follow-ups`.
+
+### Task 13: Learned voices (model: opus)
+
+**Files:**
+- Create: `agents/server/friday_server_agent/learned_voices.py`, `tests/agents/test_learned_voices.py`
+- Modify: `agents/server/friday_server_agent/speaker_gate.py` (profiles = enrolled + learned; `enroll()` must not
+  touch the learned folder; merge hook after enrolment), `agents/server/friday_server_agent/__main__.py` (routes,
+  nightly loop, CLI `learned-voices list|forget <sat> <name>`), `agents/common/friday_agent_core/notices.py` (kinds
+  `voice_learned`, `voice_merged` and their Portuguese texts), `voice_gateway/bot.py` (post eligible turns after the
+  conversation).
+
+**Interfaces:**
+- Storage: `BASE/learned/<sat>/collected.ndjson` (one line per window: `{conv, day, vector}`), `BASE/learned/<sat>/
+  voz_<n>.json` (same shape as an enrolled profile plus `last_match`, `created`).
+- Route: `POST /v1/speaker_gate/collect {sat_id, conversation, day, turns: [{pcm16_b64}]}` — the gateway posts only
+  turns that pass conditions 1, 3 and 4 of the spec (opened by wake/green, not cancelled and answer not cut within 2 s,
+  quiet room report); the server checks condition 2 (every pair of the turn's window vectors ≥ threshold), stores
+  vectors, discards audio.
+- `def group(sat_id: str, now: float) -> list[dict]` (clusters: average linkage, cosine cut at the threshold; creates
+  `voz_N` at ≥ 6 windows, ≥ 3 conversations, ≥ 2 days; expires vectors and profiles older/unused 30 days; returns the
+  notices to add).
+- `def merge_on_enrolment(sat_id: str, person: str, vector: list[float], threshold: float) -> list[str]` (merged names).
+- Notice texts: `voice_learned` → "Aprendi uma voz nova {onde} ({nome}): {janelas} trechos em {conversas} conversas,
+  de {de} a {ate}."; `voice_merged` → "A voz que eu chamava de {nome} é de {pessoa}; juntei as duas."
+
+- [ ] **Step 1: Failing tests:** `test_turn_with_loud_room_report_is_not_collected` (gateway side),
+  `test_two_voices_in_a_turn_are_not_collected`, `test_profile_needs_six_windows_three_conversations_two_days`,
+  `test_learned_profile_survives_enroll_pass`, `test_merge_on_enrolment_renames_and_notifies`,
+  `test_expiry_after_30_days`, `test_no_audio_written` (no file under BASE contains PCM after `collect`),
+  `test_notice_texts_portuguese`.
+- [ ] **Step 2:** Implement; run agents and gateway suites. Commit `feat(voice): learn new voices`.
+- [ ] **Step 3 (VM, acceptance 3):** dry run over the last two weeks of MK2 conversations (gate audio + room data
+  where available): list clusters; the controller asks the owner to listen to one window per cluster. Pass = no cluster
+  from the TV or an unknown source.
+
+### Task 14: Telegram for voice notices (model: sonnet)
+
+**Files:**
+- Modify: `voice_gateway/canal_casa.py` and `voice_gateway/bot.py` (new route `POST /owner_alert {text}` with the same
+  token check as `/satellite_alert`, sending to Telegram through the same function), `agents/server/
+  friday_server_agent/speaker_gate.py` or `learned_voices.py` (post `voice_learned`, `voice_merged`, `profiles_changed`
+  to `http://127.0.0.1:7860/owner_alert`, like `announce.py` does with `/announce`).
+- Test: `voice_gateway/test_canal_casa.py`, `tests/agents/test_learned_voices.py`
+
+- [ ] **Step 1: Failing tests:** `test_owner_alert_requires_token`, `test_owner_alert_sends_telegram_text`,
+  `test_voice_notices_also_go_to_telegram`.
+- [ ] **Step 2:** Implement (read `/satellite_alert` first and reuse its sender; never log the token); run suites;
+  commit `feat(voice): new voices reach the owner on Telegram too`.
+- [ ] **Step 3:** House side: confirm `friday_notices.yaml` already pushes every `friday_notice` (it does today); no
+  change.
+
+### Task 15: Beam lock fallback (model: sonnet)
+
+**Files:**
+- Modify: `satellite/program/friday_satelite.py` (`_travar_na_palavra` ~530–560), `satellite/program/doa.py` if the
+  decision lives there.
+- Test: `satellite/program/test_doa.py` (or the test covering the lock)
+
+- [ ] **Step 1: Failing test** `test_lock_falls_back_to_learned_direction_with_few_readings` (2 readings, θL known →
+  locks at θL, logs `lock_fallback`), `test_no_fallback_without_learned_direction`.
+- [ ] **Step 2:** Implement; run the satellite suite; commit `fix(satellite): lock on the learned direction when the
+  wake word gives too few readings`.
+
+## Phase D: labelling page
+
+### Task 16a: Clips and labels in the server agent (model: sonnet)
+
+**Files:**
+- Create: `agents/server/friday_server_agent/labels.py`, `tests/agents/test_labels.py`
+- Modify: `agents/server/friday_server_agent/__main__.py` (routes)
+
+**Interfaces:**
+- `GET /v1/labels/clips?kind=<kind>&since=<iso>` → `[{id, kind, sat, at, seconds}]` from: activations, near-misses and
+  barred wake words (nightly uploads under `/srv/wakeword-data/incoming/<sat>/gravacoes/ativacoes`), gate audio
+  (`/srv/friday/state/voice-gate/audio`, 7 days), guided sessions and Echo comparison sessions (folder
+  `/srv/wakeword-data/labels/sessions/` created empty).
+- `GET /v1/labels/clips/<id>/audio` → WAV (16 kHz mono); `POST /v1/labels {clip, who, for_her, wake_said, whole,
+  by}`; answers: `who ∈ {owner, resident2, visitor, tv, nobody, unknown}`, `for_her ∈ {yes, no, unknown}`,
+  `wake_said ∈ {yes, no, unknown}`, `whole ∈ {whole, cut_start, cut_end, tv_attached, unknown}`.
+- Storage `/srv/friday/state/labels/labels.ndjson` (append-only: `{clip, answers..., by, at}`).
+- Routes accept only the integration's existing token (same check as the other integration-facing routes).
+
+- [ ] **Step 1: Failing tests:** `test_lists_activation_clips`, `test_audio_route_refuses_path_escape`,
+  `test_label_appends_one_line`, `test_label_rejects_unknown_answer`.
+- [ ] **Step 2:** Implement; run agents suite; commit `feat(server): clips and labels for the labelling page`.
+
+### Task 16b: Labelling panel in the integration (model: sonnet)
+
+**Files:**
+- Create: `custom_components/friday/frontend/friday-labels.js`, `custom_components/friday/labels_panel.py`
+- Modify: `custom_components/friday/__init__.py` (register an admin-only panel, `require_admin=True`, sidebar title
+  "Rótulos de voz"), websocket commands proxying Task 16a with `@websocket_api.require_admin`.
+- Test: `tests/integration/test_labels_panel.py` (or the integration's test layout)
+
+- [ ] **Step 1: Failing tests:** `test_panel_registered_admin_only`, `test_ws_list_requires_admin`,
+  `test_ws_label_forwards_answers`.
+- [ ] **Step 2:** Implement the panel: list with filter by kind, player, four questions each with "Não sei", save.
+  Same pattern as the Jarvis Logbook panel (`/config/dev/ha-claude-voice/custom_components/claude_voice/`).
+- [ ] **Step 3:** Run the integration suite; commit `feat(integration): voice labelling page`.
+
+## Phase E: acceptance, notes, PR
+
+### Task 17: CPU acceptance and release notes (model: sonnet; runs by the controller)
+
+- [ ] **Step 1 (VM):** two concurrent replays (Task 10 `dialogues` and `guided_tv`) with ECAPA scoring live through the
+  server agent and the VM's usual load. Pass = gate verdict latency p99 < 1.0 s, zero CPU fail-opens. Fail → report.
+- [ ] **Step 2:** Fill `docs/release-notes/v0.5.0.md` with the skill writing-friday-release-notes: Breaking changes
+  (stored values dropped: CAM++ calibration thresholds, online voice means, saved 3.8 voice model migrated; step: none
+  required, voice calibration may be run again), Behaviour changes (spec list), New features, Changes by area, House
+  side (none to change; `friday_notices.yaml` already pushes), Promotion gate (3–8 items: turn split rate and delay from
+  the turn log, "Friday" + pause, short command, MK1 buttons rows, a learned-voice notice on push and Telegram,
+  labelling page opens admin-only, Gemini 4 opening message), All changes.
+- [ ] **Step 3:** `python3 scripts/public_surface.py` → OK; `bash scripts/test-all.sh` → `ALL GREEN`.
+- [ ] **Step 4:** Rebase on `origin/master`, push, open the PR **ready**; check every CI job by name (not only the
+  summary); commit message and PR body endings per Global Constraints.
+
+## Execution notes for the controller
+
+- Model per task: opus for 2, 4, 6, 7, 10, 11, 13; sonnet for the rest. Every task gets a fresh reviewer (sonnet) and
+  the branch gets a final whole-branch review (opus) before the PR.
+- Order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16a → 16b → 17. Tasks 11–16b do not depend
+  on 4–10 and may run in parallel worktrees if the controller wants, rebasing before 17.
+- Owner gates: Task 3 Step 3 (paid check), Task 10 Step 4 if a D1 criterion fails, Task 13 Step 3 (listen to clusters),
+  merge and tag.
