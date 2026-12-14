@@ -118,7 +118,8 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 **Interfaces:**
 - Consumes: Task 2 (`gemini-4-live` takes the 3.x path).
 - Produces: `migrate_voice_model(settings: dict) -> tuple[dict, bool]` in `voice_settings.py` (returns the new dict
-  and whether it changed); the migration marker key `"migrated_to_gemini4": true` in `voice-settings.json`.
+  and whether it changed); the migration marker key `"migrated_to_gemini4": true` and `"model_before_gemini4": "<old>"`
+  in `voice-settings.json` (the previous choice is kept in the same file, so going back is choosing it in the select).
 
 - [ ] **Step 1: Failing tests** `test_saved_38_migrates_once` (a saved 3.8 becomes `gemini-4-live` and the marker is
   set), `test_choosing_38_after_migration_is_kept` (with the marker set, 3.8 stays), `test_default_is_gemini4`.
@@ -378,8 +379,13 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 
 **Interfaces:**
 - Produces: `_default_factory(model: str) -> Extractor` returning 192-d ECAPA vectors; `migrate_from_campp(sat_ids:
-  list[str]) -> None` (moves `thresholds/<sat>.json` to `.campp`, deletes CAM++ profiles, re-enrols, writes a marker
-  `BASE/model.json = {"model": "ecapa"}`; runs at agent start when the marker is missing).
+  list[str]) -> None` (runs at agent start when the marker is missing): **first** copies the whole `BASE` folder (CAM++
+  model, `enroll/` with the online means, `thresholds/`, `enroll_state.json`, `notices.json`) to
+  `/srv/friday/state/speaker-gate-backup-campp-YYYYMMDD/` and verifies the copy file by file (size + SHA-256); aborts the
+  migration, keeping CAM++, if the copy fails; never deletes the backup. Then moves `thresholds/<sat>.json` to `.campp`,
+  removes CAM++ profiles, re-enrols, writes the marker `BASE/model.json = {"model": "ecapa"}`.
+- Rollback note for `docs/release-notes/v0.5.0.md` and `friday-producao.md`: stop the server agent, move `BASE` aside,
+  copy the backup folder back to `BASE`, roll the release back, start the agent.
 
 - [ ] **Step 1 (controller + implementer, VM):** export; for every vector in `/srv/nobackup/voicelock2/gui2.pkl`
   (ECAPA from SpeechBrain), the ONNX path gives cosine ≥ 0.999 on the same audio. Fail → use PyTorch CPU in the server
@@ -387,7 +393,9 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 - [ ] **Step 2 (VM):** fit the threshold: 95th percentile of the best score over the TV-only windows of 04/12 with the
   ECAPA profiles; at that threshold report the owner's barred % (same/other position) for ECAPA and CAM++ (CAM++ at its
   own 95th percentile). Pass = ECAPA bars fewer. Fail → stop and report.
-- [ ] **Step 3: Failing tests:** `test_migration_moves_campp_thresholds_aside`, `test_migration_runs_once`,
+- [ ] **Step 3: Failing tests:** `test_migration_backs_up_and_verifies_before_changing`,
+  `test_migration_aborts_and_keeps_campp_if_backup_fails`, `test_migration_moves_campp_thresholds_aside`,
+  `test_migration_runs_once`,
   `test_threshold_defaults_to_fitted_ecapa_value`, `test_clamps_follow_ecapa_range`.
 - [ ] **Step 4:** Implement; run `bash scripts/test.sh` (agents suite on the VM). Commit `feat(voice): ECAPA speaker
   check`.
