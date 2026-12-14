@@ -375,7 +375,8 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 - Modify: `agents/server/friday_server_agent/speaker_gate.py` (`MODEL`, `_default_factory`, `DEFAULT_THRESHOLD`,
   `THRESHOLD_LO/HI`, `CAL_LOW/HIGH`, migration), `voice_gateway/voice_gate.py:35` (`LIMIAR_INICIAL`),
   `agents/server/requirements.lock` (onnxruntime if needed), third-party notes (SpeechBrain licence).
-- Test: `tests/agents/test_speaker_gate.py`
+- Modify also: `server/essentials/essentials_backup.sh`.
+- Test: `tests/agents/test_speaker_gate.py`, essentials backup test
 
 **Interfaces:**
 - Produces: `_default_factory(model: str) -> Extractor` returning 192-d ECAPA vectors; `migrate_from_campp(sat_ids:
@@ -393,7 +394,19 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 - [ ] **Step 2 (VM):** fit the threshold: 95th percentile of the best score over the TV-only windows of 04/12 with the
   ECAPA profiles; at that threshold report the owner's barred % (same/other position) for ECAPA and CAM++ (CAM++ at its
   own 95th percentile). Pass = ECAPA bars fewer. Fail → stop and report.
-- [ ] **Step 3: Failing tests:** `test_migration_backs_up_and_verifies_before_changing`,
+- **Self-calibration and profile growth stay (owner, 14/12):** `refine` (online mean, ONLINE_CAP 200) and
+  `calibrate` (95th percentile of TV-only windows) keep working unchanged on ECAPA vectors; the online mean restarts
+  from zero after migration and grows with use. If ECAPA makes either impossible or worse (e.g. online refinement
+  drifts the profile toward TV in Step 2b), stop and report to the controller: the owner wants to know before any
+  workaround.
+- **Essentials backup:** `server/essentials/essentials_backup.sh` also copies `state/speaker-gate/enroll/`,
+  `thresholds/`, `model.json` and every `state/speaker-gate-backup-campp-*/` except the `.onnx` models (owner OK,
+  14/12; voice vectors are biometric data, the Drive copy is private).
+- [ ] **Step 2b (VM):** replay refine over the owner's accepted windows of 04/12 in time order with ECAPA: the profile's
+  score on held-out owner windows must not drop and TV acceptance must not rise. Fail → stop and report.
+- [ ] **Step 3: Failing tests:** `test_refine_updates_online_mean_with_ecapa_vectors`,
+  `test_calibrate_writes_threshold_from_ecapa_scores`, `test_essentials_backup_includes_speaker_gate_state`,
+  `test_migration_backs_up_and_verifies_before_changing`,
   `test_migration_aborts_and_keeps_campp_if_backup_fails`, `test_migration_moves_campp_thresholds_aside`,
   `test_migration_runs_once`,
   `test_threshold_defaults_to_fitted_ecapa_value`, `test_clamps_follow_ecapa_range`.
