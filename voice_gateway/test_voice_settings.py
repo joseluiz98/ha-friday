@@ -53,7 +53,7 @@ class TestVoiceSettings(unittest.TestCase):
         self.assertEqual(vs.voz({}, {"FRIDAY_VOICE": "Aoede"}), "Aoede")  # fail-open: env
         self.assertEqual(vs.voz({}, {}), "Charon")
         self.assertEqual(vs.modelo({}, {"FRIDAY_GEMINI_MODEL": "models/m"}), "models/m")
-        self.assertEqual(vs.modelo({}, {}), "models/gemini-3.8-live")
+        self.assertEqual(vs.modelo({}, {}), "models/gemini-4-live")
 
     def test_tts_one_source_for_voice_model_rate(self):
         self.assertEqual(vs.TTS_MODELO_PADRAO, "models/gemini-3.8-flash-tts")
@@ -91,6 +91,69 @@ class TestVoiceSettings(unittest.TestCase):
         self.assertIn("vs_cfg.voz(cfg_voz)", src)  # the Live session
         self.assertIn("vs_cfg.tts(cfg_voz)", src)  # the whisper TTS
 
+    # --- Gemini 4 Live as the voice model (plan 2026-12-14 Task 3) ---
+    def test_default_is_gemini4(self):
+        self.assertEqual(vs.MODELO_PADRAO, "models/gemini-4-live")
+        self.assertEqual(vs.modelo({}, {}), "models/gemini-4-live")
+
+    def test_saved_38_migrates_once(self):
+        for guardado in ("models/gemini-3.8-live", "gemini-3.8-live"):
+            novo, mudou = vs.migrate_voice_model({"voice": "Kore", "model": guardado})
+            self.assertTrue(mudou)
+            self.assertEqual(novo, {"voice": "Kore", "model": "models/gemini-4-live",
+                                    "migrated_to_gemini4": True, "model_before_gemini4": guardado})
+
+    def test_choosing_38_after_migration_is_kept(self):
+        marcado = {"model": "models/gemini-3.8-live", "migrated_to_gemini4": True}
+        novo, mudou = vs.migrate_voice_model(marcado)
+        self.assertFalse(mudou)
+        self.assertEqual(novo, marcado)
+
+    def test_other_saved_models_stay_and_only_get_the_marker(self):
+        for guardado in ("models/gemini-3.9-live", "models/gemini-3.8-live-extended-thinking"):
+            novo, mudou = vs.migrate_voice_model({"model": guardado})
+            self.assertTrue(mudou)  # the marker is what makes a later choice of 3.8 stick
+            self.assertEqual(novo, {"model": guardado, "migrated_to_gemini4": True})
+        novo, mudou = vs.migrate_voice_model({"voice": "Kore"})
+        self.assertEqual((novo, mudou), ({"voice": "Kore", "migrated_to_gemini4": True}, True))
+
+    def test_migration_does_not_mutate_its_argument(self):
+        antes = {"model": "models/gemini-3.8-live"}
+        vs.migrate_voice_model(antes)
+        self.assertEqual(antes, {"model": "models/gemini-3.8-live"})
+
+    def test_ler_migrates_the_file_once_and_persists(self):
+        self.escrever({"voice": "Kore", "model": "models/gemini-3.8-live", "speaking_rate": "slow"})
+        self.assertEqual(vs.ler(self.arq)["model"], "models/gemini-4-live")
+        with open(self.arq) as f:
+            gravado = json.load(f)
+        self.assertEqual(gravado, {"voice": "Kore", "model": "models/gemini-4-live", "speaking_rate": "slow",
+                                   "migrated_to_gemini4": True, "model_before_gemini4": "models/gemini-3.8-live"})
+        # the owner goes back to 3.8 in the select: the agent writes it, the marker is already there
+        gravado["model"] = "models/gemini-3.8-live"
+        self.escrever(gravado)
+        self.assertEqual(vs.ler(self.arq)["model"], "models/gemini-3.8-live")
+
+    def test_ler_without_file_creates_nothing_and_unreadable_file_is_left_alone(self):
+        self.assertEqual(vs.ler(self.arq), {})
+        self.assertFalse(os.path.exists(self.arq))
+        self.escrever("{")
+        self.assertEqual(vs.ler(self.arq), {})
+        with open(self.arq) as f:
+            self.assertEqual(f.read(), "{")
+
+    def test_ler_still_answers_when_the_file_cannot_be_rewritten(self):
+        self.escrever({"model": "models/gemini-3.8-live"})
+
+        def falha(caminho, dados):
+            raise OSError("read-only")
+        original, vs._gravar = vs._gravar, falha
+        try:
+            self.assertEqual(vs.ler(self.arq)["model"], "models/gemini-4-live")
+        finally:
+            vs._gravar = original
+        with open(self.arq) as f:  # untouched: the next conversation tries again
+            self.assertEqual(json.load(f), {"model": "models/gemini-3.8-live"})
 
 if __name__ == "__main__":
     unittest.main()

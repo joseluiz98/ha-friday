@@ -11,6 +11,7 @@ HDR = {"Authorization": "Bearer t"}
 CATALOG = [
     {"name": "models/gemini-3.8-live", "supportedGenerationMethods": ["bidiGenerateContent"]},
     {"name": "models/gemini-3.9-live", "supportedGenerationMethods": ["bidiGenerateContent"]},
+    {"name": "models/gemini-4-live", "supportedGenerationMethods": ["bidiGenerateContent"]},
     {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent", "countTokens"]},
     {"name": "models/gemini-3.8-pro", "supportedGenerationMethods": ["generateContent"]},
     {"name": "models/gemini-embedding-2", "supportedGenerationMethods": ["embedContent"]},
@@ -54,14 +55,14 @@ async def test_list_models_groups_by_method(aiohttp_client, tmp_path):
     core, *_ = make(tmp_path)
     r = await call(aiohttp_client, core, "list_models")
     d = r["data"]
-    assert d["voice"] == ["gemini-3.8-live", "gemini-3.9-live"]
+    assert d["voice"] == ["gemini-3.8-live", "gemini-3.9-live", "gemini-4-live"]
     assert d["brain"] == ["gemini-3.8-flash", "gemini-3.8-pro"]
     assert d["lucid"] == d["brain"]
     assert d["embeddings"] == ["gemini-embedding-2"]
     assert "Charon" in d["voices"]
     assert d["current"]["brain"] == "gemini-3.8-flash"
     assert d["current"]["lucid"] == "gemini-3.8-flash"
-    assert d["current"]["voice"] == "gemini-3.8-live"
+    assert d["current"]["voice"] == "gemini-4-live"  # default since the move to Gemini 4 Live
     assert d["current"]["speaking_rate"] == "normal" and d["current"]["brief_mode"] is False
 
 
@@ -78,6 +79,15 @@ async def test_voice_and_lucid_models_are_files(aiohttp_client, tmp_path):
     assert json.loads((state / "voice-settings.json").read_text())["model"] == "models/gemini-3.9-live"
     assert json.loads((state / "models.json").read_text())["lucid"] == "gemini-3.8-pro"
     assert calls == []
+
+
+async def test_choosing_a_voice_model_marks_the_gemini4_move_as_done(aiohttp_client, tmp_path):
+    # the gateway migrates a saved 3.8 once, when the file has no marker; an explicit choice must never be undone
+    core, store, state, oc, calls = make(tmp_path)
+    r = await call(aiohttp_client, core, "set_models", voice="gemini-3.8-live")
+    assert r["ok"] is True
+    saved = json.loads((state / "voice-settings.json").read_text())
+    assert saved["model"] == "models/gemini-3.8-live" and saved["migrated_to_gemini4"] is True
 
 
 async def test_brain_model_change_waits_for_idle(aiohttp_client, tmp_path):
