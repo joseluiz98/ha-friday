@@ -27,13 +27,16 @@ pin=$(grep -o 'pipecat-ai\[[^]]*\]==[0-9][0-9.]*' "$DIR/Dockerfile" | head -1 | 
 locked=$(sed -n 's/^pipecat-ai==//p' "$LOCK")
 { [ -n "$pin" ] && [ "$pin" = "$locked" ]; } && ok "pipecat pin $pin equals the lock" || erro "Dockerfile pin '$pin' != lock '$locked'"
 
-# 2b. The LiveKit turn detector pins in the Dockerfile equal the lock's (voice_gateway/turn_model.py's golden clip is
+# 2b. The LiveKit turn detector pin in the Dockerfile equals the lock's (voice_gateway/turn_model.py's golden clip is
 #     recorded for that exact package).
-for pkg in livekit-agents livekit-local-inference; do
+for pkg in livekit-local-inference; do
   dpin=$(grep -o "\"$pkg==[0-9][0-9.]*\"" "$DIR/Dockerfile" | head -1 | sed 's/.*==//; s/"//')
   lpin=$(sed -n "s/^$pkg==//p" "$LOCK")
   { [ -n "$dpin" ] && [ "$dpin" = "$lpin" ]; } && ok "$pkg pin $dpin equals the lock" || erro "$pkg: Dockerfile pin '$dpin' != lock '$lpin'"
 done
+# livekit-agents is not installed: the adapter uses only the public livekit-local-inference API (numpy is its one dependency).
+! grep -q 'livekit-agents' "$DIR/Dockerfile" && ! grep -q '^livekit-agents' "$LOCK" \
+  && ok "livekit-agents is not installed" || erro "livekit-agents must not be in the Dockerfile or the lock"
 
 # 3. Every pinned line is exact (no ranges, no extras: a constraints file takes neither).
 bad=$(grep -vE '^(#|$)' "$LOCK" | grep -vE '^[A-Za-z0-9._-]+==[0-9][A-Za-z0-9._+!-]*$' | head -3)

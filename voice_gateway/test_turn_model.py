@@ -175,9 +175,11 @@ class GoldenTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.model.threshold, EOT_THRESHOLDS["pt"])
         self.assertEqual(self.model.threshold, self.golden["threshold"])
 
-    def test_one_thread_per_call(self):
+    def test_default_threading_is_kept(self):
+        # The owner chose the library's two threads (~240 ms a call) over EOT_PARALLELISM=none (one thread, ~358 ms).
         from livekit.local_inference import _native
-        self.assertEqual(_native._parallelism(), 0)  # 0 = no intra-op parallelism: one thread
+        self.assertNotEqual(os.environ.get("EOT_PARALLELISM"), "none")
+        self.assertGreater(_native._parallelism(), 0)
 
     async def test_two_real_predictions_do_not_serialise(self):
         clip = self.clip()

@@ -22,13 +22,13 @@ RUN cd /opt/oc && npm ci --omit=dev --no-audit --no-fund && npm cache clean --fo
 # rebuild cannot float google-genai, aiortc, websockets or protobuf). server/image/install.sh copies the lock into this
 # context; a lock change rebuilds this layer.
 # The LiveKit turn detector (voice_gateway/turn_model.py, v1-mini): the model is not in the repo, it is the weights inside
-# the livekit-local-inference wheel, fetched here at build time (pinned in the lock, like every other package). The
+# the livekit-local-inference wheel (numpy is its only dependency), fetched here at build time (pinned in the lock). The
 # second RUN loads it once while the network is still there, so a missing or broken model fails the build, not a call.
 COPY requirements.lock /opt/pc-requirements.lock
 RUN python3 -m venv /opt/pc \
  && /opt/pc/bin/pip install --upgrade pip \
  && /opt/pc/bin/pip install -c /opt/pc-requirements.lock "pipecat-ai[google,webrtc,mcp,runner]==1.12.0" \
-      "livekit-agents==1.9.2" "livekit-local-inference==0.3.2"
+      "livekit-local-inference==0.3.2"
 RUN /opt/pc/bin/python -c "from livekit.local_inference import EOT, init_eot; init_eot(); EOT()"
 
 # ffmpeg para o TTS do OpenClaw (01/10): o Gemini TTS devolve PCM, e a nota de voz do Telegram precisa

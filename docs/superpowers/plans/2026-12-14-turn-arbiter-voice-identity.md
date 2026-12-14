@@ -30,7 +30,7 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 - Values pinned by the spec: `proposal_pause_s` 0.5; candidates every 0.25 s (3 frames of 80 ms); arbiter guardrail
   1.5 s; Pi fallback absolute at `silence_s` 2.0; `grace_s` start 2.0; wake-word end = Pi detection time + 0.1 s; model
   threshold = package value for `pt` (0.3074 in 0.3.2); fail_open / model_off end at `silence_s` ≥ 0.8; model calls
-  ≤ 2 at once, 1 thread each; quiet room = turn `floor_dbfs` ≤ −50 dBFS, off-beam energy below the TV level, no music.
+  ≤ 2 at once, the library's own two threads each (owner, 14/12); quiet room = turn `floor_dbfs` ≤ −50 dBFS, off-beam energy below the TV level, no music.
 - State file for the model: `/srv/friday/state/turn-model-mode`, content `on` | `off`, missing = `on`, read at the
   start of every conversation.
 - Learned voices: cluster cut at the gate threshold; profile at ≥ 6 windows, ≥ 3 conversations, ≥ 2 days; merge at
@@ -228,7 +228,7 @@ new `server/image/test_lock_used.sh`.
   `test_two_predictions_run_concurrently` (with a fake backend sleeping 0.2 s, two concurrent `predict` calls finish
   in < 0.35 s), `test_third_prediction_waits` (three calls with `max_concurrent=2` take ≥ 0.4 s).
 - [ ] **Step 2:** Implement; record the golden probability by running once in the image; run the tests in the image.
-- [ ] **Step 3:** Measure the call time with one thread on the VM (10 calls on a 6 s clip); write the median in the PR
+- [ ] **Step 3:** Measure the call time (default two threads) on the VM (10 calls on a 6 s clip); write the median in the PR
   notes section of the plan's progress log. If it exceeds 300 ms, stop and tell the controller.
 - [ ] **Step 4:** Commit `feat(voice): LiveKit v1-mini adapter with a hot switch`.
 
@@ -370,7 +370,7 @@ new `server/image/test_lock_used.sh`.
 - [ ] **Step 1: Failing test** `test_replay_counts_a_split` (synthetic: tone–gap 0.9 s–tone with the model faked to
   0.1 → 1 split; faked to 0.9 → 0 splits).
 - [ ] **Step 2:** Implement; the Pi candidates come from feeding `DetectorFala` (protocol mode) with the shipped VAD's
-  per-frame probabilities; the model is the real `TurnModel` with one thread per call.
+  per-frame probabilities; the model is the real `TurnModel` with the library's two threads per call.
 - [ ] **Step 3 (controller, VM, data never copied into the repo):**
   - `dialogues` on `/srv/nobackup/stdemo` → pass: ≤ 6/40 split (target 2), median ≤ 0.9 s, p90 ≤ 1.2 s.
   - `friday_pause`: cut the 08–11/12 cases from the living-room ambient recordings
@@ -614,9 +614,11 @@ their tests.
 
 ## Progress log
 
-- **Task 5 (14/12), call time of v1-mini with one thread: median 358 ms** (10 calls through `TurnModel.predict` on a
-  6 s clip, which the adapter trims to the model's 2 s window; VM, `nice 15`, idle host; range 356–367 ms). **Above the
-  300 ms stop line: reported to the controller.** Other numbers, same clip: default threading (what the 239 ms of the
-  11/12 test measured) 240 ms but ~1.9 cores per call; two one-thread calls at once 396 ms each (they do not
-  serialise: the host has 4 cores). The one-thread switch is `EOT_PARALLELISM=none`; numbers such as `1` are ignored
-  by the native library. The golden probability (2.6 s synthetic clip) is 0.178981, the same with one or two threads.
+- **Task 5 (14/12), call time of v1-mini: median 247 ms** with the library's default two threads (10 calls through
+  `TurnModel.predict` on a 6 s clip, which the adapter trims to the model's 2 s window; VM, `nice 15`, idle host; range
+  244–264 ms). First measurement with one thread (`EOT_PARALLELISM=none`) gave 358 ms, above the 300 ms line; the owner
+  chose the default threading. Two calls at once take a median 337 ms each (max 386 ms; ~1.9 cores per call on a
+  4-core host: they do not serialise but share the cores). The native library ignores numbers such as
+  `EOT_PARALLELISM=1`; only `none` gives one thread. Golden probability (2.6 s synthetic clip): 0.178981, the same
+  with one or two threads. `livekit-agents` is not installed: the adapter uses only the public
+  `livekit-local-inference` API, whose one dependency (numpy) the lock already had.

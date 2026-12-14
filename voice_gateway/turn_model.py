@@ -11,7 +11,6 @@ probability 1.0, and the arbiter needs a failure to be a failure (`fail_open`). 
 recorded probability within 1e-3) fails on an upgrade that changes the model, the windowing or the threshold.
 """
 import asyncio
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -31,7 +30,8 @@ def model_mode(path=MODE_FILE):
 
 
 class TurnModel:
-    """One model instance, at most `max_concurrent` predictions at once, one CPU thread each."""
+    """One model instance, at most `max_concurrent` predictions at once. Each call runs on the native
+    library's own two threads (~1.9 cores, ~240 ms): the owner chose the default over the one-thread setting (358 ms)."""
 
     def __init__(self, max_concurrent=2, *, backend=None, threshold=None):
         self._max_concurrent = max_concurrent
@@ -46,12 +46,9 @@ class TurnModel:
         return self._threshold
 
     def load(self):
-        """Loads the model once, one intra-op thread per call, and warms it with one dummy call."""
+        """Loads the model once, with the library's default threading, and warms it with one dummy call."""
         if self._backend is not None:
             return
-        # The native library reads this when its model singleton starts: "none" is one thread per call (measured: the
-        # default and "full"/"basic" run two threads, ~1.9 cores per call; numbers like "1" are ignored).
-        os.environ["EOT_PARALLELISM"] = "none"
         import numpy as np
         from livekit.local_inference import EOT, EOT_MAX_SAMPLES, EOT_THRESHOLDS, init_eot
 
