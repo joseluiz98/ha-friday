@@ -33,8 +33,8 @@ class TurnArbiterTest(unittest.TestCase):
         a.open_turn(1, "wake")
         cand(a, 0.5)
         self.assertEqual(a.on_model_result(1, 1, 0.2), [])
-        self.assertEqual(cand(a, 1.25), [])
-        self.assertEqual(cand(a, 1.5), [Action("end", 1, "guardrail", 1)])
+        self.assertEqual(cand(a, 1.0), [])
+        self.assertEqual(cand(a, 1.2), [Action("end", 1, "guardrail", 1)])  # owner, 14/12
 
     def test_candidate_from_older_pause_is_ignored(self):
         a = arbiter()

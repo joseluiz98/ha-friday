@@ -85,7 +85,7 @@ def amplify(chunk: bytes, gain_db: float) -> bytes:
 
 # ---------------------------------------------------------------------------------------------------------------- core
 def replay_clip(pcm: bytes, *, vad, model=None, mode="arbiter", open_s=0.0, opened_by="follow", grace_s=2.0,
-                gain_db=None, threshold=None, guardrail_s=1.5, exact_guardrail=False):
+                gain_db=None, threshold=None, guardrail_s=1.2, exact_guardrail=False):
     """One clip through the Pi detector and the arbiter. `vad.predict(chunk_bytes) -> prob` per 80 ms frame (it must
     keep its own state across calls); `model(pcm16) -> (prob, call_ms)`. The conversation opens at `open_s` (the wake
     word's detection time for `opened_by="wake"`; any time for a follow-up turn). Returns the ends and the frame probs."""
@@ -475,7 +475,7 @@ def main(argv=None):
     ap.add_argument("--silero", default=os.path.join(_ROOT, "satellite", "program", "vendor", "silero_vad_v6.2.onnx"))
     ap.add_argument("--today-vad", help="openWakeWord's Silero onnx (for --mode today)")
     ap.add_argument("--grace", type=float, default=2.0)
-    ap.add_argument("--guardrail", type=float, default=1.5, help="arbiter guardrail_s (a variant to measure)")
+    ap.add_argument("--guardrail", type=float, default=1.2, help="arbiter guardrail_s (a variant to measure)")
     ap.add_argument("--exact-guardrail", action="store_true",
                     help="Pi variant: an extra candidate exactly when the silence reaches the guardrail")
     ap.add_argument("--events")

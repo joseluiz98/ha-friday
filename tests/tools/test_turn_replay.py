@@ -58,7 +58,7 @@ def run(prob, **kw):
 
 
 def test_replay_counts_a_split():
-    res, model, sc = run(0.1)  # "not finished" at the 0.9 s gap: waits for the 1.5 s guardrail, which the gap never reaches
+    res, model, sc = run(0.1)  # "not finished" at the 0.9 s gap: waits for the 1.2 s guardrail, which the gap never reaches
     assert sc["splits"] == 0 and model.calls
     res, model, sc = run(0.9)  # "finished" at the gap: the request is cut in two
     assert sc["splits"] == 1
@@ -72,7 +72,7 @@ def test_final_end_delay_counts_the_model_call():
 
 
 def test_low_probability_ends_at_the_guardrail():
-    res, model, sc = run(0.1)
+    res, model, sc = run(0.1, guardrail_s=1.5)
     assert res["ends"][-1]["source"] == "guardrail"
     assert 1.6 <= sc["delay_s"] <= 1.85  # candidates come at 0.48 + k*0.24 s: the first >= 1.5 is 1.68
 
@@ -109,7 +109,7 @@ def test_summary_counts_and_percentiles():
 
 
 def test_exact_guardrail_ends_at_the_guardrail_not_the_grid():
-    res, model, sc = run(0.1, exact_guardrail=True)
+    res, model, sc = run(0.1, guardrail_s=1.5, exact_guardrail=True)
     assert res["ends"][-1]["source"] == "guardrail"
     assert 1.45 <= sc["delay_s"] <= 1.56
 

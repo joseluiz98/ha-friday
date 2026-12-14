@@ -28,7 +28,7 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 - Nothing edited in production; tests: `bash scripts/test-all.sh` must print `ALL GREEN` before each task's commit
   that touches more than one component (unit suites per task otherwise). Temp files only under `$TMPDIR`.
 - Values pinned by the spec: `proposal_pause_s` 0.5; candidates every 0.25 s (3 frames of 80 ms); arbiter guardrail
-  1.5 s; Pi fallback absolute at `silence_s` 2.0; `grace_s` start 2.0; wake-word end = Pi detection time + 0.1 s; model
+  1.2 s (owner, 14/12; was 1.5); Pi fallback absolute at `silence_s` 2.0; `grace_s` start 2.0; wake-word end = Pi detection time + 0.1 s; model
   threshold = package value for `pt` (0.3074 in 0.3.2); fail_open / model_off end at `silence_s` ≥ 0.8; model calls
   ≤ 2 at once, the library's own two threads each (owner, 14/12); quiet room = turn `floor_dbfs` ≤ −50 dBFS, off-beam energy below the TV level, no music.
 - State file for the model: `/srv/friday/state/turn-model-mode`, content `on` | `off`, missing = `on`, read at the
@@ -161,7 +161,7 @@ new `server/image/test_lock_used.sh`.
   - `@dataclass(frozen=True) class Action: kind: str  # "ask_model" | "end"`; `turn_id: int`; `source: str = ""`;
     `pause_seq: int = 0`
   - `class TurnArbiter:`
-    - `__init__(self, *, model_on: bool, threshold: float, grace_s: float = 2.0, guardrail_s: float = 1.5,
+    - `__init__(self, *, model_on: bool, threshold: float, grace_s: float = 2.0, guardrail_s: float = 1.2,
       fallback_pause_s: float = 0.8)`
     - `open_turn(self, turn_id: int, opened_by: str) -> None` — `opened_by` ∈ `"wake" | "green" | "follow"`
     - `on_candidate(self, turn_id: int, pause_seq: int, silence_s: float, since_open_s: float,
@@ -178,8 +178,8 @@ new `server/image/test_lock_used.sh`.
   - `test_first_candidate_asks_model_once` — candidate pause_seq 1, silence 0.5 → `[Action("ask_model", 1, pause_seq=1)]`;
     a second candidate of the same pause (silence 0.75) → `[]`.
   - `test_model_above_threshold_ends` — `on_model_result(1, 1, 0.31)` with threshold 0.3074 → `end/model`.
-  - `test_model_below_threshold_waits_until_guardrail` — prob 0.2 → `[]`; candidate silence 1.25 → `[]`;
-    silence 1.5 → `end/guardrail`.
+  - `test_model_below_threshold_waits_until_guardrail` — prob 0.2 → `[]`; candidate silence 1.0 → `[]`;
+    silence 1.2 → `end/guardrail` (owner, 14/12; was 1.25 / 1.5).
   - `test_candidate_from_older_pause_is_ignored` — after `on_speech_resumed`, a candidate or model result with the old
     pause_seq returns `[]`.
   - `test_old_turn_id_is_ignored` — messages for turn 1 after `open_turn(2, ...)` return `[]`.
@@ -372,7 +372,7 @@ new `server/image/test_lock_used.sh`.
 - [ ] **Step 2:** Implement; the Pi candidates come from feeding `DetectorFala` (protocol mode) with the shipped VAD's
   per-frame probabilities; the model is the real `TurnModel` with the library's two threads per call.
 - [ ] **Step 3 (controller, VM, data never copied into the repo):**
-  - `dialogues` on `/srv/nobackup/stdemo` → pass: ≤ 6/40 split (target 2), median ≤ 0.9 s, p90 ≤ 1.2 s.
+  - `dialogues` on `/srv/nobackup/stdemo` → pass: ≤ 6/40 split (target 2), median ≤ 0.9 s, p90 ≤ 1.45 s (owner, 14/12; was 1.2 s).
   - `friday_pause`: cut the 08–11/12 cases from the living-room ambient recordings
     (`/srv/wakeword-data/incoming/<MK2 id>/gravacoes/ambiente`, 08:00–22:00 only) → pass: 0 `grace_empty`, each one
     turn.
@@ -655,3 +655,5 @@ their tests.
   Baseline (1.5 s on the grid = 1.68 s): 4/40, median 0.86, p90 1.78. A (extra Pi candidate at exactly 1.5 s): 4/40,
   0.86, **1.63**. B (1.2 s; on the grid 1.2 is a proposal, so exact = grid): **5/40, 0.86, 1.41** (new split: case 199).
   Ends: model 42 and pi_fallback 2 in all; guardrail 6 (base, A) / 8 (B). None reaches p90 ≤ 1.2.
+- **Owner decision (14/12): guardrail 1.2 s** (`TurnArbiter` default; on the Pi's grid 1.2 s is a proposal point) and
+  the `dialogues` p90 limit becomes **1.45 s**. Measured: 5/40 split, median 0.86 s, p90 1.41 s: **pass**.
