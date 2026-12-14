@@ -8,12 +8,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+import time
 from datetime import datetime, timezone
 
 DB = os.environ.get("FRIDAY_OPENCLAW_DB", "/srv/friday/home/.openclaw/state/openclaw.sqlite")
 MAX_ITEMS = 10
 DESCRIPTOR = {"key": "reminders", "platform": "sensor", "name": "Reminders", "hidden": True, "available": True}
+LOST_WINDOW_MS = 24 * 3600 * 1000
+CACHE_PATH = os.environ.get("FRIDAY_REMINDER_CACHE", "/srv/friday/state/reminder-jobs.json")
+CACHE_TTL_S = 30 * 86400
+KEYS = ["reminders", "reminder_delivery_problem", "reminder_delivery_problem_attributes"]
+_BLANK_LINE = re.compile(r"\n[ \t]*\n")
+PREAMBLE_OPENING = "This is a scheduled reminder for "
 
 
 def pending(rows, now_ms: int) -> list[dict]:
@@ -33,10 +41,137 @@ def pending(rows, now_ms: int) -> list[dict]:
     return sorted(out, key=lambda r: r["at"])[:MAX_ITEMS]
 
 
-def sample(db: str = DB) -> dict:
+def _message_text(message: str) -> str:
+    """Skill jobs store PREAMBLE + blank line + user text: keep the text after the first blank line.
+    Legacy jobs (no preamble) keep the whole message."""
+    if not message.startswith(PREAMBLE_OPENING):
+        return message
+    parts = _BLANK_LINE.split(message, maxsplit=1)
+    return parts[1] if len(parts) == 2 else message
+
+
+def _fresh(entry) -> bool:
+    """A cache entry counts only if it is a dict with a numeric (not bool) `seen` inside the TTL."""
+    if not isinstance(entry, dict):
+        return False
+    seen = entry.get("seen")
+    if isinstance(seen, bool) or not isinstance(seen, (int, float)):
+        return False
+    return time.time() - seen <= CACHE_TTL_S
+
+
+def remember(job_rows, cache: dict) -> dict:
+    """job_rows = (job_id, job_json) for every job; caches the name and text of the reminder jobs.
+
+    One-shot jobs are deleted after they run, so their name and text are only known while they still exist.
+    """
+    now = time.time()
+    for job_id, job_json in job_rows:
+        try:
+            job = json.loads(job_json)
+        except (TypeError, ValueError):
+            continue
+        dest = ((job.get("delivery") or {}).get("completionDestination") or {}).get("to") or ""
+        if not dest.endswith("/reminder"):
+            continue
+        message = (job.get("payload") or {}).get("message") or ""
+        cache[job_id] = {"name": job.get("name") or job.get("displayName"),
+                         "message": _message_text(message), "seen": now}
+    for job_id in [k for k, v in cache.items() if not _fresh(v)]:
+        del cache[job_id]
+    return cache
+
+
+def load_cache(path) -> dict:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_cache(path, cache: dict) -> None:
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(cache, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _iso(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
+
+
+def _announced(detail: dict) -> bool:
+    delivery = detail.get("delivery")
+    return isinstance(delivery, dict) and delivery.get("intended") is not None
+
+
+def _has_summary(detail: dict) -> bool:
+    return bool(str(detail.get("summary") or "").strip())
+
+
+def _silent(detail: dict) -> bool:
+    return detail.get("deliverySuppressionReason") == "silent"
+
+
+def lost(run_rows, cache: dict, now_ms: int, skip=frozenset()) -> list[dict]:
+    """run_rows = (source_id, ended_at_ms, detail_json) from task_runs; newest lost reminders first.
+    skip = ids of existing jobs that are not reminders (e.g. delivery mode none): their runs are ignored."""
+    by_job: dict[str, list[tuple[int, dict]]] = {}
+    for source_id, ended_at, detail_json in run_rows:
+        if not isinstance(ended_at, (int, float)):
+            continue
+        try:
+            detail = json.loads(detail_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(detail, dict):
+            by_job.setdefault(source_id, []).append((int(ended_at), detail))
+
+    found = []
+    for job_id, runs in by_job.items():
+        if job_id in skip:
+            continue
+        for ended, detail in runs:
+            if not _announced(detail) or ended < now_ms - LOST_WINDOW_MS:
+                continue
+            if _has_summary(detail) or _silent(detail):
+                continue
+            if any(e > ended and (_has_summary(d) or _silent(d)) for e, d in runs):
+                continue
+            entry = cache.get(job_id) if isinstance(cache.get(job_id), dict) else {}
+            found.append((ended, {"job_id": job_id, "name": entry.get("name"), "at": _iso(ended),
+                                  "message": entry.get("message"), "delivered": bool(detail.get("delivered"))}))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [item for _, item in found][:MAX_ITEMS]
+
+
+def sample(db: str = DB, cache_path: str = CACHE_PATH) -> dict:
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
     try:
-        rows = con.execute("select job_json, state_json from cron_jobs").fetchall()
+        jobs = con.execute("select job_id, job_json, state_json from cron_jobs").fetchall()
+        cache = remember([(job_id, job_json) for job_id, job_json, _ in jobs], load_cache(cache_path))
+        save_cache(cache_path, cache)
+        others = {job_id for job_id, _, _ in jobs} - set(cache)  # existing jobs that are not reminders
+        # The new feature must never break `reminders`: a missing or drifted task_runs only blanks its own keys.
+        try:
+            runs = con.execute(
+                "select source_id, ended_at, detail_json from task_runs "
+                "where runtime='cron' and status='succeeded' and ended_at >= ?",
+                (now_ms - LOST_WINDOW_MS,)).fetchall()
+            items = lost(runs, cache, now_ms, skip=others)
+        except sqlite3.Error:
+            items = None
     finally:
         con.close()
-    return {"reminders": pending(rows, int(datetime.now(timezone.utc).timestamp() * 1000))}
+    problem, attributes = (None, None) if items is None else (bool(items), {"items": items} if items else None)
+    return {
+        "reminders": pending([(job_json, state_json) for _, job_json, state_json in jobs], now_ms),
+        "reminder_delivery_problem": problem,
+        "reminder_delivery_problem_attributes": attributes,
+    }

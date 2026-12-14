@@ -372,6 +372,13 @@ async def test_legacy_satellite_never_enters_the_orchestrator(hass, reg, notes):
     await sat.stop()
 
 
+async def provisioning_finished(hass, sat_got):
+    """`start_onboarding` reaches the satellite before run() releases its lock; a retry or an event sent in that gap
+    races with the run."""
+    await wait_for(lambda: "start_onboarding" in sat_got, timeout=8)
+    await wait_for(lambda: not hass.data[DOMAIN]["orchestrators"][SAT]._lock.locked(), timeout=8)
+
+
 async def test_new_satellite_is_provisioned_on_first_connect_and_area_event_applies(hass, reg, notes):
     sat_got, srv_got = [], []
     area = ar.async_get(hass).async_create("Sala")
@@ -379,16 +386,20 @@ async def test_new_satellite_is_provisioned_on_first_connect_and_area_event_appl
     server = FakeAgent(_hello("server", "server"), answering(srv_got, {"prepare_bundle": BUNDLE,
                                                                              "ota_issue_token": OTA_TOKEN}))
     entry = await _setup(hass, [("satellite", sat, {"provisioned": False}), ("server", server, {})], [SAT, None])
-    await wait_for(lambda: "start_onboarding" in sat_got, timeout=8)
+    await provisioning_finished(hass, sat_got)
     assert sat_got == ["provision_info", "apply_bundle", "ota_set_credentials", "apply_bundle", "start_onboarding"]
     assert srv_got == ["register_sync_key", "prepare_bundle", "ota_issue_token", "ota_status", "prepare_bundle"]
     # the satellite reports the area picked in the presentation
+    sockets = len(sat.sockets)
     await sat.sockets[-1].send_json({"type": "event", "key": "onboarding", "event_type": "area_selected",
                                      "data": {"area_id": area.id}})
     await wait_for(lambda: entry.subentries["s0"].title == "Satellite Sala", timeout=5)
     assert entry.subentries["s0"].data.get("provisioned") is False  # the presentation is still going
     # the conversation closes: the satellite is told `ready` and the subentry is provisioned
-    await wait_for(lambda: sat.sockets and sat.sockets[-1].closed is False, timeout=5)
+    # picking the area reloads the entry: an `idle` sent on the connection being replaced would be lost
+    await wait_for(lambda: len(sat.sockets) > sockets and not sat.sockets[-1].closed
+                   and entry.runtime_data["s0"].connected, timeout=8)
+    await hass.async_block_till_done()
     await sat.sockets[-1].send_json({"type": "state", "changes": {"program_state": "idle"}, "origin": "voice"})
     await wait_for(lambda: entry.subentries["s0"].data.get("provisioned") is True, timeout=5)
     assert "say" in sat_got
@@ -405,7 +416,7 @@ async def test_retry_service_redoes_failed_steps(hass, reg, notes):
     server = FakeAgent(_hello("server", "server"), answering(srv_got, {"prepare_bundle": BUNDLE,
                                                                              "ota_issue_token": OTA_TOKEN}))
     entry = await _setup(hass, [("satellite", sat, {"provisioned": False}), ("server", server, {})], [SAT, None])
-    await wait_for(lambda: "start_onboarding" in sat_got, timeout=8)
+    await provisioning_finished(hass, sat_got)
     orch = hass.data[DOMAIN]["orchestrators"][SAT]
     await orch._save_step("voices", "failed", "boom")
     dev = _device(hass, entry)

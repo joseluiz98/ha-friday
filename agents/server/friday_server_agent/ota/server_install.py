@@ -39,6 +39,7 @@ from friday_agent_core.ota.constants import CONTAINER_HEALTH_TIMEOUT_S, HEALTH_T
 from friday_agent_core.ota.manifest import COMPONENT_ORDER
 
 from .. import collectors
+from ..dockerlog import friday_log
 
 LOG = logging.getLogger("friday_server_agent.ota")
 SHA = re.compile(r"\b[0-9a-f]{40}\b")
@@ -88,11 +89,9 @@ def _http(method: str, url: str, token: str = "", timeout: float = 10) -> tuple[
 
 def _log_tail() -> str | None:
     try:
-        r = subprocess.run(["docker", "logs", "--since", "6h", "friday"], stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, timeout=15, text=True, errors="replace")
+        return friday_log("6h", timeout=15)
     except (OSError, subprocess.SubprocessError):
         return None
-    return r.stdout if r.returncode == 0 else None
 
 
 def version_line_sha(line: str) -> str | None:
@@ -262,11 +261,11 @@ class ServerInstaller:
         code, body = self._http("GET", self.paths["status_url"] + "/v1/status", self._token())
         if code != 200 or not isinstance(body, dict) or not body.get("ready"):
             return False
-        r = self._run(["docker", "logs", "--since", str(int(since)), "friday"], stdout=subprocess.PIPE,
-                      stderr=subprocess.STDOUT, text=True, timeout=30)
-        text = r.stdout or ""
+        text = friday_log(str(int(since)), run=self._run)
+        if text is None:
+            return False
         start = text.rfind("pronto:")  # the old process's shutdown output comes before the new start
-        return r.returncode == 0 and start >= 0 and "Traceback" not in text[start:]
+        return start >= 0 and "Traceback" not in text[start:]
 
     def healthy(self, comp: str, tree: str, line: str, since: float) -> bool:
         if comp == "container":
@@ -379,12 +378,14 @@ class ServerInstaller:
 
     def _keep_evidence(self, run: dict, err: StepFailed) -> None:
         texts = {"run.json": json.dumps({**run, "error": f"{err.stage}: {err.error}"}, indent=1, default=str)}
-        for name, cmd in (("docker-friday.log", ["docker", "logs", "--since", "2h", "friday"]),
-                          ("journal-server-agent.log", ["journalctl", "-u", "friday-server-agent", "--since",
-                                                        "-2h", "--no-pager"])):
+        journal = ["journalctl", "-u", "friday-server-agent", "--since", "-2h", "--no-pager"]
+        for name, read in (
+                ("docker-friday.log", lambda: friday_log("2h", run=self._run, timeout=60) or "(unreadable)"),
+                ("journal-server-agent.log", lambda: self._run(journal, stdout=subprocess.PIPE,
+                                                               stderr=subprocess.STDOUT, text=True,
+                                                               timeout=60).stdout or "")):
             try:
-                r = self._run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
-                texts[name] = r.stdout or ""
+                texts[name] = read()
             except Exception as e:  # noqa: BLE001 - evidence never blocks the way back
                 texts[name] = f"({type(e).__name__})"
         tag = str(run.get("tag") or (run.get("line") or "unknown").split()[0])
@@ -454,7 +455,7 @@ class ServerInstaller:
             if self._self_running() or os.path.exists(self._self_paths()[2]):
                 return None  # absorb_self_result() takes it from here
             out = self._rollback(run, "server-agent", StepFailed("handoff", "the self update left no result"))
-            return {**out, "tag": run["tag"]}
+            return {**out, "tag": run["tag"], "heavy": bool(run.get("heavy"))}
         stage, error = "interrupted", run.get("stage", "")
         snap = run.get("snapshot")
         if snap and self.snapshots is not None:
@@ -465,7 +466,7 @@ class ServerInstaller:
             if desc.startswith(ROLLBACK_MARK):
                 stage, _, error = desc[len(ROLLBACK_MARK):].strip().partition(": ")
         out = self._rollback({**run, "snapshot": None}, run.get("component", ""), StepFailed(stage, error))
-        return {**out, "tag": run["tag"]}
+        return {**out, "tag": run["tag"], "heavy": bool(run.get("heavy"))}
 
     # ---------------------------------------------------------------- the run
     def apply(self, tag: str, sha: str, manifest, manual: bool = False) -> dict:
@@ -491,13 +492,22 @@ class ServerInstaller:
             self._published(tag)
             return {"result": "installed", "tag": tag, "installed": []}
         heavy = [c for c in comps if c in manifest.heavy]
+
+        def fin(out: dict) -> dict:  # every failure says whether it was a heavy update (the first one is pushed)
+            return {**out, "tag": tag, "heavy": bool(heavy)}
+
         if heavy and not manual and self.idle.idle_for(self._clock()) < HEAVY_IDLE_S:
             return {"result": "deferred", "stage": "heavy_idle"}
+        if "container" in comps and self.snapshots is not None:
+            ready = self.snapshots.readiness()
+            if ready.ok is False:  # known impossible: do not start what could not be undone (spec §3.2)
+                return {"result": "blocked", "stage": "preflight", "error": ready.reason,
+                        "missing": list(ready.missing), "tag": tag}
         work = os.path.join(self.paths["root"], "work", f"{tag}-{int(self._clock())}")
         shutil.rmtree(os.path.join(self.paths["root"], "work"), ignore_errors=True)  # no run is pending here
         os.makedirs(work)
         line = f"{tag} {sha}"
-        run = {"tag": tag, "sha": sha, "work": work, "done": [], "component": "", "stage": "prepare",
+        run = {"tag": tag, "sha": sha, "work": work, "done": [], "component": "", "stage": "prepare", "heavy": bool(heavy),
                "prev": {c: self.installed_line(c) for c in comps}, "prev_image": self._image(), "snapshot": None,
                "switched": False, "image_backup": None}
         try:
@@ -508,7 +518,7 @@ class ServerInstaller:
             self._save_run(None)
             shutil.rmtree(work, ignore_errors=True)
             e = err if isinstance(err, StepFailed) else StepFailed("prepare", type(err).__name__)
-            return {"result": "failed", "stage": e.stage, "error": e.error, "tag": tag}
+            return fin({"result": "failed", "stage": e.stage, "error": e.error})
         for comp in comps:
             if comp == "server-agent":
                 return self._hand_off(run, tree, line)
@@ -530,12 +540,12 @@ class ServerInstaller:
                 # earlier components stay (healthy, recorded; the next try skips them); only the one in progress,
                 # if it was touched, goes back — its files would otherwise load untested on the next restart
                 out = self._rollback(run, comp, StepFailed("busy", "busy"), [comp] if comp in run["done"] else [])
-                return {**out, "tag": tag} if out["result"] == "failed" else {"result": "deferred", "stage": "busy",
-                                                                             "tag": tag}
+                return fin(out) if out["result"] == "failed" else {"result": "deferred", "stage": "busy",
+                                                                   "tag": tag}
             except Exception as err:  # noqa: BLE001 - a timeout, a full disk: the run goes back like any failure
                 e = err if isinstance(err, StepFailed) else StepFailed(run.get("stage") or "install",
                                                                        type(err).__name__)
-                return {**self._rollback(run, comp, e), "tag": tag}
+                return fin(self._rollback(run, comp, e))
         self._save_run(None)
         shutil.rmtree(work, ignore_errors=True)
         self._published(tag)
@@ -597,7 +607,7 @@ class ServerInstaller:
             out = self._rollback(run, "server-agent", failure)
             if out["result"] == "rolled_back" and not run["done"]:
                 out["result"] = "failed"
-            return {**out, "tag": run["tag"]}
+            return {**out, "tag": run["tag"], "heavy": bool(run.get("heavy"))}
         return {"result": "handed_off", "component": "server-agent", "tag": run["tag"],
                 "installed": list(run["done"])}
 
@@ -638,6 +648,7 @@ class ServerInstaller:
             rb = self._rollback(run, "server-agent", StepFailed(str(out.get("stage") or "health"),
                                                                 "the new agent did not come up"))
             if rb["result"] == "failed":
-                return {**rb, "tag": tag}
+                return {**rb, "tag": tag, "heavy": bool((run or {}).get("heavy"))}
         out["result"] = "rolled_back" if out.get("result") != "failed" else "failed"
+        out["heavy"] = bool((run or {}).get("heavy"))
         return out

@@ -1,4 +1,4 @@
-"""cd /homeassistant/tools/satelite/wakeword-training && python3 -m unittest -q test_kaggle_meta"""
+"""cd /config/dev/ha-friday/tools/wakeword/training && python3 -m unittest -q test_kaggle_meta"""
 import json, os, subprocess, sys, tempfile, unittest
 import kaggle_meta as km
 

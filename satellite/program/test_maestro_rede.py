@@ -47,9 +47,9 @@ class TestRedeEsgotada(Base):
         self.assertIn(("luz", "rede_esgotada"), acoes)
         self.assertEqual(self.m.estado, "parada")
 
-    def test_no_light_while_physically_muted(self):
+    def test_light_action_while_physically_muted(self):  # no Jabra quem retém a escrita é o anel
         self.m.evento("mudo", 0.0, True)
-        self.assertEqual(self.m.evento("rede_esgotada", 1.0, True), [])
+        self.assertEqual(self.m.evento("rede_esgotada", 1.0, True), [("luz", "rede_esgotada")])
         self.assertTrue(self.m.rede_esgotada)
 
     def test_mute_during_exhausted_plays_error_and_unmutes_on_recovery(self):
@@ -57,9 +57,9 @@ class TestRedeEsgotada(Base):
         acoes = self.m.evento("mudo", 1.0, True)
         self.assertIn(("som", "erro"), acoes)
         self.assertTrue(self.m._mudo_na_falha)
-        # rede volta com o mudo ainda marcado: desfaz o mudo, sem escrever luz por cima do mudo fisico
+        # rede volta com o mudo ainda marcado: desfaz o mudo ANTES da luz (no Jabra e essa escrita que desmuta)
         acoes = self.m.evento("rede_esgotada", 2.0, False)
-        self.assertEqual(acoes, [("desfazer_mudo", None)])
+        self.assertEqual(acoes, [("desfazer_mudo", None), ("luz", "parada")])
         self.assertFalse(self.m._mudo_na_falha)
 
     def test_mute_without_exhausted_is_unchanged(self):

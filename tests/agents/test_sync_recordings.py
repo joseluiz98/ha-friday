@@ -2,9 +2,12 @@
 
 `ssh`, `rsync`, `nice`, `ionice` and `sleep` are fakes on PATH; HOME and TMPDIR are the test's own folders."""
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "satellite" / "sync" / "sync_recordings.sh"
@@ -89,3 +92,78 @@ def test_a_satellite_that_already_trusts_the_vm_keeps_uploading_before_the_key_i
         assert f"GlobalKnownHostsFile={home}/.ssh/known_hosts" in line
         assert "StrictHostKeyChecking=yes" in line
         assert "accept-new" not in line
+
+
+# --- Ambient audio leaves the satellite only after the VM copy is proven identical (06/12/2026) ---
+# Real rsync; the fake `ssh` runs the remote side inside a local folder that stands for the VM.
+
+REAL_SSH = """#!/bin/bash
+while [ "$1" != "rsync" ]; do shift; done
+cd "$FAKE_VM" && exec "$@"
+"""
+FLAKY_RSYNC = """#!/bin/bash
+case "$*" in *--checksum*) [ -n "$FAIL_VERIFY" ] && exit 12 ;; esac
+exec "$REAL_RSYNC" "$@"
+"""
+OLD = 1_700_000_000
+RSYNC = shutil.which("rsync")
+
+
+def real_env(tmp_path, **extra):
+    if RSYNC is None:
+        pytest.skip("needs the rsync binary")
+    home, env = env_for(tmp_path)
+    vm = tmp_path / "vm"
+    vm.mkdir()
+    for name, body in (("ssh", REAL_SSH), ("rsync", FLAKY_RSYNC)):
+        (tmp_path / "bin" / name).write_text(body)
+    env.update({"FAKE_VM": str(vm), "REAL_RSYNC": RSYNC, **extra})
+    return home, vm, env
+
+
+def wav(root, rel, data=b"audio", mtime=OLD):
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    if mtime:
+        os.utime(p, (mtime, mtime))
+    return p
+
+
+def test_a_copied_and_verified_ambient_file_is_removed_from_the_satellite(tmp_path):
+    home, vm, env = real_env(tmp_path)
+    amb = wav(home, "gravacoes/ambiente/ambiente_20261201_080000.wav")
+    act = wav(home, "gravacoes/ativacoes/friday_20261201.wav")
+    voice = wav(home, "vozes/someone/a.wav")
+    r = run(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not amb.exists()
+    assert (vm / "gravacoes/ambiente" / amb.name).read_bytes() == b"audio"
+    assert act.exists() and voice.exists()  # only the ambient audio is pruned
+
+
+def test_a_vm_copy_with_the_same_size_and_date_but_other_content_keeps_the_original(tmp_path):
+    home, vm, env = real_env(tmp_path)
+    amb = wav(home, "gravacoes/ambiente/ambiente_20261201_080000.wav", b"audio")
+    wav(vm, "gravacoes/ambiente/ambiente_20261201_080000.wav", b"AUDIO")  # rsync's quick check skips it
+    r = run(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert amb.read_bytes() == b"audio"
+
+
+def test_a_file_still_being_written_is_not_removed(tmp_path):
+    home, vm, env = real_env(tmp_path)
+    live = wav(home, "gravacoes/ambiente/ambiente_20261201_215500.wav", mtime=None)
+    r = run(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert live.exists()
+
+
+def test_when_the_verification_fails_nothing_is_removed_and_there_is_no_stamp(tmp_path):
+    home, vm, env = real_env(tmp_path, FAIL_VERIFY="1")
+    amb = wav(home, "gravacoes/ambiente/ambiente_20261201_080000.wav")
+    r = run(env)
+    assert r.returncode == 12, r.stdout + r.stderr
+    assert amb.exists()
+    assert not (home / ".friday_sync_ok").exists()
+    assert not list((tmp_path / "tmp").iterdir())

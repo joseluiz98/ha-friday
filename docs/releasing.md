@@ -11,13 +11,24 @@ SemVer needs a public API to decide what is breaking. Here it is **what the owne
 - re-flash an SD card or re-provision a device;
 - change a configuration (Home Assistant, `config.json`, `local.env`) for things to keep working;
 - lose a setting or a stored value;
-- lose an entity, service or event that automations use (a rename counts as a removal);
+- lose an entity, service or event, **whether or not anything uses it today** (a rename counts as a removal);
+- lose or rename a voice tool that a taught routine uses (routines are stored with the tool's name);
 - an `UPDATE_PROTOCOL` change that leaves devices on older stable releases unable to update
   (see `COMPAT_STABLE_RELEASES` in `agents/common/friday_agent_core/ota/constants.py`).
 
 The version number does not replace the compatibility contracts that already exist. `UPDATE_PROTOCOL`, the numbered
 satellite migrations (`satellite/migrations/NNNN_*.sh`) and the agent protocol (`docs/protocol.md`) keep their own
 numbers. The release version only says what the owner can expect.
+
+**Not breaking, but never silent:**
+
+- **A behaviour change** that needs nothing from the owner stays a PATCH and is listed under `## Behaviour changes`.
+- **A step the maintainer does in the house** outside the release (a package, a brain fact, a one-time script) does
+  not bump the number and is listed under `## House side`. If the owner has to do it, it is breaking.
+
+`scripts/public_surface.py` enforces what can be read from the sources (CI `release-notes` job and
+`scripts/test-all.sh`). It does not see names built at run time, behaviour changes or house steps: those are the
+author's and the reviewer's check on every PR.
 
 ## Which number to bump
 
@@ -57,9 +68,22 @@ Release notes follow the Home Assistant style, in this order:
 
 1. **Breaking changes**: what the owner must do, step by step. Always present when the major (or `0.MINOR`)
    is bumped; omitted otherwise.
-2. **New features**.
-3. **Fixes**.
-4. **Promotion gate (stable)**, on a pre-release: what has to be proven in alpha before promotion.
+2. **Behaviour changes**: what acts differently with nothing to do. Always present; "None." when empty.
+3. **New features**.
+4. **Fixes**.
+5. **House side**: steps done by the maintainer outside the release. Always present; "None." when empty.
+6. **Promotion gate (stable)**, on a pre-release: what has to be proven in alpha before promotion.
+
+## Heavy release
+
+A release whose diff touches `server/image/` or the OpenClaw pin changes the server container in a way that cannot be
+undone without the snapshot. Before publishing it as a pre-release:
+
+- `binary_sensor.friday_server_snapshot_ready` (**Snapshot available**) must be on (for the first release that carries the sensor, read `hasFeature` and the token's permissions on the Proxmox host instead), and
+- the last `vzdump` of the VM must be less than 26 h old.
+
+The release's Promotion gate lists both. The server agent also holds such an update by itself when the snapshot is
+not ready, but that is the last line of defence, not the check.
 
 ## Why not CalVer
 
@@ -68,3 +92,19 @@ deprecation policy; its release notes carry the breaking-change information that
 ships continuously (ten releases in four days in November 2026) and the owner's question about any update is "do I
 have to do something?", which the SemVer major answers. The OTA regex would accept a CalVer tag, so a switch stays
 possible later; the opposite is not (2026 is greater than any major this project will reach).
+
+## Every PR belongs to the next release
+
+By construction, every PR merged into `master` ships in the next release. Therefore:
+
+- The **first PR after a tag** opens the next version: it bumps `custom_components/friday/manifest.json` to that
+  version (following the table above) and creates `docs/release-notes/vX.Y.Z.md`.
+- **Every later PR** for that version updates the same notes file with its delta: its line under New features or
+  Fixes, its line under Changes by area, its Promotion gate item if any, its entry in All changes, always ending with
+  its own `(#N)`. A PR that changes behaviour without touching the notes is not ready to merge.
+- CI enforces the file's presence: a PR that changes anything outside `docs/`, `tests/` and `.github/` fails the
+  `release-notes` job unless `docs/release-notes/v<manifest version>.md` is in its diff.
+- A change that turns out to need a bigger bump (for example a breaking change in a patch release) edits the
+  manifest and the notes' title in that PR; it never opens a second notes file for the same unpublished version.
+- The release commit only publishes: it removes the draft comment and `(draft)` marks, checks `All changes` against
+  `gh pr list --state merged`, and tags.

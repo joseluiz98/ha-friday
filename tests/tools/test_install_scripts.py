@@ -85,7 +85,7 @@ def test_skills_install_leaves_brain_made_skills(tmp_path):
     (ws / "skills" / "brain-made").mkdir(parents=True)
     (ws / "skills" / "brain-made" / "SKILL.md").write_text("mine")
     env_file = tmp_path / "local.env"
-    env_file.write_text("FRIDAY_OWNER_NAME=Alex\nFRIDAY_OWNER_NOTIFY=notify/x\nFRIDAY_SAT_OFFICE=sat-0a1b2c\n")
+    env_file.write_text("FRIDAY_OWNER_NAME=Alex\nFRIDAY_OWNER_NOTIFY=notify/x\nFRIDAY_SAT_OFFICE=sat-0a1b2c\nFRIDAY_TELEGRAM_CHAT=1\n")
     r = _run("brain/skills/install.sh", {"FRIDAY_WORKSPACE": str(ws), "FRIDAY_LOCAL_CONFIG": str(env_file),
                                         "FRIDAY_VERSION_LINE": LINE})
     assert r.returncode == 0, r.stderr
@@ -96,7 +96,7 @@ def test_skills_install_leaves_brain_made_skills(tmp_path):
 
 
 def test_skills_install_refuses_missing_key(tmp_path):
-    env_file = tmp_path / "local.env"; env_file.write_text("FRIDAY_OWNER_NAME=Alex\n")
+    env_file = tmp_path / "local.env"; env_file.write_text("FRIDAY_OWNER_NAME=Alex\nFRIDAY_TELEGRAM_CHAT=1\n")
     r = _run("brain/skills/install.sh", {"FRIDAY_WORKSPACE": str(tmp_path / "ws"), "FRIDAY_LOCAL_CONFIG": str(env_file),
                                         "FRIDAY_VERSION_LINE": LINE})
     assert r.returncode != 0 and "FRIDAY_OWNER_NOTIFY" in r.stderr

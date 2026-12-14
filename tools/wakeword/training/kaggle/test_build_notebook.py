@@ -1,4 +1,4 @@
-"""cd /homeassistant/tools/satelite/wakeword-training/kaggle && python3 -m unittest -q test_build_notebook"""
+"""cd /config/dev/ha-friday/tools/wakeword/training/kaggle && python3 -m unittest -q test_build_notebook"""
 import json, os, re, subprocess, sys, tempfile, unittest
 import build_notebook as bn
 

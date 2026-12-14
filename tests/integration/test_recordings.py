@@ -153,3 +153,19 @@ def test_title_from_prefix():
     assert title_for("sexta_feira_quase_20261103_100215.wav", None) == "10:02:15 · near miss"
     assert title_for("sexta_feira_sem_voz_20261121_185817.wav", None).endswith("rejected (no voice)")
     assert title_for("sexta_feira_paciencia_20261121_185336.wav", None).endswith("rejected (patience)")
+
+
+def test_title_of_a_context_recording():
+    from custom_components.friday.recordings import title_for
+    assert title_for("contexto_20261103_100215.wav", None) == "10:02:15 · conversation · friday · context"
+    assert title_for("contexto_sem_voz_20261103_094322.wav", None) == "09:43:22 · rejected (no voice) · context"
+    attrs = {"word": "friday", "cause": "verifier", "score": 0.9, "threshold": 0.35}
+    assert title_for("contexto_barrada_20261103_094130.wav", attrs) == \
+        "09:41:30 · friday · rejected (verifier) · 0.9/0.35 · context"
+
+
+def test_context_title_is_the_same_rule_for_any_word():
+    from custom_components.friday.recordings import title_for
+    assert title_for("contexto_sexta_feira_20261103_100215.wav", None).endswith("· context")
+    assert title_for("contexto_sombra_sexta_feira_20261102_221000.wav", None) == "22:10:00 · shadow · sexta_feira · context"
+    assert title_for("contexto_sombra_friday_20261102_221000.wav", None) == "22:10:00 · shadow · friday · context"

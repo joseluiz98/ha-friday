@@ -23,6 +23,15 @@ class TestRtvi(unittest.TestCase):
                                         "data": {"evento": "nao_perturbe", "ligado": True}}), ("nao_perturbe", True))
         self.assertIsNone(traduzir_rtvi({"label": "rtvi-ai", "type": "bot-llm-text"}))
 
+    def test_voice_gate_verdicts(self):  # 06/12
+        for v in ("accepted", "short", "ended", "dropped"):
+            self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "voice_gate", "verdict": v}}),
+                             ("voice_gate", v))
+        self.assertIsNone(traduzir_rtvi({"type": "server-message", "data": {"evento": "voice_gate", "verdict": "x"}}))
+        self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "voice_gate", "verdict": "dropped",
+                                                                           "turn_ended": True}}),
+                         ("voice_gate", "dropped_after_stop"))
+
     def test_resposta_completa(self):  # 21/11: Gemini marked the answer complete
         self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "resposta_completa"}}),
                          ("resposta_completa", None))
@@ -33,6 +42,7 @@ class TestRtvi(unittest.TestCase):
         self.assertEqual(traduzir_rtvi(msg({"evento": "encerrar", "motivo": "agradecimento"})),
                          ("encerrar", "agradecimento"))
         self.assertEqual(traduzir_rtvi(msg({"evento": "encerrar", "motivo": "qualquer"})), ("encerrar", None))
+        self.assertEqual(traduzir_rtvi(msg({"evento": "encerrar", "motivo": "takeover"})), ("encerrar", "takeover"))
 
     def test_comando_vira_evento_com_os_dados(self):
         # spec 2026-10-12 §4: volume e timers chegam como "comando" com id; a Pi responde com o mesmo id

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Fetch the speaker-embedding model for the speaker gate (idempotent, sha256-verified).
+# Fetch the speaker-embedding model for the speaker gate (CAM++, idempotent, sha256-verified).
 set -euo pipefail
 DIR="${FRIDAY_SPEAKER_GATE_DIR:-/srv/friday/state/speaker-gate}"
-MODEL="$DIR/eres2net_base_16k.onnx"
-URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
-SHA="f1ee61be04000b50392a63442e5dd9feaea7e81dddd494d3647cf1c3d88a1498"
+MODEL="$DIR/campplus_16k.onnx"
+URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+SHA="53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b"  # 28281165 bytes
 
 if [ -f "$MODEL" ] && [ "$(sha256sum "$MODEL" | cut -d' ' -f1)" = "$SHA" ]; then
   echo "model already present"; exit 0

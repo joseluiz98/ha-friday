@@ -115,9 +115,8 @@ def test_log_tail_raises_on_docker_failure(monkeypatch):
     import subprocess
     from friday_server_agent import __main__ as m
 
-    def fake_run(*a, **kw):
-        assert kw.get("check") is True
-        raise subprocess.CalledProcessError(1, "docker")
+    def fake_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, "error from daemon", None)
 
     monkeypatch.setattr(m.subprocess, "run", fake_run)
     import pytest

@@ -37,6 +37,7 @@ DEFAULT_PROXMOX_NODE = "hypervisor"
 OPTIONS_GENERAL = "general"  # key in entry.options: settings shared by every satellite
 
 EVENT_CHANGE = "friday_change"
+EVENT_NOTICE = "friday_notice"  # owner notices of the agents (device event key "notice")
 # Entities that only mirror a reading are not logged as changes.
 READ_ONLY_PLATFORMS = ("sensor", "binary_sensor", "update")
 

@@ -1,4 +1,4 @@
-"""cd /homeassistant/tools/satelite/wakeword-training && python3 -m unittest -q test_eval_logic"""
+"""cd /config/dev/ha-friday/tools/wakeword/training && python3 -m unittest -q test_eval_logic"""
 import unittest
 import eval_logic as e
 

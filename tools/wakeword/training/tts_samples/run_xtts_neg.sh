@@ -41,7 +41,7 @@ tar cf - -C "$L" . | ssh "$VM" "tar xf - -C $T"
 K kernels push -p /w --accelerator NvidiaTeslaT4 || exit 1
 printf '{"run_id": "%s", "marca": "%s"}\n' "$RUN_ID" "$MARCA" > "$PEND"
 echo "   push feito; run_id $RUN_ID"
-ssh "$VM" "sudo systemd-run --quiet --collect --unit=kaggle-watch-$$ /bin/bash /mnt/haos/config/tools/satelite/wakeword-training/kaggle_watch.sh $KID 'baixar e separar a amostra de escuta'" \
+ssh "$VM" "sudo systemd-run --quiet --collect --unit=kaggle-watch-$$ -p EnvironmentFile=/srv/friday/state/local.env /bin/bash /opt/friday/wwt/training/kaggle_watch.sh $KID 'baixar e separar a amostra de escuta'" \
   || echo "AVISO: vigia do Kaggle não subiu; acompanhe pelo link" >&2
 echo "   https://www.kaggle.com/code/${KID}"
 echo "   quando terminar: run_xtts_neg.sh $OUT --fetch"

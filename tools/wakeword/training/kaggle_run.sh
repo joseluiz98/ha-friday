@@ -72,7 +72,7 @@ echo "== push do kernel $KID"
 K kernels push -p /w --accelerator NvidiaTeslaT4 || { echo "falha no kernels push" >&2; exit 1; }
 python3 -I -c 'import json,sys; json.dump({"marca": sys.argv[1], "kernel": sys.argv[2]}, open(sys.argv[3], "w"))' "$MARCA" "$KID" "$PEND"
 # 06/11: unidade com nome fixo por kernel; a vigia anterior sai antes, senão duas vigiam o mesmo kernel e a velha lê o status da rodada nova
-ssh $VM "sudo systemctl stop kaggle-watch-${KID##*/}.service 2>/dev/null; sudo systemd-run --quiet --collect --unit=kaggle-watch-${KID##*/} /bin/bash /mnt/haos/config/tools/satelite/wakeword-training/kaggle_watch.sh $KID 'buscar o resultado'" \
+ssh $VM "sudo systemctl stop kaggle-watch-${KID##*/}.service 2>/dev/null; sudo systemd-run --quiet --collect --unit=kaggle-watch-${KID##*/} -p EnvironmentFile=/srv/friday/state/local.env /bin/bash /opt/friday/wwt/training/kaggle_watch.sh $KID 'buscar o resultado'" \
   || echo "AVISO: vigia do Kaggle não subiu; acompanhe pelo link" >&2
 echo "DISPARADO. Acompanhe em https://www.kaggle.com/code/$KID ; quando terminar: kaggle_run.sh $MODEL $CYCLE --fetch$([ $SMOKE = 1 ] && echo ' --smoke')"
 exit 0

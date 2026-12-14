@@ -16,6 +16,7 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
+CONTEXT_PREFIX = "contexto_"
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+\.wav$")
 
 
@@ -95,6 +96,8 @@ def _pair(a, b) -> str | None:
 
 def title_for(name: str, attrs: dict | None) -> str:
     """Readable title of a recording, from the event attributes or the file name."""
+    if name.startswith(CONTEXT_PREFIX):  # the ~30 s of context kept next to a clip
+        return f"{title_for(name[len(CONTEXT_PREFIX):], attrs)} · context"
     m = _STAMP_RE.match(name)
     if not m:
         return name

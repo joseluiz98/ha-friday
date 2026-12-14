@@ -15,6 +15,7 @@ import urllib.request
 from aiohttp import web
 
 from friday_agent_core.cpu import CpuUsage
+from friday_agent_core.notices import Outbox, drain as drain_notices, notice_loop  # noqa: F401 (drain_notices: tests)
 from friday_agent_core.server import AgentCore
 
 from . import collectors as c
@@ -41,6 +42,7 @@ from .ota import proxmox as otapve
 from .ota import server_install as otasrv
 from .ota import repo as otarepo
 from .ota import store as otastore
+from .dockerlog import friday_log
 from friday_agent_core.ota.constants import POLL_GITHUB_S
 
 LOG = logging.getLogger("friday_server_agent")
@@ -58,6 +60,8 @@ ACTIVITY_FILE = os.environ.get("FRIDAY_ACTIVITY_FILE", "/srv/friday/state/activi
 # every satellite, and keeps {"<sat_id>": "<YYYY-MM-DD>"} of each satellite's newest cached day in the registry (18-19/11).
 TTS_HEALTH_FILE = os.environ.get("FRIDAY_TTS_HEALTH", "/srv/friday/state/tts-health.json")  # written by the bot (tts_saude.py)
 WAKEWORD_CACHE_STAMP = os.environ.get("FRIDAY_WAKEWORD_CACHE_STAMP", "/srv/friday/state/wwt-featcache.ok")
+# 11/12/2026: created once on the recordings HDD itself; absent = the VM sees the empty folder under the host mount
+RECORDINGS_SENTINEL = os.environ.get("FRIDAY_RECORDINGS_SENTINEL", "/srv/recordings/.friday-recordings-volume")
 WAKEWORD_CACHE_REGISTRY = os.environ.get("FRIDAY_WAKEWORD_CACHE_REGISTRY", "/srv/friday/state/wwt-featcache.json")
 
 
@@ -112,14 +116,21 @@ def sample_vm() -> dict:
                            (v.f_frsize, v.f_blocks, v.f_bfree, v.f_bavail),
                            _proc("uptime"), os.cpu_count() or 1, cpu_pct=CPU.update(_proc("stat"))),
             **c.wakeword_pipeline_metrics(_mtime(WAKEWORD_CACHE_STAMP), _read_json(WAKEWORD_CACHE_REGISTRY)),
-            **c.tts_health_metrics(_tts_state(), time.time())}
+            **c.tts_health_metrics(_tts_state(), time.time()),
+            **c.recordings_volume_metrics(_recordings_sentinel())}
+
+
+def _recordings_sentinel() -> bool | None:
+    if not os.path.isdir(os.path.dirname(RECORDINGS_SENTINEL)):
+        return None
+    return os.path.isfile(RECORDINGS_SENTINEL)
 
 
 def _log_tail() -> str:
-    r = subprocess.run(["docker", "logs", "--since", "6h", "friday"], stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, timeout=15, text=True, errors="replace",
-                       check=True)  # raises on docker failure: callers fail closed
-    return r.stdout
+    text = friday_log("6h", run=subprocess.run, timeout=15)
+    if text is None:  # raises on docker failure: callers fail closed
+        raise subprocess.CalledProcessError(1, ["docker", "logs", "friday"])
+    return text
 
 
 def read_activity() -> dict | None:
@@ -171,9 +182,10 @@ def ota_entities(orch) -> dict:
     provisioning image (state = tag; attributes built_at/status/error/files), the satellites held by the server and
     the alpha promotion clock (state = promotion time; attributes tag/status/started_at/promotes_at/soaked_hours/
     newer_stable/alphas) and its switch (`ota_alpha_promotion_allowed`: True allowed, False blocked by the owner,
-    None when there is nothing to allow)."""
+    None when there is nothing to allow); and the snapshot readiness (`snapshot_ready`, True/False/None when unknown)."""
     img = orch.image_status() or {}
     promotion, promotion_attrs = orch.alpha_promotion()
+    ready = orch.snapshot_readiness()
     return {"ota_server": orch.server_entity(),
             "ota_integration_target": orch.status()["server"].get("integration_target"),
             "image_latest": img.get("tag"),
@@ -182,7 +194,10 @@ def ota_entities(orch) -> dict:
             "ota_alpha_promotion": promotion,
             "ota_alpha_promotion_attributes": promotion_attrs,
             "ota_alpha_promotion_allowed": orch.promotion_allowed(),
-            "image_latest_attributes": {k: img.get(k) for k in ("built_at", "status", "error", "files")}}
+            "image_latest_attributes": {k: img.get(k) for k in ("built_at", "status", "error", "files")},
+            "snapshot_ready": None if ready is None else ready.ok,
+            "snapshot_ready_attributes": {"reason": "" if ready is None else ready.reason,
+                                          "missing_privileges": [] if ready is None else list(ready.missing)}}
 
 
 def make_alpha_promotion_handler(orch, ota_state_push, push_log):
@@ -289,6 +304,9 @@ async def main() -> None:
         LOG.error("OTA: no TLS certificate (%s); satellites get no credentials until it exists", type(err).__name__)
         ota_tls = None
     ota_kick = otaloop.Kick()
+    speaker_gate = spkgate.SpeakerGate()
+    asyncio.get_running_loop().run_in_executor(None, speaker_gate.warm)  # M2: o modelo carrega na partida
+    notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
     kick = ota_kick.kick
 
     async def other_set(cmd: dict) -> dict:
@@ -350,7 +368,7 @@ async def main() -> None:
              loop(sample_status, status_token, 30, "status", c.Source(c.status_metrics({})))]
     if tracker:
         tasks.append(loop(lambda: tracker.refresh(), None, 60, "cost", c.Source([])))
-    tasks.append(loop(remmod.sample, None, 60, "reminders", c.Source(["reminders"])))
+    tasks.append(loop(remmod.sample, None, 60, "reminders", c.Source(remmod.KEYS)))
     if pve:
         tasks.append(loop(sample_proxmox, pve, 300, "proxmox", c.Source(PVE_KEYS)))
 
@@ -376,10 +394,12 @@ async def main() -> None:
             await asyncio.sleep(30)
 
     tasks.append(idle_loop())
+    tasks.append(spkgate.enroll_loop(speaker_gate, notices, lambda: spkgate.sats_with_voices(spkgate.VOICES_ROOT)))
+    tasks.append(notice_loop(core, notices))
     app = core.app()
     otahttp.add_routes(app, orch, lambda: status_token)  # satellites: their own tokens; request_install: status token
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer
-    spkgate.add_routes(app)  # speaker gate (shadow): localhost-only scoring route
+    spkgate.add_routes(app, speaker_gate, outbox=notices, check=orch.tokens.check)  # scoring: localhost; calibration: OTA bearer
     provmod.add_routes(app, bundles)  # GET /v1/bundles/{one_time_token}: its own single-use token, no other auth
     runner = web.AppRunner(app)
     await runner.setup()

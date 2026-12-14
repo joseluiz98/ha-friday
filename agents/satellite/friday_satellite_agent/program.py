@@ -48,5 +48,6 @@ class ProgramClient:
         return await self._call("PUT", f"/wakewords/{name}", fields)
 
     async def command(self, body: dict) -> dict:
-        """POST /command: provisioning commands (play_phrases, ring, wake_word_test, open_presentation)."""
+        """POST /command: provisioning commands (play_phrases, ring, ring_countdown, wake_word_test, open_presentation,
+        server_down)."""
         return await self._call("POST", "/command", body)

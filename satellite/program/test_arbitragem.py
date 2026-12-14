@@ -65,6 +65,14 @@ def cliente(post):
     return ClienteDisputa("https://vm:7861", "segredo", post=post)
 
 
+class TakeoverTest(unittest.IsolatedAsyncioTestCase):
+    async def test_takeover_verdict_keeps_how_late_it_was(self):
+        post = FakePost(body={"verdict": "go", "reason": "takeover", "round_id": "r1", "late_ms": 590})
+        with contextlib.redirect_stdout(io.StringIO()):
+            v = await cliente(post).disputar(CLAIM)
+        self.assertEqual((v["verdict"], v["reason"], v["late_ms"]), ("go", "takeover", 590))
+
+
 class DisputaTest(unittest.IsolatedAsyncioTestCase):
     async def test_presence_sets_others_online(self):
         post = FakePost(body={"others_online": 2})

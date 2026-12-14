@@ -1278,3 +1278,59 @@ def test_a_refused_package_is_reported_like_waiting_for_the_server(tmp_path, cap
     w.now += orc.WAITING_PUSH_AFTER_S
     held = w.orch.waiting_server()[SAT]
     assert held["tag"] == "v0.4.0" and reason in held["why"]
+
+
+def _withdraw_world(tmp_path):
+    w = World(tmp_path, [rel("v0.3.0"), rel("v0.4.0", pre=True)])
+    w.server_at("v0.3.0")
+    w.orch.poll()
+    return w
+
+
+def _server_failure(tag="v0.4.0", result="rolled_back", stage="health", heavy=False):
+    return {"result": result, "stage": stage, "error": "not healthy", "component": "voice-gateway", "tag": tag,
+            "heavy": heavy}
+
+
+@pytest.mark.parametrize("heavy", [False, True])
+def test_server_rollback_that_fails_an_alpha_says_so_once(tmp_path, heavy):
+    """07/12: v0.4.12 was rolled back, marked failed before it ever soaked, and nobody was told. A heavy release said
+    it would try again, which was false."""
+    w = _withdraw_world(tmp_path)
+    w.orch._server_result(_server_failure(heavy=heavy))
+    w.orch._server_result(_server_failure(heavy=heavy))
+    assert w.store.soak()["v0.4.0"].failed
+    assert len(w.pushed) == 1
+    assert "v0.4.0" in w.pushed[0] and "do servidor" in w.pushed[0] and "alpha" in w.pushed[0]
+    assert "Segue na versão v0.3.0" in w.pushed[0] and "Tenta de novo" not in w.pushed[0]
+
+
+def test_server_failure_that_exhausts_an_alpha_says_it_left_alpha(tmp_path):
+    w = _withdraw_world(tmp_path)
+    for _ in range(5):
+        w.orch._server_result(_server_failure(result="failed", stage="install"))
+    assert w.store.soak()["v0.4.0"].failed
+    assert len(w.pushed) == 1 and "5 tentativas" in w.pushed[0] and "saiu do canal alpha" in w.pushed[0]
+
+
+def test_failed_way_back_says_the_alpha_left(tmp_path):
+    w = _withdraw_world(tmp_path)
+    w.orch._server_result(_server_failure(result="failed", stage="rollback"))
+    assert len(w.pushed) == 1 and "pode estar fora do ar" in w.pushed[0] and "saiu do canal alpha" in w.pushed[0]
+
+
+def test_server_rollback_of_a_stable_release_says_nothing_about_alpha(tmp_path):
+    w = World(tmp_path, [rel("v0.3.0"), rel("v0.4.0")])
+    w.server_at("v0.3.0")
+    w.orch.poll()
+    w.orch._server_result(_server_failure())
+    assert w.pushed == []
+
+
+def test_satellite_download_that_exhausts_an_alpha_says_it_left_alpha(tmp_path):
+    w = _withdraw_world(tmp_path)
+    w.offer("alpha", sat="sat-0000a1")
+    for _ in range(7):
+        w.orch.report({"sat_id": "sat-0000a1", "tag": "v0.4.0", "result": "failed", "stage": "download", "error": "x"})
+    assert w.store.soak()["v0.4.0"].failed
+    assert len(w.pushed) == 1 and "saiu do canal alpha" in w.pushed[0]

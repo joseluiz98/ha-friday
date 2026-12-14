@@ -18,11 +18,11 @@ from homeassistant.util import slugify
 
 from .connection import FridayConnection
 from .general import entity_id_for, general_listeners
-from . import image_view, provisioning, self_update
+from . import image_view, music_link, provisioning, self_update
 from .recordings import RecordingView
 from .services import async_register_services
 from .const import (
-    CONF_AREA_ID, CONF_HOST, CONF_HOST_WIFI, CONF_HOST_WIRED, CONF_PORT, CONF_TOKEN, DEVICE_KIND_SATELLITE, DEVICE_KIND_SERVER, DOMAIN, EVENT_CHANGE,
+    CONF_AREA_ID, CONF_HOST, CONF_HOST_WIFI, CONF_HOST_WIRED, CONF_PORT, CONF_TOKEN, DEVICE_KIND_SATELLITE, DEVICE_KIND_SERVER, DOMAIN, EVENT_CHANGE, EVENT_NOTICE,
     ORIGIN_HA, READ_ONLY_PLATFORMS,
 )
 
@@ -182,6 +182,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FridayConfigEntry) -> bo
 
         entry.async_on_unload(connection.add_capabilities_listener(_reload))
         entry.async_on_unload(connection.add_listener(_change_listener(hass, connection)))
+        entry.async_on_unload(connection.add_event_listener(_notice_listener(hass, connection)))
         entry.async_on_unload(connection.add_listener(_voice_propagation_listener(hass, entry, connection)))
         entry.async_on_unload(connection.add_availability_listener(_late_join_listener(hass, entry, connection)))
         entry.async_on_unload(connection.add_availability_listener(_server_join_listener(hass, entry, connection)))
@@ -204,6 +205,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: FridayConfigEntry) -> bo
     # 18/11: the satellite's room (satellites.json, read by the voice) follows its device's area in HA
     entry.async_on_unload(hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, provisioning.device_area_listener(hass)))
     provisioning.sync_registry_rooms(hass, entry)
+    # 29/11: each satellite plays music on its own Music Assistant player, linked without any manual step
+    music_link.async_setup(hass, entry)
     hass.data.setdefault(DOMAIN, {}).setdefault("fingerprints", {})[entry.entry_id] = _reload_fingerprint(entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
@@ -263,6 +266,26 @@ def _change_listener(hass, connection):
             })
 
     return _on_changes
+
+
+def _notice_listener(hass, connection):
+    """Fire friday_notice for an owner notice (device event key "notice"); the event entity is fed as for any event."""
+
+    def _on_event(key: str, event_type: str, data: dict) -> None:
+        if key != "notice" or connection.hello is None:
+            return
+        device = connection.hello.device
+        count = data.get("count")
+        hass.bus.async_fire(EVENT_NOTICE, {
+            "device_id": device["id"],
+            "device_name": device.get("name"),
+            "kind": event_type,
+            "message": data.get("message"),
+            "count": count if isinstance(count, int) and not isinstance(count, bool) else 1,
+            "data": {k: v for k, v in data.items() if k not in ("message", "count")},
+        })
+
+    return _on_event
 
 
 def _voice_propagation_listener(hass, entry, connection):

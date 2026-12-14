@@ -1,5 +1,6 @@
 """cd /homeassistant/tools/satelite/programa && python3 -m unittest test_detectores -v"""
 import unittest
+import detectores
 from detectores import (JanelaPi, OuvidoDoisFeixes, ResumoDoisFeixes, DetectorFala, DetectorQuemChamou, EnergiaFeixes, DetectorMudo, DetectorPalavra, EpisodioVerificador, RejeicaoEpisodio,
                         trecho_do_episodio)
 
@@ -269,6 +270,31 @@ class TestPortaoDeEco(unittest.TestCase):
         self.assertLessEqual(r["p90"], r["max"])
         self.assertIsNone(m.resumo())
 
+
+
+class _F32:
+    """Como numpy.float32: não é subclasse de float e `round` devolve o mesmo tipo."""
+
+    def __init__(self, v):
+        self.v = v
+
+    def __float__(self):
+        return float(self.v)
+
+    def __round__(self, n=None):
+        return _F32(round(self.v, n))
+
+
+class TestNotasSimples(unittest.TestCase):
+    """07/12: a nota crua do modelo derrubava o MK2 a cada palavra; ela vira float na saída do modelo."""
+
+    def test_toda_palavra_vira_float(self):
+        out = detectores.notas_simples({"ana": _F32(0.61), "bia": _F32(0.2)})
+        self.assertEqual(out, {"ana": 0.61, "bia": 0.2})
+        self.assertEqual({type(v) for v in out.values()}, {float})
+
+    def test_sem_notas_segue_vazio(self):
+        self.assertEqual(detectores.notas_simples({}), {})
 
 if __name__ == "__main__":
     unittest.main()

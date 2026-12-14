@@ -1,7 +1,7 @@
 """Ligação do programa (friday_satelite.py) com hardware e rede simulados — spec 2026-10-12.
 cd /homeassistant/tools/satelite/programa && python3 -m unittest test_satelite_ligacao -v"""
 import shutil
-import asyncio, json, os, sys, tempfile, time, types, unittest
+import array, asyncio, json, os, sys, tempfile, time, types, unittest
 from unittest import mock
 
 # Módulos que só existem na Pi (ou que mexem em hardware) viram simulados SÓ durante o import do programa; depois
@@ -183,7 +183,7 @@ class TestMusicTolerantWake(Base):
     async def test_capture_loop_wiring(self):
         import inspect
         fonte = inspect.getsource(fs.Satelite.captura)
-        self.assertLess(fonte.index("desvio.set(palavra, com_musica)"), fonte.index("pred = palavra.predict(x)"))
+        self.assertLess(fonte.index("desvio.set(palavra, com_musica)"), fonte.index("pred = notas_simples(palavra.predict(x))"))
         self.assertIn("dp.limiar, dp.limiar_voz = self.cfg[\"limiar_palavra\"], limiar_voz_q", fonte)
         self.assertIn("det.limiar, det.limiar_voz = e[\"limiar\"], limiar_voz_q", fonte)
         self.assertIn("desvio.forget()", fonte)
@@ -279,6 +279,18 @@ class TestComandos(Base):
         self.assertFalse(self.s.estado_publico()["update_pendente"])
         self.assertFalse(self.s.comando_porta({"acao": "update_pending", "ligado": "x"})["ok"])
 
+    async def test_server_down_reaches_the_ring(self):
+        import io, contextlib
+        vistos = []
+        self.s.anel = types.SimpleNamespace(set_server_down=vistos.append)
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            for on in (True, True, False):
+                self.s.comando_porta({"acao": "server_down", "on": on})
+        self.assertEqual(vistos, [True, True, False])
+        linhas = [l for l in saida.getvalue().splitlines() if "server_down" in l]
+        self.assertEqual(len(linhas), 2)
+
     async def test_status_publishes_the_capture_rate(self):
         """Task 5 (xvf3800-support): `captura_taxa` (3 casas) e `captura_idade_s` (monotônico, revisão I5) no /status; None até a 1ª janela."""
         e = self.s.estado_publico()
@@ -291,6 +303,24 @@ class TestComandos(Base):
         self.assertEqual(e["captura_taxa"], round(self.s.taxa_captura.atual(), 3))
         self.assertAlmostEqual(e["captura_taxa"], 1.0, delta=0.01)
         self.assertIsInstance(e["captura_idade_s"], float)
+
+    async def test_status_publishes_capture_drops(self):
+        """01/12 (satellite-capture-realtime): `captura_descartes` no /status; 0 até a fila da captura descartar algo."""
+        self.assertEqual(self.s.estado_publico()["captura_descartes"], 0)
+        self.s.descartes_captura = 3
+        self.assertEqual(self.s.estado_publico()["captura_descartes"], 3)
+
+    def test_captura_usa_o_canal_0_do_proprio_quadro_e_zera_o_modelo_no_descarte(self):
+        """01/12 (review): o canal 0 vai pareado na fila; a inferência não relê `cap.conversa` (corrida com a leitura)."""
+        src = open(fs.__file__).read()
+        corpo = src.split("    def captura(self):", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("pcm, conversa, descartou = leitor.get()", corpo)
+        self.assertIn("saida = conversa or pcm", corpo)
+        loop = corpo.split("leitor = LeitorFila(", 1)[1]
+        self.assertNotIn('getattr(cap, "conversa"', loop)
+        ini = corpo.index("if descartou and limita_reset.deve_zerar(time.monotonic()):")
+        self.assertIn("palavra.reset()", corpo[ini:ini + 200])  # zera só quando o limitador deixa
+        self.assertIn("limita_reset = LimitaReset(5.0)", corpo)
 
     async def test_estado_publico_lista_as_palavras_carregadas(self):
         # a saúde do OTA (friday-ota-apply) exige palavra carregada: lista vazia até a captura criar o modelo
@@ -369,6 +399,93 @@ class TestCampainha(Base):
         self.s.evento("conectou")
         self.s.evento("botao")
         self.assertIn(("atendida", {}), F.mensagens)
+
+
+class TestContextoDaGravacao(Base):
+    """Feature activation-context-audio: every kept clip gets a `contexto_` file next to it (contexto.py rules)."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()  # the free-space floor reads the real filesystem: pin it
+        livre = mock.patch.object(fs.ctxmod.shutil, "disk_usage", return_value=types.SimpleNamespace(free=10 ** 13))
+        livre.start()
+        self.addCleanup(livre.stop)
+
+    def _grava(self, nome):
+        self.s._gravar_com_contexto([b"\x01\x00" * 8], [b"\x02\x00" * 8], nome, [b"\x03\x00" * 16])
+
+    async def test_rejeitada_ganha_contexto_ao_lado(self):
+        nome = os.path.join(self.d, "ativacoes", "sem_voz_20261121_101010.wav")
+        self._grava(nome)
+        self.assertTrue(os.path.exists(nome))
+        ctx = os.path.join(self.d, "ativacoes", "contexto_sem_voz_20261121_101010.wav")
+        self.assertTrue(os.path.exists(ctx))
+        self.assertGreater(os.path.getsize(ctx), 44)
+
+    async def test_falha_ao_gravar_o_contexto_nao_deixa_arquivo_parcial(self):
+        pasta = os.path.join(self.d, "ativacoes")
+        nome = os.path.join(pasta, "sem_voz_20261121_101010.wav")
+        ctx = os.path.join(pasta, "contexto_sem_voz_20261121_101010.wav")
+        real = fs.Satelite._gravar_ativacao
+
+        def disco_cheio(s_, antes, depois, caminho):
+            if os.path.basename(caminho).startswith("contexto_"):
+                os.makedirs(os.path.dirname(caminho), exist_ok=True)
+                open(caminho, "wb").write(b"RIFF-partial")
+                raise OSError(28, "No space left on device")
+            return real(s_, antes, depois, caminho)
+
+        with mock.patch.object(fs.Satelite, "_gravar_ativacao", disco_cheio):
+            self._grava(nome)  # must not raise
+        self.assertTrue(os.path.exists(nome))  # the clip itself is kept
+        self.assertFalse(os.path.exists(ctx))
+
+    async def test_ativada_de_qualquer_palavra_nao_ganha_contexto_no_escritor_central(self):
+        """The detection branch writes it; the central writer must not race it, whatever the word."""
+        for base in ("20261121_101010.wav", "sexta_feira_20261121_101010.wav", "qualquer_20261121_101010.wav"):
+            nome = os.path.join(self.d, "ativacoes", base)
+            self._grava(nome)
+            self.assertTrue(os.path.exists(nome))
+            self.assertFalse(os.path.exists(os.path.join(self.d, "ativacoes", "contexto_" + base)))
+
+    async def test_contexto_na_deteccao_e_igual_para_toda_palavra(self):
+        """Same call, same result for the principal word and an extra one: a context of the buffered audio, uncapped."""
+        pasta = os.path.join(self.d, "ativacoes")
+        self.s.contexto.extend([b"\x01\x00" * 8] * 3)
+        for base in ("20261121_101010.wav", "sexta_feira_20261121_101011.wav", "qualquer_20261121_101012.wav"):
+            self.s._contexto_da_ativacao(os.path.join(pasta, base)).join()
+        got = sorted(os.listdir(pasta))
+        self.assertEqual(got, ["contexto_20261121_101010.wav", "contexto_qualquer_20261121_101012.wav",
+                               "contexto_sexta_feira_20261121_101011.wav"])
+        sizes = {os.path.getsize(os.path.join(pasta, n)) for n in got}
+        self.assertEqual(len(sizes), 1)
+
+    async def test_os_dois_ramos_de_ativacao_usam_o_mesmo_ajudante(self):
+        src = open(fs.__file__).read()
+        self.assertEqual(src.count("self._contexto_da_ativacao("), 2)  # Friday branch + extra-word branch
+        self.assertNotIn('"contexto_" + os.path.basename', src)  # no inline copy left
+
+    async def test_erro_antes_da_escrita_nao_apaga_contexto_existente(self):
+        pasta = os.path.join(self.d, "ativacoes")
+        os.makedirs(pasta)
+        ctx = os.path.join(pasta, "contexto_sem_voz_20261121_101010.wav")
+        open(ctx, "wb").write(b"orig")
+        with mock.patch.object(fs.ctxmod, "pode_gravar", side_effect=RuntimeError("boom")):
+            self._grava(os.path.join(pasta, "sem_voz_20261121_101010.wav"))
+        self.assertEqual(open(ctx, "rb").read(), b"orig")
+
+    async def test_quase_so_o_clipe(self):
+        nome = os.path.join(self.d, "ativacoes", "quase_20261121_101010.wav")
+        self._grava(nome)
+        self.assertTrue(os.path.exists(nome))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "ativacoes", "contexto_quase_20261121_101010.wav")))
+
+    async def test_contexto_existente_da_ativada_nao_e_regravado(self):
+        pasta = os.path.join(self.d, "ativacoes")
+        os.makedirs(pasta)
+        ctx = os.path.join(pasta, "contexto_20261121_101010.wav")
+        open(ctx, "wb").write(b"orig")
+        self._grava(os.path.join(pasta, "20261121_101010.wav"))
+        self.assertEqual(open(ctx, "rb").read(), b"orig")
 
 
 def _wav(caminho, segundos=0.02):
@@ -784,12 +901,12 @@ class TestProvisionamento(Base):
     async def test_timers_parar_under_the_button_mute_leaves_the_ring_alone(self):  # review I3
         self.s.maestro.mudo = False
         self.s.maestro.evento("timer_venceu", 0.0, {"id": "t1", "nome": "arroz", "duracao_s": 60, "termino": 0.0})
-        self.s.maestro.mudo = True  # the button muted the mic: the ring belongs to the Jabra
-        feitos = []
-        self.s._agir = lambda tipo, arg=None: feitos.append(tipo)
-        self.s.comando_porta({"acao": "timers_parar"})
-        self.assertIn("alarme", feitos)
-        self.assertNotIn("luz", feitos)
+        self.s.arranque_do_anel()
+        self.s.evento("mudo", True)  # the button muted the mic: nothing may be written to the Jabra
+        n = len(F.luzes)
+        r = self.s.comando_porta({"acao": "timers_parar"})
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(F.luzes), n)
 
     def _voz(self, tid):
         os.makedirs(fs.TIMER_VOZ, exist_ok=True)
@@ -933,7 +1050,12 @@ class TestRedeEsgotadaLigacao(unittest.TestCase):
         self.assertIn("registro_palavra.prefixo_paciencia_extra(nome_e)", b)
         self.assertIn('_linha(r_["causa"]', b)
         self.assertIn("palavra=nome_e", b)
-        self.assertIn("trecho_do_episodio(self.contexto, r_[\"quadros\"])", b)
+        self.assertIn('quadros=r_["quadros"]', b)  # Tarefa 12: o episódio sai do canal do disparo, em `_clipe`
+        import inspect
+        clipe = inspect.getsource(fs.Satelite._clipe)
+        self.assertIn("trecho_do_episodio(ctx, quadros)", clipe)
+        # canal 0 (feixe de escuta) só para o disparo do feixe; qualquer outro caso usa o canal 1 de sempre
+        self.assertIn("(self.recentes0, self.contexto0) if listen else (self.recentes, self.contexto)", clipe)
 
     def test_sem_voz_da_extra_respeita_gravando(self):
         b = self._bloco_rejeicao_extra()
@@ -949,6 +1071,49 @@ class TestRedeEsgotadaLigacao(unittest.TestCase):
         self.assertIn('"undo_mute"', corpo)
         self.assertIn("\"undo_mute\": \"xvf3800\"", corpo)  # 17/11: o pino do XVF desfaz o mudo
 
+
+
+class _F32:
+    """Como numpy.float32: não é subclasse de float, `round` devolve o mesmo tipo, compara como número."""
+
+    def __init__(self, v):
+        self.v = v
+
+    def __float__(self):
+        return float(self.v)
+
+    def __round__(self, n=None):
+        return _F32(round(self.v, n))
+
+    def __gt__(self, o):
+        return self.v > float(o)
+
+    def __lt__(self, o):
+        return self.v < float(o)
+
+    def __ge__(self, o):
+        return self.v >= float(o)
+
+
+class TestNotasDoModeloNoRegistro(unittest.TestCase):
+    """07/12: com o feixe de escuta ligado, toda palavra derrubava o programa (float32 no JSON)."""
+
+    def test_a_captura_converte_a_saida_do_modelo(self):
+        corpo = open(fs.__file__).read().split("    def captura(self):", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("pred = notas_simples(palavra.predict(x))", corpo)
+        self.assertEqual(corpo.count("palavra.predict("), 1)
+
+    def test_nota_do_modelo_ate_a_linha_do_evento(self):
+        fus = fs.fusao.Fusao()
+        for nome in ("ana", "bia"):
+            fus.fundir(0, fs.notas_simples({nome: _F32(0.912)}), 0.9)
+            sat = types.SimpleNamespace(
+                _fusao_ativa=lambda: fus, _escuta_real=lambda: True, _direcao_livre_graus=lambda agora: None,
+                feixe=types.SimpleNamespace(theta_deg=185.0), cfg={"listen_gain_db": 11.0})
+            campos = fs.Satelite._campos_feixe(sat, nome, 0.5, "abc")
+            self.assertIs(type(campos["peak_auto"]), float)
+            linha = fs.registro_palavra.linha("ativou", 0.9, 0.9, extra=campos)
+            self.assertEqual(json.loads(linha)["peak_auto"], 0.91)
 
 if __name__ == "__main__":
     unittest.main()
@@ -979,6 +1144,65 @@ class TestAnelComMudo(Base):
         self.s.evento("mudo", True)
         self.assertTrue(all(not m for _, m in F.luzes[n:]))
         self.assertEqual(F.luzes[n:], [])
+
+    async def test_agent_commands_do_not_write_while_button_muted(self):
+        self.s.cfg["mudo"] = False
+        self.s.arranque_do_anel()
+        self.s.evento("mudo", True)
+        n = len(F.luzes)
+        self.s.comando_porta({"acao": "ring", "state": "setup"})
+        self.s.comando_porta({"acao": "update_pending", "ligado": True})
+        self.assertEqual(F.luzes[n:], [])
+        self.s.evento("mudo", False)
+        self.assertIn(False, [m for _, m in F.luzes[n:]])
+
+    def _boot_with_unknown_mute(self):
+        self.s.cfg["mudo"] = False
+        self.s.maestro.mudo = None  # as at boot: the capture has not decided yet
+        F.luzes.clear()
+        self.s.arranque_do_anel()
+        self.s.evento("nao_perturbe_inicial", True)
+
+    async def test_boot_writes_nothing_while_the_mute_is_unknown(self):  # C1 (08/10): the button may be muted
+        self._boot_with_unknown_mute()
+        self.s.comando_porta({"acao": "update_pending", "ligado": True})
+        self.assertEqual(F.luzes, [])
+
+    async def test_first_mute_report_open_writes_the_composed_light(self):
+        self._boot_with_unknown_mute()
+        self.s.evento("mudo", False)
+        self.assertTrue(F.luzes)
+        self.assertEqual(set(F.luzes), {("nao_perturbe", False)})
+
+    async def test_first_mute_report_open_writes_the_off_light_of_an_idle_boot(self):
+        self.s.cfg["mudo"] = False
+        self.s.maestro.mudo = None
+        F.luzes.clear()
+        self.s.arranque_do_anel()
+        self.assertEqual(F.luzes, [])
+        self.s.evento("mudo", False)
+        self.assertEqual(set(F.luzes), {("parada", False)})
+
+    async def test_first_mute_report_muted_writes_nothing(self):
+        self._boot_with_unknown_mute()
+        self.s.maestro.rede_esgotada = True  # adds the error beep, whose light must be held too
+        self.s.evento("mudo", True)
+        self.assertEqual(F.luzes, [])
+
+    async def test_boot_with_saved_software_mute_writes_with_the_bit_while_unknown(self):
+        self.s.cfg["mudo"] = True
+        self.s.maestro.mudo = None
+        F.luzes.clear()
+        self.s.arranque_do_anel()
+        self.assertEqual(F.luzes, [("parada", True)])
+
+    async def test_software_mute_from_ha_while_button_muted_never_writes_without_the_bit(self):
+        self.s.cfg["mudo"] = False
+        self.s.arranque_do_anel()
+        self.s.evento("mudo", True)
+        n = len(F.luzes)
+        self.s.ao_mudar_config(dict(self.s.cfg, mudo=True))
+        self.assertTrue(F.luzes[n:] and all(m for _, m in F.luzes[n:]), F.luzes[n:])
 
     async def test_unmute_from_ha_after_the_zeros_set_maestro_mudo(self):  # C1
         self.s.cfg["mudo"] = True
@@ -1015,7 +1239,7 @@ class DisputaFalsa:
         if self.antes:
             self.antes()
         await self.liberar.wait()
-        return {"verdict": self.veredito, "reason": "teste"}
+        return {"verdict": self.veredito, "reason": "teste", **getattr(self, "extra", {})}
     async def registrar(self, claim): self.registros.append(claim)
     async def fechar(self): pass
 
@@ -1170,6 +1394,52 @@ class TestDisputa(Base):
         self.assertGreaterEqual(len(F.conexoes[-1].enviados), int(0.4 / 0.08) + 4)  # pelo menos o de sempre
         self.assertEqual(self.s._espera_disputa_s, 0)
 
+    async def test_preroll_grows_by_how_late_the_takeover_was(self):
+        d = self.disputa(outros=1)
+        d.extra = {"reason": "takeover", "late_ms": 800}
+        self.s.recentes.extend(bytes([i]) * 2 for i in range(29))
+        self.s.evento("palavra", self.PALAVRA)
+        await self.solta(d)
+        sent = len(F.conexoes[-1].enviados)
+        self.assertGreaterEqual(sent, int(0.4 / 0.08) + 4 + 10)  # 0.8 s = 10 chunks more
+        self.assertLessEqual(sent, int(0.4 / 0.08) + 4 + 12)
+        self.assertEqual(self.s._espera_disputa_s, 0)
+
+    async def test_a_bad_late_ms_never_loses_the_wake_word(self):
+        for bad in (None, "800", float("nan"), -5000):
+            d = self.disputa(outros=1)
+            d.extra = {"late_ms": bad}
+            before = len(F.conexoes)
+            self.s.evento("palavra", self.PALAVRA)
+            await self.solta(d)
+            self.assertEqual(len(F.conexoes), before + 1, bad)
+            self.assertGreaterEqual(len(F.conexoes[-1].enviados), 0)
+            self.s.evento("encerrar", "takeover")
+
+    async def test_claim_carries_the_detection_lag(self):
+        d = self.disputa(outros=1)
+        self.s.evento("palavra", dict(self.PALAVRA, lag_ms=140))
+        await self.solta(d)
+        self.assertEqual(d.claims[0]["lag_ms"], 140)
+
+    async def test_claim_without_a_valid_lag_omits_it(self):
+        for lag in (None, "140", True, 1.5):
+            self.assertNotIn("lag_ms", fs.Satelite._claim_de(dict(self.PALAVRA, lag_ms=lag), False), lag)
+        self.assertEqual(fs.Satelite._claim_de(dict(self.PALAVRA, lag_ms=0), False)["lag_ms"], 0)
+
+    async def test_word_value_measures_the_lag_from_the_capture(self):
+        self.assertNotIn("lag_ms", self.s._valor_palavra(False, "friday", 0.8))
+        self.s._captured_at = fs.time.monotonic() - 0.25
+        lag = self.s._valor_palavra(False, "friday", 0.8)["lag_ms"]
+        self.assertIsInstance(lag, int)
+        self.assertTrue(240 <= lag < 1000, lag)
+
+    async def test_capture_time_travels_with_the_frame(self):
+        import inspect
+        source = inspect.getsource(fs.Satelite.captura)
+        self.assertIn('return pcm, (getattr(cap, "conversa", None), time.monotonic())', source)
+        self.assertIn("conversa, self._captured_at = conversa", source)
+
     async def test_preroll_unchanged_when_alone(self):
         self.disputa(outros=0)
         self.s.recentes.extend(bytes([i]) * 2 for i in range(29))
@@ -1210,15 +1480,17 @@ class TestDisputa(Base):
         self.assertFalse(self.s._claim_pendente)
 
     async def test_mute_during_the_wait_drops_the_word_and_never_touches_a_muted_ring(self):
+        del self.s.anel.show_maestro  # the real ring: the hold lives in it, so check the HID writes
         d = self.disputa(outros=1, veredito="go")
         self.s.evento("palavra", self.PALAVRA)
         await asyncio.sleep(0)
         self.s.evento("mudo", True)
+        n = len(F.luzes)
         await self.solta(d)
         self.assertEqual((F.sons, F.conexoes), ([], []))
-        self.assertEqual(self.luzes, ["listen"])  # mudo do botão: a luz é do Jabra, nada é escrito por cima
-        self.s.evento("mudo", False)  # ao desmutar o maestro refaz a luz
-        self.assertEqual(self.luzes[-1], "off")
+        self.assertEqual(F.luzes[n:], [])  # mudo do botão: a luz é do Jabra, nada é escrito por cima
+        self.s.evento("mudo", False)  # ao desmutar o anel redesenha e o maestro refaz a luz
+        self.assertEqual(F.luzes[-1], ("parada", False))
 
     async def test_software_mute_during_the_wait_restores_the_light(self):
         d = self.disputa(outros=1, veredito="go")
@@ -1296,8 +1568,9 @@ class TestDisputa(Base):
         self.assertEqual(janela[-1], bytes([28]) * 2)
         fonte = inspect.getsource(fs.Satelite.captura)
         usos = [l.strip() for l in fonte.splitlines() if "self.recentes" in l]
-        self.assertEqual(usos, ["self.recentes.append(pcm)"])  # tudo mais passa por _janela_palavra()
-        self.assertIn('b"".join(self._janela_palavra())', fonte)  # entrada do sussurro e do piso de ruído
+        # Tarefa 12: o canal 0 (feixe de escuta) tem o seu próprio deque; o resto passa por _janela_palavra()
+        self.assertEqual(usos, ["self.recentes.append(pcm)", "self.recentes0.append(conversa)"])
+        self.assertIn('b"".join(self._janela_palavra(listen=lider_f == "listen"))', fonte)  # sussurro e piso de ruído
 
     async def test_active_word_value_carries_score_and_voice_level(self):
         import array
@@ -1440,6 +1713,23 @@ class LinkFalso:
 
 
 class TestXvf3800(Base):
+    @staticmethod
+    def _linhas(texto):
+        out = []
+        for ln in texto.splitlines():
+            try:
+                out.append(json.loads(ln))
+            except ValueError:
+                pass
+        return out
+
+    def _imprimindo(self, fn):
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn()
+        return self._linhas(buf.getvalue())
+
     async def asyncSetUp(self):
         self.link = LinkFalso()
         self.p_link = mock.patch.object(fs.xvf_link, "XvfLink", return_value=self.link)
@@ -1495,6 +1785,7 @@ class TestXvf3800Trava(TestXvf3800):
         agora = fs.time.monotonic()
         for dt in (0.6, 0.4, 0.2):
             s.doa_dir.alimentar(agora - dt, fs.math.radians(graus))
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(graus))
         self.link.escritas.clear()
         return s
 
@@ -1528,6 +1819,46 @@ class TestXvf3800Trava(TestXvf3800):
         self.assertIsNone(self.s.doa_regra)
         self.s._travar_na_palavra()  # não faz nada no Jabra
 
+    async def test_wake_word_locks_on_the_free_beam_when_the_processed_doa_is_parked(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (0.8, 0.6, 0.4, 0.2):
+            s.doa_dir.alimentar(agora - dt, fs.math.radians(359.7))   # parked on the previous lock (01/12)
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))   # where the caller is
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        self.assertAlmostEqual(s.anel._dir_fixa, 178, delta=1)
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertAlmostEqual(log["free_deg"], 178, delta=1)
+        self.assertAlmostEqual(log["processed_deg"], 359.7, delta=1)
+        self.assertAlmostEqual(log["locked_deg"], 178, delta=1)
+        self.assertEqual(log["n_free"], 4)
+        self.assertIn("n_polls", log)
+        self.assertIn("n_free_2s", log)
+        self.assertIn("read_failures", log)
+        self.assertEqual(log["read_failures"], 0)
+
+    async def test_read_failures_count_the_usb_failures_since_the_last_word(self):
+        s = self._novo_satelite_xvf()
+        self.link.falhas_leitura = getattr(self.link, "falhas_leitura", 0) + 2  # after construction: 2 new failures
+        agora = fs.time.monotonic()
+        for dt in (0.8, 0.6, 0.4, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertEqual(log["read_failures"], 2)
+
+    async def test_no_free_beam_speech_means_no_lock_and_no_ring_direction(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (0.6, 0.4, 0.2):
+            s.doa_dir.alimentar(agora - dt, fs.math.radians(45))
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        self.assertNotIn(("AEC_FIXEDBEAMSONOFF", [1]), self.link.escritas)
+        self.assertIsNone(s.anel._dir_fixa)
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertEqual((log["n_free"], log["free_deg"], log["locked_deg"]), (0, None, None))
+
 
 class TestDoisFeixesLigacao(TestXvf3800):
     """Two-beam listening wired into the program (spec 2026-11-26): mode at connect, payloads, re-aim, traceability."""
@@ -1544,6 +1875,7 @@ class TestDoisFeixesLigacao(TestXvf3800):
             agora = fs.time.monotonic()
             for dt in (0.6, 0.4, 0.2):
                 s.doa_dir.alimentar(agora - dt, fs.math.radians(graus))
+                s.doa_livre.alimentar(agora - dt, fs.math.radians(graus))
         return s
 
     def _conversa(self, **kw):
@@ -1553,24 +1885,10 @@ class TestDoisFeixesLigacao(TestXvf3800):
         with contextlib.redirect_stdout(buf):
             s.evento("palavra", dict(self.PALAVRA))
             s.evento("conectou")
+        # 08/12: with no speech running, the connection sends the word's own turn; the tests look at what follows it
+        self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"])
+        F.mensagens.clear()
         return s, self._linhas(buf.getvalue())
-
-    @staticmethod
-    def _linhas(texto):
-        out = []
-        for ln in texto.splitlines():
-            try:
-                out.append(json.loads(ln))
-            except ValueError:
-                pass
-        return out
-
-    def _imprimindo(self, fn):
-        import contextlib, io
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            fn()
-        return self._linhas(buf.getvalue())
 
     async def test_two_beam_mode_decided_at_connect(self):
         s, linhas = self._conversa()
@@ -1585,13 +1903,14 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertAlmostEqual(par[1], fs.math.radians(200), places=3)
         self.assertTrue(os.path.exists(fs.DIRECOES))
 
-    async def test_lock_failure_runs_as_today(self):
+    async def test_lock_failure_runs_pi_unlocked_by_default(self):
+        # 13b: sem a trava a Pi continua dirigindo os turnos (chave pi_turns_without_lock ligada, o padrão)
         s, linhas = self._conversa(graus=None)  # no direction samples: nothing to lock on
-        self.assertNotIn("pi_turns", F.conexoes[-1].dados)
-        self.assertFalse(s.maestro.pi_turns or s.dois_feixes)
-        self.assertIsNone(s.ouvido)
+        self.assertIs(F.conexoes[-1].dados.get("pi_turns"), True)
+        self.assertEqual(F.conexoes[-1].dados.get("turn_mode"), "pi_unlocked")
+        self.assertIs(s.maestro.pi_turns, True)
         modo = next(l["two_beam_mode"] for l in linhas if "two_beam_mode" in l)
-        self.assertEqual((modo["mode"], modo["reason"]), ("v046", "lock_failed"))
+        self.assertEqual((modo["mode"], modo["reason"]), ("pi_unlocked", "lock_failed"))
 
     async def test_not_permitted_conversations_print_why(self):
         s = self._satelite()
@@ -1599,6 +1918,81 @@ class TestDoisFeixesLigacao(TestXvf3800):
         linhas = self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
         self.assertNotIn("pi_turns", F.conexoes[-1].dados)
         self.assertEqual(next(l["two_beam_mode"]["reason"] for l in linhas if "two_beam_mode" in l), "not_permitted")
+
+    async def test_request_ended_before_connect_sends_the_pair_and_closes_the_window(self):
+        import contextlib, io
+        for before_opening in (True, False):  # claim delay: the segment ends before the conversation opens
+            s = self._satelite()
+            F.mensagens.clear()
+            with contextlib.redirect_stdout(io.StringIO()):
+                s.evento("fala_comecou")
+                if before_opening:
+                    s.evento("fala_parou")
+                s.evento("palavra", dict(self.PALAVRA))
+                if not before_opening:
+                    s._fim_payload, _ = s.ouvido.fala("fala_parou", fs.time.monotonic(), False, *s._beam_deg())
+                    s.evento("fala_parou")
+                self.assertEqual(F.mensagens, [])  # not connected yet
+                s.evento("conectou")
+            self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"], before_opening)
+            self.assertEqual(F.mensagens[-1][1]["by"], "pause")
+            self.assertFalse(s.janela_pi.aberta)
+            self.assertIsNone(s._fim_payload)
+
+    def _history_of(self, steps):
+        """Runs `steps(s)` on a two-beam satellite with a wake direction waiting for the history; the commits made."""
+        import contextlib, io
+        s = self._satelite()
+        s._ativacao_pendente = {"activation_id": None, "free_deg": 120.0, "beam": "auto"}
+        commits = []
+        with mock.patch.object(s, "_registrar_historico_escuta", side_effect=commits.append), \
+                contextlib.redirect_stdout(io.StringIO()):
+            steps(s, commits)
+        return commits
+
+    async def test_replayed_pair_of_ended_speech_does_not_commit_the_direction(self):
+        def steps(s, commits):
+            s.evento("fala_comecou")
+            s.evento("palavra", dict(self.PALAVRA))
+            s.evento("fala_parou")  # ended while connecting: a lone, maybe false, wake
+            s.evento("conectou")
+            self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"])
+            self.assertEqual(commits, [])
+            s.evento("fala_comecou")  # real speech afterwards still records the wake direction, once
+            self.assertEqual(len(commits), 1)
+            s.evento("fala_parou")
+            s.evento("fala_comecou")
+        self.assertEqual(len(self._history_of(steps)), 1)
+
+    async def test_speech_running_at_connect_commits_the_direction(self):
+        def steps(s, commits):
+            s.evento("fala_comecou")
+            s.evento("palavra", dict(self.PALAVRA))
+            s.evento("conectou")
+        self.assertEqual(len(self._history_of(steps)), 1)
+
+    async def test_sound_carrying_on_from_a_closed_conversation_does_not_commit(self):
+        def steps(s, commits):
+            s.evento("fala_comecou")  # a TV that keeps going
+            s.evento("palavra", dict(self.PALAVRA))
+            s.evento("conectou")
+            commits.clear()
+            s.evento("botao", "vermelho")
+            s._ativacao_pendente = {"activation_id": None, "free_deg": 200.0, "beam": "auto"}
+            s.evento("palavra", dict(self.PALAVRA))
+            F.mensagens.clear()
+            s.evento("conectou")
+            self.assertEqual([m[0] for m in F.mensagens], ["speech_started"])  # the turn still opens
+        self.assertEqual(self._history_of(steps), [])
+
+    async def test_whisper_pair_at_connect_still_commits_the_direction(self):
+        def steps(s, commits):
+            s.evento("palavra", {"whisper": True, "wake_word": "friday"})
+            s.fala_em_andamento = False
+            s.evento("fala_parou")
+            s.evento("conectou")
+            self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"])
+        self.assertEqual(len(self._history_of(steps)), 1)
 
     async def test_speech_stopped_payload_has_stats_and_reason(self):
         s, _ = self._conversa()
@@ -1656,7 +2050,7 @@ class TestDoisFeixesLigacao(TestXvf3800):
         linhas += self._imprimindo(tres_turnos)
         resumos = [l["two_beam_summary"] for l in linhas if "two_beam_summary" in l]
         self.assertEqual(len(resumos), 1)
-        self.assertEqual((resumos[0]["turns"], resumos[0]["by"]["pause"], resumos[0]["release"]), (3, 3, "closed"))
+        self.assertEqual((resumos[0]["turns"], resumos[0]["by"]["pause"], resumos[0]["release"]), (4, 4, "closed"))  # +1: the word's
         self.assertEqual(resumos[0]["frames"]["caller"], 12)
         chaves = {k for l in linhas for k in l if k.startswith("two_beam")}
         self.assertEqual(chaves, {"two_beam_mode", "two_beam_summary"})  # never per-frame lines
@@ -1749,8 +2143,8 @@ class TestDoisFeixesLigacao(TestXvf3800):
         s._fim_payload, _ = s.ouvido.fala("fala_parou", t + 1, False, *s._beam_deg())
         s.evento("fala_parou")  # the detector's own stop is swallowed by the recado
         resumo = s.ouvido.fechar(t + 2, 1.0, "closed")["two_beam_summary"]
-        self.assertEqual(resumo["turns"], 1)
-        self.assertEqual(sum(resumo["by"].values()), 1)
+        self.assertEqual(resumo["turns"], 2)  # the word's turn at connect, then this one
+        self.assertEqual(sum(resumo["by"].values()), 2)
 
     async def test_follow_up_reaim_is_dropped_when_the_turn_began_meanwhile(self):
         s, _ = self._conversa()
@@ -1767,6 +2161,129 @@ class TestDoisFeixesLigacao(TestXvf3800):
         linhas = self._imprimindo(lambda: s.evento("botao", "vermelho"))
         resumo = next(l["two_beam_summary"] for l in linhas if "two_beam_summary" in l)
         self.assertEqual((resumo["lock_s"], resumo["release"]), (5.0, "ceiling90"))
+
+
+class TestQuietRoom(TestXvf3800):
+    """spec 2026-12-08 §6: gain for the end-of-speech detector in a quiet room, whisper only there."""
+    PALAVRA = TestDoisFeixesLigacao.PALAVRA
+    _satelite = TestDoisFeixesLigacao._satelite
+
+    class Vad:
+        def __init__(self): self.calls = []
+        def reset_states(self): self.calls.append("reset")
+        def predict(self, x, frame_size=480):
+            self.calls.append((list(x), frame_size))
+            return 0.9
+
+    PCM = array.array("h", [1000, -1000]).tobytes()
+    NP = types.SimpleNamespace(int16="int16", frombuffer=lambda b, dtype=None: array.array("h", b))
+
+    def _open(self, floor, value=None, **cfg):
+        """A wake-word conversation with `floor` stored at the wake; returns (satellite, quiet_room lines)."""
+        s = self._satelite()
+        s.cfg.update(cfg)
+        s._floor_at_wake = floor
+        lines = self._imprimindo(lambda: s.evento("palavra", dict(value or self.PALAVRA)))
+        return s, [l["quiet_room"] for l in lines if "quiet_room" in l]
+
+    async def test_quiet_wake_with_pi_turns_gets_the_gain(self):
+        s, lines = self._open(-58.04)
+        self.assertEqual(s._turn_gain_db, 12.0)
+        self.assertEqual(lines, [{"floor_dbfs": -58.0, "gain_db": 12.0}])
+
+    async def test_pi_unlocked_conversation_gets_the_gain_too(self):
+        s = self._satelite(graus=None)
+        s._floor_at_wake = -58.0
+        s.evento("palavra", dict(self.PALAVRA))
+        self.assertEqual(F.conexoes[-1].dados.get("turn_mode"), "pi_unlocked")
+        self.assertEqual(s._turn_gain_db, 12.0)
+
+    async def test_no_gain_when_noisy_unknown_or_switched_off(self):
+        for floor, cfg in ((-48.0, {}), (-50.0, {}), (None, {}), (-58.0, {"quiet_floor_dbfs": None}),
+                           (None, {"quiet_floor_dbfs": None}), (-58.0, {"quiet_gain_db": 0})):
+            s, lines = self._open(floor, **cfg)
+            self.assertIsNone(s._turn_gain_db, (floor, cfg))
+            self.assertEqual([l["gain_db"] for l in lines], [None], (floor, cfg))
+
+    async def test_no_gain_without_pi_turns(self):
+        s, lines = self._open(-58.0, two_beam_listening=False)
+        self.assertNotIn("pi_turns", F.conexoes[-1].dados)
+        self.assertIsNone(s._turn_gain_db)
+        self.assertEqual(lines, [])
+        s._turn_gain_db = 12.0  # a leftover never survives into the next connection
+        s._agir("conectar", None)
+        self.assertIsNone(s._turn_gain_db)
+
+    async def test_closing_or_cancelling_the_conversation_clears_the_gain(self):
+        for action in ("desconectar", "cancelar_conversa"):
+            s, _ = self._open(-58.0)
+            self.assertEqual(s._turn_gain_db, 12.0)
+            s._agir(action, None)
+            self.assertIsNone(s._turn_gain_db, action)
+
+    async def test_right_after_a_restart_there_is_no_gain_and_no_whisper(self):
+        s = self._satelite()
+        self.assertIsNone(s._floor_at_wake)
+        self.assertIsNone(s.room_floor.floor_dbfs())
+        self.assertIsNone(s._whisper_threshold(s.room_floor.floor_dbfs()))
+        s.evento("palavra", dict(self.PALAVRA))
+        self.assertIsNone(s._turn_gain_db)
+
+    async def test_whisper_threshold_only_in_a_quiet_room(self):
+        s = self._satelite()
+        self.assertEqual(s._whisper_threshold(-55.0), 5.5)
+        self.assertIsNone(s._whisper_threshold(-48.0))
+        s.cfg["quiet_floor_dbfs"] = None  # the rule is off: whisper as before
+        self.assertEqual(s._whisper_threshold(-48.0), 5.5)
+        self.assertEqual(s._whisper_threshold(None), 5.5)
+        s.cfg["whisper_min_ratio_db"] = None
+        self.assertIsNone(s._whisper_threshold(-55.0))
+
+    async def test_the_wake_stores_the_floor(self):
+        s = self._satelite()
+        s._valor_palavra(False, "friday", 0.8)
+        self.assertIsNone(s._floor_at_wake)
+        for _ in range(100):
+            s.room_floor.feed(array.array("h", [100] * 1280).tobytes())
+        s._valor_palavra(False, "friday", 0.8)
+        self.assertAlmostEqual(s._floor_at_wake, -50.3, delta=0.5)
+
+    async def test_without_gain_the_end_of_speech_uses_the_wake_vad(self):
+        s, vad = self._satelite(), self.Vad()
+        self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.2)
+        self.assertEqual(vad.calls, [])
+
+    async def test_gain_uses_the_second_vad_reset_once_per_conversation(self):
+        s, _ = self._open(-58.0)
+        vad = self.Vad()
+        with mock.patch.object(fs, "np", self.NP):
+            self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.9)
+            s._end_speech_prob(0.2, self.PCM, vad)
+            loud = ([3981, -3981], 640)
+            self.assertEqual(vad.calls, ["reset", loud, loud])
+            # a new conversation resets again, even if the loop saw no frame without gain in between
+            s._agir("desconectar", None)
+            s._start_quiet_gain()
+            vad.calls.clear()
+            s._end_speech_prob(0.2, self.PCM, vad)
+            self.assertEqual(vad.calls, ["reset", loud])
+
+    async def test_capture_loop_wiring(self):
+        import inspect
+        source = inspect.getsource(fs.Satelite.captura)
+        body = source.split("while True:", 1)[1]
+        self.assertIn("vad_end = VAD()", source.split("while True:", 1)[0])
+        self.assertIn("self.room_floor.feed(pcm)", body)
+        self.assertLess(body.index("self.recentes.append(pcm)"), body.index("self.room_floor.feed(pcm)"))
+        self.assertIn("dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())", body)
+        self.assertIn('and not calculou and self.cfg.get("whisper_min_ratio_db") is not None', body)
+        self.assertIn("prob_fala = self._end_speech_prob(voz, pcm, vad_end)", body)
+        self.assertIn("voz = float(vad.predict(x, frame_size=640))", body)  # the wake word keeps its level
+        self.assertEqual(body.count('"turn_s"'), 1)
+        self.assertIn('if self.maestro.estado in ESTADOS_DE_CONVERSA:  # not for every sound heard in the room all day\n'
+                      '                    print(json.dumps({"turn_s"', body)
+        self.assertIn("df.iniciar_falando()\n                turn_start = seq_q", body)
+        self.assertIn("floor_dbfs", source.split("while True:", 1)[0])  # the activation/whisper log line
 
 
 class TestXvf3800MudoRevisao(TestXvf3800):

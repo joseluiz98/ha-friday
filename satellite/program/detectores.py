@@ -284,6 +284,12 @@ class DetectorQuemChamou:
         return eff, classe
 
 
+def notas_simples(pred) -> dict:
+    """07/12: as notas saem do modelo em numpy.float32, que o json recusa (`round` mantém o tipo). Converte na saída
+    do modelo, antes de qualquer uso, igual para toda palavra."""
+    return {palavra: float(nota) for palavra, nota in pred.items()}
+
+
 def r1(x):
     return None if x is None else round(float(x), 1)
 
@@ -480,15 +486,17 @@ class DetectorBotaoTelefone:
     Um toque por `toque_s`."""
     def __init__(self, eco_s=1.2, toque_s=1.0):
         self.eco_s, self.toque_s = eco_s, toque_s
-        self._comandado, self._t_comando, self._t_toque = 0x00, -1e9, -1e9
+        self._last_command = (0x00, -1e9)  # (byte, instante) num atributo só: `comandou` também roda em threads de timer
+        self._t_toque = -1e9
 
     def comandou(self, byte: int, agora: float):
-        self._comandado, self._t_comando = byte, agora
+        self._last_command = (byte, agora)
 
     def relatorio(self, byte: int, agora: float):
         byte &= ~MUDO  # v0.3.7: o bit do LED de mudo (0x04) não faz parte da tabela medida
-        comandado = self._comandado & ~MUDO
-        if agora - self._t_comando < self.eco_s or agora - self._t_toque < self.toque_s:
+        commanded, commanded_at = self._last_command  # lido uma vez: byte e instante do mesmo comando
+        comandado = commanded & ~MUDO
+        if agora - commanded_at < self.eco_s or agora - self._t_toque < self.toque_s:
             return None
         if comandado == 0x10:
             cor = "ambos"

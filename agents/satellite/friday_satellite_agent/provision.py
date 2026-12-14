@@ -172,6 +172,22 @@ def _copy_tree(src: str, dst: str, stamp: str) -> int:
     return n
 
 
+def interface_macs(sys_net: str = "/sys/class/net") -> list[str]:
+    """MACs of the physical interfaces (those with a `device` entry). The integration uses them to find this satellite's
+    Music Assistant player: Sendspin's client id is the MAC of whichever interface it picks (spec 2026-11-29)."""
+    macs = set()
+    try:
+        names = os.listdir(sys_net)
+    except OSError:
+        return []
+    for name in names:
+        if os.path.exists(os.path.join(sys_net, name, "device")):
+            mac = _read(os.path.join(sys_net, name, "address"), "").strip().lower()
+            if mac.replace(":", "").strip("0"):  # empty or all zeros
+                macs.add(mac)
+    return sorted(macs)
+
+
 class Provisioner:
     def __init__(self, *, etc_dir: str, config_path: str, ssh_dir: str, program_dir: str, bundles_dir: str,
                  voices_dir: str, models_dir: str, program, restart_program: Callable[[], Awaitable[dict]],
@@ -180,7 +196,9 @@ class Provisioner:
                  now=time.time, run=run_capture, wipe_paths: list[str] | None = None,
                  monotonic=time.monotonic, ota_credentials: Callable[[], bool] = lambda: False,
                  release: Callable[[], str | None] = lambda: None,
-                 versioned: Callable[[], bool] = lambda: False) -> None:
+                 versioned: Callable[[], bool] = lambda: False,
+                 macs: Callable[[], list[str]] = interface_macs) -> None:
+        self._macs = macs
         self.etc_dir, self.config_path, self.ssh_dir = etc_dir, config_path, ssh_dir
         self._ota_credentials, self._release, self._versioned = ota_credentials, release, versioned
         self.program_dir, self.bundles_dir = program_dir, bundles_dir
@@ -223,7 +241,7 @@ class Provisioner:
             "ota_credentials": bool(self._ota_credentials()),
             "sync_host": self.sync_host(),
             "sync_host_known": self.sync_host_known(),
-            "ip": ip}}
+            "ip": ip, "macs": self._macs()}}
 
     # ---- the VM host key for the nightly upload
     def sync_host(self) -> str | None:

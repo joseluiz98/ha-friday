@@ -1,5 +1,5 @@
 """Identificador e configuração do satélite (spec §2.1). Um arquivo só, nada fixo no código."""
-import datetime, json, os, secrets, tempfile
+import datetime, json, os, re, secrets, tempfile
 
 import escala
 
@@ -30,6 +30,10 @@ PADROES = {
     # spec 2026-10-20: razão 2-6 kHz / 100-600 Hz (dB) a partir da qual a palavra é sussurro; None desliga.
     # 5,5 = calibração de 20/10 (dados_sussurro/calibracao_20261020.md)
     "whisper_min_ratio_db": 5.5,
+    # spec 2026-12-08 §6 (room_floor.py): sala quieta = piso de ruído abaixo deste valor (dBFS). Só nela a palavra vale
+    # como sussurro e o detector de fim de fala ouve com `quiet_gain_db` a mais (0 = sem ganho). None desliga a regra
+    # do sussurro (vale como antes) e o ganho
+    "quiet_floor_dbfs": -50.0, "quiet_gain_db": 12.0,
     # spec 2026-10-21 §6.2/§11: ducking da música (% do controle `Music` enquanto se fala; 0–25) e quanto
     # esperar depois do fim da conversa/alerta para a música voltar a 100%
     "music_duck_percent": 15, "music_restore_s": 1.0,
@@ -60,6 +64,10 @@ PADROES = {
     "alarm_ramp_s": 0,  # alarme crescente (0 = desligado): segundos para o alarme subir ao volume de alertas
     # 26/11 (two-beam listening): dois feixes (quem fala x TV); azimute da TV em graus, None = sem TV
     "two_beam_listening": True, "tv_azimuth_deg": None, "tv_elevation_deg": 0,
+    # Tarefa 12 (tv-proof): feixe de escuta no canal 0 do XVF3800 (só idle); ganho em dB sobre o canal do feixe;
+    # voice_gate False vai à oferta do bot e desliga o portão de voz dele (só para medir)
+    "listen_beam": True, "listen_gain_db": 11.0, "voice_gate": True,
+    "pi_turns_without_lock": True,  # Tarefa 13b: sem a trava de feixe, a Pi ainda dirige os turnos (turn_mode pi_unlocked)
     "caller_margin_db": 3.0, "tv_margin_db": 6.0, "caller_silence_s": 1.5, "turn_max_s": 60,
     "speech_max_s": 15,  # R13: teto de fala contínua (s) antes de a conversa fechar por `fala_longa`
     # spec 2026-10-24 (wakeword-retrain): palavras configuráveis. `modo_friday` e o `modo` de cada extra:
@@ -88,6 +96,7 @@ _REGRAS = {
     "espera_resposta_s": ((int, float), 2, 30),
     "verificador": ((str, type(None)), 1, 200), "limiar_verificador": ((int, float), 0.05, 0.99),
     "whisper_min_ratio_db": ((int, float, type(None)), -10, 40),
+    "quiet_floor_dbfs": ((int, float, type(None)), -90, -20), "quiet_gain_db": ((int, float), 0, 24),
     "music_duck_percent": ((int,), 0, 25), "music_restore_s": ((int, float), 0, 10),
     "agente_url": ((str, type(None)), 1, 200),
     "mudo": ((bool,), None, None), "sons_turno": ((bool,), None, None), "xvf_sys_delay": ((int,), 0, 256), "beam_lock": ((bool,), None, None),
@@ -101,6 +110,8 @@ _REGRAS = {
     "only_wake_word_interrupts": ((bool,), None, None),
     "end_of_speech_pause_s": ((int, float), 0.5, 2.0),
     "two_beam_listening": ((bool,), None, None),
+    "listen_beam": ((bool,), None, None), "listen_gain_db": ((int, float), 0, 30), "voice_gate": ((bool,), None, None),
+    "pi_turns_without_lock": ((bool,), None, None),
     "tv_azimuth_deg": ((int, float, type(None)), 0, 359.9), "tv_elevation_deg": ((int, float), 0, 80),
     "caller_margin_db": ((int, float), 0, 20), "tv_margin_db": ((int, float), 0, 20),
     "caller_silence_s": ((int, float), 0.5, 5), "turn_max_s": ((int, float), 10, 300),
@@ -250,6 +261,10 @@ def carregar(caminho: str, casa: str = CASA) -> dict:
     return cfg
 
 
+def _id_ativacao_valido(valor) -> bool:
+    return isinstance(valor, str) and re.fullmatch(r"[0-9a-f]{12}", valor) is not None
+
+
 def dados_conexao(sid: str, cfg: dict, extras: dict = None) -> dict:
     """request_data da oferta WebRTC: origem, id e, se configurado, o cômodo. `extras`: {"entrega": id} ou
     {"timer": {...}} quando a própria Pi abre a conversa (spec 2026-10-12 §2 e §3)."""
@@ -262,6 +277,10 @@ def dados_conexao(sid: str, cfg: dict, extras: dict = None) -> dict:
         dados["comodo"] = cfg["comodo"]
     if cfg.get("nao_perturbe"):
         dados["nao_perturbe"] = True  # a Friday sabe e não entrega resposta atrasada (D11)
+    if cfg.get("voice_gate") is False:  # Tarefa 12: o bot só desliga o portão de voz quando a config pede
+        dados["voice_gate"] = False
+    if extras and extras.get("activation_id") is not None and not _id_ativacao_valido(extras["activation_id"]):
+        dados.pop("activation_id", None)  # formato fixo (12 hex); qualquer outra coisa não vai ao bot
     pausa = cfg.get("end_of_speech_pause_s", 0.8)
     if pausa != 0.8:  # 04/11: o bot ajusta a pausa de fim de fala do Gemini; em 0,8 nada muda
         dados["end_of_speech_pause_s"] = pausa

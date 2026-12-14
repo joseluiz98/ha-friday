@@ -94,10 +94,32 @@ async def test_none_and_not_newer(hass, installs):
     assert installs == []
 
 
-async def test_an_older_target_is_installed_rollback(hass, installs):
+async def test_an_older_target_is_never_installed(hass, installs):
     _hacs_entity(hass)
-    assert await self_update.maybe_self_update(hass, "v0.2.0", "0.2.1") == "installing"
-    assert installs[0].data["version"] == "v0.2.0"
+    assert await self_update.maybe_self_update(hass, "v0.2.0", "0.2.1") == "ahead"
+    assert installs == []
+    assert hass.data[DOMAIN]["ahead_of_server"] == "v0.2.0"
+
+
+async def test_ahead_flag_clears_when_the_server_catches_up(hass, installs):
+    _hacs_entity(hass)
+    await self_update.maybe_self_update(hass, "v0.2.0", "0.2.1")
+    assert await self_update.maybe_self_update(hass, "v0.2.1", "0.2.1") == "already"
+    assert hass.data[DOMAIN]["ahead_of_server"] is None
+    assert await self_update.maybe_self_update(hass, "v0.3.0", "0.2.1") == "installing"
+    assert hass.data[DOMAIN]["ahead_of_server"] is None
+
+
+async def test_restart_pending_sensor_shows_ahead_of_server(hass, installs):
+    _hacs_entity(hass)
+    agent = FakeAgent(hello([], {"ota_integration_target": "v0.0.1"}))
+    entry = await setup(hass, agent)
+    sid = "binary_sensor.friday_dev1_restart_pending"
+    await wait_for(lambda: hass.states.get(sid) is not None)
+    await wait_for(lambda: hass.states.get(sid).attributes.get("ahead_of_server") == "v0.0.1")
+    assert installs == [] and hass.states.get(sid).state == "off"
+    await hass.config_entries.async_unload(entry.entry_id)
+    await agent.stop()
 
 
 async def test_hacs_not_loaded_yet_installs_nothing(hass, installs):

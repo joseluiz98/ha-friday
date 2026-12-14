@@ -1,4 +1,4 @@
-"""cd /homeassistant/tools/satelite/wakeword-training && python3 -m unittest -q test_harvest_lib"""
+"""cd /config/dev/ha-friday/tools/wakeword/training && python3 -m unittest -q test_harvest_lib"""
 import unittest
 import harvest_lib as h
 

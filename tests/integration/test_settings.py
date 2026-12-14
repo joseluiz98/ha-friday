@@ -111,3 +111,21 @@ def test_two_beam_keys_and_texts_in_all_files():
         adv = json.loads((base / f).read_text())["config_subentries"]["satellite"]["step"]["advanced"]
         for k in keys:
             assert adv["data"][k] and 0 < len(adv["data_description"][k]) <= 220
+
+
+def test_kill_switches_are_advanced_settings():
+    """I6: the two tv-proof kill switches (hidden, no entity) must be reachable from the Advanced step."""
+    import json, pathlib
+    d = Descriptor
+    caps = _caps() + [d("pi_turns_without_lock", "switch", "Turns without lock", hidden=True),
+                      d("listen_beam", "switch", "Listening beam", hidden=True)]
+    keys = st.advanced_keys(caps)
+    assert "pi_turns_without_lock" in keys and "listen_beam" in keys
+    assert st.validate_advanced(caps, "listen_beam", False) is False
+    assert st.validate_advanced(caps, "pi_turns_without_lock", True) is True
+    assert code(st.validate_advanced, caps, "listen_beam", "off") == "bad_type"
+    base = pathlib.Path(st.__file__).parent
+    for f in ("strings.json", "translations/en.json", "translations/pt-BR.json"):
+        adv = json.loads((base / f).read_text())["config_subentries"]["satellite"]["step"]["advanced"]
+        for k in ("pi_turns_without_lock", "listen_beam"):
+            assert adv["data"][k] and 0 < len(adv["data_description"][k]) <= 220

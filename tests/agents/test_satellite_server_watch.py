@@ -40,6 +40,13 @@ def test_target_comes_from_endereco_friday(tmp_path):
     assert sw.server_target(cfg(tmp_path, "")) is None
 
 
+def down(on):
+    return {"acao": "server_down", "on": on}
+
+
+SPEAK = {"acao": "play_phrases", "keys": ["no_server"]}
+
+
 async def test_three_failures_speak_once_then_rearm_after_a_success(tmp_path):
     up = [False]
     seen = []
@@ -55,15 +62,15 @@ async def test_three_failures_speak_once_then_rearm_after_a_success(tmp_path):
     assert program.calls == []
     for _ in range(4):
         await w.step()
-    assert program.calls == [{"acao": "play_phrases", "keys": ["no_server"]}, {"acao": "ring", "state": "error"}]
+    assert program.calls == [SPEAK, down(True), down(True), down(True), down(True)]
     assert seen[0] == ("192.0.2.251", 7443)
     up[0] = True
     await w.step()
-    assert w.fails == 0 and not w.told
+    assert program.calls[-1] == down(False) and w.fails == 0 and not w.told
     up[0] = False
     for _ in range(3):
         await w.step()
-    assert len(program.calls) == 4  # spoken again for the new outage
+    assert program.calls[-2:] == [SPEAK, down(True)]  # spoken again for the new outage
 
 
 async def test_a_refusing_program_does_not_break_the_loop(tmp_path):
@@ -82,3 +89,129 @@ async def test_a_refusing_program_does_not_break_the_loop(tmp_path):
 
 async def test_tcp_reachable_refuses_a_closed_port():
     assert await sw.tcp_reachable("127.0.0.1", 1, timeout=1) is False
+
+
+async def test_a_fresh_agent_clears_a_stale_light_on_its_first_good_check(tmp_path):
+    async def probe(host, port):
+        return True
+    program = Program()
+    await sw.ServerWatch(cfg(tmp_path), program, probe=probe).step()
+    assert program.calls == [{"acao": "server_down", "on": False}]
+
+
+async def test_a_refused_phrase_still_lights_the_ring(tmp_path):
+    class Mute(Program):
+        async def command(self, body):
+            if body["acao"] == "play_phrases":
+                raise OSError("busy")
+            return await super().command(body)
+
+    async def probe(host, port):
+        return False
+    program = Mute()
+    w = sw.ServerWatch(cfg(tmp_path), program, probe=probe)
+    for _ in range(3):
+        await w.step()
+    assert program.calls == [{"acao": "server_down", "on": True}]
+
+
+async def test_a_program_refusal_is_logged_once_per_outage(tmp_path, caplog):
+    class Old(Program):
+        async def command(self, body):
+            self.calls.append(body)
+            return {"ok": False, "erro": "acao desconhecida"}
+
+    async def probe(host, port):
+        return False
+
+    caplog.set_level("WARNING", logger="friday_satellite_agent")
+    w = sw.ServerWatch(cfg(tmp_path), Old(), probe=probe)
+    for _ in range(3):
+        await w.step()
+    refusals = [r for r in caplog.records if "refused" in r.getMessage()]
+    assert len(refusals) == 1
+    for _ in range(3):
+        await w.step()
+    assert len([r for r in caplog.records if "refused" in r.getMessage()]) == 1
+
+
+async def test_an_old_program_refusal_is_logged_once_across_outages(tmp_path, caplog):
+    class Old(Program):  # refuses everything, on and off, like a program without the action
+        async def command(self, body):
+            self.calls.append(body)
+            return {"ok": False, "erro": "acao desconhecida"}
+
+    up = [False]
+
+    async def probe(host, port):
+        return up[0]
+
+    caplog.set_level("WARNING", logger="friday_satellite_agent")
+    w = sw.ServerWatch(cfg(tmp_path), Old(), probe=probe)
+    for _ in range(3):
+        await w.step()
+    up[0] = True
+    for _ in range(3):
+        await w.step()
+    up[0] = False
+    for _ in range(3):
+        await w.step()
+    assert len([r for r in caplog.records if "refused" in r.getMessage()]) == 1
+
+
+async def test_the_refusal_is_logged_again_after_the_program_accepted(tmp_path, caplog):
+    class Flaky(Program):
+        accept = False
+
+        async def command(self, body):
+            self.calls.append(body)
+            return {"ok": True} if self.accept else {"ok": False, "erro": "acao desconhecida"}
+
+    up = [False]
+
+    async def probe(host, port):
+        return up[0]
+
+    caplog.set_level("WARNING", logger="friday_satellite_agent")
+    program = Flaky()
+    w = sw.ServerWatch(cfg(tmp_path), program, probe=probe)
+    for _ in range(3):
+        await w.step()
+    program.accept = True  # the program was upgraded
+    up[0] = True
+    await w.step()
+    program.accept = False  # ...and then rolled back
+    for _ in range(2):
+        await w.step()
+    assert len([r for r in caplog.records if "refused" in r.getMessage()]) == 2
+
+
+async def test_a_program_port_down_is_logged_once_until_it_answers(tmp_path, caplog):
+    class Flaky(Program):
+        broken = True
+
+        async def command(self, body):
+            if self.broken:
+                raise OSError("connection refused")
+            return await super().command(body)
+
+    up = [False]
+
+    async def probe(host, port):
+        return up[0]
+
+    caplog.set_level("WARNING", logger="friday_satellite_agent")
+    program = Flaky()
+    w = sw.ServerWatch(cfg(tmp_path), program, probe=probe)
+    for _ in range(3):
+        await w.step()
+    up[0] = True
+    for _ in range(2):
+        await w.step()
+    assert len([r for r in caplog.records if "server_down refused:" in r.getMessage()]) == 1
+    program.broken = False
+    await w.step()  # a good reply re-arms the warning
+    program.broken = True
+    for _ in range(2):
+        await w.step()
+    assert len([r for r in caplog.records if "server_down refused:" in r.getMessage()]) == 2

@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 
 from . import hardware as hw
 from friday_agent_core import version as _version
+from friday_agent_core.notices import KINDS
 
 VERSION = _version.installed_version(_version.FILE)
 WHISPER_DEFAULT_DB = 5.5
@@ -135,6 +136,18 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
             _d("tv_margin", "number", "TV margin", min=0, max=20, step=0.5, unit="dB", category=c, hidden=True),
             _d("caller_silence", "number", "Caller silence", min=0.5, max=5, step=0.5, unit="s", category=c, hidden=True),
             _d("turn_ceiling", "number", "Turn ceiling", min=10, max=300, step=5, unit="s", category=c, hidden=True),
+            # 13b: a Pi dirige os turnos também sem a trava de feixe (Advanced step; hidden = sem entidade)
+            _d("pi_turns_without_lock", "switch", "Satellite turns without beam lock", category=c,
+               icon="mdi:account-voice", hidden=True),
+            # 14 (tv-proof): checagem de voz e feixe de escuta; direção e calibração ficam no painel de diagnóstico
+            _d("voice_gate", "switch", "Voice check", category=c, icon="mdi:account-check"),
+            _d("listen_beam", "switch", "Listening beam", category=c, icon="mdi:crosshairs-gps", hidden=True),
+            _d("listening_direction", "sensor", "Listening direction", unit="°", category="diagnostic",
+               icon="mdi:compass-rose"),
+            _d("calibrate_voice_check", "button", "Calibrate voice check", category="diagnostic",
+               icon="mdi:account-check-outline"),
+            _d("notice", "event", "Owner notice", event_types=list(KINDS), category="diagnostic",
+               icon="mdi:bell-ring-outline"),
             _d("learn_tv_direction", "button", "Learn TV direction", category=c, icon="mdi:television"),
             _d("tv_direction_learn", "event", "TV direction learn", event_types=["stored", "refused"],
                category="diagnostic", icon="mdi:television"),
@@ -268,6 +281,13 @@ class Mapper:
         st["recordings_sync_last_ok_attributes"] = {"record_ambient": ambient, "record_activations": activations}
         if self.board == "xvf3800":
             st["xvf_sys_delay"] = cfg.get("xvf_sys_delay", XVF_DELAY_DEFAULT)
+            st["voice_gate"] = cfg.get("voice_gate", True) is not False
+            st["listen_beam"] = cfg.get("listen_beam", True) is not False
+            ld = (status or {}).get("listen_direction")
+            ld = ld if isinstance(ld, dict) else {}
+            st["listening_direction"] = ld.get("deg")
+            st["listening_direction_attributes"] = {"samples": ld.get("samples"), "by_beam": ld.get("by_beam"),
+                                                    "second_cluster_deg": ld.get("second_cluster_deg")}
             st["beam_lock"] = cfg.get("beam_lock", True) is not False
             az = cfg.get("tv_azimuth_deg")
             st["two_beam_listening"] = cfg.get("two_beam_listening", True) is not False
@@ -277,6 +297,7 @@ class Mapper:
             st["tv_margin"] = cfg.get("tv_margin_db", 6.0)
             st["caller_silence"] = cfg.get("caller_silence_s", 1.5)
             st["turn_ceiling"] = cfg.get("turn_max_s", 60)
+            st["pi_turns_without_lock"] = cfg.get("pi_turns_without_lock", True) is not False
         if pct is not None:
             st["volume"] = pct
         for w in wakewords:
@@ -303,6 +324,8 @@ class Mapper:
                   "two_beam_listening": "two_beam_listening", "tv_elevation": "tv_elevation_deg",
                   "caller_margin": "caller_margin_db", "tv_margin": "tv_margin_db",
                   "caller_silence": "caller_silence_s", "turn_ceiling": "turn_max_s",
+                  "pi_turns_without_lock": "pi_turns_without_lock",
+                  "voice_gate": "voice_gate", "listen_beam": "listen_beam",
                   "music_tolerant_wake": "music_relaxed_wake"}
         if key == "tv_azimuth":
             value = None if value is None or value < 0 else value
@@ -371,8 +394,9 @@ class Tracker:
 
     PENDING_S = 5.0
 
-    def __init__(self, clock=time.monotonic, path: str | None = None, today=None) -> None:
+    def __init__(self, clock=time.monotonic, path: str | None = None, today=None, outbox=None) -> None:
         self._clock = clock
+        self._outbox = outbox  # owner notices ("aviso" events) are persisted here; None = not kept
         self._path = path
         self._today = today or (lambda: date.today().isoformat())
         self._pending: dict[str, float] = {}
@@ -466,6 +490,12 @@ class Tracker:
             if result not in ("stored", "refused"):
                 return None
             return {"event": ("tv_direction_learn", result, {k: v for k, v in dados.items() if k != "result"})}
+        if tipo == "aviso":
+            kind = dados.get("aviso")
+            if self._outbox is None or kind not in KINDS:
+                return None
+            self._outbox.add(kind, {k: v for k, v in dados.items() if k not in ("aviso", "t")})  # t: program clock
+            return {"notice": kind}
         if tipo == "timer":
             return {"event": ("timer", "finished", {"name": dados.get("nome"), "id": dados.get("id"),
                                                     "duration_s": dados.get("duracao_s")})}
