@@ -27,6 +27,14 @@ pin=$(grep -o 'pipecat-ai\[[^]]*\]==[0-9][0-9.]*' "$DIR/Dockerfile" | head -1 | 
 locked=$(sed -n 's/^pipecat-ai==//p' "$LOCK")
 { [ -n "$pin" ] && [ "$pin" = "$locked" ]; } && ok "pipecat pin $pin equals the lock" || erro "Dockerfile pin '$pin' != lock '$locked'"
 
+# 2b. The LiveKit turn detector pins in the Dockerfile equal the lock's (voice_gateway/turn_model.py's golden clip is
+#     recorded for that exact package).
+for pkg in livekit-agents livekit-local-inference; do
+  dpin=$(grep -o "\"$pkg==[0-9][0-9.]*\"" "$DIR/Dockerfile" | head -1 | sed 's/.*==//; s/"//')
+  lpin=$(sed -n "s/^$pkg==//p" "$LOCK")
+  { [ -n "$dpin" ] && [ "$dpin" = "$lpin" ]; } && ok "$pkg pin $dpin equals the lock" || erro "$pkg: Dockerfile pin '$dpin' != lock '$lpin'"
+done
+
 # 3. Every pinned line is exact (no ranges, no extras: a constraints file takes neither).
 bad=$(grep -vE '^(#|$)' "$LOCK" | grep -vE '^[A-Za-z0-9._-]+==[0-9][A-Za-z0-9._+!-]*$' | head -3)
 [ -z "$bad" ] && ok "the lock is exact pins only" || erro "not an exact pin: $bad"

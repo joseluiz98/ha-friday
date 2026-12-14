@@ -611,3 +611,12 @@ their tests.
   on 4–10 and may run in parallel worktrees if the controller wants, rebasing before 17.
 - Owner gates: Task 3 Step 3 (paid check), Task 10 Step 4 if a D1 criterion fails, Task 13 Step 3 (listen to clusters),
   merge and tag.
+
+## Progress log
+
+- **Task 5 (14/12), call time of v1-mini with one thread: median 358 ms** (10 calls through `TurnModel.predict` on a
+  6 s clip, which the adapter trims to the model's 2 s window; VM, `nice 15`, idle host; range 356–367 ms). **Above the
+  300 ms stop line: reported to the controller.** Other numbers, same clip: default threading (what the 239 ms of the
+  11/12 test measured) 240 ms but ~1.9 cores per call; two one-thread calls at once 396 ms each (they do not
+  serialise: the host has 4 cores). The one-thread switch is `EOT_PARALLELISM=none`; numbers such as `1` are ignored
+  by the native library. The golden probability (2.6 s synthetic clip) is 0.178981, the same with one or two threads.
