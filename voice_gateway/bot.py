@@ -51,6 +51,7 @@ import registro_conversas as rc
 import cancellation as cx
 import satelite_modo as sm
 import voice_settings as vs_cfg
+import gemini_compat
 import music_state as ms
 import player_guard as pgd
 import preferencias_voz as pv
@@ -1383,7 +1384,8 @@ async def bot(runner_args: RunnerArguments):
         llm_extra["user_audio_preroll_secs"] = 1.5
         if pi_turns:
             logger.info(f"two-beam: session sat={satelite_id} pi_turns, server VAD off, preroll 1.5s then 0.5s")
-    llm = GeminiLiveLLMService(
+    # gemini_compat: Pipecat 1.12 sends gemini-4-live down the 2.5 path (`== 3`); the subclass fixes that one gate.
+    llm = gemini_compat.FridayGeminiLiveLLMService(
         api_key=os.environ["GEMINI_API_KEY"],
         tools=ferramentas,
         settings=GeminiLiveLLMService.Settings(**settings_kwargs),
