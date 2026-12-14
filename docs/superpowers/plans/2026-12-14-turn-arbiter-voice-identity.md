@@ -638,3 +638,16 @@ their tests.
 
 
 - 14/12, Task 8 (owner): green press with nobody speaking keeps today's 8 s follow-up wait; no synthetic turn for the 2 s grace.
+- **Task 10 (14/12), turn replay, acceptance 1: STOPPED on a D1 criterion (owner decides).** `tools/turn_replay/replay.py`
+  in a throwaway image of this branch on the VM (`nice 15`, `--cpu-shares 128`), Silero 6.2 (hash-checked, no fallback),
+  `DetectorFala` + `ProtocoloTurnos` on a virtual clock, real `TurnArbiter` and `TurnModel` (two threads, call median
+  245 ms, the answer delivered `call_ms` after the candidate). `dialogues` (40):
+  - today's detector (calibration, openWakeWord VAD + 0.8 s): 7/40 split, median 0.80 s, p90 1.18 s (the 11/12
+    measurement said 6/40, 0.80/0.97: close, not identical; this harness counts the real end through the detector);
+  - arbiter: **4/40 split (pass, ≤ 6), median 0.86 s (pass, ≤ 0.9), p90 1.78 s (FAIL, ≤ 1.2)**. Ends: model 42,
+    guardrail 6, pi_fallback 2. The p90 is the real ends the model calls unfinished (prob 0.16–0.31 < 0.3074): they wait
+    for the guardrail, which on the Pi's candidate grid (0.48 + k·0.24 s) is reached at 1.68 s, not 1.5 s.
+  - Not run after the stop: `friday_pause`, `guided_tv`, `short_commands` (245 activation clips 04–13/12 were cut and
+    deleted unlabelled). `grace_s` not swept.
+- Plan text of Task 10 Step 1 is inverted against the arbiter: a faked 0.9 ("finished") splits the tone–gap–tone, 0.1
+  does not; the test follows the arbiter.
