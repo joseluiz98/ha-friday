@@ -12,7 +12,7 @@
                "server/images", "server/systemd", "server/install.sh", "voice_gateway/local_config.py"],
     "voice-gateway": ["voice_gateway", "scripts/lib"],
     "brain-skills": ["brain"],
-    "container": ["server/image"],
+    "container": ["server/image", "voice_gateway/requirements.lock"],
     "wwt": ["tools/wakeword/training", "tools/wakeword/wwt"],
     "integration": ["custom_components/friday"]
   },

@@ -11,7 +11,7 @@ friday_component() {
     voice-gateway) PATHS="voice_gateway scripts/lib";              CMD="bash voice_gateway/install.sh" ;;
     brain-skills)  PATHS="brain";                                  CMD="bash brain/skills/install.sh" ;;
     wwt)           PATHS="tools/wakeword/training tools/wakeword/wwt"; CMD="bash tools/wakeword/wwt/install.sh" ;;
-    container)     PATHS="server/image";                           CMD="bash server/image/install.sh" ;;
+    container)     PATHS="server/image voice_gateway/requirements.lock"; CMD="bash server/image/install.sh" ;;
     *) return 1 ;;
   esac
 }

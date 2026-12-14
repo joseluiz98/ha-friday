@@ -18,9 +18,13 @@ RUN cd /opt/oc && npm ci --omit=dev --no-audit --no-fund && npm cache clean --fo
  && ln -s /opt/oc/node_modules/.bin/openclaw /usr/local/bin/openclaw \
  && ln -s /opt/oc/node_modules/.bin/mcporter /usr/local/bin/mcporter
 
+# The voice gateway venv installs under voice_gateway/requirements.lock (pip -c: every transitive version is pinned, so a
+# rebuild cannot float google-genai, aiortc, websockets or protobuf). server/image/install.sh copies the lock into this
+# context; a lock change rebuilds this layer.
+COPY requirements.lock /opt/pc-requirements.lock
 RUN python3 -m venv /opt/pc \
  && /opt/pc/bin/pip install --upgrade pip \
- && /opt/pc/bin/pip install "pipecat-ai[google,webrtc,mcp,runner]==1.12.0"
+ && /opt/pc/bin/pip install -c /opt/pc-requirements.lock "pipecat-ai[google,webrtc,mcp,runner]==1.12.0"
 
 # ffmpeg para o TTS do OpenClaw (01/10): o Gemini TTS devolve PCM, e a nota de voz do Telegram precisa
 # de Opus. Antes a Sexta-feira instalava com apt-get dentro do container, e a instalação sumia a cada
