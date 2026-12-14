@@ -265,10 +265,24 @@ def _id_ativacao_valido(valor) -> bool:
     return isinstance(valor, str) and re.fullmatch(r"[0-9a-f]{12}", valor) is not None
 
 
-def dados_conexao(sid: str, cfg: dict, extras: dict = None) -> dict:
+def turn_proposals_ok(cfg: dict, arg) -> bool:
+    """Spec 2026-12-14 (escopo): a conversa que uma pessoa abre (palavra ou botão verde), sem sussurro, com a regra
+    "só a palavra interrompe" ligada. Entrega, timer e apresentação (a Pi abre; `arg` traz a chave deles, sem a
+    palavra) e o sussurro seguem como antes."""
+    if cfg.get("only_wake_word_interrupts") is False:
+        return False
+    if not arg:
+        return True
+    return bool(arg.get("wake_word")) and not arg.get("whisper")
+
+
+def dados_conexao(sid: str, cfg: dict, extras: dict = None, turn_proposals: bool = False) -> dict:
     """request_data da oferta WebRTC: origem, id e, se configurado, o cômodo. `extras`: {"entrega": id} ou
-    {"timer": {...}} quando a própria Pi abre a conversa (spec 2026-10-12 §2 e §3)."""
+    {"timer": {...}} quando a própria Pi abre a conversa (spec 2026-10-12 §2 e §3). `turn_proposals`: a Pi fala o
+    protocolo de turnos (spec 2026-12-14); só vai quando verdadeiro."""
     dados = {"origem": "satelite", "satelite_id": sid}
+    if turn_proposals:
+        dados["turn_proposals"] = 1
     if extras:
         dados.update(extras)
         if dados.get("pi_turns") is not True:  # só vai quando verdadeiro (two-beam: a Pi decide os turnos)

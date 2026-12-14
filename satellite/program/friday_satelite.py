@@ -20,6 +20,7 @@ from detectores import (DetectorBotaoTelefone, DetectorFala, DetectorMudo, Detec
 from hardware import AltoFalante, Anel, Captura, CapturaDupla, TeclasVolume
 from maestro import Ajustes, Maestro
 from taxa_captura import TaxaCaptura
+from turno_protocolo import PARA_APOS as PROTO_PARA_APOS, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos
 import music_wake
 import palavra_modelo
 import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
@@ -164,6 +165,9 @@ class Satelite:
         self.dois_feixes, self._dois_feixes_pedido = False, False
         self.energia, self.reaponta = EnergiaFeixes(), doa.Reaponta()
         self.ouvido, self.janela_pi = None, JanelaPi()
+        # spec 2026-12-14: turn protocol of the open conversation (ids, proposals, decisions); `_stop_fallback`: the
+        # next `speech_stopped` is the detector's absolute fallback (the Pi's 2.0 s), not a cut
+        self.proto, self._stop_fallback = ProtocoloTurnos(), False
         self._fim_payload, self._reaim_ativo = None, False
         self.doa_regra = doa.Regra(self.doa_livre, self.doa_trava, ligada=lambda: bool(self.cfg.get("beam_lock", True)),
                                    dois_feixes=lambda: self._dois_feixes_pedido, tv=self._tv_cfg,
@@ -621,7 +625,7 @@ class Satelite:
             self.anel.fixar_direcao(None)
 
     def _despachar(self, nome, valor=None):
-        if nome not in ("tique", "fala_quem_chamou"):  # 06/10: rastro no journal para entender fechamentos (sem áudio)
+        if nome not in ("tique", "fala_quem_chamou", "fala_pausa"):  # 06/10: rastro no journal para entender fechamentos (sem áudio)
             print(json.dumps({"evento": nome, "valor": valor, "estado": self.maestro.estado}), flush=True)
         palavra_corta = (nome == "palavra" and self.dois_feixes and self.maestro.estado in ESTADOS_DE_CONVERSA
                          and self.maestro.palavra_agiria(valor))
@@ -629,10 +633,18 @@ class Satelite:
             self.reaponta.zerar()
             self._reaim_ativo = False
             self.doa_trava.renovar()
+        if nome == "conectou":
+            self.proto.conectou(time.monotonic())
+        elif nome == "fala_parou":
+            self._stop_fallback = valor == "fallback"
+        elif nome == "fim_decidido":  # the server ended the turn: the window it had open at the bot is closed
+            self._fim_payload = None
+            self.janela_pi.aberta = False
         acoes = self.maestro.evento(nome, time.monotonic(), valor)
         self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
         for tipo, arg in acoes:
             self._agir(tipo, arg)
+        self._stop_fallback = False
         if nome in ("fala_comecou", "conectou"):
             self._commit_historico_sem_turnos_pi()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
@@ -699,6 +711,7 @@ class Satelite:
         elif tipo == "conectar":  # arg: None (palavra/botão) ou {"timer": ...}/{"entrega": id} (spec 2026-10-12)
             com_voz = arg is None or arg.get("whisper") or arg.get("wake_word")
             motivo, pi, desbloqueado = cfgmod.motivo_v046(self.cfg, self.placa, arg), False, False
+            oferece = cfgmod.turn_proposals_ok(self.cfg, arg)  # spec 2026-12-14: a conversa que uma pessoa abre
             self._turn_gain_db = None
             if arg is not None and arg.get("wake_word"):  # 17/11: DOA v0 — trava na direção de quem disse a palavra
                 pi = self._travar_na_palavra(motivo is None)
@@ -720,7 +733,13 @@ class Satelite:
             self._linha_modo(pi, motivo, desbloqueado)
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa
                 arg = dict(arg, claim_id=self._claim_id)
-            self.conexao = ConexaoFriday(self.cfg["endereco_friday"], cfgmod.dados_conexao(self.sid, self.cfg, arg),
+            self.proto.zerar()
+            if oferece:
+                self.proto.oferecer()
+                como = (self.maestro._abertura or {}).get("como_abriu")
+                self.proto.marcar_abertura("green" if como == "botao" else "wake", time.monotonic())
+            self.conexao = ConexaoFriday(self.cfg["endereco_friday"],
+                                         cfgmod.dados_conexao(self.sid, self.cfg, arg, turn_proposals=oferece),
                                          self._de_fora, self.alto.tocar_pcm48)
             self.conversa_sussurrada = bool(arg and arg.get("whisper"))
             self.fala_em_andamento = self.conversa_sussurrada  # a captura põe o DetectorFala "falando"  # D7: a fala também se mede pela razão
@@ -735,7 +754,7 @@ class Satelite:
         elif tipo == "cortar":
             if self.conexao:
                 self.conexao.enviar_silencio(1.5)
-            if self.dois_feixes and self.janela_pi.aberta:  # the green button during her speech: the window must close
+            if (self.dois_feixes and self.janela_pi.aberta) or self.proto.aberto:  # the green button during her speech: the window must close
                 self._fim_payload = None
                 self._agir("avisar_bot", "speech_stopped")
             self.microfone_aberto = False
@@ -745,7 +764,7 @@ class Satelite:
                     self.conexao.soltar_audio(True)
                 self.microfone_aberto, self.guardando_pausa = True, False
             else:
-                if self.dois_feixes and self.janela_pi.aberta:  # a recado closes the mic: the open window must not stay open
+                if (self.dois_feixes and self.janela_pi.aberta) or self.proto.aberto:  # a recado closes the mic: the open window must not stay open
                     self._fim_payload = None
                     self._agir("avisar_bot", "speech_stopped")
                 self.microfone_aberto = False  # a pausa guardada (se houver) segue guardada: só `guardar_pausa` a encerra
@@ -759,6 +778,7 @@ class Satelite:
         elif tipo == "fim_da_resposta":  # 21/11: a primeira resposta terminou: solta a trava de feixe
             self._doa_evento("fim_da_resposta")
         elif tipo == "parar_fala":  # v0.3.7: a palavra cortou o recado: para o som e descarta o resto da fala dela
+            self.proto.marcar_abertura("wake", time.monotonic())  # (no-op sem protocolo) o turno que vem é da palavra
             self.alto.parar_ja()
             if self.conexao:
                 self.conexao.cortar_fala()
@@ -767,6 +787,7 @@ class Satelite:
             # fecha a conexão depois de 0,3 s, para a mensagem sair. O `desconectar` seguinte não encontra conexão.
             self.alto.parar_ja()
             self._turn_gain_db = None
+            self.proto.zerar()
             velha, self.conexao = self.conexao, None
             if velha:
                 velha.silenciar()
@@ -778,6 +799,7 @@ class Satelite:
             self.microfone_aberto = self.guardando_pausa = False
             self.conversa_sussurrada = False
             self._turn_gain_db = None
+            self.proto.zerar()
             if self.conexao:
                 asyncio.ensure_future(self.conexao.fechar()); self.conexao = None
                 self.emissor.emitir("conversa", {"estado": "fechada"})
@@ -845,6 +867,15 @@ class Satelite:
                         self._fim_payload = None
                         self.ouvido.resumo.turno(dados["by"])
                     self.janela_pi.enviou(arg)
+                if self.proto.oferecida and arg in ("speech_started", "speech_stopped"):
+                    # spec 2026-12-14: turn id from the start of the conversation (the server ignores what it does not
+                    # speak); the stop of a turn the server decided is not sent (the program closes it itself)
+                    if arg == "speech_started":
+                        dados = dict(dados, **self.proto.inicio(time.monotonic()))
+                    else:
+                        extra = self.proto.parada()
+                        if extra is not None:
+                            dados = dict(dados, **extra, **({"fallback": True} if self._stop_fallback else {}))
                 self.conexao.enviar_mensagem(arg, dados)
         elif tipo == "frase":  # spec 2026-11-05: frase pré-gravada do primeiro boot
             self._tocar_frases([f"{SONS}/onboarding/{arg}.wav"])
@@ -1710,10 +1741,76 @@ class Satelite:
                 print(json.dumps({"music_duck_error": f"{type(e).__name__}: {e}"}), flush=True)
             time.sleep(0.05)
 
+    def _turnos_antes(self, df, prob_fala, com_musica):
+        """Capture thread, once per frame before the speech detector (spec 2026-12-14). With the turn protocol offered
+        the detector holds the pause up to the Pi's absolute limit (2.0 s) from the start (the server's answer may take
+        a moment) and proposes the end once the server accepted; a decision for the open turn ends the detector's
+        speech here, before this frame is fed. -> (protocol mode, a decision ended the turn)."""
+        modo = self.proto.modo(time.monotonic())
+        df.para_apos = PROTO_PARA_APOS if modo != "off" else para_apos_de(self.cfg)
+        df.proposta_apos, df.proposta_cada = (PROPOSTA_APOS if modo == "ativo" else None), PROPOSTA_CADA
+        decidiu = False
+        if modo != "off":
+            self.proto.quadro(time.monotonic(), prob_fala >= df.limiar, *self._sala_agora(com_musica))
+            if modo == "ativo" and self.proto.aplicar_decisao(df.falando):
+                df.encerrar()
+                decidiu = True
+        return modo, decidiu
+
+    def _turnos_depois(self, df, fala, decidiu):
+        """Capture thread, right after the detector: proposals and resumptions go to the loop (the maestro does not need
+        them). -> (event for the maestro, event for the local bookkeeping: a decision counts as a stop for the turn log,
+        the two-beam summary and the speech peak)."""
+        if fala == "fala_pausa":
+            self.loop.call_soon_threadsafe(self._proposta, df.silencio_s)
+            fala = None
+        if df.retomou:
+            self.loop.call_soon_threadsafe(self._retomada)
+        return fala, fala or ("fala_parou" if decidiu else None)
+
+    def _postar_fala(self, df, fala, modo, decidiu=False):
+        """Capture thread, last of the frame (the two-beam summary the loop reads is ready by now): the detector's event
+        reaches the maestro, and a decision becomes `fim_decidido`: the maestro closes the turn as for `fala_parou`,
+        but the program, not a message, tells the bot. The Pi's absolute fallback (2.0 s of silence, no decision) is
+        told apart from a ceiling cut."""
+        if decidiu:
+            self.loop.call_soon_threadsafe(self.evento, "fim_decidido")
+        if fala:
+            fallback = modo == "ativo" and fala == "fala_parou" and not df.parou_por_teto
+            self.loop.call_soon_threadsafe(self.evento, fala, "fallback" if fallback else None)
+
+    def _proposta(self, silencio_s):
+        """Capture thread -> loop: the detector saw `silencio_s` of quiet in the open turn (spec 2026-12-14, Part 1)."""
+        dados = self.proto.proposta(time.monotonic(), silencio_s)
+        if dados is not None and self.conexao:
+            self.conexao.enviar_mensagem("end_candidate", dados)
+
+    def _retomada(self):
+        """Capture thread -> loop: speech again after a proposal, in the same turn."""
+        dados = self.proto.retomada()
+        if dados is not None and self.conexao:
+            self.conexao.enviar_mensagem("speech_resumed", dados)
+
+    def _sala_agora(self, musica):
+        """What the room report samples each frame: the noise floor, the loudest beam outside the caller's (two-beam
+        energies only; None without the read) and whether music is playing (Jabra poll only: see the protocol doc)."""
+        fora = None
+        energias, t = self.energia.ultimas()
+        if energias is not None and t is not None and time.monotonic() - t <= 1.0:
+            pico = max(energias[1], energias[2])
+            fora = 10 * math.log10(pico) if pico > 0 else None
+        return self.room_floor.floor_dbfs(), fora, bool(musica)
+
     def _de_fora(self, nome, valor):
         if nome == "comando":  # spec 2026-10-12 §4: não passa pelo maestro
             self.comando(valor)
             return
+        if nome == "turn_decision":  # spec 2026-12-14: quem encerra o turno é a thread de captura (antes do próximo quadro)
+            self.proto.decisao(valor["turn_id"])
+            return
+        if nome == "turn_protocol":  # o servidor aceitou: a partir daqui há propostas e decisões
+            if not self.proto.aceitar():
+                return
         if nome == "nao_perturbe":  # pedido por voz: grava na config (sobrevive a reinício, D11)
             self.cfg = cfgmod.validar_mudancas(self.cfg, {"nao_perturbe": bool(valor)})
             cfgmod.gravar(CFG, self.cfg)
@@ -2186,7 +2283,6 @@ class Satelite:
                 r = whisper_ratio_db(pcm, floor_rms=self.piso_conversa, min_frames=2)
                 if r is not None and r >= limiar_ws:
                     prob_fala = 1.0
-            df.para_apos = para_apos_de(self.cfg)
             ouvido = self.ouvido
             if ouvido is not None:  # two-beam: only the caller's voice counts as speech; turns have a ceiling
                 agora = time.monotonic()
@@ -2200,23 +2296,24 @@ class Satelite:
                     self.loop.call_soon_threadsafe(self.evento, "fala_quem_chamou")
             else:
                 df.max_quadros = None
+            modo_t, decidiu = self._turnos_antes(df, prob_fala, com_musica)
             fala = df.alimentar(prob_fala)
+            fala, fala_loc = self._turnos_depois(df, fala, decidiu)
             if fala == "fala_comecou":
                 turn_start = seq_q
-            elif fala == "fala_parou" and turn_start is not None:
+            elif fala_loc == "fala_parou" and turn_start is not None:
                 if self.maestro.estado in ESTADOS_DE_CONVERSA:  # not for every sound heard in the room all day
                     print(json.dumps({"turn_s": round((seq_q - turn_start) * 0.08, 2)}), flush=True)
                 turn_start = None
-            if ouvido is not None and fala:
-                payload, linhas = ouvido.fala(fala, agora, df.parou_por_teto, *self._beam_deg())
+            if ouvido is not None and fala_loc:
+                payload, linhas = ouvido.fala(fala_loc, agora, df.parou_por_teto, *self._beam_deg())
                 self._fim_payload = payload if payload is not None else self._fim_payload
                 for linha in linhas:
                     print(json.dumps(linha), flush=True)
-            t = pico.alimentar(fala, *quadro, extras=extras_pred or None)
+            t = pico.alimentar(fala_loc, *quadro, extras=extras_pred or None)
             if t:
                 reg_falas.escrever(registro_palavra.linha_fala(t))
-            if fala:
-                self.loop.call_soon_threadsafe(self.evento, fala)
+            self._postar_fala(df, fala, modo_t, decidiu)
             if self.conexao:
                 # spec 2026-11-04: "ela falando" = escreveu no aplay há menos de 0,3 s. O portão (padrão None = desligado)
                 # só zera o que está abaixo do limiar nesse intervalo; o medidor sempre vê o áudio cru.

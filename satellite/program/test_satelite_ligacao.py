@@ -2001,7 +2001,8 @@ class TestDoisFeixesLigacao(TestXvf3800):
             s.energia.atualizar(t + i * 0.08, [4.0, 0.0, 1.0, 1.0])
             s.ouvido.alimentar(0.9, t + i * 0.08, True, True, "ouvindo")
         s.evento("fala_comecou")
-        self.assertEqual(F.mensagens[-1], ("speech_started", {"tv_active": False}))
+        tipo, dados = F.mensagens[-1]  # 2026-12-14: a conversation that offered the turn protocol also carries turn ids
+        self.assertEqual((tipo, dados["tv_active"]), ("speech_started", False))
         s._fim_payload, _ = s.ouvido.fala("fala_parou", t + 1, False, *s._beam_deg())
         s.evento("fala_parou")
         tipo, dados = F.mensagens[-1]

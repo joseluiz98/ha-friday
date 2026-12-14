@@ -23,6 +23,22 @@ class TestRtvi(unittest.TestCase):
                                         "data": {"evento": "nao_perturbe", "ligado": True}}), ("nao_perturbe", True))
         self.assertIsNone(traduzir_rtvi({"label": "rtvi-ai", "type": "bot-llm-text"}))
 
+    def test_turn_protocol_and_decision_are_translated(self):  # 2026-12-14
+        def srv(d):
+            return {"type": "server-message", "data": d}
+        self.assertEqual(traduzir_rtvi(srv({"evento": "turn_protocol", "version": 1})), ("turn_protocol", 1))
+        self.assertEqual(traduzir_rtvi(srv({"evento": "turn_decision", "turn_id": 3, "decision": "end", "source": "model"})),
+                         ("turn_decision", {"turn_id": 3, "source": "model"}))
+
+    def test_bad_turn_decisions_are_ignored(self):
+        def srv(d):
+            return {"type": "server-message", "data": d}
+        for d in ({"evento": "turn_decision", "turn_id": 0, "decision": "end"},
+                  {"evento": "turn_decision", "turn_id": True, "decision": "end"},
+                  {"evento": "turn_decision", "turn_id": 2, "decision": "wait"},
+                  {"evento": "turn_decision", "decision": "end"}):
+            self.assertIsNone(traduzir_rtvi(srv(d)), d)
+
     def test_voice_gate_verdicts(self):  # 06/12
         for v in ("accepted", "short", "ended", "dropped"):
             self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "voice_gate", "verdict": v}}),

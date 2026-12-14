@@ -173,6 +173,36 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
 - **Gateway to satellite** (server messages): `{"evento": "turn_decision", "turn_id": n, "decision": "end", "source": s}`,
   sent after the turn was already closed towards Gemini. `source` is one of `model`, `guardrail`, `grace_empty`,
   `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`.
+- **Pi side (satellite program).**
+  - *Offer.* The offer carries `turn_proposals: 1` when a person opened the conversation (wake word or green button;
+    not a delivery, timer or presentation), it is not whispered and `only_wake_word_interrupts` is on. Nothing else
+    changes in the offer.
+  - *Waiting for the answer.* From the offer until `turn_protocol` arrives (or until 1.0 s after the connection, for an
+    old gateway) the detector already holds a pause up to the absolute limit (2.0 s), so "Friday" + a breath is not
+    closed before the gateway answers. After that wait without an answer the Pi is on today's pause for the rest of
+    the conversation; a late `turn_protocol` still switches it to the protocol and replays the turn start. From the
+    offer on, `speech_started` / `speech_stopped` carry `turn_id` (harmless to an old gateway); `end_candidate` and
+    `speech_resumed` go only after `turn_protocol`. On the MK1 (no Pi-driven turns before) the answer also turns on
+    `speech_started` / `speech_stopped` for the conversation.
+  - *Turn ids.* A `speech_started` opens turn n+1 unless a turn is open (a repeated start keeps its id). `opened_by` is
+    `wake` for the turn after the word opened the conversation or cut her answer, `green` for the turn after the button
+    opened it, `follow` otherwise (an opening older than 10 s without speech does not label a later turn).
+  - *`end_candidate`.* `pause_seq` counts the pauses the gateway saw: it grows by one at each `speech_resumed`, which
+    the Pi sends only when a candidate of that pause went out. `since_open_s` runs from the wake-word detection (the
+    button press), not from the message, for the turn the word or button opened, so the grace is measured from the
+    word. `spoke_after_wake` is true once two speech frames are seen after the detection time + 0.1 s (the press time
+    for the button); always true in `follow` turns. `forced` is always false for now (MK1 green button: Task 8).
+  - *Decision.* `turn_decision` is applied by the capture thread before the next frame: it ends the detector's speech
+    and the maestro does what it does at the end of speech today (sound, light, state, reply deadline) **without
+    sending `speech_stopped`**: the gateway already closed the turn, and a second stop would run its stop path twice.
+    A decision for another turn, or one that arrives after the Pi's fallback already closed that speech, is dropped.
+  - *Other stops.* A cut by the Pi (her answer closing the mic, the green button, the turn ceiling) still sends a
+    `speech_stopped` with the turn id and the room report; only the detector's 2.0 s fallback adds `fallback: true`.
+  - *Room report.* `floor_dbfs` = highest 20th-percentile noise floor sampled per frame since the word/turn start;
+    `offbeam_db` = loudest of the two beams other than the locked one (10·log10 of the XVF energy; `null` without a
+    fresh two-beam read, so always `null` on the MK1 and in conversations without the two-beam lock); `music` = the
+    Sendspin poll said it was playing (that poll runs only where the music-tolerant wake word is enabled, the Jabra by
+    default; elsewhere `music` is always false).
 - **Model switch.** `/srv/friday/state/turn-model-mode` on the VM (`on` | `off`, missing = `on`), read at the start of
   each conversation; `off` ends at the first candidate with `silence_s` ≥ 0.8.
 - **Log.** One gateway line per end: `turn [<session>] id=<n> source=<s> prob=<p|-> call_ms=<ms|-> silence_s=<x|->
