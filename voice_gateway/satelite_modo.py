@@ -880,3 +880,20 @@ def resultado_instalar_atualizacao(resposta) -> dict:
         return {"ok": True, "fato": f"Este satélite já está na versão {alvo}; não há atualização para instalar."}
     return {"ok": True, "fato": f"A atualização {alvo} foi pedida ao servidor e ainda não foi instalada: ela é "
                                 f"instalada quando esta conversa terminar."}
+
+
+# ---- spec 2026-12-14 Part 1: turn protocol (the server ends the caller's turns)
+MSG_TURN_PROTOCOL = {"evento": "turn_protocol", "version": 1}
+
+
+def turn_proposals(body) -> bool:
+    """The Pi speaks the turn protocol (`turn_proposals: 1` in the offer), satellite origin only."""
+    if not isinstance(body, dict) or body.get("origem") != "satelite":
+        return False
+    v = body.get("turn_proposals")
+    return not isinstance(v, bool) and isinstance(v, int) and v >= 1
+
+
+def msg_turn_decision(turn_id: int, source: str) -> dict:
+    """VM → Pi: the caller's turn `turn_id` ended (`source` = what decided it)."""
+    return {"evento": "turn_decision", "turn_id": int(turn_id), "decision": "end", "source": str(source)}

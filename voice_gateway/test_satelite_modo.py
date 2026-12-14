@@ -1008,3 +1008,17 @@ class TestFatoDataHora(unittest.TestCase):
         t = sm.fato_data_hora(datetime(2026, 12, 9, 1, 0, tzinfo=timezone.utc))
         self.assertIn("8 de dezembro", t)
         self.assertIn("22:00", t)
+
+
+class TestTurnProtocol(unittest.TestCase):
+    def test_turn_proposals_only_from_satellite_with_version(self):
+        self.assertTrue(sm.turn_proposals({"origem": "satelite", "turn_proposals": 1}))
+        for body in (None, {}, {"origem": "satelite"}, {"origem": "pagina", "turn_proposals": 1},
+                     {"origem": "satelite", "turn_proposals": True}, {"origem": "satelite", "turn_proposals": "1"},
+                     {"origem": "satelite", "turn_proposals": 0}):
+            self.assertFalse(sm.turn_proposals(body), body)
+
+    def test_messages(self):
+        self.assertEqual(sm.MSG_TURN_PROTOCOL, {"evento": "turn_protocol", "version": 1})
+        self.assertEqual(sm.msg_turn_decision(3, "model"),
+                         {"evento": "turn_decision", "turn_id": 3, "decision": "end", "source": "model"})

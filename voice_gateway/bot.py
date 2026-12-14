@@ -66,6 +66,9 @@ from arbitration import Arbiter, load_offsets
 import takeover as to
 import voice_gate as vg
 import whisper_mode as wm
+import turn_session as tsn
+from turn_audio import TurnAudio
+from turn_model import TurnModel, model_mode
 import memory_views as mv
 import voice_directives as vd
 import voice_skills as vs
@@ -145,6 +148,23 @@ ARBITRO_OFFSETS = cc.OffsetsReloader()
 # Presence (every 4 s per satellite) and claims (0.3 s budget) authenticate against this in-memory copy, refreshed in
 # the background; they never wait for the SMB read (final review 16/11).
 REGISTRO_SATELITES = cc.SatelliteRegistryCache(SATELITES_ARQ, SATELITES_CACHE)
+# spec 2026-12-14 Part 2: one turn model for the whole gateway (two calls at once), loaded and warmed at start
+TURN_MODEL = TurnModel(max_concurrent=2)
+TURN_MODEL_READY = [False]
+
+
+def _carregar_modelo_de_turno():
+    import threading
+
+    def carregar():
+        try:
+            TURN_MODEL.load()
+            TURN_MODEL_READY[0] = True
+            logger.info(f"turn model loaded (threshold {TURN_MODEL.threshold:.4f})")
+        except Exception:
+            logger.exception("turn model failed to load: turns end at 0.8 s of silence (fail_open)")
+
+    threading.Thread(target=carregar, daemon=True, name="turn-model").start()
 ATIVIDADE = act.Activity(os.environ.get("FRIDAY_ACTIVITY_FILE", "/srv/friday/state/activity.json"))
 VOICE_ENABLED_ARQ = os.environ.get("FRIDAY_VOICE_ENABLED_FILE", "/srv/friday/state/voice-enabled")  # global voice switch (HA integration)
 TELEGRAM_JOSE = os.environ.get("FRIDAY_TELEGRAM_JOSE", "")
@@ -1048,6 +1068,20 @@ class SeguraAudioAteGemini(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class GravaAudioDoTurno(FrameProcessor):
+    """Spec 2026-12-14: copies the caller's audio into TurnAudio (the turn model's input); passes every frame on."""
+
+    def __init__(self, audio):
+        super().__init__()
+        self._audio = audio
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, InputAudioRawFrame) and direction == FrameDirection.DOWNSTREAM:
+            self._audio.add(frame.audio)
+        await self.push_frame(frame, direction)
+
+
 class EntregaObserver(BaseObserver):
     """Spec 2026-10-12 §3: na conversa de entrega, fala de alguém DEPOIS da fala dela = entregue."""
 
@@ -1299,9 +1333,12 @@ async def bot(runner_args: RunnerArguments):
     # 20/10 (spec 2026-10-20 D6): conversa aberta por um "Friday" sussurrado; só o satélite manda `whisper`
     sussurro = eh_satelite and sm.whisper(corpo)
     pi_turns = eh_satelite and sm.pi_turns(corpo)  # 26/11: two-beam listening, the Pi drives the turns
-    turnos_pi_ativos = sussurro or pi_turns
+    # spec 2026-12-14: the turn protocol, only when the Pi speaks it and a person opened the conversation
+    turn_cfg = tsn.turn_settings(corpo if eh_satelite else None, whisper=sussurro,
+                                 opened_by_her=bool(id_entrega or timer or apresentacao))
+    turnos_pi_ativos = turn_cfg.pi_drives_turns
     logger.info(f"conexão: {sm.rotulo_conexao(eh_satelite, satelite_id, comodo, id_entrega, timer, bool(apresentacao))}"
-                f"{' sussurro' if sussurro else ''}{' pi_turns' if pi_turns else ''}"
+                f"{' sussurro' if sussurro else ''}{' pi_turns' if pi_turns else ''}{' turn_protocol' if turn_cfg.in_scope else ''}"
                 f"{' claim_id=' + str(corpo.get('claim_id')) if eh_satelite and isinstance(corpo, dict) and corpo.get('claim_id') else ''}; "
                 f"preferências: {preferencias.count(chr(10) + '- ')} diretrizes; vistas de memória: braço={arm}")
     if id_entrega and not entrega:
@@ -1837,9 +1874,30 @@ async def bot(runner_args: RunnerArguments):
 
     # D7/D8: conversa sussurrada = turnos dirigidos pela Pi e voz do TTS sussurrado (whisper_mode.py)
     turnos_pi = wm.PiSpeechTurns(ready=lambda: bool(getattr(llm, "_ready_for_realtime_input", True)),
-                                 preroll=(llm, 1.5, 0.5) if pi_turns else None,
+                                 preroll=(llm, 1.5, 0.5) if pi_turns or turn_cfg.in_scope else None,
                                  widen_preroll=lambda s: setattr(llm, "_user_audio_preroll_secs", s),
                                  sat_id=satelite_id) if turnos_pi_ativos else None
+
+    # spec 2026-12-14 Part 2: the arbiter decides when PiSpeechTurns gets its stop (model read once per conversation)
+    audio_do_turno = TurnAudio() if turn_cfg.in_scope else None
+
+    def _depois_do_fim(turn_id, source):
+        if sem_resposta and source != "pi_fallback":  # pi_fallback: the speech_stopped branch below does it
+            sem_resposta.stopped(time.monotonic(), None)
+            _manter(asyncio.create_task(_vigiar_sem_resposta()))
+
+    modelo_ligado = model_mode() if turn_cfg.in_scope else False
+    sessao_turnos = tsn.TurnSession(model=TURN_MODEL if TURN_MODEL_READY[0] else None, model_on=modelo_ligado,
+                                    audio=audio_do_turno, stopped=turnos_pi.stopped, tell_pi=avisar_pi,
+                                    sessao=sessao, after_end=_depois_do_fim) if turn_cfg.in_scope else None
+    if sessao_turnos:
+        logger.info(f"turn protocol [{sessao}] sat={satelite_id} model={'on' if modelo_ligado else 'off'}"
+                    f"{'' if TURN_MODEL_READY[0] else ' (not loaded: fail_open)'}")
+
+    async def avisar_portao(veredito, fim):
+        await avisar_pi(sm.msg_voice_gate(veredito, fim))
+        if sessao_turnos:
+            await sessao_turnos.on_gate(veredito, fim)
 
     def ao_registrar_portao(rec, n):
         """Um turno decidido pelo portão de voz: vai para o registro do Jarvis; o id da ativação só no 1º."""
@@ -1855,7 +1913,7 @@ async def bot(runner_args: RunnerArguments):
     guarda_audio = vg.GuardaAudio()
     portao = vg.PortaoDeVoz(satelite_id, vg.cliente_pontuar, vg.cliente_refinar, ao_registrar_portao,
                             guarda_audio, vg.reportar_fail_open, sessao=sessao,
-                            avisar=lambda v, fim: avisar_pi(sm.msg_voice_gate(v, fim))) \
+                            avisar=avisar_portao) \
         if pi_turns and sm.voice_gate(corpo) else None
     if portao:
         turnos.ligar_portao(lambda: portao.turnos_abertos)  # I7
@@ -1877,6 +1935,7 @@ async def bot(runner_args: RunnerArguments):
     pipeline = Pipeline(
         [
             transport.input(),
+            *([GravaAudioDoTurno(audio_do_turno)] if audio_do_turno else []),
             SeguraAudioAteGemini(llm, ativo=not turnos_pi_ativos),
             TextoDigitadoParaGemini(),
             user_aggregator,
@@ -1937,8 +1996,14 @@ async def bot(runner_args: RunnerArguments):
                 closed = turnos.speech_start(msg.data, datetime.now().timestamp())  # 08/12: turno só de ação
                 if closed:
                     GRAVADOR.enviar(closed)
+                if sessao_turnos:
+                    await sessao_turnos.on_message("speech_started", msg.data)
                 await turnos_pi.started()
+            elif msg.type in ("end_candidate", "speech_resumed") and sessao_turnos:
+                await sessao_turnos.on_message(msg.type, msg.data)
             elif msg.type == "speech_stopped" and turnos_pi:
+                if sessao_turnos:  # the Pi's absolute fallback (2.0 s): honoured as a hard end
+                    await sessao_turnos.on_message("speech_stopped", msg.data)
                 turnos.dois_feixes(msg.data)
                 if sem_resposta:
                     sem_resposta.stopped(time.monotonic(), msg.data if isinstance(msg.data, dict) else None)
@@ -1985,6 +2050,9 @@ async def bot(runner_args: RunnerArguments):
         if takeover_session.superseded:  # substituída antes de conectar: sem contexto nem abertura, só o aviso para fechar
             await avisar_pi(sm.MSG_ENCERRAR_TAKEOVER)
             return
+        aperto = tsn.TurnSession.handshake(turn_cfg)
+        if aperto:  # the Pi only proposes ends after this; without it it closes turns as today
+            await avisar_pi(aperto)
         if AQUECER_A_CADA_SECS > 0:
             aquecimento.append(asyncio.create_task(manter_cerebro_quente()))
         # satélite: nada de cumprimento; conversa aberta pela Pi: o que aconteceu (entrega ou timer), e ela fala
@@ -2062,5 +2130,6 @@ if __name__ == "__main__":
     registrar_rotas(app_do_runner)
     registrar_recusa_voz(app_do_runner, VOICE_ENABLED_ARQ)
     _registrar_ram()
+    _carregar_modelo_de_turno()
     ATIVIDADE.start_heartbeat(20)
     main()

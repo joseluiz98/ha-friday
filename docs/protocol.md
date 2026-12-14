@@ -149,3 +149,31 @@ integration proxies them behind Home Assistant auth.
 - `GET /v1/recordings/{name}` returns the WAV (`audio/wav`). The name must match
   `^[A-Za-z0-9_-]+\.wav$` and resolve inside the recordings folder (`FRIDAY_SAT_RECORDINGS`,
   default `/home/jose/gravacoes/ativacoes`); anything else, or a missing file, is 404.
+
+## Turn protocol (satellite and voice gateway, RTVI messages)
+
+Spec `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`, Parts 1 and 2. The voice gateway,
+not the satellite, decides when the caller's turn ends. Both sides must speak it; otherwise each side does what it did
+before (Gemini's server VAD, or the satellite's own `speech_stopped` at its pause).
+
+- **Handshake.** The satellite adds `turn_proposals: 1` to the WebRTC offer body. The gateway uses the protocol only
+  when the conversation was opened by a person (not a delivery, timer or presentation conversation) and is not
+  whispered; then, on client connect, it sends `{"evento": "turn_protocol", "version": 1}`. Without that message the
+  satellite closes turns as before. In such a conversation Gemini's server VAD is off (the MK1 included).
+- **Satellite to gateway** (client messages, all with `turn_id`, numbered per conversation from 1):
+  - `speech_started {turn_id, opened_by?}`: a turn starts. `opened_by` is optional (`wake` | `green` | `follow`);
+    missing, turn 1 counts as `wake` and later turns as `follow`. A higher id opens a new turn; messages with an
+    older id are ignored.
+  - `end_candidate {turn_id, pause_seq, silence_s, since_open_s, spoke_after_wake, forced, room}` after 0.5 s of
+    silence and every 0.25 s while it lasts. `pause_seq` starts at 1 and grows by one after each `speech_resumed`.
+    `forced: true` = green button. `room = {floor_dbfs: float|null, offbeam_db: float|null, music: bool}`.
+  - `speech_resumed {turn_id}`: speech again inside the same turn after a candidate.
+  - `speech_stopped {turn_id, fallback: true, room}`: the satellite's absolute fallback (2.0 s of silence with no
+    decision). The gateway honours it and sends no decision back.
+- **Gateway to satellite** (server messages): `{"evento": "turn_decision", "turn_id": n, "decision": "end", "source": s}`,
+  sent after the turn was already closed towards Gemini. `source` is one of `model`, `guardrail`, `grace_empty`,
+  `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`.
+- **Model switch.** `/srv/friday/state/turn-model-mode` on the VM (`on` | `off`, missing = `on`), read at the start of
+  each conversation; `off` ends at the first candidate with `silence_s` ≥ 0.8.
+- **Log.** One gateway line per end: `turn [<session>] id=<n> source=<s> prob=<p|-> call_ms=<ms|-> silence_s=<x|->
+  delay_ms=<ms|->` (`delay_ms` = silence seen by the satellite at the latest candidate plus the time since it arrived).
