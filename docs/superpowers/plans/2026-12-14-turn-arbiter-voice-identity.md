@@ -636,3 +636,5 @@ their tests.
   conversation with no gain Silero runs next to the wake VAD, which today gives the end of speech for free, so there
   the cost is the full ~16.5 points, only while that conversation lasts. Task 10 replays with this detector.
 
+
+- 14/12, Task 8 (owner): green press with nobody speaking keeps today's 8 s follow-up wait; no synthetic turn for the 2 s grace.
