@@ -128,7 +128,7 @@ new `server/image/test_lock_used.sh`.
   (nice 15, `docker build` to a scratch tag, removed after); `pip freeze` in it equals the lock.
 - [ ] **Step 4:** Commit `build(image): install the voice gateway lock`.
 
-### Task 3: Gemini 4 Live as the voice model (model: sonnet)
+### Task 3: Gemini 4 Live as the voice model (model: sonnet) — DONE (b356e35). Step 3 (paid check) dropped by the owner on 14/12: he runs those checks himself, listed in the v0.5.0 promotion gate.
 
 **Files:**
 - Modify: `voice_gateway/models.py` (option + default), `voice_gateway/voice_settings.py` (one-time migration),
