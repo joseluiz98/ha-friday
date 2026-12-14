@@ -495,6 +495,43 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
     async def para(self, portao):
         await self.quadro(portao, UserStoppedSpeakingFrame())
 
+    # spec 2026-12-14 (turn protocol): a new turn id drops the old turn's held audio and pending scores
+    async def test_reset_turn_drops_held_audio_and_late_verdict(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        await g.reset_turn()
+        self.pontuar.responde(0, 0.05)  # late verdict of the old turn: would be "dropped"
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.saida, [])
+        self.assertEqual(self.avisos, [])
+        await self.quadro(g, entrada(3.0))  # the new turn's audio: held in a fresh segment
+        self.assertEqual(self.saida, [])
+        await self.pontuar.espera(2)
+        self.pontuar.responde(1, 0.60)
+        await asyncio.sleep(0.02)
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio"])
+        self.assertEqual(bytes_de_audio(self.saida), 96000)
+        self.assertEqual(self.avisos, ["accepted"])
+
+    async def test_reset_turn_after_accept_closes_the_open_window(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await asyncio.sleep(0.02)
+        await g.reset_turn()
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio", "stop"])
+        self.assertEqual(self.avisos, ["accepted"])
+
+    async def test_reset_turn_without_a_turn_is_a_no_op(self):
+        g = await self.montar()
+        await g.reset_turn()
+        await self.quadro(g, entrada(0.5))
+        self.assertEqual(tipos_de_quadro(self.saida), ["audio"])
+
     async def test_no_start_before_verdict(self):
         g = await self.montar()
         await self.fala(g)

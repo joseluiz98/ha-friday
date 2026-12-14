@@ -102,6 +102,30 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
         await h.settle()
         self.assertEqual(h.events, [])
 
+    async def test_gate_end_short_and_drop_end_the_current_turn_when_the_pi_has_not_stopped(self):
+        for verdict, source in (("dropped", "gate_drop"), ("ended", "gate_trim"), ("short", "gate_short")):
+            h = Harness()
+            await h.s.on_message("speech_started", {"turn_id": 1})
+            await h.s.on_gate(verdict, False)
+            await h.settle()
+            self.assertEqual(h.events, [("stopped",), ("pi", sm.msg_turn_decision(1, source))], verdict)
+
+    async def test_new_turn_id_resets_the_gate_when_the_old_turn_is_open(self):
+        h = Harness()
+        resets = []
+
+        async def reset():
+            resets.append(h.s._turn)
+        h.s._reset_gate = reset
+        await h.s.on_message("speech_started", {"turn_id": 1})
+        self.assertEqual(resets, [])  # first turn: nothing to reset
+        await h.s.on_message("speech_started", {"turn_id": 2})  # autonomous cut on the Pi: turn 1 never ended
+        self.assertEqual(resets, [1])
+        await h.s.on_message("end_candidate", cand(turn_id=2, silence_s=1.6))
+        await h.settle()
+        await h.s.on_message("speech_started", {"turn_id": 3})  # turn 2 ended by the arbiter: the gate already closed it
+        self.assertEqual(resets, [1])
+
     async def test_pi_fallback_stopped_is_honoured(self):
         h = Harness()
         await h.s.on_message("speech_started", {"turn_id": 1})

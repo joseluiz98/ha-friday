@@ -1889,7 +1889,9 @@ async def bot(runner_args: RunnerArguments):
     modelo_ligado = model_mode() if turn_cfg.in_scope else False
     sessao_turnos = tsn.TurnSession(model=TURN_MODEL if TURN_MODEL_READY[0] else None, model_on=modelo_ligado,
                                     audio=audio_do_turno, stopped=turnos_pi.stopped, tell_pi=avisar_pi,
-                                    sessao=sessao, after_end=_depois_do_fim) if turn_cfg.in_scope else None
+                                    sessao=sessao, after_end=_depois_do_fim,
+                                    reset_gate=lambda: portao.reset_turn() if portao else _vazio()) \
+        if turn_cfg.in_scope else None
     if sessao_turnos:
         logger.info(f"turn protocol [{sessao}] sat={satelite_id} model={'on' if modelo_ligado else 'off'}"
                     f"{'' if TURN_MODEL_READY[0] else ' (not loaded: fail_open)'}")

@@ -45,7 +45,7 @@ def _turn_id(data):
 
 class TurnSession:
     def __init__(self, *, model, model_on: bool, audio, stopped, tell_pi, sessao: str = "", after_end=None,
-                 clock=time.monotonic):
+                 clock=time.monotonic, reset_gate=None):
         self.model = model
         threshold = DEFAULT_THRESHOLD
         if model is not None:
@@ -56,6 +56,7 @@ class TurnSession:
         self.arbiter = TurnArbiter(model_on=model_on, threshold=threshold)
         self._audio, self._stopped, self._tell_pi = audio, stopped, tell_pi
         self._after_end = after_end
+        self._reset_gate = reset_gate  # async; the voice gate drops the old turn's held audio and pending scores
         self._sessao, self._clock = sessao, clock
         self._turn = None
         self._lock = asyncio.Lock()
@@ -86,6 +87,9 @@ class TurnSession:
                 opened = data.get("opened_by")
                 if opened not in OPENERS:
                     opened = "wake" if tid == 1 else "follow"
+                old_open = self._turn is not None and not self.arbiter.ended(self._turn)
+                if old_open and self._reset_gate is not None:
+                    await self._reset_gate()
                 self._turn, self._last, self._model_info, self.room = tid, None, None, None
                 self.arbiter.open_turn(tid, opened)
                 self._audio.start_turn()

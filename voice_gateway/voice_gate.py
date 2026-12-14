@@ -560,6 +560,26 @@ class PortaoDeVoz(FrameProcessor):
         if not self._fo_avisou and t.d.registro()["action"] == "fail_open":
             self._avisar_fail_open(razao or "falha")
 
+    async def reset_turn(self):
+        """Spec 2026-12-14 (turn protocol): the Pi opened a new turn id while this turn was still open (a cut on the
+        Pi). The old turn's held audio and pending scores are dropped, its verdicts never reach the satellite, and an
+        open Gemini window is closed. The next audio opens a fresh segment, held as usual."""
+        async with self._lock:
+            t = self._turno
+            if t is None:
+                self._segmento = False
+                return
+            t.sem_aviso = True
+            for tarefa in t.prazos.values():
+                tarefa.cancel()
+            t.prazos.clear()
+            if t.d._estado in (ACEITO, FALHA, LIVRE):  # "iniciar" went out: the window is open on Gemini
+                await self.push_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            t.d._fechado = True
+            self._turno = None
+            self._segmento = True
+            logger.info(f"voice-gate [{self._sessao}] turn {t.n} reset by a new turn id (held audio dropped)")
+
     def _abrir_segmento(self):
         """05/12 (C): depois de um corte ou de um descarte com a Pi aberta, o áudio seguinte é um seguimento novo,
         com número de turno próprio (o registro sai por segmento) e sem a palavra de ativação."""
