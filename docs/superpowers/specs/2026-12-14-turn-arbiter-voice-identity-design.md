@@ -92,7 +92,13 @@ point (report §5b, §5f).
   audio kept beyond the voice vector, expiry, no privileges beyond passing the gate. When the person later does voice
   learning and the profile already exists, it is merged and renamed.
 - D7 **(owner, 11/12)** The labelling page uses the Home Assistant login.
-- D8 **(owner, 13/12)** Everything in scope ships in v0.4.16, already open (#87).
+- D8 **(owner, 13/12)** Everything in scope ships in the release already open (#87); its number follows
+  `docs/releasing.md` (see Release notes impact: 0.5.0).
+- D9 **(owner, 14/12)** Learned voices are not shown nor deletable in Home Assistant. Every new voice, learned
+  automatically or by voice learning, is notified to the owner by push **and** Telegram; the owner decides on the spot
+  what to do (the maintainer acts on request).
+- D10 **(owner, 14/12)** The LiveKit model can be switched off **hot**, without a release and without a Home Assistant
+  setting.
 
 ## Approaches considered
 
@@ -146,8 +152,10 @@ Messages (all carry `turn_id`):
   inform the VM with the new turn id, as today.
 - Gemini's server VAD is off (`GeminiVADParams(disabled=True)`) in every conversation that uses the protocol, the MK1
   included; the activity end comes from the arbiter.
-- The Pi adds its `quiet_room` floor at the wake word (`floor_dbfs`, today only printed, `friday_satelite.py:485`) and
-  whether its music was playing to the connection body (used by Parts 5 and 6).
+- **Room report per turn.** With every `end_candidate` and at turn end the Pi sends the room floor measured during the
+  turn (`floor_dbfs`, today only printed at the wake word, `friday_satelite.py:485`), on the XVF the peak energy of the
+  beams outside the locked one during the turn (already read, `EnergiaFeixes`), and whether its music played. A TV or a
+  phone video started after the wake word shows up here (used by Parts 5 and 6).
 
 ### Part 2: the turn arbiter (VM, voice gateway)
 
@@ -161,34 +169,41 @@ Rules, in order of precedence:
 1. **Hard ends**, at once, no model: red button / cancel (session ends as today), the Pi's fallback `speech_stopped`,
    the Pi's caps, takeover.
 2. **Green button** (`forced: true`): end at once, no model; the conversation stays open (Part 4).
-3. **Grace.** In a turn opened by the wake word or the green button, until the Pi has reported ≥ 0.3 s of speech after
-   the wake word ended (or after the press), candidates get no decision; if nothing is said within `grace_s` the turn
-   ends as an empty wake (today's v0.4.15 behaviour for "Friday" alone, only later). `grace_s` starts at 2.0 s (in 21
-   of 24 cases of 08–11/12 the speech came back within 1.6 s, report §3.1); the builder may lower it on the replay to
-   the smallest value that keeps all those cases in one turn.
+3. **Grace.** In a turn opened by the wake word or the green button, until the Pi reports **any** speech segment that
+   starts after the wake word ended (the Pi's own speech-start rule, 2 frames = 160 ms; the wake-word end is the Pi's
+   detection time plus 0.1 s), candidates get no decision. A short command ("Friday, luz", "Friday, horas", ~0.3–0.4 s)
+   therefore leaves the grace at once and goes to rules 5–6 like any request; there is no minimum duration. Only if
+   the Pi sees no speech at all within `grace_s` does the turn end as an empty wake (today's v0.4.15 behaviour for
+   "Friday" alone, only later). `grace_s` starts at 2.0 s (in 21 of 24 cases of 08–11/12 the speech came back within
+   1.6 s, report §3.1); the builder may lower it on the replay to the smallest value that keeps all those cases in one
+   turn. If the Pi's detector slices the wake word and the command into one segment, that segment started before the
+   wake-word end; the rule then looks at speech still present after the wake-word end, so the command still counts.
 4. **Gate verdicts.** When the gate trims the turn (3 s after the last accepted window), drops it, or forwards it as
    short, the arbiter ends the turn on the Pi side with `source: "gate_*"`, so the Pi does not wait for its fallback.
    This is what closes a turn the TV keeps "talking" while the Pi's caller/TV classification is not configured
    (specialist risk 3).
-5. **Model.** On each candidate the arbiter calls v1-mini on the turn audio so far (from 0.5 s before the turn start up
-   to the candidate), unless a call for this turn is running. Probability ≥ the Portuguese threshold shipped with the
-   model package (0.3074 in 0.3.2) → `end`; below → no decision, and the next candidate (0.25 s later) asks again.
-   This re-ask policy differs from the research simulation (one consult at 0.5 s, then the 1.5 s fallback); the replay
-   uses the shipped policy.
+5. **Model, once per pause.** On the first candidate of a pause (0.5 s) the arbiter calls v1-mini once on the turn
+   audio so far (from 0.5 s before the turn start up to the candidate). Probability ≥ the Portuguese threshold shipped
+   with the model package (0.3074 in 0.3.2) → `end`; below → no decision, and the pause runs to the guardrail. A new
+   pause after `speech_resumed` gets one new call. This is exactly the measured policy (one consult at 0.5 s, then the
+   1.5 s fallback): no back-to-back calls during a hesitation or with the TV talking, so the model never runs at ~100%
+   duty cycle (one call is 239 ms, close to the 0.25 s between candidates).
 6. **Guardrail.** A candidate with `silence_s` ≥ 1.5 s → `end`, whatever the model says (the measured fallback).
 
 There is no end without a Pi proposal except rules 1 and 4: the Pi stays the authority on silence (specialist risk 1
 is solved by `speech_resumed` + turn ids; a proposal that arrives after speech resumed is stale by its `silence_s`
 sequence and ignored).
 
-Execution: the model runs in a worker thread with one lock per process (two satellites at once wait ≤ ~0.25 s for each
-other); loaded at gateway start and warmed with one dummy call. Measured on the VM: 239 ms per call, ~450 MB. Model
-failure → the arbiter answers `end` at the first candidate with `silence_s` ≥ 0.8 s (today's pause), `source:
-"fail_open"`.
+Execution: one model instance, up to two calls at once (one per satellite), each limited to one CPU thread, so a long
+hesitation in the living room never delays the office's end of turn. Loaded at gateway start and warmed with one dummy
+call; ~450 MB. The 239 ms was measured without a thread limit: the builder measures the call time with one thread on
+the VM, and the replay (Acceptance 1) runs with that limit. Model failure → the arbiter answers `end` at the first
+candidate with `silence_s` ≥ 0.8 s (today's pause), `source: "fail_open"`.
 
-**Removable on its own.** The model sits behind one code constant. If D1 fails in daily use, a patch release flips it
-and the arbiter keeps everything else (grace, gate ends, buttons, guardrail) with a fixed 0.8 s end; no full rollback
-of v0.4.16.
+**Switchable hot (owner, D10).** A one-word state file on the VM, `/srv/friday/state/turn-model-mode` (`on` | `off`,
+missing = `on`), same pattern as `memory-views-mode`, is read at the start of every conversation. `off` keeps
+everything else of the arbiter (grace, gate ends, buttons, guardrail) and ends at the first candidate with `silence_s`
+≥ 0.8 s, `source: "model_off"`. No release, no restart, no Home Assistant setting.
 
 Code isolation: the LiveKit pieces (`livekit-agents`, `livekit-local-inference`, private `_LocalTransport`) sit behind
 one small adapter module with pinned versions and a golden test (a fixed WAV must give the recorded probability within
@@ -240,8 +255,8 @@ paths keep it. The 1.2 s blind window after each light write is only measured, n
   percentile on the same data and records the numbers in the PR; ECAPA ships only if it is better there too.
 - **Conversation reference (C4).** In a follow-up turn a window is also accepted if it matches the conversation's
   caller reference: the mean vector of the first turn's scored windows. Built only when the first turn was scored (≥ 1.5
-  s) **and** the room was quiet (Pi `floor_dbfs` ≤ −50 at the wake word, no music) — the same condition as learned
-  voices, so a TV-on first turn never becomes a reference. Its own threshold is chosen so that, on the TV-only windows
+  s) **and** the first turn's room report was quiet (the same condition 4 as learned voices, during the turn), so a
+  TV-on first turn never becomes a reference. Its own threshold is chosen so that, on the TV-only windows
   of 04/12, it accepts no more TV than the profile does at its operating point. Dropped with the conversation.
 - **Beam lock fallback.** When the free beam does not give the 3 readings needed in the ~0.5 s of the wake word (32% of
   414 conversations without a lock, report §5c), lock on the learned listening direction θL instead of not locking
@@ -258,9 +273,11 @@ Lives in the server agent, next to the speaker gate, in its own folder (`enroll(
      required, since it may favour enrolled voices);
   2. the turn holds one voice: its windows agree with each other (every pair above the gate threshold);
   3. the conversation was not cancelled (red button) and her answer was not cut by a new wake word within 2 s;
-  4. the room was quiet: Pi `floor_dbfs` ≤ −50 at the wake word and no music. Starting value, checked by the builder on
-     the logs: on 13/12 with the TV loud the living room sat at −38 to −42 dBFS, on quiet evenings of 12/12 at −53 to
-     −63 dBFS.
+  4. the room stayed quiet **during the turn**, not only at the wake word: the turn's room report has `floor_dbfs` ≤ −50,
+     off-beam energy below the TV level (threshold set by the builder from the 13/12 TV-loud logs) and no music. A TV
+     or video started a second after "Friday" makes the turn ineligible, even if it is one consistent speaker.
+     Starting value, checked by the builder on the logs: on 13/12 with the TV loud the living room sat at −38 to −42
+     dBFS, on quiet evenings of 12/12 at −53 to −63 dBFS.
 - **Nightly grouping** (with the other night jobs): cluster per satellite (cosine, average linkage, cut at the gate
   threshold). A cluster with ≥ 6 windows from ≥ 3 conversations on ≥ 2 days becomes a profile `voz_N`, used by the gate
   like an enrolled profile.
@@ -269,14 +286,28 @@ Lives in the server agent, next to the speaker gate, in its own folder (`enroll(
   merged into the person (online mean kept) and deleted.
 - **Expiry and privacy:** a learned profile not matched for 30 days is deleted; collected vectors older than 30 days
   are deleted; no audio is kept for this feature; learned profiles grant nothing but passing the gate.
-- **Seeing and deleting them:** see the open question to the owner (Q1 below). Until answered: the server agent logs
-  every creation, merge and expiry; deleting is a server agent command.
+- **Notified, not shown (owner, D9):** every new voice — a learned `voz_N` created, a learned profile merged into a
+  person by voice learning, and a person whose voice learning added them to the gate — goes to the owner by push and
+  Telegram, in plain Portuguese ("Aprendi uma voz nova na sala (voz 2): 6 trechos em 3 conversas, de 12/12 a 14/12.").
+  Today only `profiles_changed` exists (`notices.py:89`), push only, sent when the set of enrolled people changes. New
+  notice kinds `voice_learned` and `voice_merged` go through the same notice path; the Telegram leg uses the VM's
+  existing Telegram alert route (builder confirms which); the push stays in `friday_notices.yaml` (house side, it
+  already pushes every notice). No entity, no list in Home Assistant. Deleting a voice: the owner asks, the maintainer
+  runs the server agent command.
 
 ### Part 7: Gemini 4 Live
 
 - Model `gemini-4-live` (same price; time to first audio > 3× shorter than 3.8, report §3.5).
 - Pipecat 1.12 and 1.18.0 check the model version with `== 3`, so Gemini 4 falls into the 2.5 path; `main` uses `>= 3`.
-  The builder upgrades to the first Pipecat release with the fix, or overrides the check in our Gemini Live subclass.
+  That check is one symptom, not the whole dependency. Before switching the model, the builder (own task, first):
+  1. lists every branch in Pipecat's Gemini Live service that depends on the model name or version (activity
+     start/end, audio formats, thinking and affective settings, session resumption, context compression, VAD
+     parameters) and what each does for Gemini 4;
+  2. upgrades Pipecat to the first release that treats 4 as ≥ 3, or vendors a minimal override in our subclass if none
+     is released, porting what we touch privately (`_ready_for_realtime_input`, the pre-roll widening in
+     `PiSpeechTurns`, the frames listed in `_QUADROS_FIM_DE_FERRAMENTA`);
+  3. runs the full suite plus fake-socket tests of each listed branch on 3.8 and on 4.
+  The model switch is a separate, later task.
 - The voice model is an existing select (`voice-settings.json`, `voice_settings.py:65–68`): the release adds Gemini 4
   to its options, makes it the default, and migrates a saved 3.8 to Gemini 4 once (the owner asked for the migration);
   choosing 3.8 again afterwards is respected. Said in the release notes.
@@ -310,9 +341,12 @@ Lives in the server agent, next to the speaker gate, in its own folder (`enroll(
    windows than CAM++ (both numbers in the PR). Conversation reference: TV acceptance no higher than the profile's.
 3. **Learned voices dry run.** Parts 6's criteria and clustering over the last two weeks of real MK2 conversations:
    no cluster forms from TV or from a source nobody can name (the owner listens to one window per cluster).
-4. **CPU at turn end.** Two concurrent replays with both models loaded (v1-mini in the gateway, ECAPA in the server
+4. **Short commands and late TV.** Replay cases "Friday" + a one-word command (cut from the ambient recordings or recorded
+   for the test) end at the normal delay, never as `grace_empty`; a turn where the TV starts after the wake word is
+   marked not quiet by the room report.
+5. **CPU at turn end.** Two concurrent replays with both models loaded (v1-mini in the gateway, ECAPA in the server
    agent) and the VM's usual load: gate verdict latency p99 < 1.0 s (`PRAZO_S`), so it never fails open for CPU.
-5. **Golden test** of the LiveKit adapter, and unit tests for every rule of Part 2 and every row of Part 4.
+6. **Golden test** of the LiveKit adapter, and unit tests for every rule of Part 2 and every row of Part 4.
 
 Live, on the alpha, the turn log (below) gives per day: turns, split turns (an end followed within 2 s by speech that
 opens a new turn), delay percentiles, source of each end, fallbacks, gate fail-opens.
@@ -332,6 +366,7 @@ and `turn_decision` with its own clock. Learned voices log creation/merge/expiry
 | Gateway alive, arbiter not answering | Pi fallback at 2.0 s of silence (slower than today's 0.8 s; logged as `pi_fallback`) |
 | VM down | no conversation, as today |
 | Model fails to load or errors | `fail_open`: end at 0.8 s of silence |
+| Model switched off (state file) | `model_off`: end at 0.8 s of silence, everything else unchanged |
 | Model slow (two satellites) | waits on the lock; the guardrail and the Pi fallback bound the delay |
 | Proposal stale (speech resumed) | ignored by `silence_s` sequence and turn id |
 | Speaker gate agent down | today's fail open (forward everything) |
@@ -358,12 +393,11 @@ file).
   judge; the green button keeps the conversation open and interrupts her; a button pressed while muted sounds an error;
   quiet-room visitors pass in follow-ups and voices are learned; the voice model moves to Gemini 4 (a saved 3.8 is
   migrated once).
-- Breaking: none expected (no entity or service removed). Any public surface change the builder finds goes there with
-  the step to take.
-- House side: none planned.
+- **Breaking → the release is 0.5.0, not 0.4.16** (`docs/releasing.md`: losing a stored value is breaking, and before
+  1.0 a break bumps `0.MINOR`). Stored values this release drops: the CAM++ voice-calibration thresholds and the online
+  voice means (re-learned from use), and a saved voice model of 3.8 (migrated to Gemini 4 once). Step for the owner:
+  none required; the voice calibration command can be run again for a threshold fitted to the room. The open
+  `v0.4.16.md` notes (#87) become `v0.5.0.md` and the manifest goes to 0.5.0.
+- House side: `friday_notices.yaml` already pushes every notice (nothing to change); the Telegram leg of D9 if the route
+  chosen needs a house step.
 
-## Open question to the owner
-
-- Q1. Learned voices: on 13/12 the owner accepted "list and delete them in Home Assistant", and on 13/12 also ruled out
-  new settings. A read-only list plus a delete action is not a setting, but it is new surface. Should learned voices be
-  visible and deletable in Home Assistant, or only through the maintainer?
