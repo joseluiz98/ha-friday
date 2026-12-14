@@ -82,7 +82,7 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 
 ## Phase A: Pipecat and Gemini 4
 
-### Task 2: Pipecat audit and upgrade (model: opus)
+### Task 2: Pipecat audit and Gemini 4 path (model: opus) — DONE b770090: stays on 1.12.0, subclass in gemini_compat.py
 
 **Files:**
 - Create: `docs/notes/pipecat-gemini-version-branches.md` (the audit: every branch on model name/version in Pipecat's
@@ -107,6 +107,26 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 - [ ] **Step 4:** Run the voice gateway suite in the friday image (the `voice gateway` step of `scripts/test-all.sh`).
   Expected: all pass, new tests included.
 - [ ] **Step 5:** Commit `build(image): upgrade Pipecat for Gemini 4 Live`.
+
+### Task 2b: Image installs the voice gateway lock (model: sonnet)
+
+Owner OK 14/12. Pipecat stays at 1.12.0 (audit: `docs/notes/pipecat-gemini-version-branches.md`; upgrade deferred to
+the next release, see `friday-evolucoes.md`). Today `server/image/Dockerfile` installs `pipecat-ai[...]==1.12.0`
+without the lock, so every rebuild can float google-genai, aiortc, websockets, protobuf.
+
+**Files:** `server/image/Dockerfile`, `server/image/install.sh` and the OTA image packaging
+(`agents/server/friday_server_agent/ota/packages.py` if it builds the image context), `voice_gateway/requirements.lock`,
+new `server/image/test_lock_used.sh`.
+
+- [ ] **Step 1 (VM, read only):** `docker exec friday /opt/pc/bin/pip freeze` vs `voice_gateway/requirements.lock`.
+  If they differ, regenerate the lock from the running image (production is the reference: nothing changes on
+  rebuild) and list the differences in the commit message.
+- [ ] **Step 2: Failing test** `server/image/test_lock_used.sh`: the build context contains the lock and the Dockerfile
+  installs with `-c <lock>`; the pipecat pin equals the lock's.
+- [ ] **Step 3:** copy the lock into the image context (install.sh and the OTA package), install with
+  `pip install -c requirements.lock "pipecat-ai[...]==1.12.0"`. Run the image tests and a throwaway build on the VM
+  (nice 15, `docker build` to a scratch tag, removed after); `pip freeze` in it equals the lock.
+- [ ] **Step 4:** Commit `build(image): install the voice gateway lock`.
 
 ### Task 3: Gemini 4 Live as the voice model (model: sonnet)
 
@@ -412,6 +432,40 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
   `test_threshold_defaults_to_fitted_ecapa_value`, `test_clamps_follow_ecapa_range`.
 - [ ] **Step 4:** Implement; run `bash scripts/test.sh` (agents suite on the VM). Commit `feat(voice): ECAPA speaker
   check`.
+
+### Task 11b: Wake word thresholds chosen for real rooms (model: opus)
+
+Owner 14/12, after the MK2 got hard to wake: the voice learning of 08/12 wrote word 0.6 / verifier 0.5 (before ~0.42).
+Cause: `satellite/program/verificador.py` `LIMIARES_PALAVRA = (0.5, 0.6, 0.7)`, `LIMIARES_VERIFICADOR =
+(0.2, 0.3, 0.4, 0.5)`, `escolher()` prefers the highest verifier threshold judged only on quiet-room enrolment
+recordings (`treino_verificador.py`); `palavras.py` writes `limiar_palavra`/`limiar_verificador`. Data (MK2, 13/12,
+54 labelled clips, ledger `docs/superpowers/sdd/2026-10-24-wakeword-retrain/progress.md` 14/12): with word threshold =
+verifier entry, 0.55 → 17/25 owner calls, 0.2 → 23/25 and 3/3 for a second resident, 0 TV fires in 26 clips at every value;
+WakeSense max 0.08 on non-word clips, calls mostly ≥ 0.2. Calibration stays; the choice changes.
+
+**Files:** `satellite/program/verificador.py`, `satellite/program/treino_verificador.py`, `satellite/program/palavras.py`,
+their tests.
+
+**Rules:**
+- Word threshold range `(0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7)`.
+- Objective: the **lowest** word threshold with zero false accepts on that satellite's negatives (ambient clips and
+  non-word event clips already on the Pi or fetched from the VM, never the enrolment); enrolment recordings only
+  confirm recall.
+- Never above the value in use before the voice learning, unless the negatives show a false accept at that value.
+- Verifier threshold leaves the choice: fixed 0.2 per satellite (constant), not written by voice learning.
+- No negatives available → keep the value in use (log why).
+- Heavy scoring stays off the Pi if it does not fit the voice-learning time budget (measure; never two jobs on a Pi).
+
+- [ ] **Step 1 (VM):** replay the rule on `/srv/nobackup/wakeword-data/friday/mk2-20261213/` (read only; scripts in
+  `/root/.claude/jobs/f1a76049/tmp/m1213/`): report chosen value, calls caught, TV fires, and the extra fires of the
+  64.5 h replay at that value split by Whisper into word / quote / TV. Any TV fire → stop and report.
+- [ ] **Step 2: Failing tests:** `test_choice_is_lowest_without_false_accept`, `test_never_raises_above_previous`,
+  `test_raises_when_previous_has_false_accept`, `test_verifier_threshold_not_written`,
+  `test_no_negatives_keeps_current`.
+- [ ] **Step 3:** Implement; satellite program suite passes. Commit `fix(satellite): wake threshold chosen on room
+  negatives`.
+- Gate item for the notes: after one voice learning on the MK2, the lowest activation score per day goes back to
+  0.35–0.48 and near-activations to ≤ 10/day.
 
 ### Task 12: Conversation reference (model: sonnet)
 
