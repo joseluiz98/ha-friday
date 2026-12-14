@@ -651,3 +651,7 @@ their tests.
     deleted unlabelled). `grace_s` not swept.
 - Plan text of Task 10 Step 1 is inverted against the arbiter: a faked 0.9 ("finished") splits the tone–gap–tone, 0.1
   does not; the test follows the arbiter.
+- **Task 10 follow-up (14/12), guardrail variants on `dialogues` (owner's request; replay options only, Pi unchanged).**
+  Baseline (1.5 s on the grid = 1.68 s): 4/40, median 0.86, p90 1.78. A (extra Pi candidate at exactly 1.5 s): 4/40,
+  0.86, **1.63**. B (1.2 s; on the grid 1.2 is a proposal, so exact = grid): **5/40, 0.86, 1.41** (new split: case 199).
+  Ends: model 42 and pi_fallback 2 in all; guardrail 6 (base, A) / 8 (B). None reaches p90 ≤ 1.2.

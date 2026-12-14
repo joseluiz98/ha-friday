@@ -85,13 +85,16 @@ def amplify(chunk: bytes, gain_db: float) -> bytes:
 
 # ---------------------------------------------------------------------------------------------------------------- core
 def replay_clip(pcm: bytes, *, vad, model=None, mode="arbiter", open_s=0.0, opened_by="follow", grace_s=2.0,
-                gain_db=None, threshold=None):
+                gain_db=None, threshold=None, guardrail_s=1.5, exact_guardrail=False):
     """One clip through the Pi detector and the arbiter. `vad.predict(chunk_bytes) -> prob` per 80 ms frame (it must
     keep its own state across calls); `model(pcm16) -> (prob, call_ms)`. The conversation opens at `open_s` (the wake
     word's detection time for `opened_by="wake"`; any time for a follow-up turn). Returns the ends and the frame probs."""
     vad.reset_states()
     thr = threshold if threshold is not None else getattr(model, "threshold", 0.3074)
-    arb = TurnArbiter(model_on=True, threshold=thr, grace_s=grace_s)
+    arb = TurnArbiter(model_on=True, threshold=thr, grace_s=grace_s, guardrail_s=guardrail_s)
+    # exact_guardrail: a Pi variant that also sends a candidate the moment the silence reaches `guardrail_s` (between
+    # two 80 ms frames), so the guardrail is not rounded up to the next proposal of the 0.48 + k*0.24 s grid
+    prev_sil = 0.0
     proto = ProtocoloTurnos()
     df = DetectorFala(para_apos=TODAY_PARA_APOS)
     probs, ends, pending = [], [], []   # pending: (due_s, turn_id, pause_seq, prob, call_ms)
@@ -149,6 +152,16 @@ def replay_clip(pcm: bytes, *, vad, model=None, mode="arbiter", open_s=0.0, open
         if mode == "arbiter" and proto.aplicar_decisao(df.falando):
             df.encerrar()
         ev = df.alimentar(prob)
+        sil = df.silencio_s if df.falando else 0.0
+        if (mode == "arbiter" and exact_guardrail and prev_sil < guardrail_s <= sil and ev != "fala_pausa"
+                and proto.aberto):
+            te = t - (sil - guardrail_s)
+            d = proto.proposta(te, guardrail_s)
+            if d is not None:
+                pause_start.setdefault((d["turn_id"], d["pause_seq"]), te - guardrail_s)
+                run(te, arb.on_candidate(d["turn_id"], d["pause_seq"], guardrail_s, d["since_open_s"],
+                                         d["spoke_after_wake"], d["forced"]))
+        prev_sil = sil
         if ev == "fala_comecou":
             start_turn(t)
         elif ev == "fala_pausa":
@@ -288,7 +301,7 @@ def zeros(s):
 
 
 # ---------------------------------------------------------------------------------------------------------------- sets
-def set_dialogues(data, vad, model, mode, grace_s):
+def set_dialogues(data, vad, model, mode, grace_s, **kw):
     sim = json.load(open(os.path.join(data, "sim.json")))
     meta = json.load(open(os.path.join(data, "meta.json")))
     asr = {}
@@ -308,7 +321,7 @@ def set_dialogues(data, vad, model, mode, grace_s):
         req_start = after[0]["i"] if after else s["s0"]
         first = int(meta[str(k)]["turn"]) == 1
         res = replay_clip(pcm, vad=vad, model=model, mode=mode, grace_s=grace_s,
-                          open_s=max(0.0, s["s0"] - 0.1) if first else 0.0, opened_by="wake" if first else "follow")
+                          open_s=max(0.0, s["s0"] - 0.1) if first else 0.0, opened_by="wake" if first else "follow", **kw)
 
         def ok(ps, words=words, probs=res["probs"]):
             left = [w for w in words if w["f"] <= ps + 0.1]
@@ -462,6 +475,9 @@ def main(argv=None):
     ap.add_argument("--silero", default=os.path.join(_ROOT, "satellite", "program", "vendor", "silero_vad_v6.2.onnx"))
     ap.add_argument("--today-vad", help="openWakeWord's Silero onnx (for --mode today)")
     ap.add_argument("--grace", type=float, default=2.0)
+    ap.add_argument("--guardrail", type=float, default=1.5, help="arbiter guardrail_s (a variant to measure)")
+    ap.add_argument("--exact-guardrail", action="store_true",
+                    help="Pi variant: an extra candidate exactly when the silence reaches the guardrail")
     ap.add_argument("--events")
     ap.add_argument("--asr")
     ap.add_argument("--since")
@@ -478,7 +494,8 @@ def main(argv=None):
     vad = TodayVad(a.today_vad) if a.mode == "today" else SileroVad(a.silero)
     model = LiveModel() if a.mode == "arbiter" else None
     if a.set == "dialogues":
-        rows = set_dialogues(a.data, vad, model, a.mode, a.grace)
+        rows = set_dialogues(a.data, vad, model, a.mode, a.grace, guardrail_s=a.guardrail,
+                             exact_guardrail=a.exact_guardrail)
     elif a.set == "guided_tv":
         rows = set_guided_tv(a.data, vad, model, a.mode, a.grace)
     else:
@@ -488,7 +505,7 @@ def main(argv=None):
         summary["one_turn"] = sum(r["one_turn"] for r in rows)
     if model is not None and model.ms:
         summary["call_ms_median"] = round(statistics.median(model.ms), 1)
-    summary.update(set=a.set, mode=a.mode, grace_s=a.grace)
+    summary.update(set=a.set, mode=a.mode, grace_s=a.grace, guardrail_s=a.guardrail, exact_guardrail=a.exact_guardrail)
     json.dump({"summary": summary, "rows": rows}, open(a.out, "w"), indent=1)
     print(json.dumps(summary))
     return 0

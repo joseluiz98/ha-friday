@@ -106,3 +106,15 @@ def test_summary_counts_and_percentiles():
     s = replay.summarize(rows)
     assert s["n"] == 3 and s["split"] == 1 and s["grace_empty"] == 1
     assert s["median_delay_s"] == 0.7 and s["sources"] == {"model": 2, "guardrail": 1}
+
+
+def test_exact_guardrail_ends_at_the_guardrail_not_the_grid():
+    res, model, sc = run(0.1, exact_guardrail=True)
+    assert res["ends"][-1]["source"] == "guardrail"
+    assert 1.45 <= sc["delay_s"] <= 1.56
+
+
+def test_lower_guardrail_on_the_grid():
+    res, model, sc = run(0.1, guardrail_s=1.2)
+    assert res["ends"][-1]["source"] == "guardrail"
+    assert 1.15 <= sc["delay_s"] <= 1.3
