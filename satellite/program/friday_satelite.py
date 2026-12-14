@@ -7,6 +7,7 @@ from openwakeword.model import Model
 from openwakeword.vad import VAD
 import ambiente
 import cadastro
+import end_vad
 import contexto as ctxmod
 import volume_inicial
 from ducking import MusicDucker, SENDSPIN_STATUS, sendspin_playing, should_duck
@@ -201,6 +202,7 @@ class Satelite:
         self.room_floor, self._floor_at_wake = RoomFloor(), None
         self._turn_gain_db = None  # set at connect; the capture thread reads it every frame
         self._turn_gain_seq, self._vad_end_seq = 0, 0  # a new gain asks the capture thread to reset its second VAD
+        self._end_vad_live, self._end_vad_failed = False, False  # capture thread only: the second VAD ran last frame / broke
         # spec 2026-11-16: disputa entre satélites (quem ouviu melhor responde). Presença a cada 4 s no `principal`.
         self.disputa = ClienteDisputa(self.cfg.get("endereco_friday"), self.cfg.get("senha_porta_local", ""))
         self._estado_do_claim = None  # estado do maestro quando o aviso saiu: o veredito `go` só vale se ainda for esse
@@ -489,15 +491,31 @@ class Satelite:
         print(json.dumps({"quiet_room": {"floor_dbfs": _tenth(floor), "gain_db": gain}}), flush=True)
 
     def _end_speech_prob(self, voz, pcm, vad_end):
-        """Capture thread: what the end-of-speech detector gets for this frame. Without a gain, the wake VAD's value;
-        with one, a second VAD on the amplified frame, reset when the gain starts. Nothing else hears the gain."""
+        """Capture thread: what the end-of-speech detector gets for this frame. The quiet-room gain is applied in front
+        of the second VAD, reset when the gain (or the conversation) starts; nothing else hears the gain.
+        Today's second VAD (openWakeWord's) runs only with a gain; without one the end of speech takes the wake VAD's
+        value. Silero 6.2 (`vad_end.drives_turns`, see end_vad.py) is the source in every conversation the Pi's speech
+        drives, with or without gain; outside them, and if it ever fails, the wake VAD's value."""
         gain = self._turn_gain_db
-        if gain is None:
+        silero = getattr(vad_end, "drives_turns", False)
+        if gain is None and not (silero and self.maestro._dirige()):
+            self._end_vad_live = False
             return voz
-        if self._vad_end_seq != self._turn_gain_seq:
+        if silero and self._end_vad_failed:
+            return voz
+        if self._vad_end_seq != self._turn_gain_seq or not self._end_vad_live:
             self._vad_end_seq = self._turn_gain_seq
+            self._end_vad_live = True
             vad_end.reset_states()
-        return float(vad_end.predict(np.frombuffer(amplify(pcm, gain), dtype=np.int16), frame_size=640))
+        x = np.frombuffer(pcm if gain is None else amplify(pcm, gain), dtype=np.int16)
+        if not silero:
+            return float(vad_end.predict(x, frame_size=640))
+        try:
+            return float(vad_end.predict(x, frame_size=640))
+        except Exception as err:  # noqa: BLE001 - a broken model must not take the capture thread (and the voice) down
+            self._end_vad_failed = True
+            print(json.dumps({"end_vad": "failed", "error": type(err).__name__}), flush=True)
+            return voz
 
     def _voz_dbfs(self):
         """Volume do ~1 s antes da detecção (últimos 12 pedaços); qualquer falha = silêncio (-120)."""
@@ -1955,7 +1973,9 @@ class Satelite:
                           "registra_barradas": espiao is not None,
                           "palavras": sorted(palavra_modelo.carregadas(palavra))}), flush=True)
         vad = VAD()
-        vad_end = VAD()  # 08/12: hears the amplified audio, for the end of speech only (_end_speech_prob)
+        # 08/12: hears the amplified audio, for the end of speech only (_end_speech_prob). 14/12: Silero 6.2 when its
+        # model file loads (end_vad.py), today's second VAD otherwise (one log line says which)
+        vad_end = end_vad.create(VAD, lambda m: print(json.dumps(m), flush=True))
         turn_start = None  # frame number where the current stretch of speech began, for the `turn_s` line
         dp = DetectorPalavra(self.cfg["limiar_palavra"], self.cfg["limiar_voz_palavra"],
                              limiar_sussurro=self.cfg.get("whisper_min_ratio_db"))

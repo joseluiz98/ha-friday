@@ -2269,11 +2269,54 @@ class TestQuietRoom(TestXvf3800):
             s._end_speech_prob(0.2, self.PCM, vad)
             self.assertEqual(vad.calls, ["reset", loud])
 
+    class SileroVad(Vad):
+        """What `end_vad.SileroEndVad` looks like to the program: the same two methods plus the flag."""
+        drives_turns = True
+
+    async def test_silero_is_the_end_of_speech_source_in_a_conversation_the_pi_drives_with_no_gain(self):
+        s, vad = self._satelite(), self.SileroVad()
+        s._turn_gain_db = None
+        s.maestro.pi_turns = False
+        self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.2)  # not a driven conversation: the wake VAD's value
+        self.assertEqual(vad.calls, [])
+        s.maestro.pi_turns = True
+        with mock.patch.object(fs, "np", self.NP):
+            self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.9)
+            self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.9)
+        raw = ([1000, -1000], 640)  # no gain: the raw frame
+        self.assertEqual(vad.calls, ["reset", raw, raw])  # reset once, when the conversation starts
+        s.maestro.pi_turns = False
+        self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.2)  # conversation over
+        s.maestro.pi_turns = True
+        vad.calls.clear()
+        with mock.patch.object(fs, "np", self.NP):
+            s._end_speech_prob(0.2, self.PCM, vad)
+        self.assertEqual(vad.calls, ["reset", raw])  # the next conversation starts clean
+
+    async def test_silero_hears_the_quiet_room_gain_in_front(self):
+        s, _ = self._open(-58.0)
+        vad = self.SileroVad()
+        with mock.patch.object(fs, "np", self.NP):
+            self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.9)
+        self.assertEqual(vad.calls, ["reset", ([3981, -3981], 640)])
+
+    async def test_a_silero_that_breaks_hands_back_the_wake_vad_value_and_never_raises(self):
+        class Broken(self.SileroVad):
+            def predict(self, x, frame_size=480):
+                raise RuntimeError("model died")
+        s, vad = self._satelite(), Broken()
+        s.maestro.pi_turns = True
+        with mock.patch.object(fs, "np", self.NP):
+            lines = self._imprimindo(lambda: s._end_speech_prob(0.2, self.PCM, vad))
+            self.assertEqual(s._end_speech_prob(0.3, self.PCM, vad), 0.3)  # and it is not retried
+        self.assertEqual([l for l in lines if "end_vad" in l], [{"end_vad": "failed", "error": "RuntimeError"}])
+        self.assertEqual(vad.calls, ["reset"])
+
     async def test_capture_loop_wiring(self):
         import inspect
         source = inspect.getsource(fs.Satelite.captura)
         body = source.split("while True:", 1)[1]
-        self.assertIn("vad_end = VAD()", source.split("while True:", 1)[0])
+        self.assertIn("vad_end = end_vad.create(VAD,", source.split("while True:", 1)[0])  # Silero 6.2 or today's VAD
         self.assertIn("self.room_floor.feed(pcm)", body)
         self.assertLess(body.index("self.recentes.append(pcm)"), body.index("self.room_floor.feed(pcm)"))
         self.assertIn("dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())", body)

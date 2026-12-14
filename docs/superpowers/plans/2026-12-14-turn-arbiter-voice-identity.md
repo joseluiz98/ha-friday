@@ -622,3 +622,17 @@ their tests.
   `EOT_PARALLELISM=1`; only `none` gives one thread. Golden probability (2.6 s synthetic clip): 0.178981, the same
   with one or two threads. `livekit-agents` is not installed: the adapter uses only the public
   `livekit-local-inference` API, whose one dependency (numpy) the lock already had.
+- **Task 9 Step 1 (14/12), VAD CPU bench on the MK2** (commit 2aeb66f, `tools/satellite_measurements/vad_cpu_bench.py`,
+  60 s ambient clip, listening-beam worker up): today's openWakeWord VAD 13.41% of one core, Silero 6.2 16.54%, **delta
+  +3.12 points** (limit 5), 0 late frames: **PASS**. The bench measured one instance of each.
+- **Task 9 Step 2a (14/12), Silero 6.2 on the Pi.** `satellite/program/end_vad.py` (framing in plain Python, numpy and
+  onnxruntime only when the model loads; 512-sample frames with a carried remainder, 64-sample context, state (2,1,128),
+  1 intra + 1 inter op thread) replaces `vad_end` behind the same `reset_states()` / `predict(x, frame_size=640)`.
+  `_end_speech_prob` keeps the quiet-room gain in front and the caller/TV classification after it (unchanged). The wake
+  word keeps openWakeWord's VAD. The model ships as `satellite/program/vendor/silero_vad_v6.2.onnx` through the vault
+  manifest, so the image (`vault_payload`) and the OTA satellite package (`VAULT_FOR_BUNDLE`) both carry it with no
+  packaging change; a missing, wrong-hash or unloadable file falls back to today's VAD with one `end_vad` log line.
+  Judging the cost: the +3.12 holds for the quiet-room case (Silero replaces the second openWakeWord VAD). In a driven
+  conversation with no gain Silero runs next to the wake VAD, which today gives the end of speech for free, so there
+  the cost is the full ~16.5 points, only while that conversation lasts. Task 10 replays with this detector.
+

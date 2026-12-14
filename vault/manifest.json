@@ -15,6 +15,11 @@
       "size": 790682,
       "source": "tools/satelite/modelos/sexta_feira.onnx"
     },
+    "satellite/program/vendor/silero_vad_v6.2.onnx": {
+      "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
+      "size": 2327524,
+      "source": "https://github.com/snakers4/silero-vad/raw/v6.2/src/silero_vad/data/silero_vad.onnx (tag v6.2, MIT)"
+    },
     "satellite/program/vendor/xvf_host.py": {
       "sha256": "5772c25f789288db9c4c9a1f74d98736f96b9289acea990194dcbfec220424f7",
       "size": 32161,
