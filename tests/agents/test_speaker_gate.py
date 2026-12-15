@@ -42,6 +42,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sg, "STAMP_FILE", str(tmp_path / "enroll_state.json"))
     monkeypatch.setattr(sg, "ENROLL_DIR", str(tmp_path / "enroll"))
     monkeypatch.setattr(sg, "THRESH_DIR", str(tmp_path / "thresholds"))
+    monkeypatch.setattr(sg, "CAL_DIR", str(tmp_path / "calibration"))
     (tmp_path / "model.json").write_text('{"model": "ecapa"}')  # migrated: ECAPA is the model of these tests
     return tmp_path
 
@@ -801,3 +802,57 @@ def test_enroll_without_vad_keeps_todays_rms_rule(env):
     root = env / "voices"
     _wav(root / SAT / "vozes" / "ana" / "atual" / "sessao_01.wav", 1)
     assert sg.SpeakerGate(_vec_fake({1: [1.0, 0.0]})).enroll(SAT, str(root)) == {"ana": 1}
+
+
+# --- v0.5.0: calibration keeps the TV vectors (owner, 15/12) -------------------------------------------------------
+
+def _cal_files(env):
+    d = env / "calibration" / SAT
+    return sorted(d.glob("*.json")) if d.is_dir() else []
+
+
+def test_calibrate_keeps_tv_vectors_with_date_and_no_audio(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    monkeypatch.setattr(sg, "CAL_DIR", str(env / "calibration"))
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_score_fake).calibrate(SAT, _cal_samples([0.2] * 30))
+    assert r["result"] == "stored"
+    files = _cal_files(env)
+    assert len(files) == 1
+    data = json.loads(files[0].read_text())
+    assert data["model"] == "ecapa" and data["dim"] == 2 and len(data["vectors"]) == 30
+    assert data["created"] and data["threshold"] == pytest.approx(r["new"])
+    assert set(data) == {"created", "model", "dim", "vectors", "threshold", "result"}  # vectors only, never samples
+    assert all(isinstance(x, float) for v in data["vectors"] for x in v)
+
+
+def test_calibrate_keeps_vectors_also_when_out_of_range(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    monkeypatch.setattr(sg, "CAL_DIR", str(env / "calibration"))
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_score_fake).calibrate(SAT, _cal_samples([0.9] * 30))
+    assert r["result"] == "refused" and r["reason"] == "out_of_range"
+    data = json.loads(_cal_files(env)[0].read_text())
+    assert data["result"] == "out_of_range" and data["threshold"] is None and len(data["vectors"]) == 30
+
+
+def test_calibrate_keeps_nothing_under_20_speech_windows(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    monkeypatch.setattr(sg, "CAL_DIR", str(env / "calibration"))
+    _profile(env, "ana", [1.0, 0.0])
+    sg.SpeakerGate(_score_fake).calibrate(SAT, _cal_samples([0.2] * 10))
+    assert _cal_files(env) == []
+
+
+def test_calibration_vectors_keep_the_last_ten(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    monkeypatch.setattr(sg, "CAL_DIR", str(env / "calibration"))
+    _profile(env, "ana", [1.0, 0.0])
+    d = env / "calibration" / SAT
+    d.mkdir(parents=True)
+    for k in range(12):
+        (d / ("2026120%d-0000%02d.json" % (1, k))).write_text("{}")
+    sg.SpeakerGate(_score_fake).calibrate(SAT, _cal_samples([0.2] * 30))
+    files = _cal_files(env)
+    assert len(files) == sg.CAL_KEEP == 10
+    assert files[0].name == "20261201-000003.json"  # the oldest are deleted first

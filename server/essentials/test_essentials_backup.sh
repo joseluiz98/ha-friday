@@ -61,6 +61,7 @@ sqlite3 "$O/agents/friday/agent/openclaw-agent.sqlite" "create table transcript_
 SG=$R/state/speaker-gate; SB=$R/state/speaker-gate-backup-campp-20261215
 mkdir -p "$SG/enroll/sat-aaaaaa" "$SG/thresholds" "$SB/enroll/sat-aaaaaa" "$SB/thresholds"
 echo '{"vector":[1]}' > "$SG/enroll/sat-aaaaaa/ana.json"; echo '{"threshold":0.25}' > "$SG/thresholds/sat-aaaaaa.json"
+mkdir -p "$SG/calibration/sat-aaaaaa"; echo '{"vectors":[[1]]}' > "$SG/calibration/sat-aaaaaa/20261215-090000.json"
 echo '{"model":"ecapa"}' > "$SG/model.json"; echo onnx > "$SG/ecapa_voxceleb.onnx"; echo '{}' > "$SG/notices.json"
 echo '{"vector":[2]}' > "$SB/enroll/sat-aaaaaa/ana.json"; echo '{"threshold":0.47}' > "$SB/thresholds/sat-aaaaaa.json"
 echo onnx > "$SB/campplus_16k.onnx"
@@ -110,6 +111,7 @@ done
 [ "$(find "$X/state" -type f ! -path '*/speaker-gate*' | wc -l)" -eq 1 ] && ok "de state/ só o registro de habilidades e o portão de voz" || erro "state/ com mais que o registro: $(find "$X/state" -type f)"
 # test_essentials_backup_includes_speaker_gate_state
 for p in speaker-gate/enroll/sat-aaaaaa/ana.json speaker-gate/thresholds/sat-aaaaaa.json speaker-gate/model.json \
+         speaker-gate/calibration/sat-aaaaaa/20261215-090000.json \
          speaker-gate-backup-campp-20261215/enroll/sat-aaaaaa/ana.json speaker-gate-backup-campp-20261215/thresholds/sat-aaaaaa.json; do
   [ -f "$X/state/$p" ] && ok "portão de voz: $p" || erro "portão de voz sem $p"
 done

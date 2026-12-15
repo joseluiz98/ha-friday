@@ -813,3 +813,33 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   the locked onnxruntime/numpy, one vault mapping to the server). **Automatic gate threshold not built:** the VM keeps no
   TV windows of the calibration (the wav is scored and dropped) and has no owner speech outside the enrolment; owner
   to decide the reference and the ceiling.
+- **Owner follow-up (15/12): speech-only enrolment, TV vectors, ceiling data.** VM, `nice 15`, `--cpu-shares 128`;
+  enrolment files of both satellites copied to scratch, the 04/12 guided set (`gui2.pkl`) for TV and owner windows;
+  scratch deleted afterwards.
+  - Enrolment methods (ECAPA, the two owner profiles of the guided room's satellite, windows kept; P95 threshold; owner barred on the
+    guided set at P95; held-out TV A3→BCD / BCD→A3; leave-one-file-out (LOFO) over the natural files at 0.25):
+
+    | Method | Windows | P95 | Owner barred | Held-out TV | LOFO barred |
+    |---|---|---|---|---|---|
+    | 1 RMS −45 dBFS (today) | 120 / 93 | 0.246 | 14.5% | 0/80 · 3/43 | 35.3% |
+    | 2 Window ≥ 50% Silero | 39 / 38 | 0.248 | 15.5% | 0/80 · 9/43 | 40.4% |
+    | 3 Silero speech joined | 43 / 42 | 0.257 | 15.0% | 0/80 · 9/43 | 42.1% |
+    | 4 Energy frames joined | 59 / 52 | 0.266 | 14.0% | 0/80 · 8/43 | 43.2% |
+    | 4b Silero + energy joined | 41 / 41 | 0.258 | 16.0% | 0/80 · 9/43 | 43.8% |
+
+    No person fell to the fallback with any method (the natural files always give windows; with joining, every
+    `tentativa` gives none: < 3 s of speech). **None wins: the rule stays off.** Silero levels: `fala_livre` 89–90%
+    speech on the guided room's satellite (−33/−32 dBFS) but 47% on the other satellite (−30 dBFS); `sessao` 18–19% on both (guided session,
+    mostly waiting); `tentativa` 8–17%.
+  - **Calibration keeps the TV vectors** (`calibration/<sat>/<YYYYMMDD-HHMMSS>.json`, unit vectors, threshold,
+    result; last 10; also on refusal `out_of_range`; essentials backup includes them). Recompute and ceiling not built.
+  - Ceiling data (today's enrolment; TV accepted over 123 TV windows; owner barred: guided set / LOFO natural / attempt
+    files scored against the natural-file profile):
+    - ECAPA: 0.20 → 11.4% TV, 8.5 / 30.1 / 1.1%; 0.22 → 8.1%, 9.5 / 32.2 / 2.2%; **0.25 → 4.9%, 15.0 / 35.3 / 4.5%**;
+      0.28 → 1.6%, 17.0 / 38.7 / 5.6%; 0.30 → 0.8%, 19.0 / 41.4 / 7.9%; 0.35 → 0.8%, 25.5 / 47.6 / 9.0%; 0.40 → 0%,
+      38.0 / 53.4 / 19.1%.
+    - CAM++: 0.35 → 10.6%, 12.5 / 20.9 / 0.0%; **0.41 → 5.7%, 19.5 / 29.8 / 0.0%**; 0.44 → 2.4%, 24.5 / 33.6 / 1.1%;
+      0.47 → 0%, 31.0 / 36.6 / 2.2%; 0.50 → 0%, 37.0 / 38.7 / 4.5%.
+    - LOFO sits on another scale (≈ 35% at the shipped point; its test windows include the session's pauses), so a
+      relative rule "+5 points" must use a baseline of the same measure. +5 on either measure lands near 0.30 for
+      ECAPA (guided 19.0%, LOFO 40.3% at ≈ 0.295).

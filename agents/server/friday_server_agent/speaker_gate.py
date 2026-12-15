@@ -40,6 +40,8 @@ CAMPP_MODEL = os.path.join(BASE, "campplus_16k.onnx")  # only until the migratio
 MARKER = os.path.join(BASE, "model.json")
 ENROLL_DIR = os.path.join(BASE, "enroll")
 THRESH_DIR = os.path.join(BASE, "thresholds")
+CAL_DIR = os.path.join(BASE, "calibration")  # 15/12: the TV windows' vectors of each calibration (no audio)
+CAL_KEEP = 10                               # calibrations kept per satellite; the oldest go first
 STAMP_FILE = os.path.join(BASE, "enroll_state.json")
 WIN_S = 3.0
 HOP_S = 1.5
@@ -318,13 +320,31 @@ class SpeakerGate:
         best = [max(_cos(v, e) for e in effective) for v in vecs]
         new = _nearest_rank(best, CAL_PERCENTILE)
         _, _, _, cal_low, cal_high = self._limits()
-        if not cal_low <= new <= cal_high:
-            return refused("out_of_range", len(speech))
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        ok = cal_low <= new <= cal_high
+        try:  # 15/12: a later threshold recompute scores these TV windows against the profiles of that day
+            self._keep_tv_vectors(sat_id, vecs, stamp, new if ok else None, "stored" if ok else "out_of_range")
+        except OSError as err:
+            LOG.warning("speaker gate: calibration vectors not kept (%s)", type(err).__name__)
+        if not ok:
+            return refused("out_of_range", len(speech))
         with self._lock:
             _write_json(os.path.join(THRESH_DIR, sat_id + ".json"),
                         {"threshold": new, "calibrated_at": stamp, "windows": len(speech)})
         return {"result": "stored", "reason": None, "old": old, "new": new, "windows": len(speech)}
+
+    def _keep_tv_vectors(self, sat_id: str, vecs: list, stamp: str, threshold, result: str) -> None:
+        """One file per calibration, `calibration/<sat>/<YYYYMMDD-HHMMSS>.json`: the unit vectors of its speech windows
+        (the TV, nobody talking). Vectors only; the audio is never written. The last CAL_KEEP files stay."""
+        d = os.path.join(CAL_DIR, sat_id)
+        with self._lock:
+            _write_json(os.path.join(d, time.strftime("%Y%m%d-%H%M%S") + ".json"), {
+                "created": stamp, "model": self._kind(), "dim": len(vecs[0]),
+                "vectors": [[float(x) for x in v] for v in vecs],  # float(): numpy float32 breaks json
+                "threshold": threshold, "result": result})
+            old = sorted(n for n in os.listdir(d) if n.endswith(".json"))
+            for n in old[:max(0, len(old) - CAL_KEEP)]:
+                os.remove(os.path.join(d, n))
 
     def drift(self, sat_id: str) -> list[dict]:
         """Per person: cosine of the enrollment anchor against the effective profile, and the online window count."""

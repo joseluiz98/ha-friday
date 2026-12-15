@@ -91,13 +91,15 @@ Expected MK2 result (estimate, 134 h of owner labels): 0.25 or 0.3. At 0.3 the o
 
 - **Enrolment uses speech only.** A window enters the profile only if 50 % or more of it is speech (VAD).
   Reason: 136 of 213 enrolment windows had less than 50 % speech.
-  - The rule is in the code, but it is off. The server has no VAD yet. Until the owner approves a VAD, the RMS rule (−45 dBFS) stays.
-  - The fallback to the attempt files (no usable natural file) uses the same rule.
+  - The rule is in the code, but it is off. The RMS rule (−45 dBFS) stays.
+  - Reason (test, 15/12): Silero VAD did not do better. Whole-window reject and speech-only joining let more TV through (9/43 against 3/43, other session). Owner speech barred did not go down.
+  - The fallback to the attempt files (no usable natural file) uses the same rule. In the test, no person went to the fallback.
 - **Automatic gate threshold.** When the set of profiles changes, the VM calculates the threshold again that night.
   - It uses the TV windows of the room calibration against all current profiles.
   - Reason: each new profile gives the TV one more chance to match.
   - If the new threshold bars the owner's speech above a limit, the VM sends a notice. It does not apply the threshold.
-  - Not started (15/12). The VM keeps no TV windows of the calibration, and no owner speech outside the enrolment. The owner must decide these first.
+  - **Done (15/12):** each calibration keeps the ECAPA vectors of its TV windows in `calibration/<satellite>/<date>.json`. It keeps no audio. The VM keeps the last 10.
+  - Planned: the recompute and the limit. The owner decides the limit.
 - One threshold for each satellite, not one for each person. Reason: with little data, one shared value is more stable.
 
 ## 4. AutoVoice Learning
