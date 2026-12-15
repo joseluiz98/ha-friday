@@ -494,6 +494,18 @@ their tests.
 
 ### Task 13: Learned voices (model: opus)
 
+Part of **AutoVoice Learning** (owner's name, 15/12: all automatic voice learning, profile growth and learned voices).
+Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identity.md` 4.2–4.3):
+- A learned voice is **rebuilt each night from all its quiet-room windows of the last 30 days**; it never grows from
+  everyday turns (no `refine`: its anchor is only ~6 windows).
+- **A TV guard is required before this task ships.** In the 15/12 test the TV made clusters of 11–69 windows that only
+  the "2 days" rule stopped; the room report does not see the TV. The guard is designed and tested in this task.
+- New notice kind `voice_pending`: a cluster with ≥ 4 of 6 windows or ≥ 2 of 3 conversations that has not grown for
+  7 days. One notice; armed again only after the cluster grows. Text: "Estou quase aprendendo uma voz nova {onde}:
+  {janelas} trechos em {conversas} conversas, parada desde {data}."
+- When the set of profiles changes (a voice learned or merged), call the gate's threshold recompute hook (Task 11
+  follow-up "automatic gate threshold", not built yet: see Progress log 15/12).
+
 **Files:**
 - Create: `agents/server/friday_server_agent/learned_voices.py`, `tests/agents/test_learned_voices.py`
 - Modify: `agents/server/friday_server_agent/speaker_gate.py` (profiles = enrolled + learned; `enroll()` must not
@@ -516,7 +528,9 @@ their tests.
 - Notice texts: `voice_learned` → "Aprendi uma voz nova {onde} ({nome}): {janelas} trechos em {conversas} conversas,
   de {de} a {ate}."; `voice_merged` → "A voz que eu chamava de {nome} é de {pessoa}; juntei as duas."
 
-- [ ] **Step 1: Failing tests:** `test_turn_with_loud_room_report_is_not_collected` (gateway side),
+- [ ] **Step 1: Failing tests:** `test_learned_voice_rebuilt_nightly_from_quiet_windows_only`,
+  `test_learned_voice_is_not_refined`, `test_tv_cluster_never_becomes_a_voice` (guard),
+  `test_voice_pending_once_and_rearmed_on_growth`, `test_turn_with_loud_room_report_is_not_collected` (gateway side),
   `test_two_voices_in_a_turn_are_not_collected`, `test_profile_needs_six_windows_three_conversations_two_days`,
   `test_learned_profile_survives_enroll_pass`, `test_merge_on_enrolment_renames_and_notifies`,
   `test_expiry_after_30_days`, `test_no_audio_written` (no file under BASE contains PCM after `collect`),
@@ -529,9 +543,10 @@ their tests.
 ### Task 14: Telegram for voice notices (model: sonnet)
 
 **Files:**
+- Kinds sent to Telegram: `voice_learned`, `voice_merged`, `voice_pending` (Task 13) and `profiles_changed`.
 - Modify: `voice_gateway/canal_casa.py` and `voice_gateway/bot.py` (new route `POST /owner_alert {text}` with the same
   token check as `/satellite_alert`, sending to Telegram through the same function), `agents/server/
-  friday_server_agent/speaker_gate.py` or `learned_voices.py` (post `voice_learned`, `voice_merged`, `profiles_changed`
+  friday_server_agent/speaker_gate.py` or `learned_voices.py` (post `voice_learned`, `voice_merged`, `voice_pending`, `profiles_changed`
   to `http://127.0.0.1:7860/owner_alert`, like `announce.py` does with `/announce`).
 - Test: `voice_gateway/test_canal_casa.py`, `tests/agents/test_learned_voices.py`
 
@@ -779,3 +794,22 @@ their tests.
   rule would pick 0.7. Cause: small writes the spoken "Friday" as "Fred", "Freddie", "Frandy", "Fryden", "Frague",
   "Prade", "Franny", "Pragui"…; most "no-word" fires are owner calls (several labelled as calls in the 14/12 votes).
   The word list was not widened to land on a value (needs the owner). Scratch deleted.
+- **AutoVoice Learning, owner decisions and simulation (15/12).** Replay on the 04/12 guided set (ECAPA, threshold
+  0.25; one session refines, the other is held out; pairs are A3 · BCD):
+
+  | Rule | TV accepted, other session | Owner barred | TV accepted, same session |
+  |---|---|---|---|
+  | No learning | 3/43 · 3/80 | 15/71 · 15/129 | 3/80 · 3/43 |
+  | Old rule (running mean, cap 200) | 6/43 · 3/80 | 10/71 · 14/129 | 9/80 · 11/43 |
+  | Anchor 200 | 3/43 · 3/80 | 12/71 · 14/129 | 4/80 · 4/43 |
+
+  Rejected out of sample: TV direction removal, noise augmentation, AS-norm with TV windows only. Learned voices: a
+  profile from 6 clean windows does not fail with the TV on (bars ~4 points more owner speech than a full enrolment);
+  TV clusters of 11–69 windows, stopped only by the "2 days" rule. Margin is zero TV windows; one room, one day.
+  Implemented on this branch: **profile growth** (anchor N0 200 on the unit enrolment mean, update at ≥ threshold
+  + 0.05, weight clip((s − thr − 0.05)/0.10, 0.1, 1), an update that would take the profile under cosine 0.95 to the
+  anchor is skipped, not shrunk; old online state read as empty); **enrolment speech rule** coded behind an injected
+  VAD, off until a server VAD is approved (none on the server; cheapest: Silero 6.2 ONNX already in the vault, run with
+  the locked onnxruntime/numpy, one vault mapping to the server). **Automatic gate threshold not built:** the VM keeps no
+  TV windows of the calibration (the wav is scored and dropped) and has no owner speech outside the enrolment; owner
+  to decide the reference and the ceiling.

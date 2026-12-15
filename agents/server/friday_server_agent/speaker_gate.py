@@ -2,8 +2,8 @@
 
 Enrolls each person from the satellite's own XVF recordings (`<root>/<sat>/vozes/<person>/atual/*.wav`, never the
 mic folders, `reprovado`, `novo_*` or the Jabra ones) and scores a 1-3 s utterance by cosine similarity against the
-person's profile. A profile is the enrollment mean plus an online mean that `refine` keeps updating from windows that
-already match the person well. The model is SpeechBrain ECAPA (ONNX, `ecapa.py`) once `migrate_from_campp` has run and
+person's profile. A profile is normalise(N0 * e + sum of w_i * x_i): e is the unit enrolment mean (the anchor, N0 =
+200 windows), x_i the windows `refine` accepted with weight w_i (profile growth, owner 15/12). The model is SpeechBrain ECAPA (ONNX, `ecapa.py`) once `migrate_from_campp` has run and
 written `model.json`; until then (or if the migration aborted) the old CAM++ model and constants stay in use. The model
 and `onnxruntime`/`sherpa_onnx`/`numpy` are loaded lazily, so a missing model just means `available: False`.
 """
@@ -52,8 +52,13 @@ THRESHOLD_LO, THRESHOLD_HI = 0.15, 0.60  # M10: a hand-edited or corrupt file ca
 CAMPP_DEFAULT_THRESHOLD = 0.47           # CAM++ values, used only while CAM++ is still the model
 CAMPP_THRESHOLD_LO, CAMPP_THRESHOLD_HI = 0.30, 0.80
 REFINE_MARGIN = 0.05
-ONLINE_CAP = 200
-ALPHA = 1.0 / ONLINE_CAP
+# Profile growth (owner, 15/12; docs/how-it-works/voice-turns-and-identity.md 4.1). The old running mean (cap 200)
+# moved the profile to the room sound and the TV matched more; the anchor of 200 windows keeps it near the enrolment.
+ANCHOR_N0 = 200.0
+GROWTH_SPAN = 0.10              # weight = clip((score - threshold - REFINE_MARGIN) / GROWTH_SPAN, GROWTH_W_MIN, 1)
+GROWTH_W_MIN = 0.1
+ANCHOR_MIN_COS = 0.95           # an update that would take the profile under this cosine to e is skipped
+ENROLL_MIN_SPEECH = 0.5         # with a VAD: an enrolment window needs >= 50 % speech (136 of 213 had less, 15/12)
 _LOG_EVERY_S = 60.0
 _PERSON = re.compile(r"^(?![._])[^/\\\x00]{1,64}$")  # no path pieces, no dotfiles, no "_" program folders
 VOICES_ROOT = os.environ.get("FRIDAY_WAKEWORD_INCOMING", "/srv/wakeword-data/incoming")
@@ -160,13 +165,31 @@ def _read_profile(path: str) -> dict | None:
         return None
 
 
+def growth_weight(score: float, threshold: float) -> float:
+    """w = clip((score - threshold - 0.05) / 0.10, 0.1, 1): a window with a larger margin teaches more."""
+    return min(1.0, max(GROWTH_W_MIN, (score - threshold - REFINE_MARGIN) / GROWTH_SPAN))
+
+
+def _growth(profile: dict) -> tuple[list | None, float, int]:
+    """(weighted sum, weight total, window count) of the profile growth. Any other online state counts as empty: the
+    `{"mean": None, "n": 0}` that enrolment and the ECAPA migration write, and a running mean of the old rule (it was
+    the drift this rule replaces, so it is dropped, not converted)."""
+    online = profile.get("online")
+    if not isinstance(online, dict) or not online.get("sum"):
+        return None, 0.0, 0
+    return online["sum"], float(online.get("w") or 0.0), int(online.get("n") or 0)
+
+
+def _with_growth(anchor: list, total: list | None) -> list:
+    e = _norm(anchor)
+    if not total:
+        return e
+    return _norm([ANCHOR_N0 * a + b for a, b in zip(e, total)])
+
+
 def _effective(profile: dict) -> list:
-    """Enrollment anchor plus the online mean once it has at least one window."""
-    online = profile.get("online") or {}
-    mean = online.get("mean")
-    if int(online.get("n") or 0) >= 1 and mean:
-        return _norm([a + b for a, b in zip(profile["vector"], mean)])
-    return profile["vector"]
+    """normalise(200 * e + sum of w_i * x_i), e = the unit enrolment mean. The one formula of score, calibrate, refine."""
+    return _with_growth(profile["vector"], _growth(profile)[0])
 
 
 def _write_json(path: str, data: dict) -> None:
@@ -178,8 +201,11 @@ def _write_json(path: str, data: dict) -> None:
 
 
 class SpeakerGate:
-    def __init__(self, extractor_factory: Callable[[str], Extractor] | None = None, model: str | None = None):
+    def __init__(self, extractor_factory: Callable[[str], Extractor] | None = None, model: str | None = None,
+                 speech_fraction: Callable[[list], float] | None = None):
         self._factory = extractor_factory
+        # 15/12: an enrolment window needs >= 50 % speech by VAD. None (today: the server has no VAD) keeps the RMS rule.
+        self._speech_fraction = speech_fraction
         self._model = model  # None: follow the marker; "ecapa" forces it (the migration's own re-enrolment)
         self._extractor: Extractor | None = None
         self._loaded: str | None = None
@@ -247,9 +273,10 @@ class SpeakerGate:
                 # `_negativos`, `_cache`: the voice-learning program's own folders, not people
                 if person.startswith("_") or not _PERSON.match(person) or not os.path.isdir(pdir):
                     continue
-                embs, mtime = _colher_embeddings(pdir, _enroll_names(pdir), ext)
+                vad = self._speech_fraction
+                embs, mtime = _colher_embeddings(pdir, _enroll_names(pdir), ext, vad)
                 if not embs:  # 05/12: natural files unreadable or all silence: the tentativas still enroll the person
-                    embs, mtime = _colher_embeddings(pdir, _todos_os_wavs(pdir), ext)
+                    embs, mtime = _colher_embeddings(pdir, _todos_os_wavs(pdir), ext, vad)  # same speech rule
                 if not embs:
                     continue
                 vec = _mean(embs)
@@ -304,10 +331,9 @@ class SpeakerGate:
         thr = self.threshold(sat_id)
         out = []
         for person, prof in sorted(self._profiles(sat_id).items()):
-            online = prof.get("online") or {}
             out.append({"sat": sat_id, "person": person,
                         "cos": round(_cos(prof["vector"], _effective(prof)), 4),
-                        "online_n": int(online.get("n") or 0), "threshold": thr})
+                        "online_n": _growth(prof)[2], "threshold": thr})
         return out
 
     def _profiles(self, sat_id: str) -> dict[str, dict]:
@@ -338,7 +364,9 @@ class SpeakerGate:
                 "score": scores[best] if best else None, "threshold": thr}
 
     def refine(self, sat_id: str, person: str, pcm16: bytes) -> bool:
-        """Fold one window into the person's online mean, only if it already matches them well."""
+        """Profile growth: add one window, weighted by its margin, only if it scores >= threshold + 0.05 and the new
+        profile keeps cosine >= 0.95 to the anchor. An update that would break the 0.95 is skipped, not shrunk: a
+        window nearer to the anchor still passes, so the profile never freezes. Only enrolled people (ENROLL_DIR)."""
         if not self.available or not _PERSON.match(person):
             return False
         path = os.path.join(ENROLL_DIR, sat_id, person + ".json")
@@ -347,18 +375,18 @@ class SpeakerGate:
             if prof is None or "vector" not in prof:
                 return False
             emb = _norm(self._embed(_pcm_to_floats(pcm16)))
-            if len(prof["vector"]) != len(emb) or _cos(emb, _effective(prof)) < self.threshold(sat_id) + REFINE_MARGIN:
+            if len(prof["vector"]) != len(emb):
                 return False
-            online = prof.get("online") or {}
-            n, mean = int(online.get("n") or 0), online.get("mean")
-            if n == 0 or not mean:
-                mean, n = emb, 1
-            elif n < ONLINE_CAP:
-                mean = [(m * n + e) / (n + 1) for m, e in zip(mean, emb)]
-                n += 1
-            else:
-                mean = [m * (1 - ALPHA) + e * ALPHA for m, e in zip(mean, emb)]
-            prof["online"] = {"mean": mean, "n": n}
+            thr = self.threshold(sat_id)
+            sc = _cos(emb, _effective(prof))
+            if sc < thr + REFINE_MARGIN:
+                return False
+            total, w_total, n = _growth(prof)
+            w = growth_weight(sc, thr)
+            total = [t + w * x for t, x in zip(total or [0.0] * len(emb), emb)]
+            if _cos(prof["vector"], _with_growth(prof["vector"], total)) < ANCHOR_MIN_COS:
+                return False
+            prof["online"] = {"sum": total, "w": w_total + w, "n": n + 1}
             _write_json(path, prof)
         return True
 
@@ -386,8 +414,9 @@ def sats_with_voices(voices_root: str = VOICES_ROOT) -> list[str]:
     return [n for n in names if SAT_ID.match(n) and os.path.isdir(os.path.join(voices_root, n, "vozes"))]
 
 
-def _colher_embeddings(pdir: str, nomes: list[str], ext) -> tuple[list, float]:
-    """Embeddings of the voiced windows of `nomes` (files of `pdir`), and the newest mtime of the files it could read."""
+def _colher_embeddings(pdir: str, nomes: list[str], ext, speech_fraction=None) -> tuple[list, float]:
+    """Embeddings of the voiced windows of `nomes` (files of `pdir`), and the newest mtime of the files it could read.
+    With `speech_fraction` (a VAD), a window also needs ENROLL_MIN_SPEECH of speech."""
     embs: list = []
     mtime = 0.0
     for n in nomes:
@@ -398,7 +427,8 @@ def _colher_embeddings(pdir: str, nomes: list[str], ext) -> tuple[list, float]:
             LOG.warning("speaker gate enroll: skipped a file (%s)", type(err).__name__)
             continue
         mtime = max(mtime, os.path.getmtime(path))
-        embs.extend(_norm(list(ext(w))) for w in _windows(samples) if _is_speech(w, ENROLL_MIN_DBFS))
+        embs.extend(_norm(list(ext(w))) for w in _windows(samples) if _is_speech(w, ENROLL_MIN_DBFS)
+                    and (speech_fraction is None or speech_fraction(w) >= ENROLL_MIN_SPEECH))
     return embs, mtime
 
 

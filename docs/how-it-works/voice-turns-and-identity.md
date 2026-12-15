@@ -91,22 +91,28 @@ Expected MK2 result (estimate, 134 h of owner labels): 0.25 or 0.3. At 0.3 the o
 
 - **Enrolment uses speech only.** A window enters the profile only if 50 % or more of it is speech (VAD).
   Reason: 136 of 213 enrolment windows had less than 50 % speech.
+  - The rule is in the code, but it is off. The server has no VAD yet. Until the owner approves a VAD, the RMS rule (−45 dBFS) stays.
+  - The fallback to the attempt files (no usable natural file) uses the same rule.
 - **Automatic gate threshold.** When the set of profiles changes, the VM calculates the threshold again that night.
   - It uses the TV windows of the room calibration against all current profiles.
   - Reason: each new profile gives the TV one more chance to match.
   - If the new threshold bars the owner's speech above a limit, the VM sends a notice. It does not apply the threshold.
+  - Not started (15/12). The VM keeps no TV windows of the calibration, and no owner speech outside the enrolment. The owner must decide these first.
 - One threshold for each satellite, not one for each person. Reason: with little data, one shared value is more stable.
 
 ## 4. AutoVoice Learning
 
 ### 4.1 Profile growth (people with guided enrolment)
 
-**Planned** (owner, 15/12). The enrolment is a strong anchor.
+**Done** (owner, 15/12). The enrolment is a strong anchor.
 
 - Profile = normalise(200 × enrolment + Σ wᵢ × windowᵢ).
 - A window teaches the profile only if its score ≥ gate threshold + 0.05.
 - Weight wᵢ = clip((score − threshold − 0.05) / 0.10, 0.1, 1). A window with a larger margin teaches more.
-- Safety: the profile stays at cosine ≥ 0.95 from the enrolment.
+- Safety: the profile stays at cosine ≥ 0.95 from the enrolment. The VM skips a window that breaks this limit.
+  It does not make the window smaller. A window nearer to the enrolment can still teach the profile.
+- Only people with guided enrolment grow. A learned voice does not grow (4.2).
+- After the ECAPA migration, growth starts at zero. Growth of the old rule is not used.
 
 Why: the old rule (running mean) moved the profile to the room sound. Then the TV matched more.
 
