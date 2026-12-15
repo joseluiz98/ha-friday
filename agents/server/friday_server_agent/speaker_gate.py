@@ -1,10 +1,11 @@
-"""Speaker-embedding gate, server backend (spec 2026-11-26-two-beam-listening D7; TV-proof spec, CAM++).
+"""Speaker-embedding gate, server backend (spec 2026-11-26-two-beam-listening D7; TV-proof spec; ECAPA since v0.5.0).
 
 Enrolls each person from the satellite's own XVF recordings (`<root>/<sat>/vozes/<person>/atual/*.wav`, never the
 mic folders, `reprovado`, `novo_*` or the Jabra ones) and scores a 1-3 s utterance by cosine similarity against the
 person's profile. A profile is the enrollment mean plus an online mean that `refine` keeps updating from windows that
-already match the person well. Still shadow: nothing here decides anything yet. The model and `sherpa_onnx`/`numpy`
-are loaded lazily, so a missing model just means `available: False`.
+already match the person well. The model is SpeechBrain ECAPA (ONNX, `ecapa.py`) once `migrate_from_campp` has run and
+written `model.json`; until then (or if the migration aborted) the old CAM++ model and constants stay in use. The model
+and `onnxruntime`/`sherpa_onnx`/`numpy` are loaded lazily, so a missing model just means `available: False`.
 """
 from __future__ import annotations
 
@@ -12,12 +13,14 @@ import argparse
 import asyncio
 import base64
 import binascii
+import hashlib
 import io
 import json
 import logging
 import math
 import os
 import re
+import shutil
 import struct
 import sys
 import threading
@@ -31,15 +34,23 @@ from friday_agent_core.notices import Outbox
 
 LOG = logging.getLogger("friday_server_agent.speaker_gate")
 BASE = os.environ.get("FRIDAY_SPEAKER_GATE_DIR", "/srv/friday/state/speaker-gate")
-MODEL = os.path.join(BASE, "campplus_16k.onnx")
+MODEL = os.path.join(BASE, "ecapa_voxceleb.onnx")       # vault: server/models/ecapa_voxceleb.onnx
+MODEL_SHA256 = "941dfb10eceec74f5b6d031b914ba43653ac29e4596598700b29f921c7664208"
+CAMPP_MODEL = os.path.join(BASE, "campplus_16k.onnx")  # only until the migration has run (or after it aborted)
+MARKER = os.path.join(BASE, "model.json")
 ENROLL_DIR = os.path.join(BASE, "enroll")
 THRESH_DIR = os.path.join(BASE, "thresholds")
+STAMP_FILE = os.path.join(BASE, "enroll_state.json")
 WIN_S = 3.0
 HOP_S = 1.5
 RATE = 16000
 MIN_S, MAX_S = 0.5, 3.0
-DEFAULT_THRESHOLD = 0.47
-THRESHOLD_LO, THRESHOLD_HI = 0.30, 0.80  # M10: a hand-edited or corrupt file cannot drop every follow-up
+# ECAPA, fitted on the 04/12 guided set (Task 11, 15/12): the 95th percentile of the best score over the 123 TV-only
+# windows was 0.2465 (0.25 shipped, owner); the clamps are an estimate around it (per-session 0.23-0.27).
+DEFAULT_THRESHOLD = 0.25
+THRESHOLD_LO, THRESHOLD_HI = 0.15, 0.60  # M10: a hand-edited or corrupt file cannot drop every follow-up
+CAMPP_DEFAULT_THRESHOLD = 0.47           # CAM++ values, used only while CAM++ is still the model
+CAMPP_THRESHOLD_LO, CAMPP_THRESHOLD_HI = 0.30, 0.80
 REFINE_MARGIN = 0.05
 ONLINE_CAP = 200
 ALPHA = 1.0 / ONLINE_CAP
@@ -51,7 +62,8 @@ ENROLL_NATURAL_PREFIXES = ("sessao", "fala_livre")  # lowercase; enrollment pref
 ENROLL_MIN_DBFS = -45.0         # enrollment keeps only windows at RMS >= -45 dBFS (silence and breath are not voice)
 CAL_MIN_SPEECH = 20             # fewer speech windows than this: no calibration
 CAL_PERCENTILE = 0.95
-CAL_LOW, CAL_HIGH = 0.30, 0.80  # a 95th percentile outside this band is refused (out_of_range)
+CAL_LOW, CAL_HIGH = 0.15, 0.60  # a 95th percentile outside this band is refused (out_of_range); ECAPA scale
+CAMPP_CAL_LOW, CAMPP_CAL_HIGH = 0.30, 0.80
 CAL_MAX_S = 120.0               # calibration wav: at most two minutes
 DRIFT_LOG_KEY = "speaker_gate_drift"
 
@@ -59,6 +71,13 @@ Extractor = Callable[[list], list]
 
 
 def _default_factory(model: str) -> Extractor:
+    """ECAPA: numpy filterbanks + the ONNX network, 192-d vectors."""
+    from . import ecapa  # noqa: PLC0415
+
+    return ecapa.extractor(model)
+
+
+def _campp_factory(model: str) -> Extractor:
     import numpy as np  # noqa: PLC0415  (never at module top: CI has no sherpa-onnx)
     import sherpa_onnx  # noqa: PLC0415
 
@@ -85,6 +104,15 @@ def _mean(vs: list) -> list:
 
 def _cos(a: list, b: list) -> float:
     return sum(x * y for x, y in zip(_norm(a), _norm(b)))
+
+
+def active_model() -> str:
+    """"ecapa" once the migration wrote the marker, else "campp"."""
+    try:
+        with open(MARKER) as f:
+            return "ecapa" if json.load(f).get("model") == "ecapa" else "campp"
+    except (OSError, ValueError, AttributeError):
+        return "campp"
 
 
 def _windows(samples: list) -> list:
@@ -150,20 +178,30 @@ def _write_json(path: str, data: dict) -> None:
 
 
 class SpeakerGate:
-    def __init__(self, extractor_factory: Callable[[str], Extractor] | None = None):
-        self._factory = extractor_factory or _default_factory
+    def __init__(self, extractor_factory: Callable[[str], Extractor] | None = None, model: str | None = None):
+        self._factory = extractor_factory
+        self._model = model  # None: follow the marker; "ecapa" forces it (the migration's own re-enrolment)
         self._extractor: Extractor | None = None
+        self._loaded: str | None = None
         self._lock = threading.Lock()  # enroll and refine rewrite the same profile files
         self._ext_lock = threading.Lock()  # M2: one load of the model, even with concurrent first scores
 
+    def _kind(self) -> str:
+        return self._model or active_model()
+
+    def _path(self) -> str:
+        return MODEL if self._kind() == "ecapa" else CAMPP_MODEL
+
     @property
     def available(self) -> bool:
-        return os.path.isfile(MODEL)
+        return os.path.isfile(self._path())
 
     def _ext(self) -> Extractor:
         with self._ext_lock:
-            if self._extractor is None:
-                self._extractor = self._factory(MODEL)
+            path = self._path()
+            if self._extractor is None or self._loaded != path:
+                factory = self._factory or (_default_factory if self._kind() == "ecapa" else _campp_factory)
+                self._extractor, self._loaded = factory(path), path
             return self._extractor
 
     def warm(self) -> None:
@@ -179,15 +217,22 @@ class SpeakerGate:
         ext = self._ext()
         return _mean([_norm(list(ext(w))) for w in _windows(samples)])
 
+    def _limits(self) -> tuple[float, float, float, float, float]:
+        """(default, clamp low, clamp high, calibration low, calibration high) of the model in use."""
+        if self._kind() == "ecapa":
+            return DEFAULT_THRESHOLD, THRESHOLD_LO, THRESHOLD_HI, CAL_LOW, CAL_HIGH
+        return CAMPP_DEFAULT_THRESHOLD, CAMPP_THRESHOLD_LO, CAMPP_THRESHOLD_HI, CAMPP_CAL_LOW, CAMPP_CAL_HIGH
+
     def threshold(self, sat_id: str) -> float:
+        default, lo, hi, _, _ = self._limits()
         try:
             with open(os.path.join(THRESH_DIR, sat_id + ".json")) as f:
                 valor = float(json.load(f)["threshold"])
         except (OSError, ValueError, KeyError, TypeError):
-            return DEFAULT_THRESHOLD
+            return default
         if not math.isfinite(valor):  # M10: NaN e inf valem como o limiar inicial
-            return DEFAULT_THRESHOLD
-        return min(THRESHOLD_HI, max(THRESHOLD_LO, valor))
+            return default
+        return min(hi, max(lo, valor))
 
     def enroll(self, sat_id: str, voices_root: str) -> dict[str, int]:
         root = os.path.join(voices_root, sat_id, "vozes")
@@ -239,9 +284,14 @@ class SpeakerGate:
             return refused("too_few_speech_windows", len(speech))
         ext = self._ext()
         effective = [_effective(p) for p in profiles.values()]
-        best = [max(_cos(_norm(list(ext(w))), e) for e in effective) for w in speech]
+        vecs = [_norm(list(ext(w))) for w in speech]
+        effective = [e for e in effective if len(e) == len(vecs[0])]  # a profile of another model is never compared
+        if not effective:
+            return refused("no_profiles", 0)
+        best = [max(_cos(v, e) for e in effective) for v in vecs]
         new = _nearest_rank(best, CAL_PERCENTILE)
-        if not CAL_LOW <= new <= CAL_HIGH:
+        _, _, _, cal_low, cal_high = self._limits()
+        if not cal_low <= new <= cal_high:
             return refused("out_of_range", len(speech))
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         with self._lock:
@@ -282,7 +332,7 @@ class SpeakerGate:
         scores: dict[str, float] = {}
         if profiles:
             emb = self._embed(_pcm_to_floats(pcm16))
-            scores = {p: _cos(emb, _effective(prof)) for p, prof in profiles.items()}
+            scores = {p: _cos(emb, _effective(prof)) for p, prof in profiles.items() if len(prof["vector"]) == len(emb)}
         best = max(scores, key=scores.get) if scores else None
         return {"available": True, "scores": scores, "best": best,
                 "score": scores[best] if best else None, "threshold": thr}
@@ -297,7 +347,7 @@ class SpeakerGate:
             if prof is None or "vector" not in prof:
                 return False
             emb = _norm(self._embed(_pcm_to_floats(pcm16)))
-            if _cos(emb, _effective(prof)) < self.threshold(sat_id) + REFINE_MARGIN:
+            if len(prof["vector"]) != len(emb) or _cos(emb, _effective(prof)) < self.threshold(sat_id) + REFINE_MARGIN:
                 return False
             online = prof.get("online") or {}
             n, mean = int(online.get("n") or 0), online.get("mean")
@@ -314,6 +364,8 @@ class SpeakerGate:
 
 
 _last_log = [0.0]
+_migrating = threading.Event()  # the enrollment loop waits while the migration rewrites the profiles
+_migration_gen = [0]            # bumped by a migration: the loop forgets its stamps and enrols every satellite again
 
 
 def _log_error(err: Exception) -> None:
@@ -417,10 +469,13 @@ async def enroll_pass(gate: SpeakerGate, outbox: Outbox, sats: list, voices_root
                       today: str | None = None, stamp_file: str | None = None) -> None:
     """One pass: re-enroll the satellites whose voices changed, notice a changed set of people, log drift once a day.
     `state["stamps"]` holds the stamp of each satellite's last enrollment (JSON text); `stamp_file` keeps it on disk."""
-    if not gate.available:
+    if not gate.available or _migrating.is_set():
         return
     today = today or time.strftime("%Y-%m-%d")
     stamps = state.setdefault("stamps", {})
+    if state.get("gen", 0) != _migration_gen[0]:
+        state["gen"] = _migration_gen[0]
+        stamps.clear()
     drift = state.setdefault("drift", {})
     for sat in sats:
         try:
@@ -443,7 +498,7 @@ async def enroll_pass(gate: SpeakerGate, outbox: Outbox, sats: list, voices_root
 
 async def enroll_loop(gate: SpeakerGate, outbox: Outbox, sats_fn: Callable[[], list], every_s: float = 3600,
                       voices_root: str = VOICES_ROOT, stamp_file: str | None = None) -> None:
-    stamp_file = stamp_file or os.path.join(BASE, "enroll_state.json")
+    stamp_file = stamp_file or STAMP_FILE
     state: dict = {"stamps": load_stamps(stamp_file)}
     while True:
         try:
@@ -452,6 +507,86 @@ async def enroll_loop(gate: SpeakerGate, outbox: Outbox, sats_fn: Callable[[], l
             sats = []
         await enroll_pass(gate, outbox, sats, voices_root, state, stamp_file=stamp_file)
         await asyncio.sleep(every_s)
+
+
+def _sha_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _backup_base(today: str) -> str:
+    """Copy the whole BASE folder next to it and check every file (size + SHA-256). Raises OSError on any failure."""
+    root = os.path.join(os.path.dirname(BASE.rstrip("/")), "speaker-gate-backup-campp-" + today)
+    dest, n = root, 1
+    while os.path.exists(dest):  # a re-run after an abort never writes into (or deletes) an earlier backup
+        n += 1
+        dest = "%s-%d" % (root, n)
+    shutil.copytree(BASE, dest, symlinks=True)
+    for here, _dirs, files in os.walk(BASE):
+        for name in files:
+            src = os.path.join(here, name)
+            copy = os.path.join(dest, os.path.relpath(src, BASE))
+            if os.path.islink(src):
+                continue
+            if os.path.getsize(copy) != os.path.getsize(src) or _sha_file(copy) != _sha_file(src):
+                raise OSError("backup differs: " + os.path.relpath(src, BASE))
+    return dest
+
+
+def migrate_from_campp(sat_ids: list[str], voices_root: str = VOICES_ROOT, today: str | None = None,
+                       gate: SpeakerGate | None = None) -> str:
+    """Move the gate from CAM++ to ECAPA once (spec 2026-12-14 Part 5). Order: check the ECAPA model, back up and verify
+    the whole BASE folder, move `thresholds/*.json` to `.campp`, remove the CAM++ profiles and the enrollment stamps,
+    re-enrol every satellite with ECAPA, write the marker last. Any failure before the profiles change keeps CAM++.
+    Returns "done" (already migrated), "no_model", "backup_failed" or "migrated"."""
+    if active_model() == "ecapa":
+        return "done"
+    _migrating.set()
+    try:
+        return _migrate(sat_ids, voices_root, today, gate)
+    finally:
+        _migrating.clear()
+
+
+def _migrate(sat_ids, voices_root, today, gate) -> str:
+    try:
+        ok = os.path.isfile(MODEL) and _sha_file(MODEL) == MODEL_SHA256
+    except OSError:
+        ok = False
+    if not ok:
+        LOG.warning("speaker gate: ECAPA model missing or wrong hash; CAM++ stays")
+        return "no_model"
+    if os.path.isdir(BASE):
+        try:
+            dest = _backup_base(today or time.strftime("%Y%m%d"))
+        except (OSError, shutil.Error) as err:
+            LOG.error("speaker gate: CAM++ backup failed (%s); migration aborted, CAM++ stays", type(err).__name__)
+            return "backup_failed"
+        LOG.info("speaker gate: CAM++ state backed up to %s", dest)
+    if os.path.isdir(THRESH_DIR):
+        for fn in os.listdir(THRESH_DIR):
+            if fn.endswith(".json"):
+                os.replace(os.path.join(THRESH_DIR, fn), os.path.join(THRESH_DIR, fn[:-5] + ".campp"))
+    if os.path.isdir(ENROLL_DIR):
+        for sat in os.listdir(ENROLL_DIR):
+            d = os.path.join(ENROLL_DIR, sat)
+            for fn in os.listdir(d) if os.path.isdir(d) else []:
+                if fn.endswith(".json"):
+                    os.remove(os.path.join(d, fn))
+    if os.path.exists(STAMP_FILE):
+        os.remove(STAMP_FILE)  # every satellite enrols again in the loop, even one whose re-enrolment fails here
+    g = gate or SpeakerGate(model="ecapa")
+    for sat in sat_ids:
+        try:
+            g.enroll(sat, voices_root)
+        except Exception as err:  # noqa: BLE001 - no profile = fail open; the enrollment loop retries
+            LOG.warning("speaker gate: ECAPA re-enrolment failed for a satellite (%s)", type(err).__name__)
+    _write_json(MARKER, {"model": "ecapa"})
+    _migration_gen[0] += 1
+    return "migrated"
 
 
 def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Outbox | None = None,

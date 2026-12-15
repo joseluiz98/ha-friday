@@ -33,6 +33,19 @@ if [ -f "$ROOT/state/skills/skills.json" ]; then
   cp "$ROOT/state/skills/skills.json" "$W/tree/state/skills/skills.json"
 fi
 
+# Portão de voz (v0.5.0, dono 14/12): perfis, limiares, o marcador do modelo e as cópias do CAM++ guardadas na migração
+# para o ECAPA. Vetores de voz são dado biométrico (a cópia do Drive é privada); os modelos .onnx ficam fora.
+for d in "$ROOT/state/speaker-gate" "$ROOT"/state/speaker-gate-backup-campp-*; do
+  [ -d "$d" ] || continue
+  n=$(basename "$d"); mkdir -p "$W/tree/state/$n"
+  if [ "$n" = speaker-gate ]; then
+    for x in enroll thresholds model.json; do [ -e "$d/$x" ] && cp -a "$d/$x" "$W/tree/state/$n/"; done
+  else
+    (cd "$d" && find . -type f ! -name '*.onnx' -print | while read -r f; do
+       mkdir -p "$W/tree/state/$n/$(dirname "$f")"; cp -p "$f" "$W/tree/state/$n/$f"; done)
+  fi
+done
+
 jq 'def secret: test("token|secret|password|apikey|api_key"; "i");
     walk(if type == "object" then with_entries(if (.key | secret) and (.value | type) == "string"
          then .value = "REDACTED" else . end) else . end)' "$OC/openclaw.json" > "$S/openclaw.json"

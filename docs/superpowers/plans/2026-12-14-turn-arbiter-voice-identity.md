@@ -412,10 +412,10 @@ new `server/image/test_lock_used.sh`.
 - Rollback note for `docs/release-notes/v0.5.0.md` and `friday-producao.md`: stop the server agent, move `BASE` aside,
   copy the backup folder back to `BASE`, roll the release back, start the agent.
 
-- [ ] **Step 1 (controller + implementer, VM):** export; for every vector in `/srv/nobackup/voicelock2/gui2.pkl`
+- [x] **Step 1 (controller + implementer, VM):** export; for every vector in `/srv/nobackup/voicelock2/gui2.pkl`
   (ECAPA from SpeechBrain), the ONNX path gives cosine ≥ 0.999 on the same audio. Fail → use PyTorch CPU in the server
   agent environment instead and note the size.
-- [ ] **Step 2 (VM):** fit the threshold: 95th percentile of the best score over the TV-only windows of 04/12 with the
+- [x] **Step 2 (VM):** fit the threshold: 95th percentile of the best score over the TV-only windows of 04/12 with the
   ECAPA profiles; at that threshold report the owner's barred % (same/other position) for ECAPA and CAM++ (CAM++ at its
   own 95th percentile). Pass = ECAPA bars fewer. Fail → stop and report.
 - **Self-calibration and profile growth stay (owner, 14/12):** `refine` (online mean, ONLINE_CAP 200) and
@@ -426,15 +426,15 @@ new `server/image/test_lock_used.sh`.
 - **Essentials backup:** `server/essentials/essentials_backup.sh` also copies `state/speaker-gate/enroll/`,
   `thresholds/`, `model.json` and every `state/speaker-gate-backup-campp-*/` except the `.onnx` models (owner OK,
   14/12; voice vectors are biometric data, the Drive copy is private).
-- [ ] **Step 2b (VM):** replay refine over the owner's accepted windows of 04/12 in time order with ECAPA: the profile's
+- [x] **Step 2b (VM):** replay refine over the owner's accepted windows of 04/12 in time order with ECAPA: the profile's
   score on held-out owner windows must not drop and TV acceptance must not rise. Fail → stop and report.
-- [ ] **Step 3: Failing tests:** `test_refine_updates_online_mean_with_ecapa_vectors`,
+- [x] **Step 3: Failing tests:** `test_refine_updates_online_mean_with_ecapa_vectors`,
   `test_calibrate_writes_threshold_from_ecapa_scores`, `test_essentials_backup_includes_speaker_gate_state`,
   `test_migration_backs_up_and_verifies_before_changing`,
   `test_migration_aborts_and_keeps_campp_if_backup_fails`, `test_migration_moves_campp_thresholds_aside`,
   `test_migration_runs_once`,
   `test_threshold_defaults_to_fitted_ecapa_value`, `test_clamps_follow_ecapa_range`.
-- [ ] **Step 4:** Implement; run `bash scripts/test.sh` (agents suite on the VM). Commit `feat(voice): ECAPA speaker
+- [x] **Step 4:** Implement; run `bash scripts/test.sh` (agents suite on the VM). Commit `feat(voice): ECAPA speaker
   check`.
 
 ### Task 11b: Wake word thresholds chosen for real rooms (model: opus)
@@ -725,3 +725,14 @@ their tests.
     room, not TV absorbed); held-out BCD stays 3.8%. Same session: TV accepted 7.0% → 25.6% (A3) and 3.8% → 11.2%.
     Fail by the plan's rule. **CAM++ in production does the same** under the same replay: held-out A3 2.3% → 4.7%, same
     session 2.3% → 25.6% / 7.5% → 11.2%. Nothing implemented beyond the export tool; no threshold constants changed.
+- **Task 11 resumed (15/12), owner decision:** ship ECAPA with threshold **0.25** despite Step 2b (CAM++ drifts the same
+  way under the same replay; a separate analysis of the online-learning drift lands its fix after this task, refine and
+  calibrate untouched here, refine margin stays 0.05). Clamps `THRESHOLD_LO/HI` and `CAL_LOW/HIGH` **0.15–0.60 are the
+  implementer's estimate** around the fitted value (per session 0.23–0.27, bootstrap 0.21–0.27), not fixed by data.
+  Step 1 re-checked under the shipped pin (Python 3.13, onnxruntime 1.24.4, the agent lock): 806/806 vectors, min
+  cosine 1.000000, 254 ms per 3 s window at one thread. The ONNX (sha256 `941dfb10…7664208`, 83,404,704 bytes; the
+  export is byte-identical on re-run) is in the vault as `server/models/ecapa_voxceleb.onnx`; `agents/server/install.sh`
+  (manual deploy and OTA) and `tools/speaker_gate/fetch_model.sh` copy it to `BASE`. Until `model.json` says `ecapa`
+  the gate keeps CAM++ (model and its 0.47 / 0.30–0.80 values); profiles of another dimension are never compared; the
+  enrollment loop pauses during the migration and enrols every satellite again after it. Rollback in the v0.5.0 notes
+  and `friday-producao.md`.

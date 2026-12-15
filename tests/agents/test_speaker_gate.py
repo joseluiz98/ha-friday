@@ -35,9 +35,14 @@ def _fake(model):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(sg, "BASE", str(tmp_path))
     monkeypatch.setattr(sg, "MODEL", str(tmp_path / "m.onnx"))
+    monkeypatch.setattr(sg, "CAMPP_MODEL", str(tmp_path / "campp.onnx"))
+    monkeypatch.setattr(sg, "MARKER", str(tmp_path / "model.json"))
+    monkeypatch.setattr(sg, "STAMP_FILE", str(tmp_path / "enroll_state.json"))
     monkeypatch.setattr(sg, "ENROLL_DIR", str(tmp_path / "enroll"))
     monkeypatch.setattr(sg, "THRESH_DIR", str(tmp_path / "thresholds"))
+    (tmp_path / "model.json").write_text('{"model": "ecapa"}')  # migrated: ECAPA is the model of these tests
     return tmp_path
 
 
@@ -166,10 +171,10 @@ def test_score_picks_best_person(env):
     assert gate.score("sat-bbbbbb", _pcm(1))["best"] is None
 
 
-def test_score_returns_threshold_default_047(env):
+def test_threshold_defaults_to_fitted_ecapa_value(env):
     (env / "m.onnx").write_bytes(b"x")
     _profile(env, "ana", [1.0, 0.0])
-    assert sg.SpeakerGate(_fake).score(SAT, _pcm(1, 3.0))["threshold"] == 0.47
+    assert sg.SpeakerGate(_fake).score(SAT, _pcm(1, 3.0))["threshold"] == 0.25
 
 
 def test_threshold_reads_per_satellite_file(env):
@@ -178,13 +183,13 @@ def test_threshold_reads_per_satellite_file(env):
     (d / (SAT + ".json")).write_text(json.dumps({"threshold": 0.6, "calibrated_at": "x", "windows": 10}))
     gate = sg.SpeakerGate(_fake)
     assert gate.threshold(SAT) == 0.6
-    assert gate.threshold("sat-bbbbbb") == 0.47
+    assert gate.threshold("sat-bbbbbb") == 0.25
 
 
 def test_refine_ignores_window_below_threshold_plus_005(env):
     (env / "m.onnx").write_bytes(b"x")
     path = _profile(env, "ana", [1.0, 0.0])
-    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(2)) is False  # cos 0.0 < 0.52
+    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(2)) is False  # cos 0.0 < 0.30
     assert json.loads(path.read_text())["online"]["n"] == 0
 
 
@@ -192,7 +197,7 @@ def test_refine_moves_profile_but_keeps_enroll_anchor(env):
     (env / "m.onnx").write_bytes(b"x")
     path = _profile(env, "ana", [1.0, 0.0])
     gate = sg.SpeakerGate(_fake)
-    assert gate.refine(SAT, "ana", _pcm(1)) is True  # cos 1.0 >= 0.52
+    assert gate.refine(SAT, "ana", _pcm(1)) is True  # cos 1.0 >= 0.30
     data = json.loads(path.read_text())
     assert data["vector"] == pytest.approx([1.0, 0.0])
     assert data["online"]["n"] == 1
@@ -350,14 +355,14 @@ def test_nearest_rank_percentile():
     assert sg._nearest_rank(vals, 0.95) == _nearest(vals, 0.95) == vals[37]
 
 
-def test_calibrate_sets_95th_percentile(env):
+def test_calibrate_writes_threshold_from_ecapa_scores(env):
     (env / "m.onnx").write_bytes(b"x")
     _profile(env, "ana", [1.0, 0.0])
-    scores = [0.5 + 0.005 * i for i in range(39)]
+    scores = [0.2 + 0.005 * i for i in range(39)]  # ECAPA scale: the 95th percentile falls inside 0.15-0.60
     gate = sg.SpeakerGate(_score_fake)
     r = gate.calibrate(SAT, _cal_samples(scores))
     assert r["result"] == "stored" and r["reason"] is None
-    assert r["old"] == 0.47 and r["windows"] == 39
+    assert r["old"] == 0.25 and r["windows"] == 39
     assert r["new"] == pytest.approx(_nearest(scores, 0.95))
     assert gate.threshold(SAT) == pytest.approx(_nearest(scores, 0.95))
     data = json.loads((env / "thresholds" / (SAT + ".json")).read_text())
@@ -371,7 +376,7 @@ def test_calibrate_refuses_under_20_speech_windows(env):
     gate = sg.SpeakerGate(_score_fake)
     r = gate.calibrate(SAT, _cal_samples([0.5] * 19))
     assert r["result"] == "refused" and r["reason"] == "too_few_speech_windows" and r["windows"] == 19
-    assert gate.threshold(SAT) == 0.47
+    assert gate.threshold(SAT) == 0.25
     assert not (env / "thresholds" / (SAT + ".json")).exists()
 
 
@@ -392,10 +397,10 @@ def test_calibrate_refuses_out_of_range(env):
     (env / "m.onnx").write_bytes(b"x")
     _profile(env, "ana", [1.0, 0.0])
     gate = sg.SpeakerGate(_score_fake)
-    high = gate.calibrate(SAT, _cal_samples([0.9] * 39))
+    high = gate.calibrate(SAT, _cal_samples([0.7] * 39))
     low = gate.calibrate(SAT, _cal_samples([0.1] * 39))
     assert high["reason"] == "out_of_range" and low["reason"] == "out_of_range"
-    assert gate.threshold(SAT) == 0.47
+    assert gate.threshold(SAT) == 0.25
 
 
 def test_calibrate_refuses_without_profiles(env):
@@ -411,7 +416,7 @@ def test_drift_lines_once_per_day_per_person(env):
     state = {}
     lines = sg.drift_lines(gate, SAT, state, "2026-12-05")
     assert len(lines) == 1
-    assert lines[0]["person"] == "ana" and lines[0]["online_n"] == 1 and lines[0]["threshold"] == 0.47
+    assert lines[0]["person"] == "ana" and lines[0]["online_n"] == 1 and lines[0]["threshold"] == 0.25
     assert lines[0]["cos"] == pytest.approx(0.5 ** 0.5, abs=1e-3)  # enroll [1,0] vs effective [0.707, 0.707]
     assert sg.drift_lines(gate, SAT, state, "2026-12-05") == []
     assert len(sg.drift_lines(gate, SAT, state, "2026-12-06")) == 1
@@ -519,10 +524,10 @@ def test_enroll_writes_no_profile_for_all_silence(env):
 
 
 @pytest.mark.parametrize("bruto, esperado", [
-    (float("nan"), 0.47), (float("inf"), 0.47), (float("-inf"), 0.47),  # M10: NaN/inf = o limiar inicial
-    (1.5, 0.80), (-1.0, 0.30), (0.6, 0.6),                              # M10: fora de 0.30-0.80 é limitado
+    (float("nan"), 0.25), (float("inf"), 0.25), (float("-inf"), 0.25),  # M10: NaN/inf = o limiar inicial
+    (1.5, 0.60), (-1.0, 0.15), (0.4, 0.4),                              # ECAPA: fora de 0.15-0.60 é limitado
 ])
-def test_threshold_is_clamped_and_never_nan(env, bruto, esperado):
+def test_clamps_follow_ecapa_range(env, bruto, esperado):
     d = env / "thresholds"
     d.mkdir(parents=True, exist_ok=True)
     (d / (SAT + ".json")).write_text(json.dumps({"threshold": bruto}))  # json grava NaN/Infinity sem reclamar
@@ -598,3 +603,150 @@ def test_enroll_writes_nothing_when_no_file_has_voice(env):
     _wav_parts(atual / "tentativa_01.wav", [(1.5, 0.0)])
     assert sg.SpeakerGate(lambda m: (lambda s: [1.0, 0.0])).enroll(SAT, str(root)) == {}
     assert not (env / "enroll" / SAT / "ana.json").exists()
+
+
+# --- v0.5.0: ECAPA (Task 11) ---------------------------------------------------------------------------------------
+
+def _ecapa_fake(model):
+    """192-d vectors: marker 1 -> e0, 2 -> e1."""
+    def run(samples):
+        v = [0.0] * 192
+        v[round(samples[0] * 32768) - 1] = 1.0
+        return v
+    return run
+
+
+def test_refine_updates_online_mean_with_ecapa_vectors(env):
+    (env / "m.onnx").write_bytes(b"x")
+    anchor = [1.0] + [0.0] * 191
+    path = _profile(env, "ana", anchor)
+    gate = sg.SpeakerGate(_ecapa_fake)
+    assert gate.refine(SAT, "ana", _pcm(1)) is True
+    data = json.loads(path.read_text())
+    assert data["online"]["n"] == 1 and len(data["online"]["mean"]) == 192
+    assert gate.refine(SAT, "ana", _pcm(2)) is False  # orthogonal: below 0.25 + 0.05
+
+
+def test_profile_of_another_model_is_never_compared(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "old", [1.0] * 512)          # a CAM++ leftover
+    _profile(env, "ana", [1.0] + [0.0] * 191)
+    r = sg.SpeakerGate(_ecapa_fake).score(SAT, _pcm(1))
+    assert set(r["scores"]) == {"ana"}
+
+
+def test_without_marker_campp_model_and_values_stay(env):
+    (env / "model.json").unlink()
+    (env / "campp.onnx").write_bytes(b"x")
+    loaded = []
+    gate = sg.SpeakerGate(lambda m: loaded.append(m) or (lambda s: [1.0, 0.0]))
+    assert gate.available and gate.threshold(SAT) == 0.47
+    gate._ext()
+    assert loaded == [str(env / "campp.onnx")]
+
+
+def _campp_state(env, sha_ok=True, monkeypatch=None):
+    """A CAM++ install: model, profiles on two satellites, a threshold, stamps; the ECAPA model with its hash."""
+    (env / "model.json").unlink()
+    (env / "campp.onnx").write_bytes(b"campp")
+    _profile(env, "ana", [1.0, 0.0])
+    other = env / "enroll" / "sat-bbbbbb"
+    other.mkdir(parents=True)
+    (other / "bia.json").write_text(json.dumps({"vector": [0.0, 1.0]}))
+    (env / "thresholds").mkdir()
+    (env / "thresholds" / (SAT + ".json")).write_text(json.dumps({"threshold": 0.5}))
+    (env / "enroll_state.json").write_text(json.dumps({SAT: "x"}))
+    (env / "m.onnx").write_bytes(b"ecapa")
+    if monkeypatch is not None:
+        import hashlib
+        monkeypatch.setattr(sg, "MODEL_SHA256", hashlib.sha256(b"ecapa" if sha_ok else b"other").hexdigest())
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "sessao.wav", 1)
+    return root
+
+
+@pytest.fixture
+def mig(tmp_path, monkeypatch):
+    base = tmp_path / "state" / "speaker-gate"
+    base.mkdir(parents=True)
+    for name, val in (("BASE", base), ("MODEL", base / "m.onnx"), ("CAMPP_MODEL", base / "campp.onnx"),
+                      ("MARKER", base / "model.json"), ("STAMP_FILE", base / "enroll_state.json"),
+                      ("ENROLL_DIR", base / "enroll"), ("THRESH_DIR", base / "thresholds")):
+        monkeypatch.setattr(sg, name, str(val))
+    (base / "model.json").write_text("{}")
+    return base
+
+
+def _migrate(base, **kw):
+    return sg.migrate_from_campp([SAT], voices_root=str(base / "voices"), today="20261215",
+                                 gate=sg.SpeakerGate(_ecapa_fake, model="ecapa"), **kw)
+
+
+def test_migration_backs_up_and_verifies_before_changing(mig, monkeypatch):
+    _campp_state(mig, monkeypatch=monkeypatch)
+    before = {p.relative_to(mig): p.read_bytes() for p in mig.rglob("*") if p.is_file()}
+    order = []
+    real_copy, real_replace = sg.shutil.copytree, sg.os.replace
+    monkeypatch.setattr(sg.shutil, "copytree", lambda *a, **k: order.append("backup") or real_copy(*a, **k))
+    monkeypatch.setattr(sg.os, "replace", lambda *a: order.append("change") or real_replace(*a))
+    assert _migrate(mig) == "migrated"
+    assert order[0] == "backup"
+    backup = mig.parent / "speaker-gate-backup-campp-20261215"
+    assert {p.relative_to(backup): p.read_bytes() for p in backup.rglob("*") if p.is_file()} == before
+    assert json.loads((mig / "model.json").read_text()) == {"model": "ecapa"}
+    assert len(json.loads((mig / "enroll" / SAT / "ana.json").read_text())["vector"]) == 192
+    assert not (mig / "enroll" / "sat-bbbbbb" / "bia.json").exists()   # every CAM++ profile goes
+    assert not (mig / "enroll_state.json").exists()                     # the loop enrols every satellite again
+
+
+def test_migration_aborts_and_keeps_campp_if_backup_fails(mig, monkeypatch):
+    _campp_state(mig, monkeypatch=monkeypatch)
+    real_sha = sg._sha_file
+    monkeypatch.setattr(sg, "_sha_file", lambda p: "bad" if "backup" in p else real_sha(p))  # a copy that differs
+    assert _migrate(mig) == "backup_failed"
+    assert (mig / "thresholds" / (SAT + ".json")).exists()
+    assert json.loads((mig / "enroll" / SAT / "ana.json").read_text())["vector"] == [1.0, 0.0]
+    assert sg.active_model() == "campp"
+    assert (mig.parent / "speaker-gate-backup-campp-20261215").is_dir()  # never deleted
+    monkeypatch.setattr(sg.shutil, "copytree", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    assert _migrate(mig) == "backup_failed" and sg.active_model() == "campp"
+
+
+def test_migration_keeps_campp_without_a_good_ecapa_model(mig, monkeypatch):
+    _campp_state(mig, sha_ok=False, monkeypatch=monkeypatch)
+    assert _migrate(mig) == "no_model"
+    assert not list(mig.parent.glob("speaker-gate-backup-campp-*")) and sg.active_model() == "campp"
+
+
+def test_migration_moves_campp_thresholds_aside(mig, monkeypatch):
+    _campp_state(mig, monkeypatch=monkeypatch)
+    _migrate(mig)
+    assert not (mig / "thresholds" / (SAT + ".json")).exists()
+    assert json.loads((mig / "thresholds" / (SAT + ".campp")).read_text()) == {"threshold": 0.5}
+    assert sg.SpeakerGate(_ecapa_fake).threshold(SAT) == 0.25
+
+
+def test_migration_runs_once(mig, monkeypatch):
+    _campp_state(mig, monkeypatch=monkeypatch)
+    assert _migrate(mig) == "migrated"
+    assert _migrate(mig) == "done"
+    assert len(list(mig.parent.glob("speaker-gate-backup-campp-*"))) == 1
+
+
+async def test_enroll_pass_enrols_again_after_a_migration(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    state = {}
+    outbox = Outbox(str(env / "notices.json"), clock=lambda: NOW)
+    gate = sg.SpeakerGate(_fake)
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state)
+    (env / "enroll" / SAT / "ana.json").unlink()
+    sg._migration_gen[0] += 1
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state)
+    assert (env / "enroll" / SAT / "ana.json").exists()
+
+
+def test_model_hash_matches_the_vault_manifest():
+    manifest = json.loads((Path(__file__).resolve().parents[2] / "vault" / "manifest.json").read_text())
+    assert manifest["files"]["server/models/ecapa_voxceleb.onnx"]["sha256"] == sg.MODEL_SHA256

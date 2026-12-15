@@ -57,6 +57,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sg, "MODEL", str(tmp_path / "m.onnx"))
     monkeypatch.setattr(sg, "ENROLL_DIR", str(tmp_path / "enroll"))
     monkeypatch.setattr(sg, "THRESH_DIR", str(tmp_path / "thresholds"))
+    monkeypatch.setattr(sg, "MARKER", str(tmp_path / "model.json"))
+    (tmp_path / "model.json").write_text('{"model": "ecapa"}')  # v0.5.0: ECAPA is the model
     (tmp_path / "m.onnx").write_bytes(b"x")
     d = tmp_path / "enroll" / SAT
     d.mkdir(parents=True)
@@ -95,7 +97,7 @@ async def test_calibrate_route_stores_and_notifies(env):
     app, outbox = _app(env)
     async with TestClient(TestServer(app)) as cl:
         url = f"/v1/speaker_gate/calibrate?sat_id={SAT}"
-        ok = await cl.post(url, data=_cal_wav([0.5 + 0.005 * i for i in range(39)]),
+        ok = await cl.post(url, data=_cal_wav([0.2 + 0.005 * i for i in range(39)]),
                            headers={"Authorization": "Bearer good", "Content-Type": "audio/wav"})
         body = await ok.json()
         assert ok.status == 200 and body["result"] == "stored" and body["windows"] == 39

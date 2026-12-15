@@ -305,7 +305,14 @@ async def main() -> None:
         ota_tls = None
     ota_kick = otaloop.Kick()
     speaker_gate = spkgate.SpeakerGate()
-    asyncio.get_running_loop().run_in_executor(None, speaker_gate.warm)  # M2: o modelo carrega na partida
+    def _gate_start() -> None:  # v0.5.0: CAM++ -> ECAPA once (verified backup first), then load the model
+        try:
+            LOG.info("speaker gate migration: %s", spkgate.migrate_from_campp(spkgate.sats_with_voices()))
+        except Exception as err:  # noqa: BLE001 - the gate keeps whatever model the marker says
+            LOG.error("speaker gate migration failed (%s)", type(err).__name__)
+        speaker_gate.warm()
+
+    asyncio.get_running_loop().run_in_executor(None, _gate_start)  # M2: o modelo carrega na partida
     notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
     kick = ota_kick.kick
 

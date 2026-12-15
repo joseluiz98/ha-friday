@@ -274,6 +274,11 @@
       "sha256": "102a9c545b9870d42b6e245fb8816964e5e1aee715e56739b4c8b02e099b7010",
       "size": 1113644,
       "source": "tools/satelite/sons/onboarding/updating.wav"
+    },
+    "server/models/ecapa_voxceleb.onnx": {
+      "sha256": "941dfb10eceec74f5b6d031b914ba43653ac29e4596598700b29f921c7664208",
+      "size": 83404704,
+      "source": "tools/speaker_gate/export_ecapa.py from huggingface.co/speechbrain/spkrec-ecapa-voxceleb embedding_model.ckpt (sha256 0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2, Apache-2.0)"
     }
   }
 }
