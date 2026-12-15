@@ -9,7 +9,7 @@ import configuracao as cfgmod
 import test_satelite_ligacao as tl
 from detectores import DetectorFala, RelatorioSala
 from maestro import Ajustes, Maestro
-from turno_protocolo import ACEITE_S, PARA_APOS, ProtocoloTurnos
+from turno_protocolo import ACEITE_S, PARA_APOS, PARA_APOS_CARENCIA, ProtocoloTurnos
 
 F, fs = tl.F, tl.fs
 
@@ -163,12 +163,39 @@ class TestProtocoloTurnos(unittest.TestCase):
         p2 = self.aceito()
         p2.marcar_abertura("wake", 100.0)
         p2.inicio(101.0)
-        p2.quadro(100.2, True, None, None, False)
-        p2.quadro(100.3, False, None, None, False)
-        p2.quadro(100.4, True, None, None, False)
+        p2.quadro(100.5, True, None, None, False)
+        p2.quadro(100.6, False, None, None, False)
+        p2.quadro(100.7, True, None, None, False)
         dados = p2.proposta(101.5, 0.5)
         self.assertTrue(dados["spoke_after_wake"])
         self.assertEqual(dados["since_open_s"], 1.5)  # from the wake, not from the message
+
+    def test_speech_counts_from_point_three_after_the_word_end(self):
+        """Owner, 15/12: the tail of "Friday" is not the request. Speech counts from the word's end (detection + 0.1 s)
+        + 0.3 s."""
+        p = self.aceito()
+        p.marcar_abertura("wake", 100.0)
+        p.inicio(100.0)
+        for t in (100.15, 100.25, 100.35):  # still the word's tail
+            p.quadro(t, True, None, None, False)
+        self.assertFalse(p.proposta(101.0, 0.5)["spoke_after_wake"])
+        for t in (100.45, 100.55):
+            p.quadro(t, True, None, None, False)
+        self.assertTrue(p.proposta(101.2, 0.5)["spoke_after_wake"])
+
+    def test_in_grace_until_the_request_starts(self):
+        p = self.aceito()
+        self.assertFalse(p.em_carencia())
+        p.marcar_abertura("wake", 100.0)
+        self.assertTrue(p.em_carencia())  # before the turn opens, too
+        p.inicio(100.0)
+        self.assertTrue(p.em_carencia())
+        for t in (100.5, 100.6):
+            p.quadro(t, True, None, None, False)
+        self.assertFalse(p.em_carencia())
+        p.parada()
+        p.inicio(105.0)  # a follow-up turn has no grace
+        self.assertFalse(p.em_carencia())
 
     def test_follow_up_turn_always_spoke(self):
         p = self.aceito()
@@ -404,6 +431,25 @@ class Ligacao(tl.Base):
         modo, _ = self.s._turnos_antes(self.df, 0.0, False)
         self.assertEqual((modo, self.df.para_apos, self.df.proposta_apos), ("pendente", PARA_APOS, None))
 
+    async def test_grace_holds_the_pi_limit_at_three_seconds(self):
+        """Owner, 15/12: while nothing was said after the wake word the Pi waits up to 3 s of silence; once the request
+        starts every pause rule is today's."""
+        await self.abrir_por_palavra()
+        self.s._turnos_antes(self.df, 0.0, False)
+        self.assertEqual((PARA_APOS_CARENCIA, self.df.para_apos), (38, 38))
+        ref = self.s.proto._ref
+        for dt in (0.05, 0.1):
+            self.s.proto.quadro(ref + dt, True, None, None, False)
+        self.s._turnos_antes(self.df, 0.0, False)
+        self.assertEqual(self.df.para_apos, PARA_APOS)
+
+    async def test_three_seconds_of_quiet_after_the_word_close_the_turn_on_the_pi(self):
+        await self.abrir_por_palavra()
+        await self.quadros([0.0] * 37)
+        self.assertEqual(self.msgs("speech_stopped"), [])
+        await self.quadros([0.0])
+        self.assertEqual(len(self.msgs("speech_stopped")), 1)
+
     async def test_friday_and_a_breath_is_held_until_the_answer_arrives(self):
         """Review Focus 1, the handshake race: a 1.2 s pause right after the word, before the server answered, does not
         close the turn on the Pi; once the answer lands the proposals start at once."""
@@ -455,6 +501,7 @@ class Ligacao(tl.Base):
 
     async def test_fallback_is_absolute(self):
         await self.abrir_por_palavra()
+        self.s.proto._ref -= 1.0  # the frames below come after the word's end + 0.3 s: the request, not the grace
         await self.quadros([0.9] * 3 + [0.0] * 25)  # the server never decides
         (tipo, d), = self.msgs("speech_stopped")
         self.assertEqual((d["turn_id"], d["fallback"]), (1, True))
@@ -560,6 +607,7 @@ class Ligacao(tl.Base):
 
     async def test_stale_decision_after_the_fallback_is_dropped(self):
         await self.abrir_por_palavra()
+        self.s.proto._ref -= 1.0  # the request, not the grace (see test_fallback_is_absolute)
         await self.quadros([0.9] * 3 + [0.0] * 25)
         self.s._de_fora("turn_decision", {"turn_id": 1, "source": "model"})
         await self.quadros([0.9] * 3)

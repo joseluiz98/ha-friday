@@ -169,7 +169,7 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
     `forced: true` = green button. `room = {floor_dbfs: float|null, offbeam_db: float|null, music: bool}`.
   - `speech_resumed {turn_id}`: speech again inside the same turn after a candidate.
   - `speech_stopped {turn_id, fallback: true, room}`: the satellite's absolute fallback (2.0 s of silence with no
-    decision). The gateway honours it and sends no decision back.
+    decision; 3.0 s while the turn is still in the grace: opened by the word or the button, nothing said yet). The gateway honours it and sends no decision back.
 - **Gateway to satellite** (server messages): `{"evento": "turn_decision", "turn_id": n, "decision": "end", "source": s}`,
   sent after the turn was already closed towards Gemini. `source` is one of `model`, `guardrail`, `grace_empty`,
   `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`.
@@ -190,7 +190,7 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
   - *`end_candidate`.* `pause_seq` counts the pauses the gateway saw: it grows by one at each `speech_resumed`, which
     the Pi sends only when a candidate of that pause went out. `since_open_s` runs from the wake-word detection (the
     button press), not from the message, for the turn the word or button opened, so the grace is measured from the
-    word. `spoke_after_wake` is true once two speech frames are seen after the detection time + 0.1 s (the press time
+    word. `spoke_after_wake` is true once two speech frames are seen after the detection time + 0.1 s + 0.3 s (the press time
     for the button); always true in `follow` turns. `forced` is true only for the green button (see *Buttons*).
   - *Buttons* (conversations that speak the protocol; without it the green button cuts and closes after her answer, as
     before). The green button never closes the conversation. While the caller talks it sends `end_candidate` with

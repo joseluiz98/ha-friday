@@ -28,7 +28,7 @@ class Action:
 
 
 class TurnArbiter:
-    def __init__(self, *, model_on: bool, threshold: float, grace_s: float = 2.0,
+    def __init__(self, *, model_on: bool, threshold: float, grace_s: float = 3.0,
                  guardrail_s: float = 1.2, fallback_pause_s: float = 0.8):
         self._model_on = model_on
         self._threshold = threshold

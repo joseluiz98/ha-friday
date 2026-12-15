@@ -21,7 +21,7 @@ from detectores import (DetectorBotaoTelefone, DetectorFala, DetectorMudo, Detec
 from hardware import AltoFalante, Anel, Captura, CapturaDupla, TeclasVolume
 from maestro import Ajustes, Maestro
 from taxa_captura import TaxaCaptura
-from turno_protocolo import PARA_APOS as PROTO_PARA_APOS, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos
+from turno_protocolo import PARA_APOS as PROTO_PARA_APOS, PARA_APOS_CARENCIA, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos
 import music_wake
 import palavra_modelo
 import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
@@ -1772,6 +1772,8 @@ class Satelite:
         speech here, before this frame is fed. -> (protocol mode, a decision ended the turn)."""
         modo = self.proto.modo(time.monotonic())
         df.para_apos = PROTO_PARA_APOS if modo != "off" else para_apos_de(self.cfg)
+        if modo == "ativo" and self.proto.em_carencia():  # owner, 15/12: up to 3 s for the request after the word
+            df.para_apos = PARA_APOS_CARENCIA
         df.proposta_apos, df.proposta_cada = (PROPOSTA_APOS if modo == "ativo" else None), PROPOSTA_CADA
         decidiu = False
         if modo != "off":

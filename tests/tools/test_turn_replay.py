@@ -124,8 +124,23 @@ def test_wake_tail_leaves_grace_unless_the_anchor_moves():
     # "Friday" runs 0.25 s past the detection: with today's anchor its tail counts as speech after the wake word,
     # the model ends the breath (split); counted from 0.3 s later, the grace holds and the request stays one turn
     pcm = clip(silence(0.5), tone(0.65), silence(1.2), tone(1.5), silence(3.0))
-    res = replay.replay_clip(pcm, vad=EnergyVad(), model=FakeModel(0.9), open_s=0.8, opened_by="wake")
+    res = replay.replay_clip(pcm, vad=EnergyVad(), model=FakeModel(0.9), open_s=0.8, opened_by="wake",
+                             anchor_offset_s=0.0)
     assert [e["source"] for e in res["ends"]] == ["model", "model"]
-    for kw in ({"anchor_offset_s": 0.3}, {"grace_frames": 6}):
+    for kw in ({}, {"anchor_offset_s": 0.0, "grace_frames": 6}):  # {} = as shipped: 0.3 s after the word
         res = replay.replay_clip(pcm, vad=EnergyVad(), model=FakeModel(0.9), open_s=0.8, opened_by="wake", **kw)
         assert [e["source"] for e in res["ends"]] == ["model"], kw
+
+
+def test_long_breath_after_the_wake_word_stays_one_turn():
+    # owner, 15/12: "Friday", 2.4 s of quiet, the request: the Pi waits up to 3 s in the grace, the arbiter too
+    pcm = clip(silence(0.5), tone(0.4), silence(2.4), tone(1.5), silence(4.0))
+    res = replay.replay_clip(pcm, vad=EnergyVad(), model=FakeModel(0.9), open_s=0.8, opened_by="wake")
+    assert [e["source"] for e in res["ends"]] == ["model"]
+
+
+def test_nothing_after_the_wake_word_ends_empty_at_three_seconds():
+    pcm = clip(silence(0.5), tone(0.4), silence(5.0))
+    res = replay.replay_clip(pcm, vad=EnergyVad(), model=FakeModel(0.9), open_s=0.8, opened_by="wake")
+    assert [e["source"] for e in res["ends"]] == ["grace_empty"]
+    assert 3.7 <= res["ends"][0]["t"] <= 3.95  # 3 s after the detection

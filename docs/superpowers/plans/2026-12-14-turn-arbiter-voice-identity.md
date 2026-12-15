@@ -28,7 +28,7 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 - Nothing edited in production; tests: `bash scripts/test-all.sh` must print `ALL GREEN` before each task's commit
   that touches more than one component (unit suites per task otherwise). Temp files only under `$TMPDIR`.
 - Values pinned by the spec: `proposal_pause_s` 0.5; candidates every 0.25 s (3 frames of 80 ms); arbiter guardrail
-  1.2 s (owner, 14/12; was 1.5); Pi fallback absolute at `silence_s` 2.0; `grace_s` start 2.0; wake-word end = Pi detection time + 0.1 s; model
+  1.2 s (owner, 14/12; was 1.5); Pi fallback absolute at `silence_s` 2.0, **3.0 while the turn is in the grace** (owner, 15/12); `grace_s` **3.0** (owner, 15/12; was 2.0; 5 s considered and rejected as premature); wake-word end = Pi detection time + 0.1 s, speech counts for the grace from that end **+ 0.3 s** (owner, 15/12); model
   threshold = package value for `pt` (0.3074 in 0.3.2); fail_open / model_off end at `silence_s` ≥ 0.8; model calls
   ≤ 2 at once, the library's own two threads each (owner, 14/12); quiet room = turn `floor_dbfs` ≤ −50 dBFS, off-beam energy below the TV level, no music.
 - State file for the model: `/srv/friday/state/turn-model-mode`, content `on` | `off`, missing = `on`, read at the
@@ -161,7 +161,7 @@ new `server/image/test_lock_used.sh`.
   - `@dataclass(frozen=True) class Action: kind: str  # "ask_model" | "end"`; `turn_id: int`; `source: str = ""`;
     `pause_seq: int = 0`
   - `class TurnArbiter:`
-    - `__init__(self, *, model_on: bool, threshold: float, grace_s: float = 2.0, guardrail_s: float = 1.2,
+    - `__init__(self, *, model_on: bool, threshold: float, grace_s: float = 3.0, guardrail_s: float = 1.2,
       fallback_pause_s: float = 0.8)`
     - `open_turn(self, turn_id: int, opened_by: str) -> None` — `opened_by` ∈ `"wake" | "green" | "follow"`
     - `on_candidate(self, turn_id: int, pause_seq: int, silence_s: float, since_open_s: float,
@@ -185,7 +185,8 @@ new `server/image/test_lock_used.sh`.
   - `test_old_turn_id_is_ignored` — messages for turn 1 after `open_turn(2, ...)` return `[]`.
   - `test_grace_holds_until_speech_after_wake` — opened_by "wake", spoke_after_wake False, silence 0.5,
     since_open 0.9 → `[]` (no model call).
-  - `test_grace_expires_empty` — spoke_after_wake False, since_open 2.0 → `end/grace_empty`.
+  - `test_grace_expires_empty` — spoke_after_wake False, since_open 2.9 → `[]`; since_open 3.0 → `end/grace_empty`
+    (owner, 15/12; was 2.0).
   - `test_short_command_in_wake_segment_leaves_grace` — spoke_after_wake True with since_open 0.6 and silence 0.5 →
     `ask_model`.
   - `test_follow_turn_has_no_grace` — opened_by "follow", spoke_after_wake False → `ask_model`.
@@ -293,7 +294,8 @@ new `server/image/test_lock_used.sh`.
     button, is not whispered, and `only_wake_word_interrupts` is on; uses proposals only after receiving
     `turn_protocol`. Applies `turn_decision end` through a thread-safe flag read by the reader loop before
     `DetectorFala.alimentar` (calls `encerrar()`).
-  - `spoke_after_wake`: true once ≥ 2 speech frames are seen after the wake-word detection time + 0.1 s in the first
+  - `spoke_after_wake`: true once ≥ 2 speech frames are seen after the wake-word detection time + 0.1 s + 0.3 s (owner,
+    15/12: the word's tail is not the request; `ANCORA_FALA_S`) in the first
     turn (always true in follow-up turns).
 
 - [ ] **Step 1: Failing tests:**
@@ -380,7 +382,9 @@ new `server/image/test_lock_used.sh`.
     plus the gate hold.
   - `short_commands`: one-word commands after the wake word (cut from ambient or recorded by the owner on request) →
     never `grace_empty`, delay like any request.
-  - Lower `grace_s` only if every `friday_pause` case stays one turn at the lower value.
+  - Lower `grace_s` only if every `friday_pause` case stays one turn at the lower value. (Superseded 15/12: the owner set
+    `grace_s` 3.0 and the Pi's limit 3.0 s while in the grace, `PARA_APOS_CARENCIA`; after the request starts every
+    pause rule is unchanged.)
 - [ ] **Step 4:** Write the numbers into the PR description draft; if any pass criterion fails, stop and report to the
   controller (D1: the owner decides).
 - [ ] **Step 5:** Commit `test(tools): turn replay`.
@@ -693,3 +697,12 @@ their tests.
   word, not the grace), 1 is a breath of 2.1 s that the Pi's absolute 2.0 s limit closes, and 3 still leave the grace
   0.6–0.9 s after the wake word. Every variant makes one dialogue (turn 1) end as `grace_empty` (0 today); its pause is
   glued to the wake word, so it is outside the split count.
+- **Owner decision (15/12): wait up to 3 s for the request after the wake word.** `grace_s` 3.0 (`TurnArbiter`
+  default), the Pi's absolute silence limit 3.0 s (`PARA_APOS_CARENCIA` = 38 frames) only while the turn is in the grace
+  (opened by the word or the green button, nothing said yet; once the request starts every pause rule is today's; the
+  path without the gateway's answer is unchanged), and speech counts for the grace from the wake-word end + 0.3 s
+  (`ANCORA_FALA_S`). 5 s was considered and rejected as premature. Replay with the final code (guardrail 1.2 s):
+  `friday_pause` one turn **31/36**, `grace_empty` 0 (was 30/36 at +0.3 s / grace 2.0); `dialogues` 5/40 split, median
+  0.865 s, p90 1.41 s, `grace_empty` 0. Case 104 no longer ends after the wake word (its only end before the request's
+  end is the mid-request split it had from the first run). The 5 `friday_pause` cases left are mid-request splits
+  and/or the remaining grace exits seen before; no further sweep (owner).

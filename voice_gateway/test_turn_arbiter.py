@@ -65,7 +65,8 @@ class TurnArbiterTest(unittest.TestCase):
     def test_grace_expires_empty(self):
         a = arbiter()
         a.open_turn(1, "wake")
-        self.assertEqual(cand(a, 0.5, since_open=2.0, spoke=False),
+        self.assertEqual(cand(a, 0.5, since_open=2.9, spoke=False), [])  # owner, 15/12: grace 3 s
+        self.assertEqual(cand(a, 0.75, since_open=3.0, spoke=False),
                          [Action("end", 1, "grace_empty", 1)])
 
     def test_short_command_in_wake_segment_leaves_grace(self):

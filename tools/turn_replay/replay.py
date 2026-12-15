@@ -59,7 +59,7 @@ for _d in ("voice_gateway", os.path.join("satellite", "program")):
 from detectores import DetectorFala  # noqa: E402
 from turn_arbiter import TurnArbiter  # noqa: E402
 import turno_protocolo  # noqa: E402
-from turno_protocolo import PARA_APOS, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos  # noqa: E402
+from turno_protocolo import ANCORA_FALA_S, PARA_APOS, PARA_APOS_CARENCIA, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos  # noqa: E402
 
 SR = 16000
 FRAME_S = 0.08
@@ -85,14 +85,14 @@ def amplify(chunk: bytes, gain_db: float) -> bytes:
 
 
 # ---------------------------------------------------------------------------------------------------------------- core
-def replay_clip(pcm: bytes, *, vad, model=None, mode="arbiter", open_s=0.0, opened_by="follow", grace_s=2.0,
-                gain_db=None, threshold=None, guardrail_s=1.2, exact_guardrail=False, anchor_offset_s=0.0, grace_frames=None):
+def replay_clip(pcm: bytes, *, vad, model=None, mode="arbiter", open_s=0.0, opened_by="follow", grace_s=3.0,
+                gain_db=None, threshold=None, guardrail_s=1.2, exact_guardrail=False, anchor_offset_s=ANCORA_FALA_S, grace_frames=None):
     """One clip through the Pi detector and the arbiter. `vad.predict(chunk_bytes) -> prob` per 80 ms frame (it must
     keep its own state across calls); `model(pcm16) -> (prob, call_ms)`. The conversation opens at `open_s` (the wake
     word's detection time for `opened_by="wake"`; any time for a follow-up turn). Returns the ends and the frame probs."""
     # grace-exit variants (Pi side, replay only): speech counts as "after the wake word" from the wake-word end
-    # (detection + 0.1 s) + `anchor_offset_s`, and the grace is left after `grace_frames` such frames (today 2)
-    turno_protocolo.APOS_PALAVRA_S = 0.1 + anchor_offset_s
+    # (detection + 0.1 s) + `anchor_offset_s` (shipped: 0.3 s), and the grace is left after `grace_frames` such frames
+    turno_protocolo.ANCORA_FALA_S = anchor_offset_s
     turno_protocolo.QUADROS_APOS_PALAVRA = 2 if grace_frames is None else grace_frames
     vad.reset_states()
     thr = threshold if threshold is not None else getattr(model, "threshold", 0.3074)
@@ -153,6 +153,8 @@ def replay_clip(pcm: bytes, *, vad, model=None, mode="arbiter", open_s=0.0, open
         while pending and pending[0][0] <= t:
             due, tid, seq, p = pending.pop(0)
             run(due, arb.on_model_result(tid, seq, p))
+        if mode == "arbiter":  # as _turnos_antes: up to 3 s of silence while the turn is in the grace
+            df.para_apos = PARA_APOS_CARENCIA if proto.em_carencia() else PARA_APOS
         proto.quadro(t, prob >= df.limiar, None, None, False)
         if mode == "arbiter" and proto.aplicar_decisao(df.falando):
             df.encerrar()
@@ -479,11 +481,11 @@ def main(argv=None):
     ap.add_argument("--mode", choices=["arbiter", "today"], default="arbiter")
     ap.add_argument("--silero", default=os.path.join(_ROOT, "satellite", "program", "vendor", "silero_vad_v6.2.onnx"))
     ap.add_argument("--today-vad", help="openWakeWord's Silero onnx (for --mode today)")
-    ap.add_argument("--grace", type=float, default=2.0)
+    ap.add_argument("--grace", type=float, default=3.0)
     ap.add_argument("--guardrail", type=float, default=1.2, help="arbiter guardrail_s (a variant to measure)")
     ap.add_argument("--exact-guardrail", action="store_true",
                     help="Pi variant: an extra candidate exactly when the silence reaches the guardrail")
-    ap.add_argument("--anchor-offset", type=float, default=0.0,
+    ap.add_argument("--anchor-offset", type=float, default=ANCORA_FALA_S,
                     help="grace variant: speech counts from the wake-word end + this many seconds")
     ap.add_argument("--grace-frames", type=int, default=2, help="grace variant: speech frames to leave the grace")
     ap.add_argument("--events")

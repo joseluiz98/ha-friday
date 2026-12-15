@@ -18,8 +18,11 @@ from detectores import RelatorioSala
 PROPOSTA_APOS = 6      # pedaços de 80 ms: 0,5 s de silêncio (spec: proposal_pause_s)
 PROPOSTA_CADA = 3      # e a cada 0,25 s enquanto o silêncio dura
 PARA_APOS = 25         # 2,0 s: limite absoluto da Pi (silence_s do fallback)
+PARA_APOS_CARENCIA = 38  # 3,0 s (dono, 15/12): o mesmo limite enquanto o turno está na carência (nada dito depois da
+                         # palavra ou do botão); quando o pedido começa, volta a PARA_APOS
 ACEITE_S = 1.0         # espera pelo `turn_protocol` depois do `conectou`
 APOS_PALAVRA_S = 0.1   # fim da palavra = instante da detecção + 0,1 s
+ANCORA_FALA_S = 0.3    # dono, 15/12: a fala só conta 0,3 s depois do fim da palavra (o rabo do "Friday" não é pedido)
 QUADROS_APOS_PALAVRA = 2
 MARCA_VALE_S = 10.0    # uma abertura (palavra/botão) sem fala depois dela envelhece: o próximo turno é continuação
 
@@ -86,7 +89,7 @@ class ProtocoloTurnos:
             if not self._oferecida:
                 return
             self._marca = (quem, agora)
-            self._ref = agora + (APOS_PALAVRA_S if quem == "wake" else 0.0)
+            self._ref = agora + (APOS_PALAVRA_S + ANCORA_FALA_S if quem == "wake" else 0.0)
             self._n_apos, self._falou = 0, False
             self.sala.iniciar()
 
@@ -104,6 +107,16 @@ class ProtocoloTurnos:
                     self.sala.iniciar()
                 self.aberto, self._pausa, self._candidato = True, 1, False
             return {"turn_id": self.turn_id, "opened_by": self._aberto_por}
+
+    def em_carencia(self) -> bool:
+        """Turno aberto (ou por abrir) pela palavra ou pelo botão em que ainda nada foi dito depois dela: a Pi espera até
+        PARA_APOS_CARENCIA de silêncio. Um turno de continuação nunca está na carência."""
+        with self._l:
+            if self._falou:
+                return False
+            if self.aberto:
+                return self._aberto_por in ("wake", "green")
+            return self._marca is not None
 
     def parada(self):
         """Dados do `speech_stopped` que a Pi manda por conta própria; fecha o turno. None = não há turno aberto."""
