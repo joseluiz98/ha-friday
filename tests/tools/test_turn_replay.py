@@ -118,3 +118,14 @@ def test_lower_guardrail_on_the_grid():
     res, model, sc = run(0.1, guardrail_s=1.2)
     assert res["ends"][-1]["source"] == "guardrail"
     assert 1.15 <= sc["delay_s"] <= 1.3
+
+
+def test_wake_tail_leaves_grace_unless_the_anchor_moves():
+    # "Friday" runs 0.25 s past the detection: with today's anchor its tail counts as speech after the wake word,
+    # the model ends the breath (split); counted from 0.3 s later, the grace holds and the request stays one turn
+    pcm = clip(silence(0.5), tone(0.65), silence(1.2), tone(1.5), silence(3.0))
+    res = replay.replay_clip(pcm, vad=EnergyVad(), model=FakeModel(0.9), open_s=0.8, opened_by="wake")
+    assert [e["source"] for e in res["ends"]] == ["model", "model"]
+    for kw in ({"anchor_offset_s": 0.3}, {"grace_frames": 6}):
+        res = replay.replay_clip(pcm, vad=EnergyVad(), model=FakeModel(0.9), open_s=0.8, opened_by="wake", **kw)
+        assert [e["source"] for e in res["ends"]] == ["model"], kw

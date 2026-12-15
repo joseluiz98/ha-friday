@@ -672,3 +672,24 @@ their tests.
     (not simulated): p90 not measurable by this replay.
   - The delay p90 of the ambient sets (~4.3 s) reflects speech after the request (other people, TV) in the word-based
     request end; not used as a criterion.
+- **Task 10, grace-exit variants (owner, 14/12; replay options `--anchor-offset`, `--grace-frames`; guardrail 1.2 s).**
+  Anchor = seconds after the wake-word end from which speech counts; frames = speech frames to leave the grace.
+
+  | anchor / frames | friday_pause one turn (grace_empty) | short_commands one turn (grace_empty) | dialogues split, median, p90 (grace_empty) |
+  |---|---|---|---|
+  | +0 / 2 (today) | 23/36 (0) | 5/6 (0) | 5/40, 0.86, 1.41 (0) |
+  | +0.2 / 2 | 29/36 (0) | 6/6 (0) | 5/40, 0.86, 1.41 (1) |
+  | +0.3 / 2 | 30/36 (0) | 6/6 (0) | 5/40, 0.86, 1.41 (1) |
+  | +0.4 / 2 | 30/36 (0) | 6/6 (0) | 5/40, 0.86, 1.41 (1) |
+  | +0.5 / 2 | 30/36 (1) | 6/6 (0) | 5/40, 0.87, 1.41 (1) |
+  | +0 / 4 | 28/36 (1) | 6/6 (0) | 5/40, 0.87, 1.41 (1) |
+  | +0 / 6 | 29/36 (2) | 6/6 (0) | 5/40, 0.86, 1.41 (1) |
+  | +0.3 / 4 | 29/36 (2) | 6/6 (0) | 5/40, 0.86, 1.41 (1) |
+  | +0.3 / 6 | 30/36 (2) | 6/6 (0) | 5/40, 0.87, 1.41 (1) |
+  | +0.4 / 4 | 29/36 (2) | 6/6 (0) | 5/40, 0.87, 1.41 (1) |
+  | +0.4 / 6 | 30/36 (2) | 6/6 (0) | 5/40, 0.86, 1.41 (2) |
+
+  None reaches 36/36. The 6 left at +0.3 / 2: 3 are splits later in a long request (model, 3.5–7.4 s after the wake
+  word, not the grace), 1 is a breath of 2.1 s that the Pi's absolute 2.0 s limit closes, and 3 still leave the grace
+  0.6–0.9 s after the wake word. Every variant makes one dialogue (turn 1) end as `grace_empty` (0 today); its pause is
+  glued to the wake word, so it is outside the split count.

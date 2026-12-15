@@ -58,6 +58,7 @@ for _d in ("voice_gateway", os.path.join("satellite", "program")):
 
 from detectores import DetectorFala  # noqa: E402
 from turn_arbiter import TurnArbiter  # noqa: E402
+import turno_protocolo  # noqa: E402
 from turno_protocolo import PARA_APOS, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos  # noqa: E402
 
 SR = 16000
@@ -85,10 +86,14 @@ def amplify(chunk: bytes, gain_db: float) -> bytes:
 
 # ---------------------------------------------------------------------------------------------------------------- core
 def replay_clip(pcm: bytes, *, vad, model=None, mode="arbiter", open_s=0.0, opened_by="follow", grace_s=2.0,
-                gain_db=None, threshold=None, guardrail_s=1.2, exact_guardrail=False):
+                gain_db=None, threshold=None, guardrail_s=1.2, exact_guardrail=False, anchor_offset_s=0.0, grace_frames=None):
     """One clip through the Pi detector and the arbiter. `vad.predict(chunk_bytes) -> prob` per 80 ms frame (it must
     keep its own state across calls); `model(pcm16) -> (prob, call_ms)`. The conversation opens at `open_s` (the wake
     word's detection time for `opened_by="wake"`; any time for a follow-up turn). Returns the ends and the frame probs."""
+    # grace-exit variants (Pi side, replay only): speech counts as "after the wake word" from the wake-word end
+    # (detection + 0.1 s) + `anchor_offset_s`, and the grace is left after `grace_frames` such frames (today 2)
+    turno_protocolo.APOS_PALAVRA_S = 0.1 + anchor_offset_s
+    turno_protocolo.QUADROS_APOS_PALAVRA = 2 if grace_frames is None else grace_frames
     vad.reset_states()
     thr = threshold if threshold is not None else getattr(model, "threshold", 0.3074)
     arb = TurnArbiter(model_on=True, threshold=thr, grace_s=grace_s, guardrail_s=guardrail_s)
@@ -335,7 +340,7 @@ def set_dialogues(data, vad, model, mode, grace_s, **kw):
     return rows
 
 
-def set_ambient_cases(data, vad, model, mode, grace_s, kind):
+def set_ambient_cases(data, vad, model, mode, grace_s, kind, **kw):
     rows = []
     for c in json.load(open(os.path.join(data, "cases.json"))):
         if c["kind"] != kind:
@@ -343,7 +348,7 @@ def set_ambient_cases(data, vad, model, mode, grace_s, kind):
         pcm = read_wav(os.path.join(data, c["wav"])) + zeros(3.0)
         res = replay_clip(pcm, vad=vad, model=model, mode=mode, grace_s=grace_s, open_s=c["det_s"], opened_by="wake",
                           gain_db=QUIET_GAIN_DB if (c.get("floor_dbfs") is not None
-                                                    and c["floor_dbfs"] < QUIET_FLOOR_DBFS) else None)
+                                                    and c["floor_dbfs"] < QUIET_FLOOR_DBFS) else None, **kw)
         sc = score(res, request_start_s=c["request_start_s"], request_end_s=c["request_end_s"])
         # one turn = nothing ended between the wake word and the request's end
         sc["one_turn"] = not any(e["t"] < c["request_end_s"] - 0.3 for e in res["ends"])
@@ -478,6 +483,9 @@ def main(argv=None):
     ap.add_argument("--guardrail", type=float, default=1.2, help="arbiter guardrail_s (a variant to measure)")
     ap.add_argument("--exact-guardrail", action="store_true",
                     help="Pi variant: an extra candidate exactly when the silence reaches the guardrail")
+    ap.add_argument("--anchor-offset", type=float, default=0.0,
+                    help="grace variant: speech counts from the wake-word end + this many seconds")
+    ap.add_argument("--grace-frames", type=int, default=2, help="grace variant: speech frames to leave the grace")
     ap.add_argument("--events")
     ap.add_argument("--asr")
     ap.add_argument("--since")
@@ -493,19 +501,21 @@ def main(argv=None):
         return 0
     vad = TodayVad(a.today_vad) if a.mode == "today" else SileroVad(a.silero)
     model = LiveModel() if a.mode == "arbiter" else None
+    kw = dict(guardrail_s=a.guardrail, exact_guardrail=a.exact_guardrail, anchor_offset_s=a.anchor_offset,
+              grace_frames=a.grace_frames)
     if a.set == "dialogues":
-        rows = set_dialogues(a.data, vad, model, a.mode, a.grace, guardrail_s=a.guardrail,
-                             exact_guardrail=a.exact_guardrail)
+        rows = set_dialogues(a.data, vad, model, a.mode, a.grace, **kw)
     elif a.set == "guided_tv":
         rows = set_guided_tv(a.data, vad, model, a.mode, a.grace)
     else:
-        rows = set_ambient_cases(a.data, vad, model, a.mode, a.grace, a.set)
+        rows = set_ambient_cases(a.data, vad, model, a.mode, a.grace, a.set, **kw)
     summary = summarize(rows)
     if a.set in ("friday_pause", "short_commands"):
         summary["one_turn"] = sum(r["one_turn"] for r in rows)
     if model is not None and model.ms:
         summary["call_ms_median"] = round(statistics.median(model.ms), 1)
-    summary.update(set=a.set, mode=a.mode, grace_s=a.grace, guardrail_s=a.guardrail, exact_guardrail=a.exact_guardrail)
+    summary.update(set=a.set, mode=a.mode, grace_s=a.grace, guardrail_s=a.guardrail, exact_guardrail=a.exact_guardrail,
+                   anchor_offset_s=a.anchor_offset, grace_frames=a.grace_frames)
     json.dump({"summary": summary, "rows": rows}, open(a.out, "w"), indent=1)
     print(json.dumps(summary))
     return 0
