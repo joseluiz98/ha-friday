@@ -160,8 +160,10 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
         n = w["nome"]
         out.append(_d(f"wakeword_{n}_mode", "select", f"Wake word {n} mode", category=c,
                       options=["active", "shadow", "off"], icon="mdi:microphone-message", hidden=True))
-        out.append(_d(f"wakeword_{n}_sensitivity", "number", f"Wake word {n} threshold", category=c,
-                      min=0.05, max=0.99, step=0.01, mode="box", hidden=True))
+        # Task 11b (owner 15/12): a value set here is the owner's and the voice learning never changes it; 0 gives
+        # the threshold back to the voice learning (the value in use stays until the next learning)
+        out.append(_d(f"wakeword_{n}_sensitivity", "number", f"Wake word {n} threshold (0 = automatic)", category=c,
+                      min=0, max=0.99, step=0.01, mode="box", hidden=True))
     out += [
         _d("program_state", "sensor", "Program state", device_class="enum",
            options=["off", "idle", "listening", "conversation"], category="diagnostic"),
@@ -358,9 +360,12 @@ class Mapper:
         if kind == "mode":
             mode = MODES_BACK.get(value)
             return {"wakeword": (name, mode)} if mode else None
-        if name == "friday":
-            return {"config": {"limiar_palavra": value}}
-        extras = [dict(e, limiar=value) if e.get("nome") == name else e for e in cfg.get("palavras_extras", [])]
+        release = not value  # 0 = automatic (owner 15/12): drop the mark, keep the value in use
+        if name == "friday":  # Task 11b: set by hand = the owner's; the voice learning never changes it
+            return {"config": {"limiar_palavra_manual": False} if release
+                    else {"limiar_palavra": value, "limiar_palavra_manual": True}}
+        extras = [(dict(e, limiar_manual=False) if release else dict(e, limiar=value, limiar_manual=True))
+                  if e.get("nome") == name else e for e in cfg.get("palavras_extras", [])]
         return {"config": {"palavras_extras": extras}}
 
 

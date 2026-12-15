@@ -16,11 +16,14 @@ def _mtime(caminho):
         return None
 
 
+ENTRADA_FIXA = 0.2  # Task 11b (dono, 15/12): igual a verificador.ENTRADA_VERIFICADOR (o aprendizado avalia nela)
+
+
 def entrada_do_verificador(cfg):
-    """Nota base a partir da qual o verificador decide: o `limiar_verificador`, nunca acima do menor limiar de uma
-    palavra que tem verificador (08/12: palavra em 0,42 e verificador em 0,5 abriam conversa sem consultá-lo). A
-    entrada é uma só no openWakeWord, por isso vale o menor entre as palavras."""
-    limiares = [cfg.get("limiar_verificador"), cfg.get("limiar_palavra") if cfg.get("verificador") else None]
+    """Nota base a partir da qual o verificador decide: fixa em 0,2 (Task 11b; o `limiar_verificador` gravado é
+    ignorado), nunca acima do menor limiar de uma palavra que tem verificador (08/12: palavra em 0,42 e verificador em
+    0,5 abriam conversa sem consultá-lo). A entrada é uma só no openWakeWord, por isso vale o menor entre as palavras."""
+    limiares = [ENTRADA_FIXA, cfg.get("limiar_palavra") if cfg.get("verificador") else None]
     limiares += [e.get("limiar") for e in _extras(cfg) if e.get("verificador")]
     validos = [x for x in limiares if isinstance(x, (int, float))]
     return min(validos) if validos else None

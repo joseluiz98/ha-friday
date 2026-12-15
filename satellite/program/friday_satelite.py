@@ -24,6 +24,7 @@ from taxa_captura import TaxaCaptura
 from turno_protocolo import PARA_APOS as PROTO_PARA_APOS, PARA_APOS_CARENCIA, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos
 import music_wake
 import palavra_modelo
+import verificador as vfmod
 import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
 from leitor_fila import LeitorFila, LimitaReset  # 01/12: leitura do microfone em thread própria (spec satellite-capture-realtime)
 import placa
@@ -1241,15 +1242,17 @@ class Satelite:
     def _treinar(self, ident, nome, pasta, palavras_=(pw.PRINCIPAL,)):
         """Um processo separado com nice 19 POR PALAVRA, uma de cada vez (a Pi 3 não aguenta dois pesados): os laços
         da extração não disputam o GIL com a captura, e uma falta de memória mata só o treino (1 GB). Cada palavra é
-        julgada sozinha; o limiar do verificador, que é um só, fica o que já está em uso ou o da primeira aprovada."""
+        julgada sozinha. Task 11b: a entrada do verificador é fixa (0,2) e o aprendizado não a grava; o limiar da palavra
+        fica o em uso (as taxas da sala medidas na VM chegam numa versão seguinte) e o posto à mão nunca muda."""
         baseline = self._buscar_baseline()
-        lv = pw.limiar_do_verificador(self.cfg)
         modelos = {p["nome"]: p["arquivo"] for p in pw.todas(self.cfg)}
+        em_uso = {p: pw.limiar_em_uso(self.cfg, p) for p in palavras_}  # lido no começo, antes de qualquer mudança
         resultados = []
         for palavra in palavras_:
             antes = {x["id"]: self.vozes.aceitas_de(x["id"], palavra) for x in self.vozes.listar() if x["id"] != ident}
+            anterior, manual = em_uso[palavra]
             args = json.dumps({"ident": ident, "nome": nome, "pasta": pasta, "limiar_voz": self.cfg["limiar_voz_palavra"],
-                               "antes": antes, "palavra": palavra, "modelo": modelos.get(palavra), "lv_fixo": lv},
+                               "antes": antes, "palavra": palavra, "modelo": modelos.get(palavra), "anterior": anterior},
                               ensure_ascii=False)
             try:
                 p = subprocess.run(["nice", "-n", "19", sys.executable, os.path.join(os.path.dirname(__file__),
@@ -1258,12 +1261,12 @@ class Satelite:
                 linhas = [l for l in p.stdout.splitlines() if l.startswith("{")]
                 if p.returncode != 0 or not linhas:
                     raise RuntimeError(f"código {p.returncode}: {(p.stderr or '').strip()[-200:]}")
-                r = json.loads(linhas[-1])
+                r = vfmod.finalizar(json.loads(linhas[-1]), antes, anterior, manual,
+                                          lambda tmp: {"ok": False, "skipped": "room_rates_not_shipped"},
+                                          lambda c: os.path.exists(c) and os.remove(c))
             except Exception as e:
                 r = {"aprovado": False, "motivo": f"erro no treino: {type(e).__name__}: {e}", "numeros": {}}
             r["palavra"] = palavra
-            if r.get("aprovado") and lv is None:
-                lv = r["limiar_verificador"]
             resultados.append(r)
         shutil.rmtree(negativos.BASELINE, ignore_errors=True)  # a linha de base só vale para este treino
         if baseline:
@@ -1349,6 +1352,7 @@ class Satelite:
                           "palavras": [{"palavra": r["palavra"], "aprovado": bool(r.get("aprovado")),
                                         "motivo": r.get("motivo"), "numeros": r.get("numeros") or {},
                                         "limiares": [r.get("limiar_verificador"), r.get("limiar_palavra")],
+                                        "limiar_motivo": r.get("limiar_motivo"), "sala": r.get("sala"),
                                         "negativos": r.get("negativos")} for r in resultados]},
                          ensure_ascii=False), flush=True)
         recusada = next((r for r in resultados if not r.get("aprovado")), None)

@@ -71,9 +71,21 @@ def test_wakeword_mode_mapping():
     assert st["wakeword_sexta_feira_sensitivity"] == 0.35
     assert m.to_program(CFG, "wakeword_sexta_feira_mode", "off") == {"wakeword": ("sexta_feira", "desligada")}
     assert m.to_program(CFG, "wakeword_friday_mode", "active") == {"wakeword": ("friday", "ativa")}
-    assert m.to_program(CFG, "wakeword_friday_sensitivity", 0.4) == {"config": {"limiar_palavra": 0.4}}
+    # Task 11b: a threshold set by hand is the owner's; voice learning never changes it
+    assert m.to_program(CFG, "wakeword_friday_sensitivity", 0.4) == {
+        "config": {"limiar_palavra": 0.4, "limiar_palavra_manual": True}}
     r = m.to_program(CFG, "wakeword_sexta_feira_sensitivity", 0.2)["config"]["palavras_extras"]
-    assert r == [{"nome": "sexta_feira", "modo": "sombra", "limiar": 0.2}]
+    assert r == [{"nome": "sexta_feira", "modo": "sombra", "limiar": 0.2, "limiar_manual": True}]
+
+
+def test_sensitivity_zero_gives_the_threshold_back_to_the_voice_learning():
+    # owner 15/12: release = set the existing threshold setting to 0 ("automatic"); the value in use stays
+    m = cap.Mapper()
+    assert m.to_program(CFG, "wakeword_friday_sensitivity", 0) == {"config": {"limiar_palavra_manual": False}}
+    r = m.to_program(CFG, "wakeword_sexta_feira_sensitivity", 0.0)["config"]["palavras_extras"]
+    assert r == [{"nome": "sexta_feira", "modo": "sombra", "limiar": 0.35, "limiar_manual": False}]
+    d = {x["key"]: x for x in cap.controls_from_config({}, [{"nome": "friday"}])}["wakeword_friday_sensitivity"]
+    assert d["min"] == 0 and "automatic" in d["name"].lower()
 
 
 def test_whisper_off_is_null():

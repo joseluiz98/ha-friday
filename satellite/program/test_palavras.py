@@ -69,7 +69,6 @@ class TestConfig(unittest.TestCase):
                                         "sexta_feira": {"limiar_palavra": 0.7, "limiar_verificador": 0.3}})
         self.assertEqual(m["verificador"], pw.VERIFICADOR_PRINCIPAL)
         self.assertEqual(m["limiar_palavra"], 0.6)
-        self.assertEqual(m["limiar_verificador"], 0.3)
         self.assertEqual(m["palavras_extras"][0]["verificador"], "/home/jose/modelos/sexta_feira_verificador.pkl")
         self.assertEqual(m["palavras_extras"][0]["limiar"], 0.7)
 
@@ -77,17 +76,31 @@ class TestConfig(unittest.TestCase):
         m = pw.mudancas_de_config({"palavras_extras": [dict(EXTRA)]},
                                   {"sexta_feira": {"limiar_palavra": 0.5, "limiar_verificador": 0.4}})
         self.assertNotIn("verificador", m); self.assertNotIn("limiar_palavra", m)
-        self.assertEqual(m["limiar_verificador"], 0.4)
 
     def test_nao_altera_a_config_original(self):
         cfg = {"palavras_extras": [dict(EXTRA)]}
         pw.mudancas_de_config(cfg, {"sexta_feira": {"limiar_palavra": 0.7, "limiar_verificador": 0.3}})
         self.assertNotIn("verificador", cfg["palavras_extras"][0])
 
-    def test_limiar_do_verificador_em_uso(self):
-        self.assertIsNone(pw.limiar_do_verificador({"limiar_verificador": 0.3}))
-        self.assertEqual(pw.limiar_do_verificador({"verificador": "/x.pkl", "limiar_verificador": 0.5}), 0.5)
-        self.assertEqual(pw.limiar_do_verificador({"limiar_verificador": 0.4, "palavras_extras": [{"verificador": "/y.pkl"}]}), 0.4)
+    def test_verifier_threshold_not_written(self):
+        m = pw.mudancas_de_config({"palavras_extras": [dict(EXTRA)], "limiar_verificador": 0.5},
+                                  {"friday": {"limiar_palavra": 0.3, "limiar_verificador": 0.2},
+                                   "sexta_feira": {"limiar_palavra": 0.35, "limiar_verificador": 0.2}})
+        self.assertNotIn("limiar_verificador", m)
+        self.assertFalse(hasattr(pw, "limiar_do_verificador"))
+
+    def test_threshold_in_use_and_manual_mark(self):
+        cfg = {"limiar_palavra": 0.42, "palavras_extras": [dict(EXTRA, limiar_manual=True)]}
+        self.assertEqual(pw.limiar_em_uso(cfg, "friday"), (0.42, False))
+        self.assertEqual(pw.limiar_em_uso(cfg, "sexta_feira"), (0.5, True))
+        self.assertEqual(pw.limiar_em_uso(dict(cfg, limiar_palavra_manual=True), "friday"), (0.42, True))
+        self.assertEqual(pw.limiar_em_uso(cfg, "outra"), (None, False))
+
+    def test_learning_keeps_the_manual_mark(self):
+        cfg = {"limiar_palavra_manual": True, "palavras_extras": [dict(EXTRA, limiar_manual=True)]}
+        m = pw.mudancas_de_config(cfg, {"sexta_feira": {"limiar_palavra": 0.5}})
+        self.assertTrue(m["palavras_extras"][0]["limiar_manual"])
+        self.assertNotIn("limiar_palavra_manual", m)
 
 
 if __name__ == "__main__":

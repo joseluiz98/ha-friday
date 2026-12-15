@@ -58,7 +58,7 @@ def escolher(cfg, sons_dir, ja_cadastradas=()) -> dict:
 def mudancas_de_config(cfg, aprovadas) -> dict:
     """`aprovadas`: {palavra: resultado do treino aprovado}. Devolve as mudanças para `validar_mudancas`: o caminho do
     verificador e o limiar da palavra de cada uma (friday: `verificador`/`limiar_palavra`; extras: dentro de
-    `palavras_extras`), e o limiar do verificador, que é um só para todas."""
+    `palavras_extras`). O limiar do verificador não é mais escrito (Task 11b: entrada fixa, palavra_modelo)."""
     mud = {}
     extras = [dict(e) for e in (cfg.get("palavras_extras") or [])]
     for palavra, r in aprovadas.items():
@@ -70,14 +70,18 @@ def mudancas_de_config(cfg, aprovadas) -> dict:
                 if e.get("nome") == palavra:
                     e["verificador"] = verificador_de(palavra)
                     e["limiar"] = r["limiar_palavra"]
-        mud["limiar_verificador"] = r["limiar_verificador"]
     if any(p != PRINCIPAL for p in aprovadas):
         mud["palavras_extras"] = extras
     return mud
 
 
-def limiar_do_verificador(cfg):
-    """O limiar do verificador em uso, ou None quando nenhuma palavra tem verificador ainda (o primeiro cadastro
-    escolhe)."""
-    tem = bool(cfg.get("verificador")) or any(e.get("verificador") for e in cfg.get("palavras_extras") or [])
-    return cfg.get("limiar_verificador") if tem else None
+def limiar_em_uso(cfg, palavra):
+    """(limiar em uso, posto à mão pelo dono?). Task 11b: o limiar que o dono põe à mão leva a marca
+    (`limiar_palavra_manual` na friday, `limiar_manual` na extra) e o aprendizado nunca o muda; sem a marca é automático
+    (o valor que já existia antes da v0.5.0 é automático: o primeiro aprendizado decide)."""
+    if palavra == PRINCIPAL:
+        return cfg.get("limiar_palavra"), bool(cfg.get("limiar_palavra_manual"))
+    for e in cfg.get("palavras_extras") or []:
+        if isinstance(e, dict) and e.get("nome") == palavra:
+            return e.get("limiar"), bool(e.get("limiar_manual"))
+    return None, False

@@ -87,7 +87,8 @@ PRE_GRAVACAO_MAX_S = 2  # o programa dimensiona o buffer `recentes` por este má
 _REGRAS = {
     "espera_inicial_s": ((int, float), 1, 30), "continuacao_s": ((int, float), 0, 60),
     "cerebro_fim_s": ((int, float), 0, 60),
-    "limiar_palavra": ((int, float), 0.05, 0.99), "limiar_voz_palavra": ((int, float), 0, 0.99),
+    "limiar_palavra": ((int, float), 0.05, 0.99), "limiar_palavra_manual": ((bool,), None, None),
+    "limiar_voz_palavra": ((int, float), 0, 0.99),
     "janela_voz_palavra": ((int,), 1, 25),
     "volume": ((int,), 0, 11), "volume_pct": ((int,), 0, 100), "volume_alertas": ((int,), 1, 10),
     "volume_sons": ((int, float), -40, 0), "nao_perturbe": ((bool,), None, None),
@@ -165,6 +166,11 @@ def validar_palavras_extras(lista) -> list:
             if not isinstance(v, str) or not (1 <= len(v) <= 200):
                 raise erro("verificador é o caminho do .pkl (texto de 1 a 200)")
             item["verificador"] = v
+        if "limiar_manual" in e:  # Task 11b: limiar posto à mão pelo dono (o aprendizado de voz não muda)
+            if not isinstance(e["limiar_manual"], bool):
+                raise erro("limiar_manual é verdadeiro ou falso")
+            if e["limiar_manual"]:
+                item["limiar_manual"] = True
         saida.append(item)
     return saida
 

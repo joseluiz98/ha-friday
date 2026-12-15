@@ -41,6 +41,17 @@ class TestConfig(unittest.TestCase):
             with self.assertRaises(ValueError, msg=str(ruim)):
                 c.validar_mudancas(atual, ruim)
 
+    def test_manual_threshold_mark(self):  # Task 11b: limiar posto à mão pelo dono
+        novo = c.validar_mudancas({}, {"limiar_palavra": 0.3, "limiar_palavra_manual": True})
+        self.assertTrue(novo["limiar_palavra_manual"])
+        with self.assertRaises(ValueError):
+            c.validar_mudancas({}, {"limiar_palavra_manual": "sim"})
+        ex = {"nome": "sexta_feira", "arquivo": "/m/sexta_feira.onnx", "limiar": 0.5, "modo": "ativa", "limiar_manual": True}
+        self.assertTrue(c.validar_palavras_extras([ex])[0]["limiar_manual"])
+        self.assertNotIn("limiar_manual", c.validar_palavras_extras([dict(ex, limiar_manual=False)])[0])
+        with self.assertRaises(ValueError):
+            c.validar_palavras_extras([dict(ex, limiar_manual=1)])
+
     def test_validar_aceita_e_mescla(self):
         atual = dict(c.PADROES, senha_porta_local="x" * 32)
         novo = c.validar_mudancas(atual, {"espera_inicial_s": 5, "limiar_palavra": 0.45, "gravar_ativacoes": True,

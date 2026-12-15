@@ -150,9 +150,9 @@
           "description": "Engineering settings of this satellite. Only the values you change are sent.",
           "data": {
             "wakeword_friday_mode": "Wake word friday mode",
-            "wakeword_friday_sensitivity": "Wake word friday threshold",
+            "wakeword_friday_sensitivity": "Wake word friday threshold (0 = automatic)",
             "wakeword_sexta_feira_mode": "Wake word sexta_feira mode",
-            "wakeword_sexta_feira_sensitivity": "Wake word sexta_feira threshold",
+            "wakeword_sexta_feira_sensitivity": "Wake word sexta_feira threshold (0 = automatic)",
             "ducking_restore": "Ducking restore delay",
             "continuous_speech_limit": "Continuous sound cutoff",
             "two_beam_listening": "Two-beam listening",
