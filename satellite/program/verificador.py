@@ -159,7 +159,27 @@ def decidir(tabela, antes, taxas, horas, anterior, manual):
     numeros = {"nova": f"{n[0]}/{n[1]}" if n else None, "aceitas": n[0] if n else None,
                "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None, "textos": textos}
     return {"aprovado": ok, "motivo": falhou, "numeros": numeros, "limiar_verificador": lv, "limiar_palavra": lp,
-            "limiar_motivo": motivo_limiar}
+            "limiar_motivo": motivo_limiar, "taxa": _taxa(taxas, lp) if motivo_limiar is None else None}
+
+
+def avisos_do_limiar(r, palavra, anterior, manual, envio, avisado_pouco):
+    """(avisos, avisado_pouco). Task 11b (dono, 15/12): o processo automático mudou o limiar → um aviso com o antigo,
+    o novo e a taxa medida; o envio do verificador novo achou menos de MIN_HORAS_AMBIENTE de som da sala → um aviso só,
+    rearmado quando um envio achar horas suficientes. Valor igual, reprovado ou limiar do dono: nada."""
+    av = []
+    novo = r.get("limiar_palavra")
+    if r.get("aprovado") and not manual and anterior is not None and novo is not None and abs(novo - anterior) > 1e-9:
+        av.append({"aviso": "wake_threshold_changed", "word": palavra, "old": anterior, "new": novo,
+                   "rate": r.get("taxa")})
+    if isinstance(envio, dict) and envio.get("ok") and isinstance(envio.get("hours"), (int, float)):
+        if envio["hours"] < MIN_HORAS_AMBIENTE:
+            if not avisado_pouco:
+                av.append({"aviso": "wake_threshold_no_room_audio", "word": palavra, "hours": envio["hours"],
+                           "min_hours": MIN_HORAS_AMBIENTE})
+            avisado_pouco = True
+        else:
+            avisado_pouco = False
+    return av, avisado_pouco
 
 
 def finalizar(r, antes, anterior, manual, pedir_taxas, apagar):

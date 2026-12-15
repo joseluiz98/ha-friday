@@ -27,6 +27,8 @@ KINDS = (
     "voice_gate_fail_open",
     "voice_gate_switched",
     "voice_process_stale",
+    "wake_threshold_changed",
+    "wake_threshold_no_room_audio",
 )
 
 _LOG = logging.getLogger(__name__)
@@ -61,6 +63,13 @@ def _hora(value: Any) -> str | None:
             return None
     text = str(value).strip()
     return text or None
+
+
+def _num(value: Any) -> str:
+    """0.55 -> 0,55 (decimal comma; no trailing zeros)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    return f"{value:g}".replace(".", ",")
 
 
 def texto(kind: str, data: dict) -> str:
@@ -123,6 +132,18 @@ def texto(kind: str, data: dict) -> str:
         days = data.get("days")
         quando = f"Há {days} dias" if days is not None else "Há alguns dias"
         return f"{quando} não registro {what}; acho que algo parou."
+    if kind == "wake_threshold_changed":
+        word, old, new, rate = data.get("word") or "de ativação", data.get("old"), data.get("new"), data.get("rate")
+        base = f"{s} mudou sozinho o limiar da palavra {word} de {_num(old)} para {_num(new)}"
+        if isinstance(rate, (int, float)) and not isinstance(rate, bool):
+            return f"{base}; no som gravado da sala, ela acordaria sem ninguém chamar {_num(rate)} vez por hora."
+        return f"{base}."
+    if kind == "wake_threshold_no_room_audio":
+        word = data.get("word") or "de ativação"
+        hours = data.get("hours")
+        tem = f"tem {_num(int(hours))} horas" if isinstance(hours, (int, float)) else "tem pouco"
+        return (f"{s} não mudou o limiar da palavra {word}: {tem} de som gravado da sala e precisa de "
+                f"{_num(data.get('min_hours', 34))}.")
     raise ValueError(f"unknown notice kind: {kind!r}")
 
 

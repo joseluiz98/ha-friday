@@ -440,34 +440,37 @@ new `server/image/test_lock_used.sh`.
 ### Task 11b: Wake word thresholds chosen for real rooms (model: opus)
 
 Owner 14/12, after the MK2 got hard to wake: the voice learning of 08/12 wrote word 0.6 / verifier 0.5 (before ~0.42).
-Cause: `satellite/program/verificador.py` `LIMIARES_PALAVRA = (0.5, 0.6, 0.7)`, `LIMIARES_VERIFICADOR =
-(0.2, 0.3, 0.4, 0.5)`, `escolher()` prefers the highest verifier threshold judged only on quiet-room enrolment
-recordings (`treino_verificador.py`); `palavras.py` writes `limiar_palavra`/`limiar_verificador`. Data (MK2, 13/12,
-54 labelled clips, ledger `docs/superpowers/sdd/2026-10-24-wakeword-retrain/progress.md` 14/12): with word threshold =
-verifier entry, 0.55 → 17/25 owner calls, 0.2 → 23/25 and 3/3 for a second resident, 0 TV fires in 26 clips at every value;
-WakeSense max 0.08 on non-word clips, calls mostly ≥ 0.2. Calibration stays; the choice changes.
+Cause: `verificador.escolher()` chose between word thresholds 0.5–0.7 and the highest verifier entry, judged only on
+quiet-room enrolment recordings. Data (MK2, 13/12, 54 labelled clips, ledger
+`docs/superpowers/sdd/2026-10-24-wakeword-retrain/progress.md` 14/12): 0.55 → 17/25 owner calls, 0.2 → 23/25.
 
-**Files:** `satellite/program/verificador.py`, `satellite/program/treino_verificador.py`, `satellite/program/palavras.py`,
-their tests.
+**Owner decisions (15/12, final):**
+- Verifier entry fixed at 0.2 and used live (`palavra_modelo.entrada_do_verificador` ignores the stored
+  `limiar_verificador`); the voice learning never writes it.
+- Word threshold = the lowest of `(0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7)` (plus the value in use) whose fires per
+  hour WITHOUT the wake word on the satellite's own ambient (≥ **34 h**) is ≤ **0.03/h**; never above the value in use
+  unless that value is over; none under the ceiling → 0.7. No clamp: the result applies as computed. Under 34 h, no
+  result or manual: the value in use stays.
+- Measured by the VM **at night**, asynchronously: the learning uploads the approved verifier; the VM queues the job
+  (01:00–05:59), scores the cached ambient (`featcache_nightly.sh` features), transcribes ±7 s around each fire with
+  the local Whisper **medium, no prompt and no hotwords** (with the words given in advance it wrote "Sexta-feira" over
+  TV and silence), drops fires whose text has a wake word (forms of the 14/12 scripts, not widened by hand) and keeps
+  the result. The next learning reads it and applies the threshold. Transcripts are cached per satellite.
+- A threshold set by hand is the owner's (`limiar_palavra_manual` / `limiar_manual`); setting the same field to 0
+  gives it back ("automatic"; help text under the field). Existing values migrate as automatic.
+- Notices (push; Telegram when Task 14 lands): the automatic process changed a word's threshold (old → new, measured
+  rate); once when there is less than 34 h of room audio, re-armed after an upload finds enough. Nothing when the value
+  does not change. No "automatic/manual" attribute in this version.
 
-**Rules:**
-- Word threshold range `(0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7)`.
-- Objective: the **lowest** word threshold with zero false accepts on that satellite's negatives (ambient clips and
-  non-word event clips already on the Pi or fetched from the VM, never the enrolment); enrolment recordings only
-  confirm recall.
-- Never above the value in use before the voice learning, unless the negatives show a false accept at that value.
-- Verifier threshold leaves the choice: fixed 0.2 per satellite (constant), not written by voice learning.
-- No negatives available → keep the value in use (log why).
-- Heavy scoring stays off the Pi if it does not fit the voice-learning time budget (measure; never two jobs on a Pi).
+**Files:** `satellite/program/{verificador,treino_verificador,palavras,palavra_modelo,configuracao,friday_satelite}.py`,
+`agents/satellite/friday_satellite_agent/{wake_rates,local,__main__,capabilities}.py`,
+`agents/server/friday_server_agent/{wake_rates,__main__}.py`, `agents/common/friday_agent_core/notices.py`,
+`tools/wakeword/training/wake_rates_score.py`, `server/asr/transcribe_fires.py`, integration strings, their tests.
 
-- [ ] **Step 1 (VM):** replay the rule on `/srv/nobackup/wakeword-data/friday/mk2-20261213/` (read only; scripts in
-  `/root/.claude/jobs/f1a76049/tmp/m1213/`): report chosen value, calls caught, TV fires, and the extra fires of the
-  64.5 h replay at that value split by Whisper into word / quote / TV. Any TV fire → stop and report.
-- [ ] **Step 2: Failing tests:** `test_choice_is_lowest_without_false_accept`, `test_never_raises_above_previous`,
-  `test_raises_when_previous_has_false_accept`, `test_verifier_threshold_not_written`,
-  `test_no_negatives_keeps_current`.
-- [ ] **Step 3:** Implement; satellite program suite passes. Commit `fix(satellite): wake threshold chosen on room
-  negatives`.
+- [x] **Step 1 (VM):** replays (Progress log). Medium no prompt on the owner's 14/12 set: calls 58/75 recognised,
+  TV/no-word 31/31 kept. MK2 rule, 323 h: no threshold reaches 0.03/h; the rule gives **0.7** (rate 0.071/h).
+- [x] **Step 2: Failing tests:** rule, manual mark and release, fixed entry, routes, night queue, notices.
+- [x] **Step 3:** Implement; test-all ALL GREEN. Commits on `feat/t11b-fixed-entry` (not merged).
 - Gate item for the notes: after one voice learning on the MK2, the lowest activation score per day goes back to
   0.35–0.48 and near-activations to ≤ 10/day.
 

@@ -22,6 +22,8 @@ SAMPLE = {
     "voice_gate_fail_open": {"device": "satélite da sala", "state": "start", "since": "21:10", "reason": "y"},
     "voice_gate_switched": {"device": "satélite da sala", "on": False, "origin": "painel"},
     "voice_process_stale": {"process": "profile_growth", "days": 4},
+    "wake_threshold_changed": {"device": "satélite da sala", "word": "Friday", "old": 0.55, "new": 0.3, "rate": 0.012},
+    "wake_threshold_no_room_audio": {"device": "satélite da sala", "word": "Friday", "hours": 20.4, "min_hours": 34},
 }
 
 
@@ -35,6 +37,7 @@ def test_kinds_match_spec():
         "listen_beam_learned", "listen_beam_moved", "listen_beam_guard", "routing_fallback",
         "profiles_changed", "threshold_calibrated", "calibration_refused",
         "voice_gate_fail_open", "voice_gate_switched", "voice_process_stale",
+        "wake_threshold_changed", "wake_threshold_no_room_audio",
     )
 
 
@@ -288,3 +291,15 @@ def test_voice_process_stale_text_is_plain_first_person():
     t = texto("voice_process_stale", {"process": "profile_growth", "days": 4})
     assert t == "Há 4 dias não registro o aprendizado das vozes que já conheço; acho que algo parou."
     assert "modelo" not in t and "servidor" not in t
+
+
+def test_texto_wake_threshold_sentences():
+    """Task 11b (owner 15/12): plain Portuguese, decimal comma, no internals."""
+    assert texto("wake_threshold_changed", SAMPLE["wake_threshold_changed"]) == (
+        "O satélite da sala mudou sozinho o limiar da palavra Friday de 0,55 para 0,3; no som gravado da sala, "
+        "ela acordaria sem ninguém chamar 0,012 vez por hora.")
+    assert texto("wake_threshold_changed", {"word": "Friday", "old": 0.55, "new": 0.3}) == (
+        "O satélite mudou sozinho o limiar da palavra Friday de 0,55 para 0,3.")
+    assert texto("wake_threshold_no_room_audio", SAMPLE["wake_threshold_no_room_audio"]) == (
+        "O satélite da sala não mudou o limiar da palavra Friday: tem 20 horas de som gravado da sala e "
+        "precisa de 34.")

@@ -20,7 +20,7 @@ from . import capabilities as cap
 from . import diagnostics as diagmod
 from . import eq as eqmod
 from . import hardware as hw
-from . import local, negatives, ota, pairing, provision, recordings, server_watch
+from . import local, negatives, ota, wake_rates, pairing, provision, recordings, server_watch
 from . import ring_preview, room_sensors, usb_watch
 from . import wifi
 from .announce import Keeper, lan_ip as _lan_ip
@@ -562,7 +562,13 @@ async def main() -> None:
         st = await asyncio.to_thread(os.stat, os.path.dirname(os.path.dirname(negatives.DEST)))  # the home's owner, to hand the folder over
         return await negatives.fetch(updater, min(max(seconds, 60.0), 1800.0), owner=(st.st_uid, st.st_gid))
 
-    app = local.make_app(token, on_event, core.app(), on_negatives)
+    async def on_wake_rates(body: dict) -> dict:
+        return await wake_rates.upload(updater, body)
+
+    async def on_wake_rates_result(body: dict) -> dict:
+        return await wake_rates.result(updater, body)
+
+    app = local.make_app(token, on_event, core.app(), on_negatives, on_wake_rates, on_wake_rates_result)
     if pairable:
         pairing.add_routes(app, session, sat_id, on_paired)
     # 21/11: satellites adopted with the spoken code are called by HA with ha_token; legacy ones (hand-paired)

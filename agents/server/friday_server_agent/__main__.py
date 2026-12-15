@@ -33,6 +33,7 @@ from .ota import github as otagh
 from .ota import http as otahttp
 from .ota import tls as otatls
 from . import negatives as negmod
+from . import wake_rates as wakerates
 from . import speaker_gate as spkgate
 from .ota import image as otaimg
 from .ota import loop as otaloop
@@ -403,9 +404,11 @@ async def main() -> None:
     tasks.append(idle_loop())
     tasks.append(spkgate.enroll_loop(speaker_gate, notices, lambda: spkgate.sats_with_voices(spkgate.VOICES_ROOT)))
     tasks.append(notice_loop(core, notices))
+    tasks.append(wakerates.night_loop())  # Task 11b: room wake rates queued by the voice learning, run at night
     app = core.app()
     otahttp.add_routes(app, orch, lambda: status_token)  # satellites: their own tokens; request_install: status token
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer
+    wakerates.add_routes(app, orch.tokens.check)  # Task 11b: upload (queued for the night) and result, satellite bearer
     spkgate.add_routes(app, speaker_gate, outbox=notices, check=orch.tokens.check)  # scoring: localhost; calibration: OTA bearer
     provmod.add_routes(app, bundles)  # GET /v1/bundles/{one_time_token}: its own single-use token, no other auth
     runner = web.AppRunner(app)

@@ -240,6 +240,42 @@ class TestFinalizar(unittest.TestCase):
         self.assertEqual(r["motivo"], "faltam negativos")
 
 
+class TestAvisosDoLimiar(unittest.TestCase):
+    """Task 11b (dono, 15/12): aviso quando o processo automático muda o limiar; uma vez quando falta som da sala."""
+    R = {"aprovado": True, "limiar_palavra": 0.3, "taxa": 0.012}
+
+    def test_changed_threshold_is_notified_with_its_rate(self):
+        av, nf = vf.avisos_do_limiar(self.R, "Friday", 0.55, False, None, False)
+        self.assertEqual(av, [{"aviso": "wake_threshold_changed", "word": "Friday", "old": 0.55, "new": 0.3,
+                               "rate": 0.012}])
+
+    def test_nothing_when_the_value_does_not_change(self):
+        self.assertEqual(vf.avisos_do_limiar(dict(self.R, limiar_palavra=0.55), "Friday", 0.55, False, None, False)[0], [])
+        self.assertEqual(vf.avisos_do_limiar(self.R, "Friday", 0.3, False, None, False)[0], [])
+        self.assertEqual(vf.avisos_do_limiar(dict(self.R, aprovado=False), "Friday", 0.55, False, None, False)[0], [])
+        self.assertEqual(vf.avisos_do_limiar(self.R, "Friday", 0.55, True, None, False)[0], [])  # manual
+
+    def test_short_room_audio_notified_once_and_rearmed_after_a_full_run(self):
+        curto = {"ok": True, "queued": False, "hours": 20.0}
+        av, nf = vf.avisos_do_limiar(dict(self.R, limiar_palavra=0.55), "Friday", 0.55, False, curto, False)
+        self.assertEqual(av, [{"aviso": "wake_threshold_no_room_audio", "word": "Friday", "hours": 20.0,
+                               "min_hours": 34}])
+        self.assertTrue(nf)
+        self.assertEqual(vf.avisos_do_limiar(dict(self.R, limiar_palavra=0.55), "Friday", 0.55, False, curto, nf)[0], [])
+        _, nf = vf.avisos_do_limiar(dict(self.R, limiar_palavra=0.55), "Friday", 0.55, False,
+                                    {"ok": True, "queued": True, "hours": 50.0}, nf)
+        self.assertFalse(nf)
+        self.assertTrue(vf.avisos_do_limiar(dict(self.R, limiar_palavra=0.55), "Friday", 0.55, False, curto, nf)[0])
+
+    def test_failed_upload_keeps_the_mark(self):
+        self.assertEqual(vf.avisos_do_limiar(self.R, "Friday", 0.3, False, {"ok": False}, True), ([], True))
+
+    def test_decidir_carries_the_rate_of_the_chosen_threshold(self):
+        t = {(0.2, lp): {"nova": [9, 10]} for lp in vf.LIMIARES_PALAVRA}
+        r = vf.decidir(t, {}, {"0.3": 0.01, "0.25": 0.5, "0.2": 0.5}, 100, 0.5, False)
+        self.assertEqual((r["limiar_palavra"], r["taxa"]), (0.3, 0.01))
+
+
 class TestApoio(unittest.TestCase):
     def test_ouviu_mal(self):
         self.assertEqual(vf.ouviu_mal([[0.1, 0.2], [0.4], [0.0]]), 2)

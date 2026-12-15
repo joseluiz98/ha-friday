@@ -66,6 +66,7 @@ TIMERS = "/home/jose/satelite/estado/timers.json"  # spec 2026-10-12 §2: sobrev
 CALIBRACAO = "/home/jose/satelite/estado/calibracao.wav"  # Tarefa 13: 60 s do canal 0 para a checagem de voz
 CALIBRACAO_QUADROS = 750  # 750 quadros de 80 ms = 60 s
 CALIBRACAO_SEGUNDOS = 60
+LIMIAR_ESTADO = "/home/jose/satelite/estado/limiar_palavra.json"  # Task 11b: aviso de pouco som da sala já dado
 DIRECOES = "/home/jose/satelite/estado/direcoes.ndjson"  # two-beam: where the callers said the word (7 days, for the TV calibration)
 TIMER_VOZ = os.environ.get("FRIDAY_TIMER_VOICE_DIR", "/home/jose/timer_voz")  # spec 2026-11-24: <id>.wav do aviso de cada timer
 # spec 2026-11-24: o aviso genérico de timer vem junto do programa (imagem e OTA), nunca depende do que o bot mandou
@@ -1242,8 +1243,10 @@ class Satelite:
     def _treinar(self, ident, nome, pasta, palavras_=(pw.PRINCIPAL,)):
         """Um processo separado com nice 19 POR PALAVRA, uma de cada vez (a Pi 3 não aguenta dois pesados): os laços
         da extração não disputam o GIL com a captura, e uma falta de memória mata só o treino (1 GB). Cada palavra é
-        julgada sozinha. Task 11b: a entrada do verificador é fixa (0,2) e o aprendizado não a grava; o limiar da palavra
-        fica o em uso (as taxas da sala medidas na VM chegam numa versão seguinte) e o posto à mão nunca muda."""
+        julgada sozinha. Task 11b (dono, 15/12): a entrada do verificador é fixa (0,2) e o aprendizado não a grava. O
+        limiar da palavra sai da última medida da VM (disparos sem a palavra por hora no som da sala, calculados à noite
+        com o verificador do aprendizado anterior); o verificador aprovado agora vai para a VM medir na próxima noite.
+        O limiar posto à mão nunca muda. A Pi não espera nenhuma conta da VM."""
         baseline = self._buscar_baseline()
         modelos = {p["nome"]: p["arquivo"] for p in pw.todas(self.cfg)}
         em_uso = {p: pw.limiar_em_uso(self.cfg, p) for p in palavras_}  # lido no começo, antes de qualquer mudança
@@ -1251,6 +1254,7 @@ class Satelite:
         for palavra in palavras_:
             antes = {x["id"]: self.vozes.aceitas_de(x["id"], palavra) for x in self.vozes.listar() if x["id"] != ident}
             anterior, manual = em_uso[palavra]
+            medida = {"ok": False} if manual else self._agente("/v1/local/wake_rates/result", {"word": palavra})
             args = json.dumps({"ident": ident, "nome": nome, "pasta": pasta, "limiar_voz": self.cfg["limiar_voz_palavra"],
                                "antes": antes, "palavra": palavra, "modelo": modelos.get(palavra), "anterior": anterior},
                               ensure_ascii=False)
@@ -1261,9 +1265,17 @@ class Satelite:
                 linhas = [l for l in p.stdout.splitlines() if l.startswith("{")]
                 if p.returncode != 0 or not linhas:
                     raise RuntimeError(f"código {p.returncode}: {(p.stderr or '').strip()[-200:]}")
-                r = vfmod.finalizar(json.loads(linhas[-1]), antes, anterior, manual,
-                                          lambda tmp: {"ok": False, "skipped": "room_rates_not_shipped"},
-                                          lambda c: os.path.exists(c) and os.remove(c))
+                r = vfmod.finalizar(json.loads(linhas[-1]), antes, anterior, manual, lambda tmp: medida,
+                                    lambda c: os.path.exists(c) and os.remove(c))
+                envio = None
+                if r.get("aprovado") and r.get("modelo_tmp"):  # a VM mede este verificador na próxima noite
+                    envio = self._agente("/v1/local/wake_rates", {
+                        "word": palavra, "verifier": r["modelo_tmp"], "model": modelos.get(palavra),
+                        "voice_threshold": self.cfg["limiar_voz_palavra"], "previous": r.get("limiar_palavra"),
+                        "words": [x["nome"] for x in pw.todas(self.cfg)]})
+                avisado = self._estado_limiar().get(palavra, False)
+                r["avisos"], avisado = vfmod.avisos_do_limiar(r, pw.nome_falado(palavra), anterior, manual, envio, avisado)
+                self._gravar_estado_limiar(palavra, avisado)
             except Exception as e:
                 r = {"aprovado": False, "motivo": f"erro no treino: {type(e).__name__}: {e}", "numeros": {}}
             r["palavra"] = palavra
@@ -1272,6 +1284,40 @@ class Satelite:
         if baseline:
             resultados[0]["negativos_baixados"] = baseline
         self.loop.call_soon_threadsafe(self._fim_do_treino, ident, nome, pasta, resultados)
+
+    def _agente(self, rota, corpo, timeout=180):
+        """POST na porta local do agente; falha devolve {"ok": False} (o aprendizado segue sem a medida da sala)."""
+        try:
+            req = urllib.request.Request(
+                self.cfg["agente_url"] + rota, method="POST", data=json.dumps(corpo).encode(),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.cfg['senha_porta_local']}"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                r = json.loads(resp.read().decode())
+        except Exception as e:  # noqa: BLE001 - sem agente, sem VM ou sem credencial
+            r = {"ok": False, "error": type(e).__name__}
+        print(json.dumps({"aprendizagem": "sala", "rota": rota, "palavra": corpo.get("word"),
+                          **{k: v for k, v in r.items() if k in ("ok", "error", "hours", "queued", "rates")}}), flush=True)
+        return r
+
+    def _estado_limiar(self):
+        try:
+            with open(LIMIAR_ESTADO) as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _gravar_estado_limiar(self, palavra, avisado):
+        """Task 11b: lembra o aviso de "pouco som da sala" já dado, para avisar uma vez só (rearma quando houver)."""
+        d = dict(self._estado_limiar(), **{palavra: bool(avisado)})
+        try:
+            os.makedirs(os.path.dirname(LIMIAR_ESTADO), exist_ok=True)
+            tmp = LIMIAR_ESTADO + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(d, f)
+            os.replace(tmp, LIMIAR_ESTADO)
+        except OSError:
+            pass
 
     def _comecar_aprender_tv(self):
         """Learn TV direction: a daemon thread runs doa.aprender_tv; the board is 'busy' (no lock on a word) meanwhile."""
@@ -1355,6 +1401,10 @@ class Satelite:
                                         "limiar_motivo": r.get("limiar_motivo"), "sala": r.get("sala"),
                                         "negativos": r.get("negativos")} for r in resultados]},
                          ensure_ascii=False), flush=True)
+        for r in resultados:  # Task 11b: limiar mudado pela sala / pouco som da sala (avisos ao dono)
+            for a in r.get("avisos") or []:
+                if a["aviso"] != "wake_threshold_changed" or r.get("aprovado"):  # guardar falhou: nada mudou
+                    self.emissor.emitir("aviso", a)
         recusada = next((r for r in resultados if not r.get("aprovado")), None)
         asyncio.ensure_future(self._avisar_bot({
             "tipo": "cadastro_voz", "nome": nome, "aprovado": bool(aprovadas),

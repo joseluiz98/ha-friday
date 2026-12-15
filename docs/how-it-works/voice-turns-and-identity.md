@@ -47,31 +47,41 @@ Results (replay): "Friday" + pause in one turn 31/36 (before: 1/36). Dialogues s
 
 ## 2. Wake word threshold (Pi)
 
-**Planned** (Task 11b). The system selects the threshold. A person does not.
+**Done** (Task 11b, v0.5.0; owner decisions of 14/12 and 15/12). The system selects the threshold. A person can lock it.
 
-1. After each guided voice learning, the VM scores the ambient audio of that satellite.
-   It uses the new verifier, with the verifier entry fixed at 0.2.
-2. The VM transcribes ±7 s around each fire with the local Whisper **medium**.
-   It gives "Friday" and "Sexta-feira" as hotwords. No paid model.
-3. A fire with the wake word in the transcript is a real call. The VM removes it from the count.
-4. The VM counts the other fires for each hour, for each threshold.
-5. The Pi selects the lowest threshold with **0.03 fires per hour or less** (owner, 15/12).
+1. **Done.** The verifier entry is fixed at 0.2. The voice learning does not write it.
+2. **Done.** After a voice learning, the Pi sends the new verifier to the VM. The Pi does not wait.
+3. **Done.** At night (01:00–05:59), the VM scores the ambient audio of that satellite with this verifier.
+   The nightly feature cache (`friday-wwt-featcache`, 30 days) gives the audio features.
+4. **Done.** The VM transcribes ±7 s around each fire with the local Whisper **medium**. It gives no prompt and no
+   hotwords (owner, 15/12). With the wake words given in advance, Whisper wrote "Sexta-feira" over TV and silence.
+5. **Done.** A fire with a wake word in the transcript is a real call. The VM removes it from the count.
+   The word list is the list of the 14/12 analysis. Nobody adds sound-alike forms by hand.
+6. **Done.** The VM counts the other fires per hour, for each threshold. It keeps the result.
+7. **Done.** At the next voice learning, the Pi selects the lowest threshold with **0.03 fires per hour or less**
+   (owner, 15/12). It does not select a value above the value in use, unless that value is above the limit too.
+   No threshold under the limit: 0.7. There is no other limit on the result (owner, 15/12).
 
 Conditions:
 
 - The VM needs **34 h of ambient or more**. With less, the threshold does not change.
-- The job runs at night and asynchronously. The Pi does not wait. The Pi applies the result at the next voice learning.
-- Transcripts stay in a cache on the VM. The first run on a satellite is long. The next runs transcribe only new fires.
-- The nightly feature cache (`friday-wwt-featcache`, 30 days) gives the audio features. It does not run Whisper.
-- **Manual threshold:** a value set by hand gets a mark. The process does not change it.
-  To release it, set the value back to "automatic" in the existing Home Assistant setting.
+- Transcripts stay in a cache on the VM. The first run on a satellite is long (MK2: 83 min). The next runs transcribe
+  only new fires. A run continues on the next night if the night ends first.
+- **Manual threshold:** a value set by hand in Home Assistant gets a mark. The process does not change it.
+  To release it, set the same field to 0 ("automatic"). The help text under the field tells this (owner, 15/12).
 - At the v0.5.0 migration, existing thresholds count as automatic. The MK2 0.2 is not locked.
-- Before this ships, Whisper medium must recognise the owner's labelled calls of 14/12.
+- **Notices** (push; Telegram with Task 14): the process changed a threshold (old, new, measured rate); once when
+  there is less than 34 h of ambient. No notice when the value does not change (owner, 15/12).
+
+Measured on 15/12:
+
+- Owner's labelled clips of 14/12: Whisper medium found the wake word in 58 of 75 calls.
+  It kept all 31 TV and no-word clips as no-word.
+- MK2, 323 h: no threshold is at 0.03 per hour or less. The rule gives **0.7** (0.071 per hour).
+  Most counted fires are calls that Whisper did not write as the wake word. **Open for the owner** before release.
 
 Known limit: the rule sees false fires. It does not see missed calls of people with no enrolment.
 The approval criteria of the voice learning program cover that part.
-
-Expected MK2 result (estimate, 134 h of owner labels): 0.25 or 0.3. At 0.3 the owner loses about 1 call in 25.
 
 ## 3. Speaker gate (VM)
 
