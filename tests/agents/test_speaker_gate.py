@@ -43,6 +43,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sg, "ENROLL_DIR", str(tmp_path / "enroll"))
     monkeypatch.setattr(sg, "THRESH_DIR", str(tmp_path / "thresholds"))
     monkeypatch.setattr(sg, "CAL_DIR", str(tmp_path / "calibration"))
+    from friday_server_agent import voice_decisions  # noqa: PLC0415
+    monkeypatch.setattr(voice_decisions, "DIR", str(tmp_path / "voice-decisions"))
     (tmp_path / "model.json").write_text('{"model": "ecapa"}')  # migrated: ECAPA is the model of these tests
     return tmp_path
 
@@ -856,3 +858,53 @@ def test_calibration_vectors_keep_the_last_ten(env, monkeypatch):
     files = _cal_files(env)
     assert len(files) == sg.CAL_KEEP == 10
     assert files[0].name == "20261201-000003.json"  # the oldest are deleted first
+
+
+# --- v0.5.0: decision log (owner, 15/12) ---------------------------------------------------------------------------
+
+def _decisions(env):
+    p = env / "voice-decisions" / "decisions.ndjson"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def test_calibration_writes_a_decision(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_score_fake)
+    r = gate.calibrate(SAT, _cal_samples([0.2] * 30))
+    gate.calibrate(SAT, _cal_samples([0.9] * 30))
+    rows = _decisions(env)
+    assert [(d["process"], d["applied"], d["reason"]) for d in rows] == [
+        ("gate_threshold", True, "calibration"), ("gate_threshold", False, "out_of_range")]
+    assert rows[0]["old"] == 0.25 and rows[0]["new"] == pytest.approx(r["new"])
+    assert rows[0]["measures"] == {"windows": 30, "percentile": 0.95, "profiles": 1}
+
+
+async def test_enroll_pass_logs_enrolment_and_daily_growth(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    outbox = Outbox(str(env / "notices.json"), clock=lambda: NOW)
+    gate = sg.SpeakerGate(_fake)
+    state: dict = {}
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-06")
+    rows = _decisions(env)
+    assert [d["process"] for d in rows] == ["enrolment", "profile_growth", "profile_growth"]
+    assert rows[0]["new"] == 1 and rows[0]["measures"] == {"profiles": 1, "windows": 1}
+    g = rows[1]
+    assert g["sat"] == SAT and g["new"] == 0 and g["measures"] == {"profiles": 1, "min_cos_to_enrolment": 1.0}
+    assert all("vector" not in json.dumps(d) for d in rows)
+
+
+async def test_enroll_pass_runs_the_watchdog_once_a_day(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    calls = []
+    from friday_server_agent import voice_decisions  # noqa: PLC0415
+    monkeypatch.setattr(voice_decisions, "watchdog", lambda outbox, now=None: calls.append(1) or [])
+    outbox = Outbox(str(env / "notices.json"), clock=lambda: NOW)
+    state: dict = {}
+    for day in ("2026-12-05", "2026-12-05", "2026-12-06"):
+        await sg.enroll_pass(sg.SpeakerGate(_fake), outbox, [], str(env / "voices"), state, today=day)
+    assert len(calls) == 2

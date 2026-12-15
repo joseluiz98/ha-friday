@@ -94,12 +94,19 @@ Expected MK2 result (estimate, 134 h of owner labels): 0.25 or 0.3. At 0.3 the o
   - The rule is in the code, but it is off. The RMS rule (−45 dBFS) stays.
   - Reason (test, 15/12): Silero VAD did not do better. Whole-window reject and speech-only joining let more TV through (9/43 against 3/43, other session). Owner speech barred did not go down.
   - The fallback to the attempt files (no usable natural file) uses the same rule. In the test, no person went to the fallback.
+  - A quality gate was also tested (15/12): Silero speech fraction, signal-to-noise ratio, overlapped speech (pyannote).
+    The cuts were selected on one session and tested on the other. No cut did better than the RMS rule. The RMS rule stays.
+  - The enrolment files have almost no overlapped speech (4 of about 400 windows). They cannot show the value of the overlap check.
 - **Automatic gate threshold.** When the set of profiles changes, the VM calculates the threshold again that night.
   - It uses the TV windows of the room calibration against all current profiles.
   - Reason: each new profile gives the TV one more chance to match.
   - If the new threshold bars the owner's speech above a limit, the VM sends a notice. It does not apply the threshold.
+  - **Limit** (owner, 15/12): the owner barred rate may rise by 5 points or less.
+    The VM measures it with leave-one-file-out over the enrolment files.
+    The reference is the value that the VM stores at the ECAPA migration. Reason: the guided test set is not in production.
+    At the migration point this value is about 35 %, so the limit is about 40 % (ECAPA threshold about 0.30).
   - **Done (15/12):** each calibration keeps the ECAPA vectors of its TV windows in `calibration/<satellite>/<date>.json`. It keeps no audio. The VM keeps the last 10.
-  - Planned: the recompute and the limit. The owner decides the limit.
+  - Planned: the recompute. The limit is decided (above).
 - One threshold for each satellite, not one for each person. Reason: with little data, one shared value is more stable.
 
 ## 4. AutoVoice Learning
@@ -157,7 +164,25 @@ Evidence: a profile from 6 clean windows does not fail with the TV on. It bars a
 | `voice_merged` | A learned voice joins a person | Planned (Tasks 13–14) |
 | `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. One notice. It sends again only after the group grows. | Planned (owner, 15/12) |
 | `profiles_changed` | The set of enrolled people changes | Done (push). Telegram planned. |
+| `voice_process_stale` | A nightly voice process wrote no decision for 3 days (4.4) | Done (push). Telegram planned. |
 | Profile changed much | — | Not planned now (owner, 15/12) |
+
+### 4.4 Decision log
+
+**Done** (owner, 15/12). No automatic voice process can stop with nobody seeing it.
+
+- The VM writes each automatic voice decision as one line in `/srv/friday/state/voice-decisions/decisions.ndjson`.
+- Each line has the time, the process, the satellite, the old and the new value, the measures, "applied" and the reason.
+- The line has numbers and short texts only. It has no audio, no transcripts and no voice vectors. The code refuses them.
+- Processes now in the log:
+  - `enrolment`: each time the voices of a satellite change.
+  - `profile_growth`: one line each day for each satellite (number of windows learned, lowest cosine to the enrolment).
+  - `gate_threshold`: each calibration, applied or refused.
+- Planned: `gate_threshold` for the nightly recompute, `learned_voice` (Task 13), `wake_threshold` (Task 11b).
+- **Watchdog.** If a nightly process writes no line for **3 days**, the VM sends one notice `voice_process_stale`.
+  It sends again only after the process writes a new line. Reason: one missed night is normal (restart, update). Three are a stopped process.
+  Today only `profile_growth` is nightly. The other processes join when they run each night.
+- The daily essentials copy includes the log.
 
 ## 5. How the two thresholds interact
 

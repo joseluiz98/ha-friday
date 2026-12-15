@@ -46,6 +46,12 @@ for d in "$ROOT/state/speaker-gate" "$ROOT"/state/speaker-gate-backup-campp-*; d
   fi
 done
 
+# Registro de decisões dos processos automáticos de voz (dono, 15/12): só números e motivos, sem áudio nem vetores.
+if [ -f "$ROOT/state/voice-decisions/decisions.ndjson" ]; then
+  mkdir -p "$W/tree/state/voice-decisions"
+  cp -p "$ROOT/state/voice-decisions/decisions.ndjson" "$W/tree/state/voice-decisions/"
+fi
+
 jq 'def secret: test("token|secret|password|apikey|api_key"; "i");
     walk(if type == "object" then with_entries(if (.key | secret) and (.value | type) == "string"
          then .value = "REDACTED" else . end) else . end)' "$OC/openclaw.json" > "$S/openclaw.json"

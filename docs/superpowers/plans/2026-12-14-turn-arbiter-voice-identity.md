@@ -543,7 +543,17 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
 ### Task 14: Telegram for voice notices (model: sonnet)
 
 **Files:**
-- Kinds sent to Telegram: `voice_learned`, `voice_merged`, `voice_pending` (Task 13) and `profiles_changed`.
+- Kinds sent to Telegram: `voice_learned`, `voice_merged`, `voice_pending` (Task 13), `profiles_changed` and
+  `voice_process_stale`.
+- **Traceability (owner, 15/12; built early on this branch):** `agents/server/friday_server_agent/voice_decisions.py`
+  keeps an append-only decision log `/srv/friday/state/voice-decisions/decisions.ndjson` (time, process, satellite,
+  old → new, scalar measures, applied or notified only, reason; lists/dicts refused, so no vectors; no audio or
+  transcripts), in the essentials backup. Writers today: `enrolment`, `profile_growth` (daily per satellite),
+  `gate_threshold` (calibration). Every later automatic process writes its decisions here too: the gate threshold
+  recompute (applied or notified), learned voices (Task 13: created, merged, expired, pending), the wake threshold
+  job (Task 11b). A watchdog (once a day in the enrollment loop) sends one `voice_process_stale` notice when a process
+  in `NIGHTLY` has written nothing for **3 days** (`STALE_DAYS`), armed again by its next line; each nightly process
+  joins `NIGHTLY` when it ships.
 - Modify: `voice_gateway/canal_casa.py` and `voice_gateway/bot.py` (new route `POST /owner_alert {text}` with the same
   token check as `/satellite_alert`, sending to Telegram through the same function), `agents/server/
   friday_server_agent/speaker_gate.py` or `learned_voices.py` (post `voice_learned`, `voice_merged`, `voice_pending`, `profiles_changed`
@@ -843,3 +853,20 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
     - LOFO sits on another scale (≈ 35% at the shipped point; its test windows include the session's pauses), so a
       relative rule "+5 points" must use a baseline of the same measure. +5 on either measure lands near 0.30 for
       ECAPA (guided 19.0%, LOFO 40.3% at ≈ 0.295).
+- **Owner decisions (15/12): gate threshold ceiling, decision log, quality gate.**
+  - Ceiling: the recompute notifies instead of applying when the owner barred rate, measured by leave-one-file-out
+    over the enrolment files, rises more than **5 points** above the value stored at the ECAPA migration (≈ 35% today,
+    so ≈ 40%, ECAPA ≈ 0.30). The migration must store that value when the recompute is built.
+  - Decision log + watchdog: built (see Task 14, Traceability).
+  - Quality gate for enrolment (VM, `nice 15`; local pyannote segmentation-3.0 copy from the 04/12 scratch, offline,
+    no token): per 3 s window (a) RMS −45 dBFS, (b) Silero speech fraction {0, .3, .5, .7}, (c) SNR (speech-frame
+    power over the median non-speech power of the window, else of the file) {none, 3, 6, 10, 15 dB}, (d) overlapped
+    speech fraction {none, 0, .1, .3}; 80 combinations. Two folds: cuts chosen on one session (TV, owner, and the
+    leave-one-file-out file of that fold) and tested on the other.
+    - Chosen on A3, tested on BCD: pick SNR ≥ 3 dB: TV 0.0% (base 0.0%), owner barred 13.2% (base 12.4%), windows
+      234 (base 292).
+    - Chosen on BCD, tested on A3: pick = base (a): TV 7.0%, owner barred 18.3%.
+    - Descriptive: speech ≥ 0.5 alone takes TV on A3 to 20.9%; SNR ≥ 6 takes it to 11.6%. Overlap finds 4 windows of
+      ~400 in the enrolment files: no effect there; its value for automatic learning (TV + owner) is not measurable
+      with this data. No fallback in any combination.
+    - **No combination wins: nothing switched on**; the VAD hook stays, off.

@@ -26,6 +26,7 @@ KINDS = (
     "calibration_refused",
     "voice_gate_fail_open",
     "voice_gate_switched",
+    "voice_process_stale",
 )
 
 _LOG = logging.getLogger(__name__)
@@ -112,6 +113,16 @@ def texto(kind: str, data: dict) -> str:
         if data.get("on"):
             return f"{s} voltou a confirmar quem está falando antes de responder."
         return f"{s} parou de confirmar quem está falando; qualquer voz pode responder agora."
+    if kind == "voice_process_stale":
+        what = {
+            "profile_growth": "o aprendizado das vozes que já conheço",
+            "gate_threshold": "o ajuste de quem eu deixo falar comigo",
+            "learned_voice": "o aprendizado de vozes novas",
+            "wake_threshold": "o ajuste de quando eu acordo",
+        }.get(data.get("process"), "um dos meus aprendizados de voz")
+        days = data.get("days")
+        quando = f"Há {days} dias" if days is not None else "Há alguns dias"
+        return f"{quando} não registro {what}; acho que algo parou."
     raise ValueError(f"unknown notice kind: {kind!r}")
 
 

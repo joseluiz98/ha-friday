@@ -32,6 +32,8 @@ from aiohttp import web
 
 from friday_agent_core.notices import Outbox
 
+from . import voice_decisions
+
 LOG = logging.getLogger("friday_server_agent.speaker_gate")
 BASE = os.environ.get("FRIDAY_SPEAKER_GATE_DIR", "/srv/friday/state/speaker-gate")
 MODEL = os.path.join(BASE, "ecapa_voxceleb.onnx")       # vault: server/models/ecapa_voxceleb.onnx
@@ -326,12 +328,22 @@ class SpeakerGate:
             self._keep_tv_vectors(sat_id, vecs, stamp, new if ok else None, "stored" if ok else "out_of_range")
         except OSError as err:
             LOG.warning("speaker gate: calibration vectors not kept (%s)", type(err).__name__)
+        self._decide(sat_id, old, new, len(speech), len(effective), ok)
         if not ok:
             return refused("out_of_range", len(speech))
         with self._lock:
             _write_json(os.path.join(THRESH_DIR, sat_id + ".json"),
                         {"threshold": new, "calibrated_at": stamp, "windows": len(speech)})
         return {"result": "stored", "reason": None, "old": old, "new": new, "windows": len(speech)}
+
+    @staticmethod
+    def _decide(sat_id, old, new, windows, profiles, ok) -> None:
+        try:
+            voice_decisions.record("gate_threshold", sat_id, old, new,
+                                   {"windows": windows, "percentile": CAL_PERCENTILE, "profiles": profiles},
+                                   ok, "calibration" if ok else "out_of_range")
+        except (OSError, ValueError) as err:
+            LOG.warning("speaker gate: decision not logged (%s)", type(err).__name__)
 
     def _keep_tv_vectors(self, sat_id: str, vecs: list, stamp: str, threshold, result: str) -> None:
         """One file per calibration, `calibration/<sat>/<YYYYMMDD-HHMMSS>.json`: the unit vectors of its speech windows
@@ -538,12 +550,31 @@ async def enroll_pass(gate: SpeakerGate, outbox: Outbox, sats: list, voices_root
                 stamps[sat] = key
                 if stamp_file:
                     _write_json(stamp_file, stamps)
+                _log_decision("enrolment", sat, len(before), len(people),
+                              {"profiles": len(people), "windows": sum(people.values())}, "voices changed")
                 if set(people) != before:
                     outbox.add("profiles_changed", {"people": sorted(people)})
-            for line in await asyncio.to_thread(drift_lines, gate, sat, drift, today):
+            lines = await asyncio.to_thread(drift_lines, gate, sat, drift, today)
+            for line in lines:
                 LOG.info(json.dumps({DRIFT_LOG_KEY: line}))
+            if lines:  # once a day per satellite: the nightly run record of profile growth (watched below)
+                _log_decision("profile_growth", sat, None, sum(d["online_n"] for d in lines),
+                              {"profiles": len(lines), "min_cos_to_enrolment": min(d["cos"] for d in lines)}, "daily")
         except Exception as err:  # noqa: BLE001 - one satellite must not stop the others
             LOG.warning("speaker gate enroll pass failed for a satellite: %s", type(err).__name__)
+    if state.get("watchdog_day") != today:
+        state["watchdog_day"] = today
+        try:
+            await asyncio.to_thread(voice_decisions.watchdog, outbox)
+        except Exception as err:  # noqa: BLE001 - the watchdog never stops the enrollment loop
+            LOG.warning("voice decisions watchdog failed: %s", type(err).__name__)
+
+
+def _log_decision(process, sat, old, new, measures, reason) -> None:
+    try:
+        voice_decisions.record(process, sat, old, new, measures, True, reason)
+    except (OSError, ValueError) as err:
+        LOG.warning("speaker gate: decision not logged (%s)", type(err).__name__)
 
 
 async def enroll_loop(gate: SpeakerGate, outbox: Outbox, sats_fn: Callable[[], list], every_s: float = 3600,

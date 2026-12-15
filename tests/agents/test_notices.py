@@ -21,6 +21,7 @@ SAMPLE = {
     "calibration_refused": {"reason": "pouca fala", "windows": 3},
     "voice_gate_fail_open": {"device": "satélite da sala", "state": "start", "since": "21:10", "reason": "y"},
     "voice_gate_switched": {"device": "satélite da sala", "on": False, "origin": "painel"},
+    "voice_process_stale": {"process": "profile_growth", "days": 4},
 }
 
 
@@ -33,7 +34,7 @@ def test_kinds_match_spec():
     assert KINDS == (
         "listen_beam_learned", "listen_beam_moved", "listen_beam_guard", "routing_fallback",
         "profiles_changed", "threshold_calibrated", "calibration_refused",
-        "voice_gate_fail_open", "voice_gate_switched",
+        "voice_gate_fail_open", "voice_gate_switched", "voice_process_stale",
     )
 
 
@@ -281,3 +282,9 @@ async def test_two_concurrent_drains_push_each_notice_exactly_once(tmp_path):
     a, b = await asyncio.gather(nt.drain(core, ob), nt.drain(core, ob))
     assert sorted(kind for kind, _ in core.pushed) == ["listen_beam_learned", "routing_fallback"]
     assert a + b == 2
+
+
+def test_voice_process_stale_text_is_plain_first_person():
+    t = texto("voice_process_stale", {"process": "profile_growth", "days": 4})
+    assert t == "Há 4 dias não registro o aprendizado das vozes que já conheço; acho que algo parou."
+    assert "modelo" not in t and "servidor" not in t
