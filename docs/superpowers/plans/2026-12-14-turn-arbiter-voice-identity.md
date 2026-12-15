@@ -736,3 +736,22 @@ their tests.
   the gate keeps CAM++ (model and its 0.47 / 0.30–0.80 values); profiles of another dimension are never compared; the
   enrollment loop pauses during the migration and enrols every satellite again after it. Rollback in the v0.5.0 notes
   and `friday-producao.md`.
+- **Task 11b Step 1 (15/12), STOPPED on a TV fire (owner decides).** VM, `nice 15`, `--cpu-shares 128`, MK2 base model
+  of the cycle 2026-10-26b and the MK2 WakeSense of 13/12, verifier entry fixed at 0.2, detector as the earlier replays
+  (voice 0.6, patience 1). Scratch deleted afterwards; nothing implemented.
+  - The rule's own negatives: `negativos.escolher` on the MK2 ambient (cut at 08/12 and at 13/12) picks **3 clips,
+    ~15 min**; **0 fires at every word threshold 0.2–0.7**, so the rule chooses **0.2** (below the ~0.42 in use before
+    the voice learning).
+  - Labelled 13/12 event clips at entry 0.2: owner calls 23/25 (0.2), 22 (0.25, 0.3), 20 (0.35, 0.4), 18 (0.5),
+    15 (0.6), 10 (0.7); second resident 3/3 at 0.2; no-word clips 0/26 at every value.
+  - 64.5 h replay (04–07/12 + 13/12), 50 extra fires at 0.2 against 0.55/0.5, by Whisper large-v3 and the owner's
+    votes of 14/12: ~44 word (calls; 4 of them transcribed without the word), 1 quote ("o friday" talked about),
+    **2 TV fires labelled by the owner** (05/12 15:33 and 16:32, band 0.3–0.2) and 2 unlabelled without the word
+    (06/12 12:11, a video voice; 06/12 17:13 "Play on TV"). The 134 h replay of 14/12 had 4 TV fires in the 0.3–0.2
+    band (~0.03/h).
+  - Why it stops: 15 min of ambient cannot see a TV fire rate of ~0.03/h, so "zero false accepts on the satellite's
+    negatives" picks 0.2 and lets those TV fires through. The same thin sample also counts any real call inside it as
+    a false accept (none in these 15 min). Open for the owner: accept 0.2 with those TV fires (the value he set by
+    hand on 14/12), or make the negatives larger/labelled before the rule ships. Also open: the verifier entry live is
+    `min(limiar_verificador, word thresholds)` (`palavra_modelo.py`, outside this task's files), so a constant 0.2
+    the learning does not write only holds at runtime if the word threshold is ≤ the stored 0.5.
