@@ -769,3 +769,13 @@ their tests.
   (one fire = 0.03/h at 33.3 h); below that the current threshold stays. Estimate from the owner's labels of 14/12
   (134.4 h, verifier entry = word threshold, so approximate): no-word fires at 0.2 = 5 → 0.037/h (over the ceiling);
   at 0.3 = 1 → 0.007/h; 0.25 not separable in those bands.
+- **Task 11b option 1 (15/12): built on side branch `wip/t11b-room-rates` (c88285b, not merged), STOPPED on the
+  replay.** Pi rule, fixed verifier entry, manual mark, satellite/VM routes, scorer on the nightly feature cache and the
+  `friday-asr` transcription, with tests (agents suite: 1625 passed, 1 timing failure in
+  `test_connection.py::test_returns_only_after_60s_stable` while the VM was busy). Replay on the MK2 (13/12 verifier,
+  entry 0.2, voice 0.6, patience 1): **309.2 h** of ambient (21/11–14/12) scored in 112 s; 539 fire moments,
+  transcribed by Whisper small in ~32 min (~3.5 s each). No-word fires per hour: 0.2 → 0.388, 0.25 → 0.323,
+  0.3 → 0.291, 0.35 → 0.243, 0.4 → 0.210, 0.5 → 0.165, 0.6 → 0.113, 0.7 → 0.068: **no threshold reaches 0.03/h**, the
+  rule would pick 0.7. Cause: small writes the spoken "Friday" as "Fred", "Freddie", "Frandy", "Fryden", "Frague",
+  "Prade", "Franny", "Pragui"…; most "no-word" fires are owner calls (several labelled as calls in the 14/12 votes).
+  The word list was not widened to land on a value (needs the owner). Scratch deleted.
