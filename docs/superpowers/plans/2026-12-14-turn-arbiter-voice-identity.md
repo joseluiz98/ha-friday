@@ -755,3 +755,17 @@ their tests.
     hand on 14/12), or make the negatives larger/labelled before the rule ships. Also open: the verifier entry live is
     `min(limiar_verificador, word thresholds)` (`palavra_modelo.py`, outside this task's files), so a constant 0.2
     the learning does not write only holds at runtime if the word threshold is ≤ the stored 0.5.
+- **Task 11b (15/12), owner option (b): STOPPED before code, a transcription path does not exist in production.**
+  Rule asked: many hours of the satellite's ambient, real calls removed by transcripts, ceiling 0.03 no-word fires/h,
+  lowest word threshold at or under it, never above the previous value. Findings: the free local Whisper
+  (`server/asr`, image `friday-asr`) is only run by hand tools (`tools/wakeword/training/harvest.sh`, `analysis/`); no
+  service or timer runs it, and the Pi 3 cannot score hours of ambient nor transcribe. The rate also has to be measured
+  with the verifier the learning just trained, so it needs a Pi → VM round trip that does not exist. Proposed for the
+  owner (not built): a VM job (server agent, `nice 15`) that, when a learning finishes, scores the satellite's synced
+  ambient (`/srv/wakeword-data/incoming/<sat>/gravacoes/ambiente`) with the new verifier at entry 0.2 for each word
+  threshold, transcribes ±7 s around each fire with `friday-asr` small, drops fires whose words contain the wake word,
+  and returns the rate per threshold to the Pi. Closest signal without transcription: a fire followed within ~15 s by
+  a live activation that opened a conversation counts as a call (misses calls never repeated). Minimum hours: 34 h
+  (one fire = 0.03/h at 33.3 h); below that the current threshold stays. Estimate from the owner's labels of 14/12
+  (134.4 h, verifier entry = word threshold, so approximate): no-word fires at 0.2 = 5 → 0.037/h (over the ceiling);
+  at 0.3 = 1 → 0.007/h; 0.25 not separable in those bands.
