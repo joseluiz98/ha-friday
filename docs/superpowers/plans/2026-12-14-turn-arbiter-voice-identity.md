@@ -706,3 +706,22 @@ their tests.
   0.865 s, p90 1.41 s, `grace_empty` 0. Case 104 no longer ends after the wake word (its only end before the request's
   end is the mid-request split it had from the first run). The 5 `friday_pause` cases left are mid-request splits
   and/or the remaining grace exits seen before; no further sweep (owner).
+- **Task 11 (15/12), ECAPA: Steps 1 and 2 pass, STOPPED on Step 2b (owner decides).** Throwaway environment on the VM
+  (`nice 15`, `--cpu-shares 128`), the 04/12 guided set; scratch deleted afterwards.
+  - Step 1: `tools/speaker_gate/export_ecapa.py` exports only the ECAPA-TDNN network (checkpoint
+    `ecapa_embedding_model.ckpt` of `spkrec-ecapa-voxceleb`, sha256 `0575cb64…26a2`; ONNX 83,404,704 bytes, opset 17,
+    dynamic frames); the filterbanks are numpy (`friday_server_agent/ecapa.py`). All **806** ECAPA vectors of
+    `gui2.pkl` recomputed on the same windows: **min cosine 1.000000** (onnxruntime 1.32, Python 3.11; not yet re-run
+    under the pin the agent would ship).
+  - Step 2: the harness reproduces the report at the 10% TV point (CAM++ 13%/15%, ECAPA 7%/7%). At the production point
+    (nearest-rank 95th percentile of the best score over the 123 unique TV-only windows, profiles from
+    `sessao`/`fala_livre` as `enroll()` does): **ECAPA threshold 0.2465** (per session 0.270 / 0.231, bootstrap 95%
+    0.208–0.268), owner barred **14.5%** of 200 windows, same/other position **11.1% / 13.1%**; **CAM++ 0.4127**, owner
+    barred **19.5%**, same/other **14.6% / 17.2%**. ECAPA bars fewer: pass.
+  - Step 2b: exact `refine` rule (threshold + 0.05, online mean, cap 200), time order, owner and TV windows mixed, one
+    session refines and the other is held out. Owner score on held-out windows rises (A3→BCD: 0.411→0.466; BCD→A3:
+    0.378→0.451) but **TV acceptance rises on held-out A3: 7.0% → 14.0%** (refine absorbed 5 TV windows of 80; with
+    the TV windows left out of the stream it still rises, 7.0% → 11.6%, so most of it is the profile adapting to the
+    room, not TV absorbed); held-out BCD stays 3.8%. Same session: TV accepted 7.0% → 25.6% (A3) and 3.8% → 11.2%.
+    Fail by the plan's rule. **CAM++ in production does the same** under the same replay: held-out A3 2.3% → 4.7%, same
+    session 2.3% → 25.6% / 7.5% → 11.2%. Nothing implemented beyond the export tool; no threshold constants changed.
