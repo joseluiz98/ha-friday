@@ -953,7 +953,7 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
       (0.247) not flagged, 11 (0.291) flagged; owner 65 (0.288) flagged. **Fail.** No other cut searched.
   - Limits: the guided set is TV-on (floor −36 to −48 dBFS), so the production quiet-room rule refuses all of it; it is
     a hard proxy, not the real case (a TV that starts after the word and the 30 s floor misses).
-  - Open for the owner: (a) a direction guard: collect only turns whose locked beam is away from `tv_azimuth_deg`
+  - Open for the owner: (a) a direction guard: collect only turns whose locked beam is away from `tv_azimuth_deg` (only the MK2 has the XVF3800 with direction and beam; the MK1 has the Jabra)
     (needs the angle in the turn's room report: Pi and gateway change); (b) a stricter spread (for example ≥ 5 days, or
     a minimum of conversations per day); (c) collect only the wake-word turn (turn 1, its windows agree with the wake
     word's own window), so the TV enters only through a false wake; (d) defer Task 13 until quiet-room data with
@@ -987,3 +987,20 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   - **Combinations** A+B 0.78, A+C 0.05, B 0.78+C 0.05, A+B+C: TV removed, owner clusters lost; fail on both sessions.
   - Limits: the guided owner speech is TV-on; MK2 clips mix the wake word and the request; TV in MK2 clips may count a
     clip twice when two voters labelled it. Consistent with Amazon's media detector (spectral alone ~62–68 %).
+- **Task 13 follow-up 2 (16/12), word and session rules from the conversation log (owner's request; measure only, no
+  paid calls).** Labelled clips of 13–14/12 (owner 68, second resident 7, TV 23) joined to the living-room satellite's
+  conversation log (`/share/claude-voice/conversations`, first turn starting −5 s to +60 s after the fire). Scratch
+  deleted; no text copied.
+  - **Coverage.** A conversation exists for owner 29/68, second resident 3/7, **TV 0/23**: the labelled set is mostly
+    replay fires at entry 0.2 that never opened a live conversation, and no TV fire did. Turn-1 fields: transcript owner
+    27/29, second resident 1/3; tool call 21/29 and 0/3; clarifying reply 0 and 0; `<no speech>`/dropped 0 and 1; turn
+    index 29 and 3. TV: no field for any turn, so "TV kept ≤ 1 of 23" cannot be measured. The guided set has no
+    transcripts of the TV-only stretches (they were never conversation turns): its TV clusters cannot be tested either.
+  - **Kept (turn 1 with transcript; owner of 29, second resident of 3):** rule 1 (vocative or command/question word)
+    15 and 1; rule 2 (no mid-discourse opener) 27 and 1; rule 3 (length) 24 and 0; rule 4 (no media marks) 27 and 1;
+    rule 5 (session signals) 27 and 1; 1+2+3+4 14 and 0; 1+2+3+4+5 14 and 0; 3+4+5 24 and 0; 1+5 15 and 1. Rule 6: the
+    4 follow-ups of conversations whose turn 1 passed 1–4 are all kept. **Fail**: no rule keeps the second resident
+    (her turns have 0–1 words or no transcript), and only rules 2, 4 and 5 keep ≥ 90 % of the owner (27/29 = 93 %).
+  - Failure patterns: the transcript of turn 1 usually does not hold the wake word (the word is before the turn), so
+    rule 1 depends on a command word; owner requests are short (median 3 words, 6 of 29 with 0–1 words: "luz", "ok"
+    type), which rule 3 rejects; the second resident's turns are 0–1 words or `<no speech>`.
