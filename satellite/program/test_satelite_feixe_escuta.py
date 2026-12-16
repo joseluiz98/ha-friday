@@ -683,6 +683,16 @@ class TestTarefa13(Base2):
             self.assertEqual(w.getnframes(), 640 * 3)
         self.assertIn(("calibracao", {"arquivo": caminho, "segundos": 60}), self.s.emissor.eventos)
 
+    async def test_gravar_calibracao_leva_o_comodo_so_quando_conhecido(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        caminho = os.path.join(tmp, "calibracao.wav")
+        self.s.cfg["comodo"] = "Sala de teste"
+        with mock.patch.object(fs, "CALIBRACAO", caminho):
+            self.s._gravar_calibracao([b"\x01\x00" * 640])
+        self.assertIn(("calibracao", {"arquivo": caminho, "segundos": 60, "device": "Sala de teste"}),
+                      self.s.emissor.eventos)
+
     async def test_conversa_aborta_a_captura_com_uma_linha(self):
         self.ligar_escuta()
         self.s._calibracao = [b"\x01\x00"] * 10

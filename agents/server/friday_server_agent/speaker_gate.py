@@ -32,6 +32,7 @@ from aiohttp import web
 
 from friday_agent_core.notices import Outbox
 
+from . import satellite_names
 from . import voice_decisions
 
 LOG = logging.getLogger("friday_server_agent.speaker_gate")
@@ -766,6 +767,7 @@ def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Ou
             return web.Response(status=401)
         if check is None or not check(sat, token):  # the bearer belongs to another satellite (or none is known)
             return web.Response(status=403)
+        device = satellite_names.naming(sat, request.query.get("device"))  # room, else the owner's name, else the id
         limit = int(CAL_MAX_S * RATE * 2) + 1024
         body = bytearray()
         async for chunk in request.content.iter_chunked(65536):  # not request.read(): its 1 MB cap is too small
@@ -784,9 +786,9 @@ def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Ou
             _log_error(err)
             return web.json_response({"ok": False, "error": "internal"}, status=500)
         if res["result"] == "stored":
-            _notice("threshold_calibrated", {"device": sat, "old": res["old"], "new": res["new"], "windows": res["windows"]})
-        else:  # "device": the VM has no room name, so the notice names the satellite by its id (never a nameless "O satélite")
-            _notice("calibration_refused", {"device": sat, "reason": res["reason"], "windows": res["windows"]})
+            _notice("threshold_calibrated", {"device": device, "old": res["old"], "new": res["new"], "windows": res["windows"]})
+        else:
+            _notice("calibration_refused", {"device": device, "reason": res["reason"], "windows": res["windows"]})
         return web.json_response(res)
 
     async def fail_open(request: web.Request) -> web.Response:
@@ -806,6 +808,7 @@ def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Ou
             data["since"] = body["since"][:40]
         if isinstance(body.get("reason"), str):
             data["reason"] = body["reason"][:200]
+        data["device"] = satellite_names.naming(sat)
         _notice("voice_gate_fail_open", data)
         return web.json_response({"ok": True})
 

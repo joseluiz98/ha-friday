@@ -28,6 +28,8 @@ from typing import Awaitable, Callable
 
 from aiohttp import web
 
+from . import satellite_names
+
 LOG = logging.getLogger("friday_server_agent.wake_rates")
 INCOMING = os.environ.get("FRIDAY_WAKEWORD_INCOMING", "/srv/wakeword-data/incoming")
 FEATCACHE = os.environ.get("FRIDAY_WWT_CACHE", "/srv/wwt-featcache")
@@ -322,9 +324,9 @@ def _night_of(ts: float) -> str:
 
 
 def _device(sat: str, meta: dict) -> str:
-    """The satellite's name for the owner (sent by the Pi with the upload); the id only when it is missing."""
-    d = meta.get("device")
-    return d.strip()[:40] if isinstance(d, str) and d.strip() else sat
+    """The satellite's name for the owner: the room the Pi sent with the upload, else the name given in Home Assistant,
+    else the id."""
+    return satellite_names.naming(sat, meta.get("device"))
 
 
 def _notices(outbox, sat: str, word: str, out: dict, results: str, device: str | None = None) -> None:

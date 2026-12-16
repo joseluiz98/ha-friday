@@ -571,6 +571,40 @@ async def test_device_area_change_updates_the_registry_room(hass, reg, notes):
 
 
 
+async def test_device_name_given_by_the_owner_reaches_the_registry(hass, reg, notes):
+    """The name the owner gave the satellite in HA (`name_by_user`) is mirrored in satellites.json, so the VM can name
+    the satellite in its notices when no room is known. The default name ("Satellite sat-...") is never copied."""
+    sat = good_sat()
+    entry, orch, _ = make(hass, sat, good_server())
+    await orch.run()
+    hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, pv.device_area_listener(hass))
+    devs = dr.async_get(hass)
+    dev = devs.async_get_or_create(config_entry_id=entry.entry_id, config_subentry_id="s1", identifiers={(DOMAIN, SAT)},
+                                   name=f"Satellite {SAT}")
+    await hass.async_block_till_done()
+    assert "name_by_user" not in json.loads(reg.read_text())[SAT] or json.loads(reg.read_text())[SAT]["name_by_user"] == ""
+    devs.async_update_device(dev.id, name_by_user="Teste 1")
+    await hass.async_block_till_done()
+    data = json.loads(reg.read_text())
+    assert data[SAT]["name_by_user"] == "Teste 1" and data[SAT]["senha"] == "pw-from-pi"
+    assert data[SAT]["comodo"] == ""  # the room is untouched
+    devs.async_update_device(dev.id, name_by_user=None)
+    await hass.async_block_till_done()
+    assert json.loads(reg.read_text())[SAT]["name_by_user"] == ""
+
+
+async def test_setup_catches_up_with_names_given_while_the_integration_was_off(hass, reg, notes):
+    sat = good_sat()
+    entry, orch, _ = make(hass, sat, good_server())
+    await orch.run()
+    devs = dr.async_get(hass)
+    dev = devs.async_get_or_create(config_entry_id=entry.entry_id, config_subentry_id="s1", identifiers={(DOMAIN, SAT)})
+    devs.async_update_device(dev.id, name_by_user="Teste 2")
+    pv.sync_registry_rooms(hass, entry)
+    await hass.async_block_till_done()
+    assert json.loads(reg.read_text())[SAT]["name_by_user"] == "Teste 2"
+
+
 # ---- the VM host key for the nightly upload (plan 2026-11-18 Task 3)
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostHostHostHostHostHostHostHostHostHost12"
 INFO_HOST = {**INFO, "sync_host": "vm.test", "sync_host_known": False}

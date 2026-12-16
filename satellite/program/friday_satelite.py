@@ -1776,7 +1776,10 @@ class Satelite:
         except OSError as e:
             print(json.dumps({"calibracao_erro": str(e)}), flush=True)
             return
-        self.emissor.emitir("calibracao", {"arquivo": CALIBRACAO, "segundos": CALIBRACAO_SEGUNDOS})
+        evento = {"arquivo": CALIBRACAO, "segundos": CALIBRACAO_SEGUNDOS}
+        if self.cfg.get("comodo"):  # a VM nomeia o cômodo nos avisos da calibração; sem cômodo, ela usa o id
+            evento["device"] = self.cfg["comodo"]
+        self.emissor.emitir("calibracao", evento)
 
     def tique(self):
         self._escuta_tique()  # Tarefa 12: saúde do worker, aprendizado diário, roteamento ocioso

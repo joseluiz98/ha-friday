@@ -104,6 +104,12 @@ def set_registry_room(path: str, sat_id: str, room: str) -> None:
     set_registry_field(path, sat_id, "comodo", room)
 
 
+def set_registry_name(path: str, sat_id: str, name: str) -> None:
+    """The name the owner gave the satellite in HA (`name_by_user`, "" = none): the VM names the satellite with it in
+    its notices when no room is known."""
+    set_registry_field(path, sat_id, "name_by_user", name)
+
+
 def set_registry_player(path: str, sat_id: str, player: str) -> None:
     """The player the voice plays music on for this satellite."""
     set_registry_field(path, sat_id, "player", player)
@@ -125,30 +131,43 @@ def _write_room(hass: HomeAssistant, sat_id: str, room: str) -> None:
     hass.async_create_task(_job(), f"friday registry room {sat_id}")
 
 
+def _write_name(hass: HomeAssistant, sat_id: str, name: str) -> None:
+    async def _job() -> None:
+        await hass.async_add_executor_job(set_registry_name, SATELLITES_JSON, sat_id, name)
+
+    hass.async_create_task(_job(), f"friday registry name {sat_id}")
+
+
 def device_area_listener(hass: HomeAssistant) -> Callable:
     """18/11: the device's area is the single truth for the satellite's room, whoever set it (the form with the code,
-    the presentation conversation, or the user on the device page): every change rewrites satellites.json."""
+    the presentation conversation, or the user on the device page): every change rewrites satellites.json. The name
+    the owner gives the device (`name_by_user`) is mirrored there the same way."""
     @callback
     def _on(event) -> None:
-        if event.data.get("action") != "update" or "area_id" not in (event.data.get("changes") or {}):
+        changes = event.data.get("changes") or {}
+        if event.data.get("action") != "update" or not ({"area_id", "name_by_user"} & set(changes)):
             return
         device = dr.async_get(hass).async_get(event.data.get("device_id"))
         sat_id = satellite_id(device) if device else None
         if sat_id is None:
             return
-        area = ar.async_get(hass).async_get_area(device.area_id) if device.area_id else None
-        _write_room(hass, sat_id, area.name if area else "")
+        if "area_id" in changes:
+            area = ar.async_get(hass).async_get_area(device.area_id) if device.area_id else None
+            _write_room(hass, sat_id, area.name if area else "")
+        if "name_by_user" in changes:
+            _write_name(hass, sat_id, device.name_by_user or "")
     return _on
 
 
 def sync_registry_rooms(hass: HomeAssistant, entry) -> None:
-    """At setup: satellites.json catches up with areas changed while the integration was not listening."""
+    """At setup: satellites.json catches up with areas and names changed while the integration was not listening."""
     areas = ar.async_get(hass)
     for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id):
         sat_id = satellite_id(device)
         if sat_id is not None:
             area = areas.async_get_area(device.area_id) if device.area_id else None
             _write_room(hass, sat_id, area.name if area else "")
+            _write_name(hass, sat_id, device.name_by_user or "")
 
 
 @_locked

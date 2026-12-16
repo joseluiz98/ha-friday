@@ -263,3 +263,12 @@ def test_timeout_stops_the_container(monkeypatch, tmp_path):
         wr._run(wr.asr_command(job, "sat-aaaaaa"), job, 1)
     assert calls[-1] == ["docker", "kill", "friday-wake-rates-sat-aaaaaa-x1"]
     assert "--name" in calls[0] and "friday-wake-rates-sat-aaaaaa-x1" in calls[0]
+
+
+def test_notice_names_the_room_else_the_owners_name_else_the_id(tmp_path, monkeypatch):
+    cache = tmp_path / "satellites.cache.json"
+    cache.write_text(json.dumps({"sat-aaaaaa": {"name_by_user": "Teste 1"}}))
+    monkeypatch.setenv("FRIDAY_SATELLITES_CACHE", str(cache))
+    assert wr._device("sat-aaaaaa", {"device": "Sala de teste"}) == "Sala de teste"
+    assert wr._device("sat-aaaaaa", {}) == "Teste 1"  # an old Pi, no room
+    assert wr._device("sat-bbbbbb", {"device": "  "}) == "sat-bbbbbb"

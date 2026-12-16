@@ -252,7 +252,7 @@ Evidence: a profile from 6 clean windows does not fail with the TV on. It bars a
 | `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. One notice. It sends again only after the group grows. | Planned (owner, 15/12) |
 | `profiles_changed` | The set of enrolled people changes | Done (push and Telegram) |
 | `voice_process_stale` | A nightly voice process wrote no decision for 3 days (4.4) | Done (push and Telegram) |
-| `threshold_calibrated` / `calibration_refused` | A voice calibration set a new gate threshold / was refused (the notice names the satellite by its id: the VM has no room name) | Done (push and Telegram) |
+| `threshold_calibrated` / `calibration_refused` | A voice calibration set a new gate threshold / was refused (the notice names the satellite by its room; with no room, by the name the owner gave the device in Home Assistant; with neither, by its id) | Done (push and Telegram) |
 | `wake_threshold_changed` / `wake_threshold_no_room_audio` | Wake word threshold changed / less than 34 h of ambient (§2) | Done (push only: the satellite sends them to Home Assistant, not through the VM) |
 | `wake_threshold_braked` / `wake_threshold_not_judged` | The rule stopped at the brake / a word has no validated cut (§2) | Done (push and Telegram, owner 15/12) |
 | Profile changed much | — | Not planned now (owner, 15/12) |
@@ -267,7 +267,12 @@ Evidence: a profile from 6 clean windows does not fail with the TV on. It bars a
   The notice is not sent again.
 - The same limits as the push apply: one notice of a kind per hour, with a count when the same kind came again.
 - Telegram goes out only while Home Assistant is connected, because it follows the push.
-- Notices that the satellites send on their own do not pass through the VM. They have push only.
+- Naming order for a notice from the VM about a satellite: the room the satellite sent, then the name the owner gave the
+  device in Home Assistant (`name_by_user`), then the satellite id. The integration copies that name into
+  `satellites.json`, and the VM reads it from the bot's copy of the file. This applies to the calibration notices, the
+  wake word brake notices and `voice_gate_fail_open`.
+- Notices that the satellites send on their own do not pass through the VM. They have push only. They name the room, or
+  "o satélite" when the satellite has no room.
 - `voice_learned`, `voice_merged` and `voice_pending` are not built (Task 13 is deferred). When they exist, they join the
   list of kinds that go to Telegram.
 
