@@ -17,6 +17,7 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 
 | Document | Subject |
 |---|---|
+| [feature-names.md](feature-names.md) | Index of the names the owner gave to parts (WakeSense, VoiceAnchor, AutoVoice Learning), with links |
 | [voice-turns-and-identity.md](voice-turns-and-identity.md) | End of turn, wake word threshold, speaker gate, AutoVoice Learning |
 
 Design history (specs, plans, measurements) is in `docs/superpowers/`. These documents give the result, not the history.
