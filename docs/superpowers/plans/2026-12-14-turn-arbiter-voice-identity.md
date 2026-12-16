@@ -1035,3 +1035,31 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
     Common Voice 27.0 pt was used on Kaggle only; the VM holds 10 reference voices of 7 s each
     (`tts_samples_20261027/refs`) and XTTS-v2 synthetic clips (300 voices, two clips of ≤ 2.3 s each), too short for
     ≥ 6 windows in ≥ 3 conversations. Needs a corpus download (owner decides).
+- **Task 13 follow-up 4 (16/12), whole AutoVoice Learning pipeline simulated: FAIL (TV profiles).** VM, `nice 15`,
+  `--cpu-shares 128`, no network; corpus MLS Portuguese (OpenSLR 94, read only at
+  `/srv/nobackup/corpora/mls_portuguese_opus/`), background = the 382 s of TV-only audio of the 04/12 guided set;
+  ECAPA, gate threshold 0.25; scratch deleted.
+  - Set-up: 6 MLS speakers to learn (speaker 6 stops after day 5), 19 others as impostors and babble; 36 days. Each
+    day and speaker: 3 quiet turns (4–7 s speech at −30 dBFS, room noise −62 dBFS, 0.5 s before and 1 s after),
+    2 turns with TV at SNR 0/5/10/20 dB and 1 with three-talker babble at 5/10 dB (the background goes on in the pauses);
+    each day also 1 turn of two speakers and 4 TV-only turns (−32 dBFS). Collection rule: short floor ≤ −50 dBFS (the
+    30 s floor is not modelled separately: it is slower and never stricter here) + one voice (every window pair ≥ 0.25).
+    Leakage: a TV-only turn passes the floor with probability 5/32 (the Part 2 rate). Nightly grouping: average linkage,
+    cut 0.25; profile at ≥ 6 windows, ≥ 3 conversations, ≥ 2 days; windows kept 30 days. Held-out files for the tests.
+  - Collection: quiet 548/555 turns; TV mixed 58/370 (the floor refuses most); babble 0/185; TV-only 28/144 (the forced
+    leak, 2 more refused as two voices); two speakers 3/36 (33 refused as two voices).
+  - Learning: **all 6 speakers learned on night 2** (3 quiet turns per day). **Zero merges** of two speakers. Split
+    of one speaker into two profiles: 20 profile-nights over 36 nights (late nights, after expiry trimmed clusters).
+  - **TV: fails.** The leaked TV-only windows build their own profiles from night ~20 (night 30: three TV profiles of
+    40, 16 and 12 windows, one with 4 windows of a learned speaker) and attach to a learned profile (speaker 6, after it
+    stopped speaking: 28 TV windows of 84 on night 30). Profile-nights holding any TV window: 72.
+  - Accept at 0.25 with the night-30 profiles (windows), speaker profiles only / all profiles: same speaker clean
+    80/80 / 80/80; TV 20 dB 80/80 / 76/78; TV 10 dB 77/80 / 76/80; TV 5 dB 69/80 / 58/80; other speakers clean 52/76 /
+    59/76; other speakers with TV 10 dB 34/76 / 47/76; TV-only 44/60 / 59/60. So a learned profile lets most
+    strangers and TV windows through at the gate threshold: MLS read speech of many speakers at one level sits closer
+    than the household voices, and 0.25 was fitted to the household TV, not to unknown speakers.
+  - Conclusion: the collection rule + nightly grouping learn clean speakers fast and never merge them, but any TV leak
+    at the Part 2 rate becomes a profile within weeks. A further guard on the profile (for example a minimum number of
+    days with 3 or more turns, or a refusal of clusters whose windows come only from turns without a request) is
+    needed before Task 13 can ship; also the accept rates for strangers need the owner's view of what a learned voice
+    may let through.
