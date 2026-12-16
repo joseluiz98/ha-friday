@@ -351,7 +351,8 @@ async def test_returns_only_after_60s_stable(hass, monkeypatch):
     await c.start()
     await wait_for(lambda: c.connected and c.host == LIVE)
     cable = await second_agent(live)  # the cable is back: a real reconnect can now land there
-    await wait_for(lambda: c.host == DEAD, timeout=3)
+    # c.host changes when the reconnect STARTS: wait for the session on the cable, else the agent may not count it yet
+    await wait_for(lambda: c.connected and c.host == DEAD and cable.connections == 1, timeout=3)
     t_first_ok_after_fail = calls[9][1]  # call 0-7 true, 8 false, 9 = first true after the failure
     assert c.host == DEAD and cable.connections == 1
     assert live.sockets[0].closed
