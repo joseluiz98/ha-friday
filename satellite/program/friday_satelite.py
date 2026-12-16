@@ -1272,7 +1272,8 @@ class Satelite:
                     envio = self._agente("/v1/local/wake_rates", {
                         "word": palavra, "verifier": r["modelo_tmp"], "model": modelos.get(palavra),
                         "voice_threshold": self.cfg["limiar_voz_palavra"], "previous": r.get("limiar_palavra"),
-                        "words": [x["nome"] for x in pw.todas(self.cfg)]})
+                        "words": [x["nome"] for x in pw.todas(self.cfg)],
+                        "device": self.cfg.get("comodo")})  # os avisos da VM dizem que satélite é (dono 16/12)
                 avisado = self._estado_limiar().get(palavra, False)
                 r["avisos"], avisado = vfmod.avisos_do_limiar(r, pw.nome_falado(palavra), anterior, manual, envio, avisado)
                 self._gravar_estado_limiar(palavra, avisado)

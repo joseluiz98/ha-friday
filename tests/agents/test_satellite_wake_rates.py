@@ -74,6 +74,18 @@ async def test_fetch_passes_the_threshold_in_use(tmp_path, aiohttp_server):
     assert seen["meta"]["previous"] == 0.42
 
 
+async def test_fetch_passes_the_satellite_name(tmp_path, aiohttp_server):
+    """Owner 16/12: the VM's notices name the satellite; an empty name is not sent (the VM uses the id)."""
+    seen = {}
+    srv = await _server(aiohttp_server, seen=seen)
+    await wr.upload(FakeUpdater(f"http://127.0.0.1:{srv.port}"), dict(_files(tmp_path), device=" Sala "),
+                   models_dir=str(tmp_path))
+    assert seen["meta"]["device"] == "Sala"
+    await wr.upload(FakeUpdater(f"http://127.0.0.1:{srv.port}"), dict(_files(tmp_path), device=""),
+                   models_dir=str(tmp_path))
+    assert "device" not in seen["meta"]
+
+
 async def test_fetch_reads_only_the_models_folder(tmp_path, aiohttp_server):
     srv = await _server(aiohttp_server)
     body = dict(_files(tmp_path), verifier="/etc/passwd")

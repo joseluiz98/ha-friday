@@ -66,9 +66,12 @@ def test_choose_rises_only_as_far_as_needed():
 
 def test_choose_never_passes_the_brake_and_says_so():
     """Owner 15/12: never above the highest threshold that still wakes 90% of the calls found that night."""
-    r = _r({0.2: 0.1, 0.25: 0.08, 0.3: 0.02}, {0.2: 10, 0.25: 9, 0.3: 6})
+    assert wr.MIN_RECALL == 0.95  # owner 16/12 (90% on 15/12)
+    r = _r({0.2: 0.1, 0.25: 0.08, 0.3: 0.02}, {0.2: 20, 0.25: 19, 0.3: 18}, calls=20)
     p = wr.choose(r, "friday", thresholds=(0.2, 0.25, 0.3))
     assert (p["threshold"], p["reason"], p["braked"], p["rate"]) == (0.25, "brake", True, 0.08)
+    p = wr.choose(dict(r, woken={"0.2": 20, "0.25": 18, "0.3": 18}), "friday", thresholds=(0.2, 0.25, 0.3))
+    assert p["threshold"] == 0.2  # 90% is no longer enough
     p = wr.choose(_r({0.2: 0.1, 0.3: 0.1}, {0.2: 10, 0.3: 10}), "friday", thresholds=(0.2, 0.3))
     assert (p["threshold"], p["braked"]) == (0.3, True)  # target never reached: stop at the brake
 
@@ -132,7 +135,7 @@ async def test_route_refuses_a_bad_form(aiohttp_client, tmp_path):
 
 
 GOOD = {"ok": True, "hours": 100.0, "calls": 10, "rates": {"0.2": 0.1, "0.3": 0.01},
-        "woken": {"0.2": 10, "0.3": 9}}
+        "woken": {"0.2": 10, "0.3": 10}}
 
 
 async def test_result_waits_for_the_night_and_the_slot_runs_once_per_night(aiohttp_client, tmp_path):
@@ -172,15 +175,17 @@ def test_brake_notice_once_per_episode(tmp_path):
     for day in range(4):
         wr.run_queued(lambda *a: dict(next(outs)), queue=q, results=res, now=lambda: 1797150000.0 + day * 86400,
                       outbox=box)
-    assert box.sent == [("wake_threshold_braked", {"word": "Friday", "threshold": 0.2, "rate": 0.1})] * 2
+    assert box.sent == [("wake_threshold_braked", {"device": "sat-aaaaaa", "word": "Friday", "threshold": 0.2,
+                                                   "rate": 0.1})] * 2  # no name sent: the id
 
 
 def test_unvalidated_word_notified_once_and_keeps_the_value(tmp_path):
     box, q, res = _Box(), str(tmp_path / "q"), str(tmp_path / "r")
-    wr.queue_job("sat-aaaaaa", {"word": "sexta_feira", "words": ["friday", "sexta_feira"]}, b"m", b"v", 100.0, q, res)
+    wr.queue_job("sat-aaaaaa", {"word": "sexta_feira", "words": ["friday", "sexta_feira"], "device": "Sala"},
+                 b"m", b"v", 100.0, q, res)
     for day in range(3):
         wr.run_queued(lambda *a: dict(GOOD), queue=q, results=res, now=lambda: 1797150000.0 + day * 86400, outbox=box)
-    assert box.sent == [("wake_threshold_not_judged", {"word": "Sexta-feira"})]
+    assert box.sent == [("wake_threshold_not_judged", {"device": "Sala", "word": "Sexta-feira"})]  # the Pi's name
     assert wr.result_of("sat-aaaaaa", "sexta_feira", res)["proposal"]["threshold"] is None
 
 

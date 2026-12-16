@@ -103,6 +103,16 @@ def _address_data(declared: Mapping[str, str]) -> dict[str, str]:
     return out
 
 
+def _advanced_changed(old: Any, new: Any) -> bool:
+    """A number within 0.005 of the current value is not a change (owner, 16/12): the form shows the value at the
+    field's step (0.01), so retyping it, or saving another field, must not send it again. A wake word threshold sent
+    from here becomes the owner's (manual mark)."""
+    num = (int, float)
+    if (isinstance(old, num) and isinstance(new, num) and not isinstance(old, bool) and not isinstance(new, bool)):
+        return abs(float(old) - float(new)) >= 0.005
+    return old != new
+
+
 class FridayConfigFlow(ConfigFlow, domain=DOMAIN):
     """The single F.R.I.D.A.Y. entry (no fields)."""
 
@@ -549,7 +559,7 @@ class SatelliteSubentryFlow(ConfigSubentryFlow):
             except SettingError as err:
                 errors["base"] = err.code
             else:
-                changes = {k: (state.get(k), v) for k, v in values.items() if state.get(k) != v}
+                changes = {k: (state.get(k), v) for k, v in values.items() if _advanced_changed(state.get(k), v)}
                 # a word that becomes active goes first: swapping words never leaves the Pi without one
                 changes = dict(sorted(changes.items(), key=lambda kv: not (
                     kv[0].endswith("_mode") and kv[1][1] == "active")))

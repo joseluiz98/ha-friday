@@ -449,7 +449,8 @@ quiet-room enrolment recordings. Data (MK2, 13/12, 54 labelled clips, ledger
   `limiar_verificador`); the voice learning never writes it.
 - Word threshold (owner rule, 15/12, final): start from the lowest of `(0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7)`;
   rise only while the fires per hour WITHOUT the wake word on the satellite's own ambient (≥ **34 h**) are above
-  **0.03/h**, and only as far as needed; **never above the brake**, the highest threshold that still wakes **≥ 90%** of
+  **0.03/h**, and only as far as needed; **never above the brake**, the highest threshold that still wakes **≥ 95%**
+  (owner 16/12; 90% on 15/12) of
   the calls the judge found that night (replay at entry 0.2). Target above the brake: stop at the brake and notify once
   (`wake_threshold_braked`). Under 34 h, no call found, no result or manual: the value in use stays. The rule runs on
   the VM (`wake_rates.choose`); the Pi applies the proposal at the next learning.
@@ -460,6 +461,10 @@ quiet-room enrolment recordings. Data (MK2, 13/12, 54 labelled clips, ledger
   Cut for "Friday" −8.41 (owner's 14/12 labels: leave-one-out 72/75 calls kept, 30/31 TV rejected). "Sexta-feira" has
   no labels: no cut, the rule does not run for it, one notice (`wake_threshold_not_judged`), value kept. Scores are
   cached per satellite; no text is kept. Each night writes a `wake_threshold` line to the decision log (watched, 3 days).
+- Owner 16/12: the VM's notices name the satellite (the room the Pi sends with the upload; the id when missing). The
+  process writes the threshold with 2 decimals (the field's step). In Advanced, a number within 0.005 of the current
+  value is unchanged and not sent: only a different value typed in HA, or `friday.set_setting`/an automation, sets the
+  manual mark. "No call found → value kept" and "Sexta-feira out with one notice" approved.
 - A threshold set by hand is the owner's (`limiar_palavra_manual` / `limiar_manual`); setting the same field to 0
   gives it back ("automatic"; help text under the field). Existing values migrate as automatic.
 - Notices (push; Telegram when Task 14 lands): the automatic process changed a word's threshold (old → new, measured
@@ -473,7 +478,7 @@ quiet-room enrolment recordings. Data (MK2, 13/12, 54 labelled clips, ledger
 `tools/wakeword/training/wake_rates_score.py`, `server/asr/judge_fires.py`, integration strings, their tests.
 
 - [x] **Step 1 (VM):** replays (Progress log). Judge on the owner's 14/12 set: calls 72/75 kept, TV 30/31 rejected
-  (leave-one-out). MK2 rule, 323 h: target needs 0.5, brake 0.25; the rule gives **0.25** (0.080/h, brake notice).
+  (leave-one-out). MK2 rule, 323 h: target needs 0.5, brake (95%) 0.2; the rule gives **0.2** (0.108/h, brake notice).
 - [x] **Step 2: Failing tests:** rule, manual mark and release, fixed entry, routes, night queue, notices.
 - [x] **Step 3:** Implement; test-all ALL GREEN. Commits on `feat/t11b-fixed-entry` (not merged).
 - Gate item for the notes: after one voice learning on the MK2, the lowest activation score per day goes back to
@@ -891,3 +896,8 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
     fires per hour 0.2 → 0.108, 0.25 → 0.080, 0.3 → 0.077, 0.35 → 0.059, 0.4 → 0.050, 0.5 → 0.025, 0.6 → 0.016,
     0.7 → 0.009; calls woken 527, 497, 469, 436, 403, 345, 276, 186. Target 0.5, brake 0.25 (94%; 0.3 = 89%): the
     rule gives **0.25** with the brake notice. Not applied.
+- **Task 11b owner decisions (16/12).** Brake 95% (was 90%). The rule on the cached MK2 result (no new judging):
+  0.2 wakes 527/528 (99.8%), 0.25 wakes 497/528 (94.1%): brake 0.2, target 0.5, **0.2** at 0.108 no-word fires per
+  hour, brake notice. VM notices name the satellite; thresholds written with 2 decimals; the Advanced form sends no
+  number within 0.005 of the current value (tests: another field changed sends no wake threshold; retyping sends
+  nothing).

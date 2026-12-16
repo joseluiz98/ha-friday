@@ -105,3 +105,12 @@ class TestConfig(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLimiarArredondado(unittest.TestCase):
+    def test_threshold_is_written_with_two_decimals(self):
+        """Dono 16/12: o processo escreve o limiar da palavra no passo do campo (0,01)."""
+        m = pw.mudancas_de_config({}, {"friday": {"limiar_palavra": 0.1 + 0.2}})
+        self.assertEqual(m["limiar_palavra"], 0.3)
+        m = pw.mudancas_de_config({"palavras_extras": [dict(EXTRA)]}, {EXTRA["nome"]: {"limiar_palavra": 0.254999}})
+        self.assertEqual(m["palavras_extras"][0]["limiar"], 0.25)

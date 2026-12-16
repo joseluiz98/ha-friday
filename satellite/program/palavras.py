@@ -58,18 +58,20 @@ def escolher(cfg, sons_dir, ja_cadastradas=()) -> dict:
 def mudancas_de_config(cfg, aprovadas) -> dict:
     """`aprovadas`: {palavra: resultado do treino aprovado}. Devolve as mudanças para `validar_mudancas`: o caminho do
     verificador e o limiar da palavra de cada uma (friday: `verificador`/`limiar_palavra`; extras: dentro de
-    `palavras_extras`). O limiar do verificador não é mais escrito (Task 11b: entrada fixa, palavra_modelo)."""
+    `palavras_extras`). O limiar do verificador não é mais escrito (Task 11b: entrada fixa, palavra_modelo). O limiar
+    da palavra sai sempre com 2 casas (o passo do campo no HA, dono 16/12): um valor como 0,30000000000000004 apareceria
+    no HA diferente do que o campo mostra e, salvo de volta, pareceria escolha do dono."""
     mud = {}
     extras = [dict(e) for e in (cfg.get("palavras_extras") or [])]
     for palavra, r in aprovadas.items():
         if palavra == PRINCIPAL:
             mud["verificador"] = VERIFICADOR_PRINCIPAL
-            mud["limiar_palavra"] = r["limiar_palavra"]
+            mud["limiar_palavra"] = round(float(r["limiar_palavra"]), 2)
         else:
             for e in extras:
                 if e.get("nome") == palavra:
                     e["verificador"] = verificador_de(palavra)
-                    e["limiar"] = r["limiar_palavra"]
+                    e["limiar"] = round(float(r["limiar_palavra"]), 2)
     if any(p != PRINCIPAL for p in aprovadas):
         mud["palavras_extras"] = extras
     return mud

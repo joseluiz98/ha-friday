@@ -252,3 +252,37 @@ async def test_advanced_two_beam_keys_are_shown_and_sent(hass):
     assert r["type"] == FlowResultType.ABORT and got == [("tv_azimuth", 120)]
     await hass.config_entries.async_unload(entry.entry_id)
     await sat.stop()
+
+
+async def test_advanced_other_field_sends_no_wake_threshold(hass):
+    """Owner 16/12: saving Advanced with another field changed must not send a wake word threshold (it would become
+    the owner's: manual mark), even when the stored value has float noise the form rounds to the field's step."""
+    got = []
+    sat = make_sat(got, state=dict(STATE, wakeword_friday_sensitivity=0.1 + 0.2))
+    entry = await setup(hass, sat)
+    r = await open_advanced(hass, entry)
+    r = await hass.config_entries.subentries.async_configure(
+        r["flow_id"], form_values(wakeword_friday_sensitivity=0.3, ducking_restore=2.0))
+    assert r["type"] == FlowResultType.ABORT and got == [("ducking_restore", 2.0)]
+    assert not any(k.endswith("_sensitivity") for k, _ in got)
+    await hass.config_entries.async_unload(entry.entry_id)
+    await sat.stop()
+
+
+async def test_advanced_retyping_the_same_threshold_sends_nothing(hass):
+    """Owner 16/12: only a different value sets the manual mark; within 0.005 of the current value is the same."""
+    got = []
+    sat = make_sat(got, state=dict(STATE, wakeword_sexta_feira_sensitivity=0.1 + 0.2))
+    entry = await setup(hass, sat)
+    for key, typed in (("wakeword_friday_sensitivity", 0.5), ("wakeword_sexta_feira_sensitivity", 0.3)):
+        r = await open_advanced(hass, entry)
+        r = await hass.config_entries.subentries.async_configure(
+            r["flow_id"], form_values(**{"wakeword_sexta_feira_sensitivity": 0.3, key: typed}))
+        assert r["type"] == FlowResultType.ABORT
+    assert got == []
+    r = await open_advanced(hass, entry)
+    await hass.config_entries.subentries.async_configure(
+        r["flow_id"], form_values(wakeword_friday_sensitivity=0.51, wakeword_sexta_feira_sensitivity=0.3))
+    assert got == [("wakeword_friday_sensitivity", 0.51)]  # a different value is sent (and becomes the owner's)
+    await hass.config_entries.async_unload(entry.entry_id)
+    await sat.stop()

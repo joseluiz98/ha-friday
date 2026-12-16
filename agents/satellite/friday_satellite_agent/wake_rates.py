@@ -43,6 +43,9 @@ async def upload(updater, body: dict, models_dir: str = MODELS) -> dict:
             return {"ok": False, "error": "bad_request"}
         meta = {"word": word, "words": [w for w in body.get("words") or [] if isinstance(w, str)],
                 "voice_threshold": body.get("voice_threshold")}
+        dev = body.get("device")
+        if isinstance(dev, str) and dev.strip():
+            meta["device"] = dev.strip()[:40]  # the VM's notices name the satellite (owner 16/12)
         prev = body.get("previous")
         if isinstance(prev, (int, float)) and not isinstance(prev, bool):
             meta["previous"] = prev  # the threshold in use gets a rate too (it may be kept)

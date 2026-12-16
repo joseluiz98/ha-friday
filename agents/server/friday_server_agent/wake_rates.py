@@ -53,7 +53,7 @@ ASR_TIMEOUT_S = 3 * 3600    # medium ~9 s per fire; what is left goes on the nex
 # scores are kept, but the rule does not run for it.
 CUTS = {"friday": -8.41}
 CEILING_PER_H = 0.03        # no-word fires per hour (owner, 15/12)
-MIN_RECALL = 0.9            # brake: never above the highest threshold that still wakes 90% of the night's calls
+MIN_RECALL = 0.95           # brake: highest threshold that still wakes 95% of the night's calls (owner 16/12; was 90%)
 SPOKEN_NAME = {"friday": "Friday", "sexta_feira": "Sexta-feira"}
 
 
@@ -136,7 +136,7 @@ def _at(d: dict, lp: float):
 def choose(r: dict, word: str, thresholds=THRESHOLDS) -> dict:
     """Owner rule (15/12): start from the lowest threshold and rise only while the no-word fires per hour are above
     CEILING_PER_H, only as far as needed; never above the brake, the highest threshold that still wakes MIN_RECALL
-    of the calls the judge found. Target above the brake: stop at the brake (`braked`). Returns
+    of the calls the judge found (owner 16/12: 95%). Target above the brake: stop at the brake (`braked`). Returns
     {"threshold", "reason", "rate", "woken", "calls", "braked"}; threshold None = keep the value in use."""
     out = {"threshold": None, "rate": None, "woken": None, "calls": r.get("calls"), "braked": False}
     if word not in CUTS:
@@ -321,7 +321,13 @@ def _night_of(ts: float) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(ts))
 
 
-def _notices(outbox, sat: str, word: str, out: dict, results: str) -> None:
+def _device(sat: str, meta: dict) -> str:
+    """The satellite's name for the owner (sent by the Pi with the upload); the id only when it is missing."""
+    d = meta.get("device")
+    return d.strip()[:40] if isinstance(d, str) and d.strip() else sat
+
+
+def _notices(outbox, sat: str, word: str, out: dict, results: str, device: str | None = None) -> None:
     """Brake and "not judged": one notice per episode and slot; the episode ends when the state changes."""
     path = os.path.join(results, "notified.json")
     seen = _load(path)
@@ -332,9 +338,10 @@ def _notices(outbox, sat: str, word: str, out: dict, results: str) -> None:
         return
     name = SPOKEN_NAME.get(word, word)
     if outbox is not None and state == "brake":
-        outbox.add("wake_threshold_braked", {"word": name, "threshold": p.get("threshold"), "rate": p.get("rate")})
+        outbox.add("wake_threshold_braked", {"device": device or sat, "word": name, "threshold": p.get("threshold"),
+                                             "rate": p.get("rate")})
     elif outbox is not None and state == "not_judged":
-        outbox.add("wake_threshold_not_judged", {"word": name})
+        outbox.add("wake_threshold_not_judged", {"device": device or sat, "word": name})
     if state is None:
         seen.pop(slot, None)
     else:
@@ -386,7 +393,7 @@ def run_queued(runner=None, queue: str | None = None, results: str | None = None
         out = dict(out, computed_at=now(), word=word, proposal=choose(out, word))
         _save(os.path.join(results, slot + ".json"), out)
         _log(sat, meta, out)
-        _notices(outbox, sat, word, out, results)
+        _notices(outbox, sat, word, out, results, _device(sat, meta))
         LOG.info("wake rates for %s: %s h, %s, proposal %s", slot, out.get("hours"), out.get("rates"),
                  out["proposal"].get("threshold"))
         done.append(slot)

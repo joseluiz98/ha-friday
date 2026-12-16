@@ -67,11 +67,13 @@ The process is active in v0.5.0 (owner, 15/12).
 6. **Done. Rule** (owner, 15/12), on the VM:
    - Start from the lowest threshold of `0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7`.
    - Go up only while the fires per hour without the word are above **0.03**, and only as far as necessary.
-   - **Brake:** never go above the highest threshold that still wakes **90%** of the calls that the judge found.
+   - **Brake:** never go above the highest threshold that still wakes **95%** of the calls that the judge found
+     (owner, 16/12; it was 90% on 15/12).
    - If the target is above the brake, stop at the brake and send one notice: the TV fires are above the target,
      and a higher threshold would lose calls.
 7. **Done.** At the next voice learning, the Pi applies the threshold of the last result. The approval criteria of the
-   voice learning are checked at that threshold.
+   voice learning are checked at that threshold. The Pi always writes the threshold with 2 decimals, the step of the
+   field in Home Assistant (owner, 16/12).
 
 Conditions:
 
@@ -81,11 +83,16 @@ Conditions:
   (MK2: 84 min for 563 fires). The next runs judge only new fires. A run continues on the next night if the night ends first.
 - **Manual threshold:** a value set by hand in Home Assistant gets a mark. The process does not change it.
   To release it, set the same field to 0 ("automatic"). The help text under the field tells this (owner, 15/12).
+  Only a **different** value sets the mark: a value typed in Home Assistant (engrenagem → Advanced), or
+  `friday.set_setting` from a service call or an automation. Typing the same value again, or saving the Advanced form
+  with another field changed, sends nothing and sets no mark. A value within 0.005 of the current value counts as the
+  same (owner, 16/12).
 - At the v0.5.0 migration, existing thresholds count as automatic. The MK2 0.2 is not locked.
 - **Notices** (push; Telegram with Task 14):
   - the process changed a threshold (old, new, measured rate), sent by the Pi when it applies it;
   - once when there is less than 34 h of ambient;
   - `wake_threshold_braked`: once each time the rule stops at the brake, again only after a night without the brake;
+    it names the satellite (the room the Pi sends with the upload; the satellite id when the Pi has no room) (owner, 16/12);
   - `wake_threshold_not_judged`: once for a word with no validated cut.
   - No notice when the value does not change (owner, 15/12).
 - **Decision log:** each night, each satellite and word writes one line (process `wake_threshold`, 4.4), with the
@@ -102,9 +109,9 @@ Measured (VM, 15/12):
 - MK2, 323.2 h, with this judge and rule: the judge found 528 calls.
   - Fires per hour without the word: 0.2 → 0.108, 0.25 → 0.080, 0.3 → 0.077, 0.35 → 0.059, 0.4 → 0.050, 0.5 → 0.025,
     0.6 → 0.016, 0.7 → 0.009.
-  - Calls that still wake: 0.2 → 527, 0.25 → 497 (94%), 0.3 → 469 (89%), 0.4 → 403, 0.5 → 345.
-  - The target (0.03 per hour) needs 0.5. The brake is 0.25. The rule gives **0.25** (0.080 per hour), with the brake
-    notice. Not applied anywhere on 16/12.
+  - Calls that still wake: 0.2 → 527 (99.8%), 0.25 → 497 (94%), 0.3 → 469 (89%), 0.4 → 403, 0.5 → 345.
+  - The target (0.03 per hour) needs 0.5. With the 95% brake (16/12) the brake is 0.2. The rule gives **0.2**
+    (0.108 per hour), with the brake notice. With the 90% brake of 15/12 it gave 0.25. Not applied anywhere on 16/12.
   - The calls of the night are fires at 0.2 or more, so the brake measured here is less strict than the labelled clips
     show (0.3 wakes 89% of these calls but 67% of the labelled calls).
 
