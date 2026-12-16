@@ -939,7 +939,7 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
 - **Task 13 (16/12), learned voices: STOPPED before code on the TV guard (owner decides).** VM, `nice 15`,
   `--cpu-shares 128`, no network, the 04/12 guided set (`gui2.pkl`, ECAPA); scratch deleted afterwards.
   - `OFFBEAM_TV_DB` stays None. `offbeam_db` occurrences: **0** (container logs of the last 720 h, the NDJSON files under
-    `/srv/friday/state`, the satellites' synced files). Production runs `friday:v0.4.9`; the field is sent only by the
+    `/srv/friday/state`, the satellites' synced files). Production runs v0.4.15 (the image tag `friday:v0.4.9` is stale: OTA updates the code without a new tag); the field is sent only by the
     Task 7 code of this branch, so no log can have it until v0.5.0 runs on a Pi.
   - Guard tested: the TV vectors of a calibration (`calibration/<sat>/`), simulated by the TV-only windows of one
     session, tested on the other session (same-session rows are leakage and are not used). Gate threshold 0.25.
@@ -959,3 +959,31 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
     word's own window), so the TV enters only through a false wake; (d) defer Task 13 until quiet-room data with
     `offbeam_db` exists after the v0.5.0 alpha. Also open: a satellite with no ECAPA calibration file (all of them at
     the first start of v0.5.0) — learn no voices there (fail closed) or learn without the calibration part of a guard.
+- **Task 13 follow-up (16/12), TV guard candidates measured (owner's request; no product code). All FAIL.** VM, `nice 15`,
+  `--cpu-shares 128`, no network, ECAPA (SpeechBrain checkpoint) + Silero 6.2; scratch deleted. Data: 04/12 guided set
+  as turns (owner requests from the wake word, A3 10 / BC 33; TV-only cut into 7.5 s pseudo-turns, A3 18 / BC 32),
+  owner quiet enrolment (28 turns of 7.5 s), MK2 labelled wake clips of 13–14/12 (owner 68, second resident 7, TV 23).
+  Windows 3 s / 1.5 s, RMS ≥ −45 dBFS. All audio 16 kHz, so the 6–8 kHz band is the top edge (up to Nyquist).
+  Pass rule (fixed first, per test session, clusters of all kept windows, average linkage at 0.25): no TV cluster ≥ 6
+  survives and no owner cluster ≥ 6 is lost. Without a guard: A3 TV cluster 54, owner 48; BC TV 115 and 18, owner 57.
+  The second resident has no enrolment on the VM (empty folder); her 7 wake clips (34 windows) are the only data.
+  - **A, wake-word turn only (all windows ≥ 0.25 to the wake window):** guided TV removed by construction (no wake word);
+    owner cluster A3 48 → 25 (lost: fail). Real MK2 turns kept: owner 8/68, second resident 0/7, TV wake turns 10/23.
+  - **B, coherence (min cosine of consecutive windows):** TV is more coherent than people (median TV 0.72, owner
+    TV-on 0.70, owner quiet 0.75, MK2 owner wake 0.29, second resident 0.27, MK2 TV 0.35). 0.78: TV clusters gone, owner
+    clusters A3 48 → none, BC 57 → 13; all MK2 owner and second-resident turns lost. Cut chosen on A3: none passes;
+    chosen on BC (0.78) fails on A3.
+  - **C, mean Silero probability in the turn's non-speech frames:** medians TV 0.168, owner TV-on 0.165, quiet owner
+    0.021, MK2 owner 0.072, second resident 0.073. 0.05: TV A3 gone, BC 115 → 6; owner clusters lost in both; MK2 owner
+    42/68 and second resident 6/7 turns lost. No cut passes on either session.
+  - **D, wake score minimum:** from the 14/12 labelled set (no new data): owner calls kept 69/75 at 0.2, 50 at 0.3, 29 at
+    0.4; second resident 7 → 4 → 2; the two labelled TV fires sit in 0.2–0.3. A minimum of 0.3 loses 3 of 7 second-resident
+    calls and 19 owner calls to remove two TV fires; it does not act on TV that talks after a real call.
+  - **E, spectral on Silero speech frames (window AUC TV vs owner, same session; matched level ±2 dB in brackets):**
+    rolloff 85 % A3 0.27 (0.24) / BC 0.72 (0.46); rolloff 95 % 0.18 (0.17) / 0.65 (0.33); crest 0.34 (0.44) / 0.35 (0.40);
+    E(30–100)/E(300–3000) 0.49 (0.44) / 0.71 (0.84); E(6–8k)/E(300–3000) 0.06 (0.02) / 0.64 (0.45); flatness 0.19 (0.17) /
+    0.78 (0.52). The direction flips between sessions for most features. Cut chosen on one session, turn filter on the
+    other: every feature fails both ways (for example crest, A3 → BC: TV 115/18 → 12/12, owner 57 → 39).
+  - **Combinations** A+B 0.78, A+C 0.05, B 0.78+C 0.05, A+B+C: TV removed, owner clusters lost; fail on both sessions.
+  - Limits: the guided owner speech is TV-on; MK2 clips mix the wake word and the request; TV in MK2 clips may count a
+    clip twice when two voters labelled it. Consistent with Amazon's media detector (spectral alone ~62–68 %).
