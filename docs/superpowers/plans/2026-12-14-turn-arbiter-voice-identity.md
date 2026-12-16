@@ -936,3 +936,26 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   - The decision log (`voice_decisions`) does not fit: it records changes of stored values by processes that run on a
     schedule, and a reference is made and lost inside one conversation (its window verdicts are already in the turn
     record as `person: "conversation"`).
+- **Task 13 (16/12), learned voices: STOPPED before code on the TV guard (owner decides).** VM, `nice 15`,
+  `--cpu-shares 128`, no network, the 04/12 guided set (`gui2.pkl`, ECAPA); scratch deleted afterwards.
+  - `OFFBEAM_TV_DB` stays None. `offbeam_db` occurrences: **0** (container logs of the last 720 h, the NDJSON files under
+    `/srv/friday/state`, the satellites' synced files). Production runs `friday:v0.4.9`; the field is sent only by the
+    Task 7 code of this branch, so no log can have it until v0.5.0 runs on a Pi.
+  - Guard tested: the TV vectors of a calibration (`calibration/<sat>/`), simulated by the TV-only windows of one
+    session, tested on the other session (same-session rows are leakage and are not used). Gate threshold 0.25.
+    - Window guard (drop a collected window whose best cosine to a calibration TV vector is at or above g):
+      calibration A3 → test BC: g 0.25 catches 18/80 TV and 76/129 owner windows, TV clusters 68 and 11 → 50 and 11;
+      g 0.20: 44/80 TV, 106/129 owner, clusters → 25 and 10. Calibration BC → test A3: g 0.25: 8/43 TV, 13/71 owner,
+      clusters 32 and 11 → 28 and 7; g 0.20: 29/43, 35/71, → 13 and 1. **Fail** (clusters of 6 or more stay).
+    - Cluster guard (pass rule written first: a cluster of 6 or more is flagged when its centroid has cosine ≥ 0.25 to
+      a calibration TV vector; every TV cluster flagged and no owner cluster flagged): calibration A3: TV clusters
+      68 (0.246) and 11 (0.158) not flagged; owner clusters 109 (0.373) and 14 (0.360) flagged. Calibration BC: TV 32
+      (0.247) not flagged, 11 (0.291) flagged; owner 65 (0.288) flagged. **Fail.** No other cut searched.
+  - Limits: the guided set is TV-on (floor −36 to −48 dBFS), so the production quiet-room rule refuses all of it; it is
+    a hard proxy, not the real case (a TV that starts after the word and the 30 s floor misses).
+  - Open for the owner: (a) a direction guard: collect only turns whose locked beam is away from `tv_azimuth_deg`
+    (needs the angle in the turn's room report: Pi and gateway change); (b) a stricter spread (for example ≥ 5 days, or
+    a minimum of conversations per day); (c) collect only the wake-word turn (turn 1, its windows agree with the wake
+    word's own window), so the TV enters only through a false wake; (d) defer Task 13 until quiet-room data with
+    `offbeam_db` exists after the v0.5.0 alpha. Also open: a satellite with no ECAPA calibration file (all of them at
+    the first start of v0.5.0) — learn no voices there (fail closed) or learn without the calibration part of a guard.
