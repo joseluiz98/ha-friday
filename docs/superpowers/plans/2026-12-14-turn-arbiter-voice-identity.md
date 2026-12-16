@@ -1004,3 +1004,34 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   - Failure patterns: the transcript of turn 1 usually does not hold the wake word (the word is before the turn), so
     rule 1 depends on a command word; owner requests are short (median 3 words, 6 of 29 with 0–1 words: "luz", "ok"
     type), which rule 3 rejects; the second resident's turns are 0–1 words or `<no speech>`.
+- **Task 13 follow-up 3 (16/12), audit and the real criterion (owner's request; measure only).** VM, `nice 15`,
+  `--cpu-shares 128`, no network, ECAPA + Silero 6.2; scratch deleted.
+  - **Audit (data and pass rule against the real input at that point of the pipeline):**
+    - Task 11 threshold (95th percentile of TV-only windows; owner barred on TV-on speech), Step 2b (refine replay), the
+      enrolment quality gate (enrolment files; TV and owner-barred on the guided set) and Task 11b (real ambient,
+      labelled calls): **match** (the gate scores every turn, TV on or off; refine sees accepted windows of any room).
+    - Task 12 reference threshold: **does not match** (production builds a reference only from a quiet first turn; the
+      0.42 was fitted on TV-on requests). Re-run with 175 quiet references (2–3 consecutive enrolment windows): the
+      rule (pooled ≤ 4.9 %, each session ≤ the profiles' 7.0 % / 3.8 %) already holds at **0.20** (pooled 3.3 %, A3 5.3 %,
+      BC 2.2 %); 0.25: 1.0 % / 2.2 % / 0.4 %; 0.42: 0.00 % / 0.01 % / 0.00 %. The server judges at max(reference, gate
+      threshold), so the quiet-reference rule allows the gate threshold itself (0.25). Not changed: owner decides.
+    - Task 13 guards of follow-ups 1–2: **do not match** (they required owner TV-on clusters to pass; production
+      collects only quiet turns). Re-run below.
+  - **Guard with the real criterion.** Turns: TV-only 7.5 s pseudo-turns (A 18, B 32), owner TV-on requests (A 10,
+    B 33), owner quiet enrolment 7.5 s pieces (A: one recording set 31, B: the other 28). Pass rule: 0 TV, ≤ 5 % owner
+    TV-on, ≥ 80 % quiet eligible, cut chosen on one split and tested on the other.
+    - Medians: Silero in non-speech gaps TV 0.162/0.178, owner TV-on 0.167/0.165, quiet 0.041/0.021; consecutive-window
+      coherence TV 0.72, owner TV-on 0.69–0.70, quiet 0.58–0.75; short floor (20th percentile of 100 ms frames of the turn)
+      TV −43.8/−41.3 dBFS (lowest −54.7), owner TV-on −36.5/−33.8, quiet −53.3/−52.6.
+    - Short floor ≤ −50 alone: A TV 0/18, TV-on 0/10, quiet 24/31 (77 %); B TV 5/32, TV-on 0/33, quiet 22/28 (79 %): fail.
+    - Gap alone: no cut meets the TV limit on A; chosen on B (0.04) → A TV 1/18, quiet 15/31: fail.
+    - Coherence alone: TV is as coherent as people (0.8 removes TV but keeps 5/31 and 11/28 quiet): fail.
+    - Gap + short floor: chosen on A (0.10, −50) → B TV 2/32, TV-on 0/33, quiet 21/28 (75 %); chosen on B (0.06, −50)
+      → A TV 0/18, TV-on 0/10, quiet 16/31 (52 %): fail. Adding coherence picks no coherence cut (same result).
+    - Limits: the quiet pieces are enrolment recordings cut into 7.5 s, not real turns (`sessao` is ~18 % speech, so
+      many pieces are mostly waiting); the 30 s floor of production would refuse every guided TV turn in steady state,
+      so the real threat (TV that starts after the word) is only modelled by the short floor.
+  - **Whole-pipeline simulation: not run.** No public speaker corpus with speaker ids and enough audio is on the VM:
+    Common Voice 27.0 pt was used on Kaggle only; the VM holds 10 reference voices of 7 s each
+    (`tts_samples_20261027/refs`) and XTTS-v2 synthetic clips (300 voices, two clips of ≤ 2.3 s each), too short for
+    ≥ 6 windows in ≥ 3 conversations. Needs a corpus download (owner decides).
