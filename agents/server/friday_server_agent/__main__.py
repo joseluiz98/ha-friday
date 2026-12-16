@@ -20,6 +20,7 @@ from friday_agent_core.server import AgentCore
 
 from . import collectors as c
 from . import announce as announcemod
+from . import owner_alert
 from . import commands as cmds
 from . import cost as costmod
 from . import diagnostics as diagmod
@@ -403,7 +404,7 @@ async def main() -> None:
 
     tasks.append(idle_loop())
     tasks.append(spkgate.enroll_loop(speaker_gate, notices, lambda: spkgate.sats_with_voices(spkgate.VOICES_ROOT)))
-    tasks.append(notice_loop(core, notices))
+    tasks.append(notice_loop(core, notices, also=owner_alert.make_mirror()))  # voice notices also on Telegram
     tasks.append(wakerates.night_loop(notices))  # Task 11b: room wake rates queued by the voice learning, run at night
     app = core.app()
     otahttp.add_routes(app, orch, lambda: status_token)  # satellites: their own tokens; request_install: status token

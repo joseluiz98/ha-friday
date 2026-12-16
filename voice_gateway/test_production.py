@@ -26,7 +26,7 @@ class TestProducao(unittest.TestCase):
 
     def test_rotas_em_ingles(self):
         t = open(os.path.join(AQUI, "bot.py")).read()
-        for r in ('@app.post("/deliver")', '@app.post("/reminder")', '@app.post("/satellite_alert")', ":8700/doorbell"):
+        for r in ('@app.post("/deliver")', '@app.post("/reminder")', '@app.post("/satellite_alert")', '@app.post("/owner_alert")', ":8700/doorbell"):
             self.assertIn(r, t)
         for r in ('"/entregar"', '"/aviso_satelite"', ":8700/campainha"):
             self.assertNotIn(r, t)

@@ -784,9 +784,9 @@ def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Ou
             _log_error(err)
             return web.json_response({"ok": False, "error": "internal"}, status=500)
         if res["result"] == "stored":
-            _notice("threshold_calibrated", {"old": res["old"], "new": res["new"], "windows": res["windows"]})
-        else:
-            _notice("calibration_refused", {"reason": res["reason"], "windows": res["windows"]})
+            _notice("threshold_calibrated", {"device": sat, "old": res["old"], "new": res["new"], "windows": res["windows"]})
+        else:  # "device": the VM has no room name, so the notice names the satellite by its id (never a nameless "O satélite")
+            _notice("calibration_refused", {"device": sat, "reason": res["reason"], "windows": res["windows"]})
         return web.json_response(res)
 
     async def fail_open(request: web.Request) -> web.Response:

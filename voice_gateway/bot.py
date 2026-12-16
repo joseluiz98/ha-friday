@@ -638,6 +638,12 @@ async def telegram_via_cerebro(texto: str):
                          "avisos-satelite")
 
 
+async def telegram_via_cerebro_casa(texto: str):
+    """Plano B dos avisos da casa (`/owner_alert`): o mesmo turno do cérebro, sem dizer "satélite" a quem lê o pedido."""
+    await chamar_cerebro("[aviso da casa] Mande ao " + DONO + " pelo Telegram, com este sentido: " + texto,
+                         "avisos-satelite")
+
+
 def _ler_token_canal() -> str:
     try:
         with open(TOKEN_CANAL_ARQ) as f:
@@ -855,6 +861,15 @@ def registrar_rotas(app):
             t.add_done_callback(_lembretes_em_curso.discard)
         return JSONResponse({"enviado": via})
 
+    @app.post("/owner_alert")
+    async def rota_aviso_dono(request: Request):
+        """Aviso de voz do agente do servidor ao dono, só pelo Telegram (o push do celular sai pelo HA). Mesmo envio do
+        /satellite_alert; a senha é a do /announce, que o agente já tem (quem chama é o agente, sem senha de aparelho)."""
+        status, saida = await cc.handle_owner_alert(
+            _ler_token_announce(), request.headers.get("authorization"), await corpo_json(request),
+            lambda texto: cc.mandar_telegram(texto, telegram_direto, telegram_via_cerebro_casa))
+        logger.info(f"aviso ao dono: {saida.get('enviado', 'recusado')}")
+        return JSONResponse(saida, status_code=status)
 
     @app.post("/satellite_presence")
     async def rota_presenca(request: Request):

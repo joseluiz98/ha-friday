@@ -304,8 +304,10 @@ class Outbox:
             _LOG.warning("notice outbox not saved: %s", exc)
 
 
-async def drain(core, outbox: Outbox) -> int:
-    """Push the owner notices due now, only while Home Assistant is connected; each is marked sent after its push."""
+async def drain(core, outbox: Outbox, also: Callable[[dict], Any] | None = None) -> int:
+    """Push the owner notices due now, only while Home Assistant is connected; each is marked sent after its push.
+    `also` (optional, async) gets each notice right after its push worked (the server agent sends the voice ones to
+    Telegram). It is extra: when it fails the notice is still marked sent and the next one still goes out."""
     if not core.connected():
         return 0
     async with outbox.drain_lock:
@@ -317,14 +319,20 @@ async def drain(core, outbox: Outbox) -> int:
                 await core.push_event("notice", item["kind"],
                                       {**item["data"], "message": item["message"], "count": item["count"]})
                 sent.append(item["id"])
+                if also is not None:
+                    try:
+                        await also(item)
+                    except Exception as err:  # noqa: BLE001 - the extra leg never costs the notice
+                        _LOG.warning("owner notice extra leg failed: %s", type(err).__name__)
         finally:
             outbox.sent(sent)  # only what was pushed; the rest stays pending
     return len(sent)
 
 
-async def notice_loop(core, outbox: Outbox, every_s: float = 5.0, tick_s: float = 1.0, on_connect=None) -> None:
+async def notice_loop(core, outbox: Outbox, every_s: float = 5.0, tick_s: float = 1.0, on_connect=None,
+                      also=None) -> None:
     """Drains on every (re)connect of Home Assistant and then every `every_s` while connected. `on_connect` (optional,
-    async) runs once per connect, before the drain."""
+    async) runs once per connect, before the drain. `also` goes to `drain`."""
     was_up = False
     last = None
     while True:
@@ -338,7 +346,7 @@ async def notice_loop(core, outbox: Outbox, every_s: float = 5.0, tick_s: float 
                 except Exception as err:  # noqa: BLE001 - the next connect retries
                     _LOG.warning("on-connect step failed: %s", type(err).__name__)
             try:
-                await drain(core, outbox)
+                await drain(core, outbox, also)
             except Exception as err:  # noqa: BLE001 - the next pass retries
                 _LOG.warning("owner notices not delivered this pass: %s", type(err).__name__)
         was_up = up

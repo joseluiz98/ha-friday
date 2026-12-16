@@ -410,6 +410,20 @@ async def play_for_satellite(sid: str, query, deps) -> dict:
     return {"ok": True, "title": r.get("title")}
 
 
+async def handle_owner_alert(expected_token, header, body, send):
+    """POST /owner_alert {text}: the VM's server agent tells the owner something on Telegram (voice notices). Same
+    sender as /satellite_alert (`send` = mandar_telegram). The caller is the server agent, not a satellite, so the
+    check is the agent's own token (the one of /announce), not a satellite password. Returns (status, body)."""
+    if not token_confere(expected_token, header):
+        return 401, {"erro": "não autorizado"}
+    texto = body.get("text") if isinstance(body, dict) else None
+    texto = texto.strip() if isinstance(texto, str) else ""
+    if not 1 <= len(texto) <= MAX_TEXTO:
+        return 400, {"erro": f"text de 1 a {MAX_TEXTO} caracteres"}
+    via = await send(texto)
+    return (502 if via == "falhou" else 200), {"enviado": via}
+
+
 async def mandar_telegram(texto, direto, via_cerebro) -> str:
     """D14: envio direto pelo OpenClaw (sem turno do cérebro); se falhar, um turno do cérebro manda."""
     try:

@@ -101,7 +101,10 @@ async def test_calibrate_route_stores_and_notifies(env):
                            headers={"Authorization": "Bearer good", "Content-Type": "audio/wav"})
         body = await ok.json()
         assert ok.status == 200 and body["result"] == "stored" and body["windows"] == 39
-        assert [i["kind"] for i in outbox.due(NOW)] == ["threshold_calibrated"]
+        [first] = outbox.due(NOW)
+        assert first["kind"] == "threshold_calibrated"
+        assert first["data"]["device"] == SAT  # Telegram names the satellite: no room on the VM, so its id
+        assert SAT in first["message"] and "satélite ajustou" not in first["message"]
         short = await cl.post(url, data=_cal_wav([0.5] * 5), headers={"Authorization": "Bearer good"})
         assert (await short.json())["reason"] == "too_few_speech_windows"
         kinds = {i["kind"] for i in outbox.due(NOW)}

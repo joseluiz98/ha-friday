@@ -39,13 +39,13 @@ def token(path: str = TOKEN_PATH) -> str:
     return value
 
 
-def http_post(url: str, bearer: str, body: dict) -> tuple[int, dict]:
+def http_post(url: str, bearer: str, body: dict, timeout: float = TIMEOUT_S) -> tuple[int, dict]:
     """(status, json). Raises OSError when the bot cannot be reached."""
     req = urllib.request.Request(
         url, data=json.dumps(body).encode(), method="POST",
         headers={"Authorization": f"Bearer {bearer}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, json.load(r)
     except urllib.error.HTTPError as err:
         try:

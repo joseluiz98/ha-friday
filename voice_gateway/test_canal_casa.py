@@ -363,6 +363,67 @@ class TestAvisoCadastro(unittest.TestCase):
         self.assertFalse(cc.e_aviso_de_cadastro(None))
 
 
+class TestOwnerAlert(unittest.TestCase):
+    """POST /owner_alert {text}: the VM's server agent tells the owner on Telegram (the same sender as /satellite_alert)."""
+
+    def run_alert(self, header, body, via="telegram"):
+        sent = []
+
+        async def send(texto):
+            sent.append(texto)
+            return via
+
+        r = asyncio.run(cc.handle_owner_alert("segredo", header, body, send))
+        return r, sent
+
+    def test_owner_alert_requires_token(self):
+        for header in (None, "Bearer outro", "segredo", "Bearer "):
+            (status, saida), sent = self.run_alert(header, {"text": "Oi"})
+            self.assertEqual(status, 401, header)
+            self.assertEqual(sent, [], header)  # nothing leaves without the token
+        (status, _), sent = self.run_alert("Bearer segredo", {"text": "Oi"})
+        self.assertEqual((status, sent), (200, ["Oi"]))
+
+    def test_owner_alert_refuses_when_the_token_file_is_empty(self):
+        sent = []
+
+        async def send(texto):
+            sent.append(texto)
+            return "telegram"
+
+        status, _ = asyncio.run(cc.handle_owner_alert("", "Bearer ", {"text": "Oi"}, send))
+        self.assertEqual((status, sent), (401, []))
+
+    def test_owner_alert_sends_telegram_text(self):
+        (status, saida), sent = self.run_alert("Bearer segredo", {"text": "  Atualizei o reconhecimento de voz de Ana.  "})
+        self.assertEqual(status, 200)
+        self.assertEqual(saida, {"enviado": "telegram"})
+        self.assertEqual(sent, ["Atualizei o reconhecimento de voz de Ana."])  # trimmed, the text as it came
+
+    def test_owner_alert_reports_the_brain_fallback(self):
+        (status, saida), _ = self.run_alert("Bearer segredo", {"text": "Oi"}, via="cerebro")
+        self.assertEqual((status, saida), (200, {"enviado": "cerebro"}))
+
+    def test_owner_alert_failure_is_a_502(self):
+        (status, saida), sent = self.run_alert("Bearer segredo", {"text": "Oi"}, via="falhou")
+        self.assertEqual((status, saida), (502, {"enviado": "falhou"}))
+        self.assertEqual(sent, ["Oi"])
+
+    def test_owner_alert_bad_body_is_a_400_and_sends_nothing(self):
+        for body in (None, [], {}, {"text": ""}, {"text": "   "}, {"text": 7}, {"text": "x" * (cc.MAX_TEXTO + 1)}):
+            (status, _), sent = self.run_alert("Bearer segredo", body)
+            self.assertEqual((status, sent), (400, []), body)
+
+    def test_owner_alert_route_wiring_and_brain_fallback_wording(self):
+        """The brain reads the fallback prompt: it must not call the owner's house "satélite" (designing-for-friday)."""
+        t = open(os.path.join(os.path.dirname(__file__), "bot.py")).read()
+        corpo = t.split('@app.post("/owner_alert")', 1)[1].split("@app.", 1)[0]
+        self.assertIn("cc.handle_owner_alert(", corpo)
+        self.assertIn("_ler_token_announce()", corpo)  # the agent's own token, as /announce
+        self.assertNotIn("satélite", corpo)
+        self.assertIn("telegram_via_cerebro_casa", corpo)
+
+
 class TestCadastroComCache(unittest.TestCase):
     SAT = {"sat-0a1b2c": {"comodo": "escritorio", "senha": "x" * 40, "ip": "192.0.2.15"}}
     def setUp(self):

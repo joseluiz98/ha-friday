@@ -89,7 +89,8 @@ Conditions:
   with another field changed, sends nothing and sets no mark. A value within 0.005 of the current value counts as the
   same (owner, 16/12).
 - At the v0.5.0 migration, existing thresholds count as automatic. The MK2 0.2 is not locked.
-- **Notices** (push; Telegram with Task 14):
+- **Notices** (push and Telegram, §4.3). The brake and "not judged" notices come from the VM and go to both. The notice that a threshold changed, and the one for too little room audio, come from the satellite: push only.
+  Notice list:
   - the process changed a threshold (old, new, measured rate), sent by the Pi when it applies it;
   - once when there is less than 34 h of ambient;
   - `wake_threshold_braked`: once each time the rule stops at the brake, again only after a night without the brake;
@@ -249,11 +250,26 @@ Evidence: a profile from 6 clean windows does not fail with the TV on. It bars a
 | `voice_learned` | A new learned voice | Planned (Tasks 13–14) |
 | `voice_merged` | A learned voice joins a person | Planned (Tasks 13–14) |
 | `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. One notice. It sends again only after the group grows. | Planned (owner, 15/12) |
-| `profiles_changed` | The set of enrolled people changes | Done (push). Telegram planned. |
-| `voice_process_stale` | A nightly voice process wrote no decision for 3 days (4.4) | Done (push). Telegram planned. |
-| `wake_threshold_changed` / `wake_threshold_no_room_audio` | Wake word threshold changed / less than 34 h of ambient (§2) | Done (push). Telegram planned. |
-| `wake_threshold_braked` / `wake_threshold_not_judged` | The rule stopped at the brake / a word has no validated cut (§2) | Done (push, owner 15/12). Telegram planned. |
+| `profiles_changed` | The set of enrolled people changes | Done (push and Telegram) |
+| `voice_process_stale` | A nightly voice process wrote no decision for 3 days (4.4) | Done (push and Telegram) |
+| `threshold_calibrated` / `calibration_refused` | A voice calibration set a new gate threshold / was refused (the notice names the satellite by its id: the VM has no room name) | Done (push and Telegram) |
+| `wake_threshold_changed` / `wake_threshold_no_room_audio` | Wake word threshold changed / less than 34 h of ambient (§2) | Done (push only: the satellite sends them to Home Assistant, not through the VM) |
+| `wake_threshold_braked` / `wake_threshold_not_judged` | The rule stopped at the brake / a word has no validated cut (§2) | Done (push and Telegram, owner 15/12) |
 | Profile changed much | — | Not planned now (owner, 15/12) |
+
+**How a notice reaches Telegram.**
+
+- The VM writes the notice to its outbox. Home Assistant gets it as `friday_notice` and sends the push.
+- When the push has gone out, the server agent sends the same sentence to the bot (`POST /owner_alert`, with the same
+  token as `/announce`). The bot sends it on Telegram with the sender of the satellite alerts. If that fails, a turn of
+  the brain sends it.
+- Telegram is extra. If it fails, the agent writes one log line (no text, no token) and the push stays as it went.
+  The notice is not sent again.
+- The same limits as the push apply: one notice of a kind per hour, with a count when the same kind came again.
+- Telegram goes out only while Home Assistant is connected, because it follows the push.
+- Notices that the satellites send on their own do not pass through the VM. They have push only.
+- `voice_learned`, `voice_merged` and `voice_pending` are not built (Task 13 is deferred). When they exist, they join the
+  list of kinds that go to Telegram.
 
 ### 4.4 Decision log
 
