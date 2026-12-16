@@ -174,6 +174,70 @@ def test_score_picks_best_person(env):
     assert gate.score("sat-bbbbbb", _pcm(1))["best"] is None
 
 
+def _fake_ref(model):
+    table = {1: [1.0, 0.0], 2: [0.0, 1.0], 3: [0.6, 0.8], 9: [0.0, 5.0]}
+    return lambda samples: table[round(samples[0] * 32768)]
+
+
+def test_score_returns_the_window_vector(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0))
+    assert r["vector"] == pytest.approx([0.0, 1.0])  # unit length, plain floats (json)
+    assert all(type(x) is float for x in r["vector"])
+    assert sg.SpeakerGate(_fake).score("sat-bbbbbb", _pcm(9, 3.0))["vector"] is None  # no profile: nothing embedded
+
+
+def test_reference_accepts_the_conversation_caller_below_the_profile(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0), reference=[0.0, 1.0], reference_threshold=0.42)
+    assert r["person"] == "conversation" and r["reference_score"] == pytest.approx(1.0)
+    assert r["best"] == "ana" and r["score"] == pytest.approx(0.0)  # the profile's own numbers stay true
+
+
+def test_reference_does_not_replace_a_profile_that_accepts(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(1, 3.0), reference=[1.0, 0.0], reference_threshold=0.42)
+    assert r["person"] == "ana"
+
+
+def test_reference_below_its_threshold_is_not_accepted(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_fake_ref)
+    r = gate.score(SAT, _pcm(3, 3.0), reference=[0.0, 1.0], reference_threshold=0.9)  # cos 0.8 < 0.9
+    assert r["person"] == "ana" and r["reference_score"] == pytest.approx(0.8)
+    assert gate.score(SAT, _pcm(3, 3.0))["person"] == "ana" and "reference_score" not in gate.score(SAT, _pcm(3, 3.0))
+
+
+def test_reference_threshold_is_never_below_the_gate_threshold(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_fake)
+    ref = [0.866025, 0.5]  # cosine 0.5 with the window [0, 1]
+    assert gate.score(SAT, _pcm(2, 3.0), reference=ref, reference_threshold=0.42)["person"] == "conversation"
+    d = env / "thresholds"
+    d.mkdir()
+    (d / (SAT + ".json")).write_text(json.dumps({"threshold": 0.6, "calibrated_at": "x", "windows": 10}))
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(2, 3.0), reference=ref, reference_threshold=0.42)
+    assert r["person"] != "conversation" and r["reference_score"] == pytest.approx(0.5, abs=1e-4)  # judged at 0.6
+
+
+def test_reference_of_another_dimension_is_ignored(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0), reference=[0.0, 1.0, 0.0], reference_threshold=0.42)
+    assert r["person"] == "ana" and "reference_score" not in r
+
+
+def test_reference_without_profiles_is_ignored(env):
+    (env / "m.onnx").write_bytes(b"x")
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0), reference=[0.0, 1.0], reference_threshold=0.42)
+    assert r["best"] is None and r["score"] is None and r.get("person") is None
+
+
 def test_threshold_defaults_to_fitted_ecapa_value(env):
     (env / "m.onnx").write_bytes(b"x")
     _profile(env, "ana", [1.0, 0.0])
@@ -238,6 +302,34 @@ async def test_score_route_rejects_more_than_3s(env):
         assert r.status == 400
         assert (await r.json())["error"] == "length"
         assert (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 3.0)))).status == 200
+
+
+async def test_score_route_takes_the_reference_and_returns_the_vector(env):
+    _profile(env, "ana", [1.0, 0.0])
+    async with await _client(env) as c:
+        body = _body(pcm=_pcm(9, 3.0)) | {"reference": [0.0, 1.0], "reference_threshold": 0.42}
+        r = await c.post("/v1/speaker_gate/score", json=body)
+        data = await r.json()
+        assert r.status == 200 and data["person"] == "conversation" and data["vector"] == pytest.approx([0.0, 1.0])
+        plain = await (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(9, 3.0)))).json()
+        assert plain["person"] == "ana" and "reference_score" not in plain
+
+
+@pytest.mark.parametrize("bad", [
+    {"reference": [0.0, 1.0]},                                    # no threshold
+    {"reference": [0.0, 1.0], "reference_threshold": "x"},
+    {"reference": [0.0, 1.0], "reference_threshold": 1.5},
+    {"reference": [0.0, 1.0], "reference_threshold": float("nan")},
+    {"reference": "abc", "reference_threshold": 0.42},
+    {"reference": [0.0, "a"], "reference_threshold": 0.42},
+    {"reference": [0.0] * 5000, "reference_threshold": 0.42},
+    {"reference": [True, False], "reference_threshold": 0.42},
+])
+async def test_score_route_rejects_a_malformed_reference(env, bad):
+    _profile(env, "ana", [1.0, 0.0])
+    async with await _client(env) as c:
+        r = await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(9, 3.0)) | bad)
+        assert r.status == 400 and (await r.json())["error"] == "reference"
 
 
 async def test_refine_route(env):

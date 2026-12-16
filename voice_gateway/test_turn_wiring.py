@@ -211,6 +211,46 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(h.events, [])
 
 
+class TestFinalRoom(unittest.IsolatedAsyncioTestCase):
+    """Task 12: the room report of a turn reaches the conversation reference only once that turn is over."""
+
+    async def test_final_room_is_none_while_the_turn_is_open(self):
+        h = Harness(FakeModel(prob=0.1))  # unfinished: the arbiter keeps the turn open
+        await h.s.on_message("speech_started", {"turn_id": 1})
+        await h.s.on_message("end_candidate", cand(silence_s=0.5))
+        await h.settle()
+        self.assertEqual(h.s.room["floor_dbfs"], -60.0)
+        self.assertIsNone(h.s.final_room(1))
+
+    async def test_final_room_survives_the_next_turn(self):
+        h = Harness(FakeModel(prob=0.9))
+        await h.s.on_message("speech_started", {"turn_id": 1})
+        h.audio.add(b"\x01\x00" * 16000)
+        await h.s.on_message("end_candidate", cand())
+        await h.settle()
+        self.assertEqual(h.s.final_room(1), {"floor_dbfs": -60.0, "offbeam_db": None, "music": False})
+        await h.s.on_message("speech_started", {"turn_id": 2})  # `room` is reset for turn 2; turn 1's stays
+        self.assertIsNone(h.s.room)
+        self.assertEqual(h.s.final_room(1)["floor_dbfs"], -60.0)
+        self.assertIsNone(h.s.final_room(2))
+        self.assertIsNone(h.s.final_room(7))
+
+    async def test_final_room_of_a_hard_end_uses_the_stop_report(self):
+        h = Harness()
+        await h.s.on_message("speech_started", {"turn_id": 1})
+        await h.s.on_message("speech_stopped", {"turn_id": 1, "fallback": True,
+                                                "room": {"floor_dbfs": -42.0, "offbeam_db": 31.0, "music": True}})
+        await h.settle()
+        self.assertEqual(h.s.final_room(1), {"floor_dbfs": -42.0, "offbeam_db": 31.0, "music": True})
+
+    async def test_no_report_means_no_final_room(self):
+        h = Harness()
+        await h.s.on_message("speech_started", {"turn_id": 1})
+        await h.s.on_message("speech_stopped", {"turn_id": 1, "fallback": True})
+        await h.settle()
+        self.assertIsNone(h.s.final_room(1))
+
+
 class TestTurnAudio(unittest.TestCase):
     def test_keeps_half_second_before_the_turn(self):
         a = TurnAudio(rate=16000)

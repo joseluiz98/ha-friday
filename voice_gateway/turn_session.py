@@ -64,6 +64,7 @@ class TurnSession:
         self._last = None      # (monotonic at receipt, silence_s) of the current pause's latest candidate
         self._model_info = None  # (prob, call_ms) of the latest model call for this turn
         self.room = None       # latest room report of the current turn (Parts 5-6)
+        self._rooms = {}       # turn id -> its latest room report (kept for the conversation reference, Task 12)
 
     @staticmethod
     def handshake(settings: TurnSettings):
@@ -105,13 +106,19 @@ class TurnSession:
             if tid == self._turn:
                 self._last = (self._clock(), silence)
                 if isinstance(data.get("room"), dict):
-                    self.room = data["room"]
+                    self.room = self._rooms[tid] = data["room"]
             await self._run(self.arbiter.on_candidate(tid, pause, silence, since, data.get("spoke_after_wake") is True,
                                                       data.get("forced") is True))
         elif kind == "speech_stopped":
             if tid == self._turn and isinstance(data.get("room"), dict):
-                self.room = data["room"]
+                self.room = self._rooms[tid] = data["room"]
             await self._run(self.arbiter.on_hard_end(tid, "pi_fallback"))
+
+    def final_room(self, turn_id: int):
+        """The last room report of turn `turn_id`, only once that turn is over (the arbiter ended it, or a newer turn
+        exists), else None. The conversation reference asks for turn 1 (spec 2026-12-14 C4: a TV that starts during the
+        turn must show). None also when the Pi sent no report: that is "not proved quiet", never "quiet"."""
+        return self._rooms.get(turn_id) if self.arbiter.ended(turn_id) else None
 
     async def on_gate(self, verdict: str, turn_ended: bool) -> None:
         """Voice gate verdict. `turn_ended` = the Pi had already stopped that gate turn: not the current one."""

@@ -49,6 +49,7 @@ WIN_S = 3.0
 HOP_S = 1.5
 RATE = 16000
 MIN_S, MAX_S = 0.5, 3.0
+MAX_REFERENCE_DIM = 1024  # a reference longer than any speaker vector is malformed
 # ECAPA, fitted on the 04/12 guided set (Task 11, 15/12): the 95th percentile of the best score over the 123 TV-only
 # windows was 0.2465 (0.25 shipped, owner); the clamps are an estimate around it (per-session 0.23-0.27).
 DEFAULT_THRESHOLD = 0.25
@@ -66,6 +67,7 @@ ENROLL_MIN_SPEECH = 0.5         # with a VAD: an enrolment window needs >= 50 % 
 _LOG_EVERY_S = 60.0
 _PERSON = re.compile(r"^(?![._])[^/\\\x00]{1,64}$")  # no path pieces, no dotfiles, no "_" program folders
 VOICES_ROOT = os.environ.get("FRIDAY_WAKEWORD_INCOMING", "/srv/wakeword-data/incoming")
+REFERENCE_PERSON = "conversation"  # `person` of a window accepted by the conversation reference (Task 12)
 SPEECH_DBFS = -50.0             # a calibration window counts as speech at RMS >= -50 dBFS
 ENROLL_NATURAL_PREFIXES = ("sessao", "fala_livre")  # lowercase; enrollment prefers these files
 ENROLL_MIN_DBFS = -45.0         # enrollment keeps only windows at RMS >= -45 dBFS (silence and breath are not voice)
@@ -382,18 +384,34 @@ class SpeakerGate:
                     res[n[:-5]] = prof
         return res
 
-    def score(self, sat_id: str, pcm16: bytes) -> dict:
+    def score(self, sat_id: str, pcm16: bytes, reference: list | None = None,
+              reference_threshold: float | None = None) -> dict:
+        """Best profile score of one window, plus the window's unit vector (the gateway builds the conversation
+        reference from the vectors of the first turn). With `reference` (the mean vector of the conversation's first
+        turn) a window the profiles turn away is also accepted when it matches the reference: `person` is then
+        "conversation". The reference is judged at max(reference_threshold, the satellite's gate threshold), so it is
+        never looser than the profiles; a reference of another dimension, or with no profile to compare, is ignored.
+        Nothing here is written to disk."""
         if not self.available:
             return {"available": False}
         thr = self.threshold(sat_id)
         profiles = self._profiles(sat_id)
         scores: dict[str, float] = {}
+        vector = None
         if profiles:
-            emb = self._embed(_pcm_to_floats(pcm16))
+            emb = _norm(self._embed(_pcm_to_floats(pcm16)))
+            vector = [float(x) for x in emb]  # float(): numpy float32 breaks json
             scores = {p: _cos(emb, _effective(prof)) for p, prof in profiles.items() if len(prof["vector"]) == len(emb)}
         best = max(scores, key=scores.get) if scores else None
-        return {"available": True, "scores": scores, "best": best,
-                "score": scores[best] if best else None, "threshold": thr}
+        out = {"available": True, "scores": scores, "best": best,
+               "score": scores[best] if best else None, "threshold": thr, "vector": vector, "person": best}
+        if best is not None and reference is not None and reference_threshold is not None \
+                and vector is not None and len(reference) == len(vector):
+            ref_score = float(_cos(vector, reference))
+            out["reference_score"] = ref_score
+            if scores[best] < thr and ref_score >= max(float(reference_threshold), thr):
+                out["person"] = REFERENCE_PERSON
+        return out
 
     def refine(self, sat_id: str, person: str, pcm16: bytes) -> bool:
         """Profile growth: add one window, weighted by its margin, only if it scores >= threshold + 0.05 and the new
@@ -670,6 +688,21 @@ def _migrate(sat_ids, voices_root, today, gate) -> str:
     return "migrated"
 
 
+def _reference_of(body: dict) -> tuple[list | None, float | None]:
+    """The optional conversation reference of a score request: (vector, threshold) or (None, None). Both or neither;
+    anything malformed is a ValueError("reference") so the caller answers 400."""
+    ref, thr = body.get("reference"), body.get("reference_threshold")
+    if ref is None and thr is None:
+        return None, None
+    ok = (isinstance(ref, list) and 0 < len(ref) <= MAX_REFERENCE_DIM
+          and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in ref)
+          and isinstance(thr, (int, float)) and not isinstance(thr, bool) and math.isfinite(thr) and 0.0 < thr <= 1.0
+          and any(ref))
+    if not ok:
+        raise ValueError("reference")
+    return [float(x) for x in ref], float(thr)
+
+
 def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Outbox | None = None,
                check: Callable[[str, str], bool] | None = None) -> None:
     """`check(sat_id, bearer)` is the OTA token check (`orch.tokens.check`), used by the calibration route only.
@@ -700,10 +733,11 @@ def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Ou
             return web.Response(status=403)
         try:
             sat, _, pcm = await _body_pcm(request)
+            reference, reference_threshold = _reference_of(await request.json())
         except (ValueError, KeyError, TypeError, binascii.Error) as err:
             return web.json_response({"ok": False, "error": str(err) if isinstance(err, ValueError) else "bad body"}, status=400)
         try:
-            return web.json_response(await asyncio.to_thread(gate.score, sat, pcm))
+            return web.json_response(await asyncio.to_thread(gate.score, sat, pcm, reference, reference_threshold))
         except Exception as err:  # noqa: BLE001
             _log_error(err)
             return web.json_response({"ok": False, "error": "internal"}, status=500)

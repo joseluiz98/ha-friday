@@ -1915,7 +1915,9 @@ async def bot(runner_args: RunnerArguments):
     guarda_audio = vg.GuardaAudio()
     portao = vg.PortaoDeVoz(satelite_id, vg.cliente_pontuar, vg.cliente_refinar, ao_registrar_portao,
                             guarda_audio, vg.reportar_fail_open, sessao=sessao,
-                            avisar=avisar_portao) \
+                            avisar=avisar_portao,
+                            # Task 12: the room report of the Pi's first turn; None without the protocol = no reference
+                            sala_do_primeiro=lambda: sessao_turnos.final_room(1) if sessao_turnos else None) \
         if pi_turns and sm.voice_gate(corpo) else None
     if portao:
         turnos.ligar_portao(lambda: portao.turnos_abertos)  # I7

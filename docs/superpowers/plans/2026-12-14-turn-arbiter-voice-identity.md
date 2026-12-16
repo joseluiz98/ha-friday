@@ -484,7 +484,7 @@ quiet-room enrolment recordings. Data (MK2, 13/12, 54 labelled clips, ledger
 - Gate item for the notes: after one voice learning on the MK2, the lowest activation score per day goes back to
   0.35–0.48 and near-activations to ≤ 10/day.
 
-### Task 12: Conversation reference (model: sonnet)
+### Task 12: Conversation reference (model: sonnet) — DONE (Progress log 16/12: threshold 0.42)
 
 **Files:**
 - Modify: `voice_gateway/voice_gate.py` (`PortaoDeVoz`: keep the first turn's scored-window vectors' mean when the room
@@ -498,12 +498,12 @@ quiet-room enrolment recordings. Data (MK2, 13/12, 54 labelled clips, ledger
   (needed to build the reference).
 - Produces: `REFERENCE_THRESHOLD` constant in `voice_gate.py`, chosen in Step 1.
 
-- [ ] **Step 1 (VM):** on the TV-only windows of 04/12, pick the reference threshold so its TV acceptance is ≤ the
+- [x] **Step 1 (VM):** on the TV-only windows of 04/12, pick the reference threshold so its TV acceptance is ≤ the
   profile's at the Task 11 threshold (references built from the owner's quiet requests in the guided set's quiet
   block); record both numbers.
-- [ ] **Step 2: Failing tests:** `test_reference_built_only_from_quiet_first_turn`, `test_no_reference_from_short_first_turn`
+- [x] **Step 2: Failing tests:** `test_reference_built_only_from_quiet_first_turn`, `test_no_reference_from_short_first_turn`
   (< 1.5 s), `test_follow_up_accepted_by_reference`, `test_reference_dropped_with_conversation`.
-- [ ] **Step 3:** Implement; run both suites; commit `feat(voice): accept the caller of the conversation in follow-ups`.
+- [x] **Step 3:** Implement; run both suites; commit `feat(voice): accept the caller of the conversation in follow-ups`.
 
 ### Task 13: Learned voices (model: opus)
 
@@ -901,3 +901,38 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   hour, brake notice. VM notices name the satellite; thresholds written with 2 decimals; the Advanced form sends no
   number within 0.005 of the current value (tests: another field changed sends no wake threshold; retyping sends
   nothing).
+- **Task 12 (16/12), conversation reference: threshold 0.42.** VM, `nice 15`, `--cpu-shares 128`, no network, the 04/12
+  guided set (`gui2.pkl`, ECAPA vectors); scratch deleted afterwards. Profiles as `enroll()` builds them (natural files,
+  two owner profiles), gate threshold 0.25 (Task 11). Reference of a request = unit mean of its 3 s windows at a 1.5 s hop
+  (40 of the 43 requests have one; three are shorter than 3 s). Each reference is tested against the TV-only windows of
+  its own session (40 refs × 123 windows split by session = 2830 pairs).
+  - **Both numbers.** Profile at 0.25: TV accepted **6/123 = 4.9%** pooled (A3 3/43 = 7.0%, BC 3/80 = 3.8%). Reference at
+    **0.42**: **2.33%** pooled (66/2830; A3 6.98%, BC 1.50%; bootstrap 95% upper bound over references 4.8%).
+  - 0.42 is the smallest 0.01 step that holds in the pooled data **and** in each session. The pooled number alone is met
+    from 0.36 (4.56%), but there A3 is 12.1% against 7.0% and the bootstrap upper bound is 9.0%; the A3 tie at 0.42 is
+    exact (6.98% against 3/43). Rows: 0.40 → 2.86% (A3 8.4%, BC 1.9%); 0.43 → 1.94% (A3 5.4%, BC 1.3%); 0.45 → 1.48%.
+  - **Deviation: the guided set has no quiet request.** Every request was made with the TV on; the room floor at the
+    requests is −36 to −48 dBFS (the 20th percentile of the last 30 s, as the Pi computes it), none ≤ −50, so the plan's
+    "quiet requests in the guided set's quiet block" does not exist. Proxy 1 (used for the threshold, pessimistic): the
+    TV-on requests as they are. Proxy 2: references from the quiet enrolment recordings (runs of 1, 2 or 3 consecutive
+    windows): TV accepted 0.01–0.21% at 0.36 and 0.00–0.02% at 0.42. The rule is met under both.
+  - Cost and limits: at 0.42 the reference accepts about 40% of the owner's windows of other requests of the same
+    session (the profiles at 0.25: 85%); the worst single reference took 37% of the TV windows of its session at 0.425
+    (49% at 0.40; a one-window, short request): the quiet-room check is what protects, not the threshold. No visitor data exists, so how well
+    the reference keeps a stranger out is not measured. The quiet enrolment windows of the second recording set are the
+    owner too (cosine to the first profile 93.5% accepted), not an impostor set.
+  - Implemented: the server `score(reference, reference_threshold)` returns `person: "conversation"` when the reference
+    takes a window no profile took, judged at `max(reference_threshold, gate threshold)`; it returns the window `vector`;
+    a reference of another dimension or without profiles is ignored; malformed → 400. The gateway keeps the vectors of
+    gate turn 1 in memory (never in the turn record), builds the reference from them at each follow-up window when the
+    Pi's turn 1 is over, was not reset, and its final room report is quiet (`TurnSession.final_room(1)`;
+    floor ≤ −50, `music` is `False`; a missing report, floor or music flag is not quiet); the decisor accepts the
+    window by `person == "conversation"`, so a satellite threshold above 0.42 does not undo it; refine skips it; dropped on
+    EndFrame/CancelFrame.
+  - **Open:** `OFFBEAM_TV_DB` (the off-beam level of the TV, spec Part 6 condition 4) is not set: `offbeam_db` exists
+    only since Task 7, so no log has it. Task 13 must set it. Until then the reference uses the floor and the music flag.
+    The floor is a 30 s 20th percentile and lags a TV that starts a second after the word; the off-beam value is the fast
+    signal for that case.
+  - The decision log (`voice_decisions`) does not fit: it records changes of stored values by processes that run on a
+    schedule, and a reference is made and lost inside one conversation (its window verdicts are already in the turn
+    record as `person: "conversation"`).

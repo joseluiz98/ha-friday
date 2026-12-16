@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 15/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 16/12/2026.
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`.
 Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-identity.md` (Progress log).
 
@@ -21,6 +21,7 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 | AutoVoice Learning | All automatic learning of voices: profile growth and learned voices (owner name, 15/12). |
 | Learned voice | A profile that the system makes from an unknown voice, with no guided enrolment. |
 | Quiet room | The room report shows floor ≤ −50 dBFS, no music, off-beam energy below the TV level. |
+| Conversation reference | The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. |
 
 ## 1. End of turn
 
@@ -153,6 +154,43 @@ cut is small.
   - **Done (15/12):** each calibration keeps the ECAPA vectors of its TV windows in `calibration/<satellite>/<date>.json`. It keeps no audio. The VM keeps the last 10.
   - Planned: the recompute. The limit is decided (above).
 - One threshold for each satellite, not one for each person. Reason: with little data, one shared value is more stable.
+
+### 3.1 Conversation reference
+
+**Done** (Task 12, v0.5.0). The reference lets the caller of a conversation continue it. It is useful for a voice that has no profile, for example a visitor.
+
+Without it, the gate drops a follow-up turn that matches no profile.
+
+1. The gateway keeps the vector of each window that the gate scored in the first turn of the conversation.
+2. At each follow-up window, the gateway makes the reference. It is the mean of these vectors, with length 1.
+3. The gateway makes the reference only if all of these conditions are true:
+   - the first turn has at least one scored window (this means at least 1.5 s of speech);
+   - the Pi has stopped the first turn;
+   - the room report of the first turn is quiet (see the glossary): the floor is −50 dBFS or lower, and there is no music;
+   - the first turn was not cut and restarted by a new turn id.
+4. The gateway sends the reference with each window of a follow-up turn. The server compares the window with the profiles first.
+5. If no profile accepts the window, the server compares it with the reference. The window passes if the score is **0.42** or more. The server uses 0.42 or the gate threshold of the satellite, the higher one.
+6. A window that passes by the reference has the person `conversation`. The turn record shows this name. The profiles do not learn from it.
+7. The gateway holds the reference in memory only. It does not write it. It deletes it when the conversation ends or is cancelled.
+
+Rules for the first turn: a turn with a missing room report, a floor above −50 dBFS, or music never makes a reference. A TV that starts after "Friday" shows in the report of that turn. The turn is then not a source.
+
+**How the value 0.42 was chosen** (VM, 16/12, ECAPA, the 04/12 guided set). The rule is: on the 123 TV-only windows, the reference must take no more TV than the profiles take at the gate threshold 0.25.
+
+| | TV accepted, all 123 windows | Session A3 (43 windows) | Session BC (80 windows) |
+|---|---|---|---|
+| Profiles at 0.25 | 4.9 % (6) | 7.0 % (3) | 3.8 % (3) |
+| Reference at 0.42 | 2.3 % | 7.0 % | 1.5 % |
+| Reference at 0.36 (smallest value that passes the pooled number alone) | 4.6 % | 12.1 % | 3.2 % |
+
+- 0.42 is the smallest step of 0.01 that passes in the pooled data and in each session.
+- The test makes one reference from each of 40 requests of the owner. It tests each reference against the TV windows of its own session.
+- **No request of the guided set was quiet.** The TV was on, and the floor was −36 to −48 dBFS, so the production rule of step 3 would refuse all of them. The test uses these TV-on requests as a hard case. A reference that includes the TV sound is nearer to the TV than a quiet one. Quiet references (made from the quiet enrolment recordings) accept 0.0–0.2 % of the TV windows at 0.36 and 0.42.
+- One reference can still take much more TV than the average. At 0.425 the worst of the 40 references took 37 % of the TV windows of its session, and 49 % at 0.40 (a short request of one window). The quiet-room rule of step 3 protects against this.
+- Cost: at 0.42 the reference accepts about 40 % of the owner's windows of other requests of the same TV-on session. The profiles accept 85 % at 0.25. The reference is a support for a caller that has no profile. It does not replace the profiles.
+- The test has no data of a visitor, so it does not measure how well the reference keeps a visitor out.
+
+**Open:** the off-beam level of the TV (`OFFBEAM_TV_DB` in `voice_gate.py`) is not set. The report with the off-beam energy exists only since this release, so no log has it. The reference now uses the floor and the music flag. Task 13 must set the level from the first logs.
 
 ## 4. AutoVoice Learning
 
