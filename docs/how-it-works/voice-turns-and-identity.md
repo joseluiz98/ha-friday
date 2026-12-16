@@ -14,14 +14,14 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 | Turn | One request of a person, from its start to its end. |
 | Grace | The time after the wake word when the system waits for the request to start. |
 | Turn arbiter | The VM part that decides the end of a turn. |
-| Speaker gate | The VM part that compares speech with the voice profiles. It removes TV speech. |
+| VoiceAnchor | The VM part that compares speech with the voice profiles and with the conversation anchor. It removes TV speech. Old names: speaker gate, VoiceGate (owner, 16/12). |
 | Profile | The voice vector of one person or of one learned voice. |
 | Gate threshold | The score that speech must reach against a profile. One value for each satellite. |
 | Guided enrolment | The voice learning program. The person speaks when the satellite tells them to. |
 | AutoVoice Learning | All automatic learning of voices: profile growth and learned voices (owner name, 15/12). |
 | Learned voice | A profile that the system makes from an unknown voice, with no guided enrolment. |
 | Quiet room | The room report shows floor ≤ −50 dBFS, no music, off-beam energy below the TV level. |
-| Conversation reference | The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. |
+| Conversation anchor | Old name: conversation reference. The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. |
 
 ## 1. End of turn
 
@@ -120,7 +120,7 @@ Measured (VM, 15/12):
 Known limit: the judge was chosen on 106 clips of one satellite. The margin between the highest TV clip (−8.89) and the
 cut is small.
 
-## 3. Speaker gate (VM)
+## 3. VoiceAnchor (VM)
 
 **Done.** ECAPA-TDNN (SpeechBrain `spkrec-ecapa-voxceleb`, ONNX) replaces CAM++.
 
@@ -128,7 +128,7 @@ cut is small.
 - **Gate threshold 0.25.** Fitted at the 95th percentile of TV-only windows of 04/12. Limits 0.15–0.60.
 - Owner speech barred: ECAPA 14.5 %, CAM++ 19.5 %.
 - First start of v0.5.0:
-  1. The agent copies the speaker gate folder to `speaker-gate-backup-campp-YYYYMMDD` and checks each file (size + SHA-256).
+  1. The agent copies the VoiceAnchor folder (`speaker-gate`) to `speaker-gate-backup-campp-YYYYMMDD` and checks each file (size + SHA-256).
   2. If the copy fails, the gate stays on CAM++.
   3. The agent enrols all profiles again with ECAPA. Profile growth starts at zero.
 - The model comes from the vault (`server/models/ecapa_voxceleb.onnx`).
@@ -156,7 +156,7 @@ cut is small.
   - Planned: the recompute. The limit is decided (above).
 - One threshold for each satellite, not one for each person. Reason: with little data, one shared value is more stable.
 
-### 3.1 Conversation reference
+### 3.1 Conversation anchor
 
 **Done** (Task 12, v0.5.0). The reference lets the caller of a conversation continue it. It is useful for a voice that has no profile, for example a visitor.
 
