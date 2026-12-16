@@ -447,28 +447,33 @@ quiet-room enrolment recordings. Data (MK2, 13/12, 54 labelled clips, ledger
 **Owner decisions (15/12, final):**
 - Verifier entry fixed at 0.2 and used live (`palavra_modelo.entrada_do_verificador` ignores the stored
   `limiar_verificador`); the voice learning never writes it.
-- Word threshold = the lowest of `(0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7)` (plus the value in use) whose fires per
-  hour WITHOUT the wake word on the satellite's own ambient (≥ **34 h**) is ≤ **0.03/h**; never above the value in use
-  unless that value is over; none under the ceiling → 0.7. No clamp: the result applies as computed. Under 34 h, no
-  result or manual: the value in use stays.
-- Measured by the VM **at night**, asynchronously: the learning uploads the approved verifier; the VM queues the job
-  (01:00–05:59), scores the cached ambient (`featcache_nightly.sh` features), transcribes ±7 s around each fire with
-  the local Whisper **medium, no prompt and no hotwords** (with the words given in advance it wrote "Sexta-feira" over
-  TV and silence), drops fires whose text has a wake word (forms of the 14/12 scripts, not widened by hand) and keeps
-  the result. The next learning reads it and applies the threshold. Transcripts are cached per satellite.
+- Word threshold (owner rule, 15/12, final): start from the lowest of `(0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7)`;
+  rise only while the fires per hour WITHOUT the wake word on the satellite's own ambient (≥ **34 h**) are above
+  **0.03/h**, and only as far as needed; **never above the brake**, the highest threshold that still wakes **≥ 90%** of
+  the calls the judge found that night (replay at entry 0.2). Target above the brake: stop at the brake and notify once
+  (`wake_threshold_braked`). Under 34 h, no call found, no result or manual: the value in use stays. The rule runs on
+  the VM (`wake_rates.choose`); the Pi applies the proposal at the next learning.
+- **Measured by the VM every night**, asynchronously, ACTIVE in v0.5.0 (owner, 15/12): the learning uploads the
+  approved verifier (replacing the slot and dropping the old result); each night (01:00–05:59) the VM scores the
+  cached ambient (`featcache_nightly.sh` features) and **judges** each fire with the local Whisper **medium**: sum of
+  the forced log-probabilities of the word's spoken forms over −1.5 s/+0.5 s, no prompt (`server/asr/judge_fires.py`).
+  Cut for "Friday" −8.41 (owner's 14/12 labels: leave-one-out 72/75 calls kept, 30/31 TV rejected). "Sexta-feira" has
+  no labels: no cut, the rule does not run for it, one notice (`wake_threshold_not_judged`), value kept. Scores are
+  cached per satellite; no text is kept. Each night writes a `wake_threshold` line to the decision log (watched, 3 days).
 - A threshold set by hand is the owner's (`limiar_palavra_manual` / `limiar_manual`); setting the same field to 0
   gives it back ("automatic"; help text under the field). Existing values migrate as automatic.
 - Notices (push; Telegram when Task 14 lands): the automatic process changed a word's threshold (old → new, measured
-  rate); once when there is less than 34 h of room audio, re-armed after an upload finds enough. Nothing when the value
-  does not change. No "automatic/manual" attribute in this version.
+  rate); once when there is less than 34 h of room audio, re-armed after an upload finds enough; the brake and "not
+  judged" notices once per episode. Nothing when the value does not change. No "automatic/manual" attribute in this
+  version.
 
 **Files:** `satellite/program/{verificador,treino_verificador,palavras,palavra_modelo,configuracao,friday_satelite}.py`,
 `agents/satellite/friday_satellite_agent/{wake_rates,local,__main__,capabilities}.py`,
-`agents/server/friday_server_agent/{wake_rates,__main__}.py`, `agents/common/friday_agent_core/notices.py`,
-`tools/wakeword/training/wake_rates_score.py`, `server/asr/transcribe_fires.py`, integration strings, their tests.
+`agents/server/friday_server_agent/{wake_rates,voice_decisions,__main__}.py`, `agents/common/friday_agent_core/notices.py`,
+`tools/wakeword/training/wake_rates_score.py`, `server/asr/judge_fires.py`, integration strings, their tests.
 
-- [x] **Step 1 (VM):** replays (Progress log). Medium no prompt on the owner's 14/12 set: calls 58/75 recognised,
-  TV/no-word 31/31 kept. MK2 rule, 323 h: no threshold reaches 0.03/h; the rule gives **0.7** (rate 0.071/h).
+- [x] **Step 1 (VM):** replays (Progress log). Judge on the owner's 14/12 set: calls 72/75 kept, TV 30/31 rejected
+  (leave-one-out). MK2 rule, 323 h: target needs 0.5, brake 0.25; the rule gives **0.25** (0.080/h, brake notice).
 - [x] **Step 2: Failing tests:** rule, manual mark and release, fixed entry, routes, night queue, notices.
 - [x] **Step 3:** Implement; test-all ALL GREEN. Commits on `feat/t11b-fixed-entry` (not merged).
 - Gate item for the notes: after one voice learning on the MK2, the lowest activation score per day goes back to
@@ -873,3 +878,16 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
       ~400 in the enrolment files: no effect there; its value for automatic learning (TV + owner) is not measurable
       with this data. No fallback in any combination.
     - **No combination wins: nothing switched on**; the VAD hook stays, off.
+- **Task 11b judge and brake (15–16/12), on `feat/t11b-fixed-entry`.** VM, `nice 15`, no network, scratch deleted.
+  - Owner's 14/12 set (75 calls, 31 TV/no-word), short crop −1.5/+0.5 s with Whisper medium: transcription found
+    54/75 calls (crop −2/+1: 50; both: 60), TV kept 31/31 (both: 30/31); 4845 s with the scores below.
+  - Keyword score (sum of forced log-probabilities, no prompt), leave-one-out: sum 72/75 calls kept and 30/31 TV
+    rejected; mean per token 53–55/75; first token 59–67/75. With `judge_fires.py` (Friday forms only): leave-one-out
+    72/75 and 30/31; at −8.41 on the whole set 70/75 and 31/31; highest TV −8.89. Sexta-feira forms: no usable cut.
+  - Live conversation log: 43/75 calls opened a conversation with a real request; 0/31 TV (none of them opened one).
+  - Calls still woken, labelled calls at entry 0.2: 0.2 → 69/75, 0.3 → 50, 0.4 → 29, 0.5 → 20, 0.6 → 14; second
+    resident 7 → 4 → 2 → 1 → 0.
+  - **MK2 with the shipped code** (13/12 verifier, voice 0.6): 323.2 h, 563 fires judged in 5058 s, 528 calls. No-word
+    fires per hour 0.2 → 0.108, 0.25 → 0.080, 0.3 → 0.077, 0.35 → 0.059, 0.4 → 0.050, 0.5 → 0.025, 0.6 → 0.016,
+    0.7 → 0.009; calls woken 527, 497, 469, 436, 403, 345, 276, 186. Target 0.5, brake 0.25 (94%; 0.3 = 89%): the
+    rule gives **0.25** with the brake notice. Not applied.

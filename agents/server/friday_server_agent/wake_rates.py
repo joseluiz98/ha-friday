@@ -1,17 +1,17 @@
-"""Room wake rates for the voice learning (Task 11b, owner 15/12), computed at night.
+"""Room wake rates for the voice learning (Task 11b, owner 15/12), measured every night.
 
 After a voice learning the satellite uploads the word's base .onnx and the verifier it just trained
 (`POST /v1/training/wake_rates?sat_id=…`, the satellite's OTA bearer, multipart `meta`/`model`/`verifier`). The answer
-comes at once: the hours of this satellite's ambient on the VM and whether a job was queued (only with at least
-MIN_HOURS; otherwise the old result is dropped, so a later learning never applies a stale rate). During the night
-(NIGHT_HOURS, local time) the agent runs the queued jobs one at a time: `wakeword-trainer:1` scores the ambient from
-the nightly feature cache (`featcache_nightly.sh`: the extractor ran once per day) at the fixed verifier entry 0.2 for
-each word threshold; `friday-asr:1` transcribes ±7 s around each new fire with the local Whisper medium, with no prompt
-(a prompt with the words made it write "Sexta-feira" over TV and silence, 15/12). A fire whose text has one of the
-satellite's wake words is a call and is dropped. The result (no-word fires per hour by threshold) waits for the next
-learning: `GET /v1/training/wake_rates?sat_id=…&word=…`. Transcripts are kept per satellite (only new fires are
-transcribed) and follow the 30-day audio retention. Both containers run with no network, read-only, nice 15 inside,
-low CPU shares.
+comes at once: the hours of this satellite's ambient on the VM. The upload replaces the satellite's slot for that word
+and drops the old result (it was measured with the old verifier). Every night (NIGHT_HOURS, local time) the agent runs
+each slot once: `wakeword-trainer:1` scores the ambient from the nightly feature cache (`featcache_nightly.sh`: the
+extractor ran once per day) at the fixed verifier entry 0.2 for each word threshold; `friday-asr:1` judges each new
+fire moment with the local Whisper medium (`judge_fires.py`: the sum of the forced log-probabilities of the word's
+spoken forms over −1.5 s/+0.5 s, no prompt). A fire whose score reaches the word's CUT is a call. From the no-word
+fires per hour and the calls woken per threshold, `choose` gives the threshold for the next learning (owner rule,
+15/12); each night writes one line to the decision log (`voice_decisions`, process `wake_threshold`) and the brake or
+"not judged" notice once. Scores are cached per satellite (only new fires are judged) and follow the 30-day audio
+retention. Both containers run with no network, read-only, nice 15 inside, low CPU shares.
 """
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ import shutil
 import subprocess
 import tempfile
 import time
-import unicodedata
 from typing import Awaitable, Callable
 
 from aiohttp import web
@@ -47,23 +46,23 @@ RESULTS = os.environ.get("FRIDAY_WAKE_RATES_RESULTS", "/srv/friday/state/wake-ra
 MERGE_S = 6.0
 MAX_UPLOAD = 20 << 20
 SCORE_TIMEOUT_S = 1800      # 309 h of MK2 ambient scored in 112 s (15/12)
-ASR_TIMEOUT_S = 3 * 3600    # medium ~10 s per fire; what is left goes on the next night (the cache keeps the rest)
-# how Whisper writes the wake words: the forms of the 14/12 analysis scripts, not widened by hand (owner 15/12)
-SPOKEN = {"friday": ("friday", "fraide", "fridei", "fraidei", "frida"),
-          "sexta_feira": ("sexta-feira", "sexta feira", "sextafeira")}
+ASR_TIMEOUT_S = 3 * 3600    # medium ~9 s per fire; what is left goes on the next night (the cache keeps the rest)
+# The judge's cut per word: sum of forced log-probabilities on the short crop (judge_fires.py). "friday": chosen on the
+# owner's 14/12 labels (75 calls, 31 TV fires), with judge_fires.py itself: leave-one-out 72/75 calls kept, 30/31 TV
+# rejected; at the cut on the whole set 70/75 and 31/31. A word with no cut has no labels yet ("sexta_feira"): its
+# scores are kept, but the rule does not run for it.
+CUTS = {"friday": -8.41}
+CEILING_PER_H = 0.03        # no-word fires per hour (owner, 15/12)
+MIN_RECALL = 0.9            # brake: never above the highest threshold that still wakes 90% of the night's calls
+SPOKEN_NAME = {"friday": "Friday", "sexta_feira": "Sexta-feira"}
 
 
-def _norm(text: str) -> str:
-    t = unicodedata.normalize("NFKD", text.lower())
-    return "".join(c for c in t if not unicodedata.combining(c))
-
-
-def has_wake_word(text: str, words: list[str]) -> bool:
-    t = _norm(text or "")
+def is_call(scores: dict | None, words: list[str]) -> bool:
+    """A fire is a call when one of the satellite's words with a cut scores at or above it."""
     for w in words:
-        for v in SPOKEN.get(w, (w.replace("_", "-"), w.replace("_", " "))):
-            if v in t:
-                return True
+        v = (scores or {}).get(w)
+        if w in CUTS and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= CUTS[w]:
+            return True
     return False
 
 
@@ -80,7 +79,7 @@ def _abs(f: str, t: float) -> float:
 
 
 def events(fires: list[dict]) -> list[tuple[str, float]]:
-    """Moments to transcribe: every fire at any threshold, merged within MERGE_S."""
+    """Moments to judge: every fire at any threshold, merged within MERGE_S."""
     out: list[tuple[str, float]] = []
     for f, t in sorted({(x["f"], float(x["t"])) for x in fires}, key=lambda p: _abs(*p)):
         if not out or _abs(f, t) - _abs(*out[-1]) > MERGE_S:
@@ -94,24 +93,70 @@ def _event_of(f: str, t: float, evs: list[tuple[str, float]]) -> tuple[str, floa
     return best if best is not None and abs(_abs(*best) - a) <= MERGE_S else None
 
 
-def rates(fires: list[dict], transcripts: dict, words: list[str], hours: float, thresholds=THRESHOLDS) -> dict:
+def _merged(fires: list[dict], lp: float) -> list[tuple[str, float]]:
+    out: list[tuple[str, float]] = []
+    for x in sorted((x for x in fires if abs(float(x["L"]) - lp) < 1e-6), key=lambda x: _abs(x["f"], x["t"])):
+        if not out or _abs(x["f"], x["t"]) - _abs(*out[-1]) > MERGE_S:
+            out.append((x["f"], float(x["t"])))
+    return out
+
+
+def rates(fires: list[dict], scores: dict, words: list[str], hours: float, thresholds=THRESHOLDS) -> dict:
+    """No-word fires per hour and calls woken, per threshold. The calls are the fire moments (any threshold) that the
+    judge marks; a call is woken at a threshold when that threshold fires within MERGE_S of it."""
     evs = events(fires)
-    out = {"hours": round(float(hours), 1), "rates": {}, "fires": {}, "no_word": {}}
+    calls = [e for e in evs if is_call(scores.get(key(*e)), words)]
+    out = {"hours": round(float(hours), 1), "rates": {}, "fires": {}, "no_word": {}, "woken": {}, "calls": len(calls)}
     for lp in thresholds:
-        mine = [x for x in fires if abs(float(x["L"]) - lp) < 1e-6]
-        merged: list[tuple[str, float]] = []
-        for x in sorted(mine, key=lambda x: _abs(x["f"], x["t"])):
-            if not merged or _abs(x["f"], x["t"]) - _abs(*merged[-1]) > MERGE_S:
-                merged.append((x["f"], float(x["t"])))
-        no_word = 0
+        merged = _merged(fires, lp)
+        no_word, hit = 0, set()
         for f, t in merged:
             e = _event_of(f, t, evs)
-            if not has_wake_word(transcripts.get(key(*e), "") if e else "", words):
+            if e is not None and is_call(scores.get(key(*e)), words):
+                hit.add(e)
+            else:
                 no_word += 1
         k = f"{lp:g}"
         out["fires"][k], out["no_word"][k] = len(merged), no_word
+        out["woken"][k] = len(hit)
         out["rates"][k] = round(no_word / hours, 4) if hours > 0 else None
     return out
+
+
+def _at(d: dict, lp: float):
+    for k, v in (d or {}).items():
+        try:
+            if abs(float(k) - lp) < 1e-6:
+                return v
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def choose(r: dict, word: str, thresholds=THRESHOLDS) -> dict:
+    """Owner rule (15/12): start from the lowest threshold and rise only while the no-word fires per hour are above
+    CEILING_PER_H, only as far as needed; never above the brake, the highest threshold that still wakes MIN_RECALL
+    of the calls the judge found. Target above the brake: stop at the brake (`braked`). Returns
+    {"threshold", "reason", "rate", "woken", "calls", "braked"}; threshold None = keep the value in use."""
+    out = {"threshold": None, "rate": None, "woken": None, "calls": r.get("calls"), "braked": False}
+    if word not in CUTS:
+        return dict(out, reason="not_judged")
+    if float(r.get("hours") or 0) < MIN_HOURS:
+        return dict(out, reason="room_audio")
+    calls = int(r.get("calls") or 0)
+    if calls == 0:
+        return dict(out, reason="no_calls")  # the brake cannot be measured: nothing moves
+    ths = sorted(thresholds)
+    ok = [lp for lp in ths if (_at(r.get("woken"), lp) or 0) >= MIN_RECALL * calls]
+    if not ok:
+        return dict(out, reason="no_calls")
+    brake = max(ok)
+    target = next((lp for lp in ths if isinstance(_at(r.get("rates"), lp), (int, float))
+                   and _at(r["rates"], lp) <= CEILING_PER_H), None)
+    braked = target is None or target > brake
+    lp = brake if braked else target
+    return dict(out, threshold=lp, rate=_at(r.get("rates"), lp), woken=_at(r.get("woken"), lp), braked=braked,
+                reason="brake" if braked else "ceiling")
 
 
 def _name(job: str) -> str:
@@ -135,7 +180,7 @@ def score_command(job: str, sat: str, voice: float) -> list[str]:
 def asr_command(job: str, sat: str) -> list[str]:
     amb = os.path.join(INCOMING, sat, "gravacoes", "ambiente")
     return _docker(job, sat, "friday-asr:1", [f"{ASR_MODELS}:/models:ro", f"{amb}:/g:ro", f"{ASR_CODE}:/code:ro"],
-                   "/code/transcribe_fires.py", memory="4g")
+                   "/code/judge_fires.py", memory="4g")
 
 
 def _load(path: str) -> dict:
@@ -197,23 +242,24 @@ def run_job(sat: str, meta: dict, model: bytes, verifier: bytes) -> dict:
         _run(score_command(job, sat, float(meta.get("voice_threshold") or 0.6)), job, SCORE_TIMEOUT_S)
         scored = _load(os.path.join(job, "fires.json"))
         fires, hours = scored.get("fires") or [], float(scored.get("hours") or 0.0)
-        cache_path = os.path.join(STATE, f"{sat}-transcripts.json")
+        cache_path = os.path.join(STATE, f"{sat}-judge.json")
         cache = _load(cache_path)
         need = [{"f": f, "t": t} for f, t in events(fires) if key(f, t) not in cache]
         if need:
             _save(os.path.join(job, "need.json"), {"events": need})
             try:
                 _run(asr_command(job, sat), job, ASR_TIMEOUT_S)
-            finally:  # what was transcribed stays, even when the night ended first
-                for e in read_ndjson(os.path.join(job, "asr.ndjson")):
-                    cache[key(e["f"], e["t"])] = e.get("txt") or ""
+            finally:  # what was judged stays, even when the night ended first
+                for e in read_ndjson(os.path.join(job, "judge.ndjson")):
+                    if isinstance(e.get("scores"), dict):
+                        cache[key(e["f"], e["t"])] = e["scores"]
                 amb = set(os.listdir(os.path.join(INCOMING, sat, "gravacoes", "ambiente")))
                 _save(cache_path, {k: v for k, v in cache.items() if k.split("@")[0] in amb})  # follows the 30-day audio
             missing = [1 for f, t in events(fires) if key(f, t) not in cache]
             if missing:
-                raise RuntimeError(f"{len(missing)} fires not transcribed")
+                raise RuntimeError(f"{len(missing)} fires not judged")
         out = rates(fires, cache, list(meta.get("words") or [meta["word"]]), hours, ths)
-        out.update(ok=True, transcribed=len(need), seconds=round(time.monotonic() - t0))
+        out.update(ok=True, judged=len(need), seconds=round(time.monotonic() - t0))
         return out
     finally:
         shutil.rmtree(job, ignore_errors=True)
@@ -244,15 +290,15 @@ def _slot(root: str, sat: str, word: str) -> str:
 
 def queue_job(sat: str, meta: dict, model: bytes, verifier: bytes, hours: float,
               queue: str | None = None, results: str | None = None) -> bool:
-    """Queue tonight's job (the newest upload replaces an older one); under MIN_HOURS drop the old result instead."""
+    """The newest upload replaces the satellite's slot for the word and drops its old result (measured with the old
+    verifier). The slot stays: it runs again every night. `hours` only goes back to the satellite (the night job
+    counts again and, under MIN_HOURS, keeps the value in use)."""
     queue, results = queue or QUEUE, results or RESULTS
     word = meta["word"]
-    if hours < MIN_HOURS:
-        try:
-            os.remove(_slot(results, sat, word) + ".json")
-        except OSError:
-            pass
-        return False
+    try:
+        os.remove(_slot(results, sat, word) + ".json")
+    except OSError:
+        pass
     d = _slot(queue, sat, word)
     tmp = f"{d}.new{os.getpid()}"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -271,10 +317,48 @@ def result_of(sat: str, word: str, results: str | None = None) -> dict | None:
     return r or None
 
 
+def _night_of(ts: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(ts))
+
+
+def _notices(outbox, sat: str, word: str, out: dict, results: str) -> None:
+    """Brake and "not judged": one notice per episode and slot; the episode ends when the state changes."""
+    path = os.path.join(results, "notified.json")
+    seen = _load(path)
+    slot = f"{sat}__{word}"
+    p = out.get("proposal") or {}
+    state = "brake" if p.get("braked") else ("not_judged" if p.get("reason") == "not_judged" else None)
+    if seen.get(slot) == state:
+        return
+    name = SPOKEN_NAME.get(word, word)
+    if outbox is not None and state == "brake":
+        outbox.add("wake_threshold_braked", {"word": name, "threshold": p.get("threshold"), "rate": p.get("rate")})
+    elif outbox is not None and state == "not_judged":
+        outbox.add("wake_threshold_not_judged", {"word": name})
+    if state is None:
+        seen.pop(slot, None)
+    else:
+        seen[slot] = state
+    _save(path, seen)
+
+
+def _log(sat: str, meta: dict, out: dict) -> None:
+    from . import voice_decisions
+    p = out.get("proposal") or {}
+    try:
+        voice_decisions.record(
+            "wake_threshold", sat, meta.get("previous"), p.get("threshold"),
+            {"word": meta.get("word"), "hours": out.get("hours"), "rate": p.get("rate"), "calls": p.get("calls"),
+             "woken": p.get("woken"), "braked": bool(p.get("braked")), "judged": out.get("judged")},
+            False, f"{p.get('reason')}; applies at the next voice learning")
+    except (OSError, ValueError) as err:
+        LOG.warning("wake rates: decision not logged (%s)", type(err).__name__)
+
+
 def run_queued(runner=None, queue: str | None = None, results: str | None = None,
-               now: Callable[[], float] = time.time) -> list[str]:
-    """Runs every queued job (one at a time) and stores its result; returns the slots done. A failed job stays queued
-    for the next night."""
+               now: Callable[[], float] = time.time, outbox=None) -> list[str]:
+    """Runs each slot once per night (one at a time), stores the result with the rule's proposal, logs the decision
+    and sends the notices; returns the slots done. A failed slot is tried again on the next pass."""
     queue, results = queue or QUEUE, results or RESULTS
     runner = runner or run_job
     done = []
@@ -285,6 +369,9 @@ def run_queued(runner=None, queue: str | None = None, results: str | None = None
     for slot in slots:
         d = os.path.join(queue, slot)
         sat, _ = slot.split("__", 1)
+        old = _load(os.path.join(results, slot + ".json"))
+        if old.get("computed_at") and _night_of(float(old["computed_at"])) == _night_of(now()):
+            continue  # already measured tonight
         try:
             meta = _load(os.path.join(d, "meta.json"))
             with open(os.path.join(d, "model.onnx"), "rb") as f:
@@ -292,23 +379,26 @@ def run_queued(runner=None, queue: str | None = None, results: str | None = None
             with open(os.path.join(d, "verifier.pkl"), "rb") as f:
                 verifier = f.read()
             out = runner(sat, meta, model, verifier)
-        except Exception as err:  # noqa: BLE001 - container or file failure: try again next night
+        except Exception as err:  # noqa: BLE001 - container or file failure: try again on the next pass
             LOG.warning("wake rates for %s failed: %s", slot, type(err).__name__)
             continue
-        out = dict(out, computed_at=now(), word=meta.get("word"))
+        word = meta.get("word")
+        out = dict(out, computed_at=now(), word=word, proposal=choose(out, word))
         _save(os.path.join(results, slot + ".json"), out)
-        shutil.rmtree(d, ignore_errors=True)
-        LOG.info("wake rates for %s: %s h, %s", slot, out.get("hours"), out.get("rates"))
+        _log(sat, meta, out)
+        _notices(outbox, sat, word, out, results)
+        LOG.info("wake rates for %s: %s h, %s, proposal %s", slot, out.get("hours"), out.get("rates"),
+                 out["proposal"].get("threshold"))
         done.append(slot)
     return done
 
 
-async def night_loop(period_s: float = 600, hour: Callable[[], int] = lambda: time.localtime().tm_hour,
+async def night_loop(outbox=None, period_s: float = 600, hour: Callable[[], int] = lambda: time.localtime().tm_hour,
                      runner=None) -> None:
     while True:
         if hour() in NIGHT_HOURS:
             try:
-                await asyncio.to_thread(run_queued, runner)
+                await asyncio.to_thread(run_queued, runner, outbox=outbox)
             except Exception as err:  # noqa: BLE001
                 LOG.warning("wake rates night run failed: %s", type(err).__name__)
         await asyncio.sleep(period_s)

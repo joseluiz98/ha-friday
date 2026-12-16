@@ -24,6 +24,8 @@ SAMPLE = {
     "voice_process_stale": {"process": "profile_growth", "days": 4},
     "wake_threshold_changed": {"device": "satélite da sala", "word": "Friday", "old": 0.55, "new": 0.3, "rate": 0.012},
     "wake_threshold_no_room_audio": {"device": "satélite da sala", "word": "Friday", "hours": 20.4, "min_hours": 34},
+    "wake_threshold_braked": {"word": "Friday", "threshold": 0.2, "rate": 0.105},
+    "wake_threshold_not_judged": {"word": "Sexta-feira"},
 }
 
 
@@ -37,7 +39,7 @@ def test_kinds_match_spec():
         "listen_beam_learned", "listen_beam_moved", "listen_beam_guard", "routing_fallback",
         "profiles_changed", "threshold_calibrated", "calibration_refused",
         "voice_gate_fail_open", "voice_gate_switched", "voice_process_stale",
-        "wake_threshold_changed", "wake_threshold_no_room_audio",
+        "wake_threshold_changed", "wake_threshold_no_room_audio", "wake_threshold_braked", "wake_threshold_not_judged",
     )
 
 
@@ -303,3 +305,13 @@ def test_texto_wake_threshold_sentences():
     assert texto("wake_threshold_no_room_audio", SAMPLE["wake_threshold_no_room_audio"]) == (
         "O satélite da sala não mudou o limiar da palavra Friday: tem 20 horas de som gravado da sala e "
         "precisa de 34.")
+
+
+def test_texto_wake_threshold_brake_and_not_judged():
+    """Task 11b (owner 15/12): the night job's two notices, plain Portuguese, no internals."""
+    assert texto("wake_threshold_braked", SAMPLE["wake_threshold_braked"]) == (
+        "O satélite ainda acorda com a TV mais do que o combinado na palavra Friday (0,105 vez por hora); subir mais "
+        "o limiar faria perder chamadas, então ele fica em 0,2.")
+    assert texto("wake_threshold_not_judged", SAMPLE["wake_threshold_not_judged"]) == (
+        "O satélite não ajusta sozinho o limiar da palavra Sexta-feira: ainda não sei reconhecer essa palavra no som "
+        "da sala, então o limiar fica como está.")

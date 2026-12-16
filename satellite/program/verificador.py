@@ -122,44 +122,43 @@ def escolher(tabela, antes, limiar_palavra):
     return all(ok for ok, _ in cs), combo, [t for _, t in cs], next((t for ok, t in cs if not ok), None)
 
 
-def _taxa(taxas, lp):
-    for k, v in (taxas or {}).items():
-        try:
-            if abs(float(k) - lp) < 1e-6:
-                return float(v)
-        except (TypeError, ValueError):
-            continue
-    return None
+MOTIVOS_SALA = {
+    "room_audio": f"ambiente da sala insuficiente (preciso de {MIN_HORAS_AMBIENTE} h)",
+    "not_judged": "a palavra ainda não tem juiz validado no som da sala",
+    "no_calls": "nenhuma chamada achada no som da sala: o freio não dá para medir",
+}
 
 
-def escolher_limiar(taxas, horas, anterior, manual=False):
-    """(limiar, motivo). `taxas`: {limiar: disparos/h sem a palavra no ambiente da sala} (a VM mede com o verificador
-    novo); `anterior`: o limiar em uso. Manual (posto à mão pelo dono): nunca muda. Sem taxas ou com menos de
-    MIN_HORAS_AMBIENTE: fica o em uso. Senão o menor limiar com taxa <= TETO_DISPAROS_H; o em uso entra na disputa,
-    então só se sobe acima dele quando ele mesmo passa do teto. Nenhum passa: o mais alto da faixa."""
+def escolher_limiar(sala, anterior, manual=False):
+    """(limiar, motivo). `sala`: a última medida da VM ({"ok", "hours", "proposal"}); quem aplica a regra do dono
+    (15/12) é a VM (`wake_rates.choose`: o menor limiar com até TETO_DISPAROS_H disparos sem a palavra por hora, nunca
+    acima do mais alto que ainda acorda 90% das chamadas achadas). Manual (posto à mão pelo dono): nunca muda. Sem
+    medida, sem proposta ou proposta vazia: fica o em uso."""
     if manual and anterior is not None:
         return anterior, "manual"
     atual = REFERENCIA_PALAVRA if anterior is None else anterior
-    if not taxas or not horas or horas < MIN_HORAS_AMBIENTE:
-        return atual, f"ambiente da sala insuficiente ({round(horas or 0, 1)} h; preciso de {MIN_HORAS_AMBIENTE} h)"
-    candidatos = sorted(set(LIMIARES_PALAVRA) | ({anterior} if anterior is not None else set()))
-    for lp in candidatos:
-        t = _taxa(taxas, lp)
-        if t is not None and t <= TETO_DISPAROS_H:
-            return lp, None
-    return max(LIMIARES_PALAVRA), f"nenhum limiar fica em até {TETO_DISPAROS_H} disparos por hora"
+    if not isinstance(sala, dict) or not sala.get("ok"):
+        return atual, "sem medida da sala"
+    p = sala.get("proposal")
+    if not isinstance(p, dict):
+        return atual, "sem medida da sala"
+    lp = p.get("threshold")
+    if not isinstance(lp, (int, float)) or isinstance(lp, bool):
+        return atual, MOTIVOS_SALA.get(p.get("reason"), "sem proposta da sala")
+    return float(lp), None
 
 
-def decidir(tabela, antes, taxas, horas, anterior, manual):
+def decidir(tabela, antes, sala, anterior, manual):
     """O resultado do treino de uma palavra: limiar pela sala, aprovação pelos critérios do D17 nesse limiar."""
-    lp, motivo_limiar = escolher_limiar(taxas, horas, anterior, manual)
+    lp, motivo_limiar = escolher_limiar(sala, anterior, manual)
     ok, (lv, lp), textos, falhou = escolher(tabela, antes, lp)
     cats = tabela.get((lv, lp), {})
     n, f = cats.get("nova"), cats.get("falsas")
     numeros = {"nova": f"{n[0]}/{n[1]}" if n else None, "aceitas": n[0] if n else None,
                "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None, "textos": textos}
+    taxa = (sala.get("proposal") or {}).get("rate") if motivo_limiar is None else None
     return {"aprovado": ok, "motivo": falhou, "numeros": numeros, "limiar_verificador": lv, "limiar_palavra": lp,
-            "limiar_motivo": motivo_limiar, "taxa": _taxa(taxas, lp) if motivo_limiar is None else None}
+            "limiar_motivo": motivo_limiar, "taxa": taxa}
 
 
 def avisos_do_limiar(r, palavra, anterior, manual, envio, avisado_pouco):
@@ -184,16 +183,14 @@ def avisos_do_limiar(r, palavra, anterior, manual, envio, avisado_pouco):
 
 def finalizar(r, antes, anterior, manual, pedir_taxas, apagar):
     """Do resultado do treino (`treino_verificador.executar`) ao resultado da palavra. `pedir_taxas(modelo_tmp)` →
-    {"ok", "hours", "rates"} medidas na VM com o verificador novo (não é chamado quando o limiar é do dono);
+    {"ok", "hours", "proposal"} medidas na VM (não é chamado quando o limiar é do dono);
     reprovado apaga o modelo temporário."""
     if "tabela" not in r:
         return r
     sala = {"ok": False, "skipped": "manual"} if manual else (pedir_taxas(r["modelo_tmp"]) or {"ok": False})
-    ok = bool(sala.get("ok"))
-    d = decidir(tabela_de_json(r["tabela"]), antes, sala.get("rates") if ok else None, sala.get("hours") if ok else None,
-                anterior, manual)
+    d = decidir(tabela_de_json(r["tabela"]), antes, sala, anterior, manual)
     out = {k: v for k, v in r.items() if k != "tabela"}
-    out.update(d, sala={k: v for k, v in sala.items() if k != "rates"})
+    out.update(d, sala={k: v for k, v in sala.items() if k in ("ok", "error", "hours", "skipped")})
     if not d["aprovado"]:
         apagar(out.pop("modelo_tmp"))
     return out

@@ -144,38 +144,32 @@ class TestEscolher(unittest.TestCase):
 
 
 class TestEscolherLimiar(unittest.TestCase):
-    """Task 11b (dono, 15/12): o menor limiar da palavra cuja taxa de disparos sem a palavra no ambiente da sala fica
-    em até 0,03 por hora, nunca acima do que estava em uso (a não ser que ele passe do teto), com >= 34 h de ambiente."""
-    TAXAS = {0.2: 0.05, 0.25: 0.04, 0.3: 0.02, 0.35: 0.01, 0.4: 0.0, 0.5: 0.0, 0.6: 0.0, 0.7: 0.0, 0.42: 0.0}
+    """Task 11b (dono, 15/12): a VM aplica a regra (o menor limiar com até 0,03 disparo sem a palavra por hora, com o
+    freio dos 90% das chamadas); a Pi usa a proposta, exceto com o limiar do dono."""
 
-    def test_choice_is_lowest_without_false_accept(self):
-        self.assertEqual(vf.escolher_limiar(self.TAXAS, 300, 0.42)[0], 0.3)
+    def sala(self, **p):
+        return {"ok": True, "hours": 300, "proposal": {"threshold": 0.3, "rate": 0.02, "reason": "ceiling", **p}}
 
-    def test_never_raises_above_previous(self):
-        taxas = {**self.TAXAS, 0.25: 0.05, 0.3: 0.05, 0.35: 0.05, 0.42: 0.0, 0.4: 0.04}
-        self.assertEqual(vf.escolher_limiar(taxas, 300, 0.42)[0], 0.42)
-        self.assertEqual(vf.escolher_limiar({0.2: 0.0}, 300, 0.2)[0], 0.2)
+    def test_uses_the_room_proposal(self):
+        self.assertEqual(vf.escolher_limiar(self.sala(), 0.42), (0.3, None))
+        self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.2, reason="brake", braked=True), 0.55), (0.2, None))
 
-    def test_raises_when_previous_has_false_accept(self):
-        self.assertEqual(vf.escolher_limiar(self.TAXAS, 300, 0.2)[0], 0.3)
-
-    def test_no_negatives_keeps_current(self):
-        for taxas, horas in ((None, None), ({}, 0), (self.TAXAS, 33.9)):
-            lim, motivo = vf.escolher_limiar(taxas, horas, 0.42)
+    def test_no_measure_keeps_current(self):
+        for sala in (None, {"ok": False}, {"ok": True}, {"ok": True, "proposal": "x"}):
+            lim, motivo = vf.escolher_limiar(sala, 0.42)
             self.assertEqual(lim, 0.42); self.assertTrue(motivo)
 
-    def test_without_previous_and_without_rates_uses_today_reference(self):
-        self.assertEqual(vf.escolher_limiar(None, None, None)[0], vf.REFERENCIA_PALAVRA)
+    def test_empty_proposal_keeps_current_with_its_reason(self):
+        for reason in ("room_audio", "not_judged", "no_calls", "outro"):
+            lim, motivo = vf.escolher_limiar(self.sala(threshold=None, reason=reason), 0.42)
+            self.assertEqual(lim, 0.42); self.assertTrue(motivo)
+        self.assertIn("juiz", vf.escolher_limiar(self.sala(threshold=None, reason="not_judged"), 0.42)[1])
+
+    def test_without_previous_and_without_measure_uses_today_reference(self):
+        self.assertEqual(vf.escolher_limiar(None, None)[0], vf.REFERENCIA_PALAVRA)
 
     def test_manual_threshold_is_never_changed(self):
-        self.assertEqual(vf.escolher_limiar(self.TAXAS, 300, 0.2, manual=True), (0.2, "manual"))
-
-    def test_no_threshold_under_the_ceiling_takes_the_highest(self):
-        lim, motivo = vf.escolher_limiar({k: 1.0 for k in self.TAXAS}, 300, 0.42)
-        self.assertEqual(lim, max(vf.LIMIARES_PALAVRA)); self.assertTrue(motivo)
-
-    def test_rates_from_json_have_string_keys(self):
-        self.assertEqual(vf.escolher_limiar({str(k): v for k, v in self.TAXAS.items()}, 300, 0.42)[0], 0.3)
+        self.assertEqual(vf.escolher_limiar(self.sala(), 0.2, manual=True), (0.2, "manual"))
 
     def test_range_and_constants(self):
         self.assertEqual(vf.LIMIARES_PALAVRA, (0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7))
@@ -188,16 +182,16 @@ class TestDecidir(unittest.TestCase):
             ("base", lp): {"falsas": [5, 5]} for lp in vf.LIMIARES_PALAVRA}
 
     def test_decide_with_rates(self):
-        r = vf.decidir(self.tabela((9, 10)), {}, {"0.3": 0.0, "0.2": 0.1, "0.25": 0.1}, 100, 0.42, False)
+        r = vf.decidir(self.tabela((9, 10)), {}, {"ok": True, "proposal": {"threshold": 0.3, "rate": 0.0}}, 0.42, False)
         self.assertTrue(r["aprovado"]); self.assertEqual((r["limiar_verificador"], r["limiar_palavra"]), (0.2, 0.3))
         self.assertEqual(r["numeros"]["nova"], "9/10")
 
     def test_refused_keeps_the_reason(self):
-        r = vf.decidir(self.tabela((5, 10)), {}, None, None, 0.42, False)
+        r = vf.decidir(self.tabela((5, 10)), {}, None, 0.42, False)
         self.assertFalse(r["aprovado"]); self.assertIn("pessoa nova", r["motivo"]); self.assertEqual(r["limiar_palavra"], 0.42)
 
     def test_previous_missing_from_table_is_refused_not_crashed(self):
-        r = vf.decidir(self.tabela((9, 10)), {}, None, None, 0.47, False)
+        r = vf.decidir(self.tabela((9, 10)), {}, None, 0.47, False)
         self.assertFalse(r["aprovado"])
 
 
@@ -216,7 +210,8 @@ class TestFinalizar(unittest.TestCase):
     def test_asks_the_room_rates_with_the_new_verifier(self):
         pedidos, apagados = [], []
         r = vf.finalizar(self.treino(), {}, 0.42, False,
-                         lambda tmp: pedidos.append(tmp) or {"ok": True, "hours": 300, "rates": {"0.25": 0.0}},
+                         lambda tmp: pedidos.append(tmp) or {"ok": True, "hours": 300, "rates": {"0.25": 0.0},
+                                                             "proposal": {"threshold": 0.25, "rate": 0.0}},
                          apagados.append)
         self.assertEqual(pedidos, ["/tmp/x.pkl"]); self.assertEqual(apagados, [])
         self.assertTrue(r["aprovado"]); self.assertEqual(r["limiar_palavra"], 0.25); self.assertNotIn("tabela", r)
@@ -272,7 +267,7 @@ class TestAvisosDoLimiar(unittest.TestCase):
 
     def test_decidir_carries_the_rate_of_the_chosen_threshold(self):
         t = {(0.2, lp): {"nova": [9, 10]} for lp in vf.LIMIARES_PALAVRA}
-        r = vf.decidir(t, {}, {"0.3": 0.01, "0.25": 0.5, "0.2": 0.5}, 100, 0.5, False)
+        r = vf.decidir(t, {}, {"ok": True, "proposal": {"threshold": 0.3, "rate": 0.01}}, 0.5, False)
         self.assertEqual((r["limiar_palavra"], r["taxa"]), (0.3, 0.01))
 
 

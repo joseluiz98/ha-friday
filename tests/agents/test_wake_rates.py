@@ -1,6 +1,6 @@
-"""Room wake rates for the voice learning (Task 11b, owner 15/12): the VM scores a satellite's synced ambient with the
-verifier it just trained, transcribes each fire with the local Whisper and answers the fires per hour WITHOUT the wake
-word, by word threshold."""
+"""Room wake rates for the voice learning (Task 11b, owner 15/12): every night the VM scores a satellite's synced
+ambient with the verifier of its last learning, judges each fire with the local Whisper (keyword score), counts the
+fires per hour WITHOUT the wake word and the calls woken, by word threshold, and proposes the threshold (owner rule)."""
 import json
 import sys
 from pathlib import Path
@@ -9,18 +9,23 @@ from aiohttp import FormData
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents" / "server"))
 from friday_server_agent import wake_rates as wr  # noqa: E402
+from friday_server_agent import voice_decisions as vd  # noqa: E402
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _decisions_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(vd, "DIR", str(tmp_path / "decisions"))
 
 F = "ambiente_20261205_150000.wav"
 
 
-def test_wake_word_in_transcript_counts_spoken_variants():
-    assert wr.has_wake_word("Friday, ligar a TV", ["friday"])
-    assert wr.has_wake_word("Fraide, ligar a TV.", ["friday"])
-    assert not wr.has_wake_word("Fredy, ligar a TV.", ["friday"])  # not widened by hand (owner 15/12)
-    assert wr.has_wake_word("Sexta-feira.", ["friday", "sexta_feira"])
-    assert not wr.has_wake_word("Sexta-feira.", ["friday"])
-    assert not wr.has_wake_word("Muito obrigada.", ["friday", "sexta_feira"])
-    assert not wr.has_wake_word("", ["friday"])
+def test_a_call_is_a_validated_word_at_or_above_its_cut():
+    assert wr.CUTS == {"friday": -8.41}
+    assert wr.is_call({"friday": -8.41}, ["friday"]) and wr.is_call({"friday": -3.0}, ["friday", "sexta_feira"])
+    assert not wr.is_call({"friday": -8.42}, ["friday"])
+    assert not wr.is_call({"sexta_feira": -1.0}, ["friday", "sexta_feira"])  # no cut: never a call (unvalidated)
+    assert not wr.is_call(None, ["friday"]) and not wr.is_call({"friday": True}, ["friday"])
 
 
 def test_events_merge_fires_within_six_seconds_across_thresholds():
@@ -28,18 +33,53 @@ def test_events_merge_fires_within_six_seconds_across_thresholds():
     assert wr.events(fires) == [(F, 10.0), (F, 30.0)]
 
 
-def test_rates_count_only_fires_without_the_wake_word():
+CALL, TV = {"friday": -2.0}, {"friday": -12.0}
+
+
+def test_rates_count_no_word_fires_and_calls_woken():
     fires = [{"L": 0.2, "f": F, "t": 10.0}, {"L": 0.2, "f": F, "t": 30.0}, {"L": 0.2, "f": F, "t": 31.0},
-             {"L": 0.3, "f": F, "t": 10.5}]
-    transcripts = {wr.key(F, 10.0): "Friday, que horas são", wr.key(F, 30.0): "o príncipe que gasta"}
-    r = wr.rates(fires, transcripts, ["friday"], hours=100.0, thresholds=(0.2, 0.3))
+             {"L": 0.3, "f": F, "t": 10.5}, {"L": 0.2, "f": F, "t": 60.0}]
+    scores = {wr.key(F, 10.0): CALL, wr.key(F, 30.0): TV, wr.key(F, 60.0): CALL}
+    r = wr.rates(fires, scores, ["friday"], hours=100.0, thresholds=(0.2, 0.3))
     assert r["rates"] == {"0.2": 0.01, "0.3": 0.0}
-    assert r["no_word"] == {"0.2": 1, "0.3": 0} and r["fires"] == {"0.2": 2, "0.3": 1}
+    assert r["no_word"] == {"0.2": 1, "0.3": 0} and r["fires"] == {"0.2": 3, "0.3": 1}
+    assert r["calls"] == 2 and r["woken"] == {"0.2": 2, "0.3": 1}
 
 
-def test_rates_without_a_transcript_count_as_no_word():
+def test_rates_without_a_score_count_as_no_word():
     r = wr.rates([{"L": 0.2, "f": F, "t": 10.0}], {}, ["friday"], hours=50.0, thresholds=(0.2,))
-    assert r["no_word"] == {"0.2": 1}
+    assert r["no_word"] == {"0.2": 1} and r["calls"] == 0
+
+
+def _r(rates, woken, calls=10, hours=100.0):
+    return {"hours": hours, "calls": calls, "rates": {f"{k:g}": v for k, v in rates.items()},
+            "woken": {f"{k:g}": v for k, v in woken.items()}}
+
+
+def test_choose_rises_only_as_far_as_needed():
+    r = _r({0.2: 0.1, 0.25: 0.05, 0.3: 0.02, 0.35: 0.0}, {0.2: 10, 0.25: 10, 0.3: 10, 0.35: 9})
+    p = wr.choose(r, "friday", thresholds=(0.2, 0.25, 0.3, 0.35))
+    assert (p["threshold"], p["reason"], p["braked"], p["rate"], p["woken"]) == (0.3, "ceiling", False, 0.02, 10)
+    p = wr.choose(_r({0.2: 0.0, 0.3: 0.0}, {0.2: 10, 0.3: 10}), "friday", thresholds=(0.2, 0.3))
+    assert p["threshold"] == 0.2
+
+
+def test_choose_never_passes_the_brake_and_says_so():
+    """Owner 15/12: never above the highest threshold that still wakes 90% of the calls found that night."""
+    r = _r({0.2: 0.1, 0.25: 0.08, 0.3: 0.02}, {0.2: 10, 0.25: 9, 0.3: 6})
+    p = wr.choose(r, "friday", thresholds=(0.2, 0.25, 0.3))
+    assert (p["threshold"], p["reason"], p["braked"], p["rate"]) == (0.25, "brake", True, 0.08)
+    p = wr.choose(_r({0.2: 0.1, 0.3: 0.1}, {0.2: 10, 0.3: 10}), "friday", thresholds=(0.2, 0.3))
+    assert (p["threshold"], p["braked"]) == (0.3, True)  # target never reached: stop at the brake
+
+
+def test_choose_keeps_the_value_without_a_judge_audio_or_calls():
+    ok = _r({0.2: 0.0}, {0.2: 10})
+    assert wr.choose(ok, "sexta_feira", thresholds=(0.2,))["reason"] == "not_judged"
+    assert wr.choose(dict(ok, hours=33.9), "friday", thresholds=(0.2,))["reason"] == "room_audio"
+    assert wr.choose(dict(ok, calls=0), "friday", thresholds=(0.2,))["reason"] == "no_calls"
+    for p in (wr.choose(ok, "sexta_feira"), wr.choose(dict(ok, calls=0), "friday")):
+        assert p["threshold"] is None and p["braked"] is False
 
 
 async def _client(aiohttp_client, tmp_path, hours=100.0, check=lambda s, t: t == "tok"):
@@ -76,12 +116,13 @@ async def test_upload_queues_for_the_night_and_answers_at_once(aiohttp_client, t
     assert (d / "verifier.pkl").read_bytes() == b"pkl" and len((d / "model.onnx").read_bytes()) == 3 << 20
 
 
-async def test_too_little_ambient_is_not_queued_and_drops_the_old_result(aiohttp_client, tmp_path):
+async def test_new_upload_replaces_the_slot_and_drops_the_old_result(aiohttp_client, tmp_path):
     (tmp_path / "r").mkdir()
     (tmp_path / "r" / "sat-aaaaaa__friday.json").write_text('{"ok": true}')
     c = await _client(aiohttp_client, tmp_path, hours=20.0)
     r = await c.post(URL, data=_form(), headers=H)
-    assert (await r.json())["queued"] is False and not (tmp_path / "q").exists()
+    assert await r.json() == {"ok": True, "queued": True, "hours": 20.0, "min_hours": 34}
+    assert (tmp_path / "q" / "sat-aaaaaa__friday" / "verifier.pkl").exists()
     assert not (tmp_path / "r" / "sat-aaaaaa__friday.json").exists()
 
 
@@ -90,18 +131,57 @@ async def test_route_refuses_a_bad_form(aiohttp_client, tmp_path):
     assert (await c.post(URL, data=_form(meta={"word": "../x"}), headers=H)).status == 400
 
 
-async def test_result_waits_for_the_night(aiohttp_client, tmp_path):
+GOOD = {"ok": True, "hours": 100.0, "calls": 10, "rates": {"0.2": 0.1, "0.3": 0.01},
+        "woken": {"0.2": 10, "0.3": 9}}
+
+
+async def test_result_waits_for_the_night_and_the_slot_runs_once_per_night(aiohttp_client, tmp_path):
     c = await _client(aiohttp_client, tmp_path)
     assert (await c.get(URL + "&word=friday", headers=H)).status == 404
-    await c.post(URL, data=_form(), headers=H)
+    await c.post(URL, data=_form(meta={"word": "friday", "words": ["friday"], "previous": 0.55}), headers=H)
     seen = []
-    done = wr.run_queued(lambda sat, meta, m, v: seen.append((sat, meta["word"], m, v)) or
-                         {"ok": True, "hours": 100.0, "rates": {"0.3": 0.01}},
-                         queue=str(tmp_path / "q"), results=str(tmp_path / "r"), now=lambda: 5.0)
-    assert done == ["sat-aaaaaa__friday"] and seen == [("sat-aaaaaa", "friday", b"onnx", b"pkl")]
-    assert not (tmp_path / "q" / "sat-aaaaaa__friday").exists()
-    r = await c.get(URL + "&word=friday", headers=H)
-    assert r.status == 200 and (await r.json())["rates"] == {"0.3": 0.01} and (await r.json())["computed_at"] == 5.0
+    q, res = str(tmp_path / "q"), str(tmp_path / "r")
+    run = lambda sat, meta, m, v: seen.append((sat, meta["word"], m, v)) or dict(GOOD)  # noqa: E731
+    night = 1797150000.0
+    assert wr.run_queued(run, queue=q, results=res, now=lambda: night) == ["sat-aaaaaa__friday"]
+    assert seen == [("sat-aaaaaa", "friday", b"onnx", b"pkl")]
+    assert (tmp_path / "q" / "sat-aaaaaa__friday").exists()  # the slot stays: it runs again every night
+    assert wr.run_queued(run, queue=q, results=res, now=lambda: night + 600) == []  # once per night
+    r = await (await c.get(URL + "&word=friday", headers=H)).json()
+    assert r["computed_at"] == night and r["proposal"]["threshold"] == 0.3 and r["proposal"]["reason"] == "ceiling"
+    assert wr.run_queued(run, queue=q, results=res, now=lambda: night + 86400) == ["sat-aaaaaa__friday"]
+    lines = [json.loads(x) for x in (tmp_path / "decisions" / "decisions.ndjson").read_text().splitlines()]
+    assert len(lines) == 2 and lines[0]["process"] == "wake_threshold" and lines[0]["sat"] == "sat-aaaaaa"
+    assert (lines[0]["old"], lines[0]["new"], lines[0]["applied"]) == (0.55, 0.3, False)
+    assert lines[0]["measures"]["calls"] == 10 and "next voice learning" in lines[0]["reason"]
+
+
+class _Box:
+    def __init__(self):
+        self.sent = []
+
+    def add(self, kind, data):
+        self.sent.append((kind, data))
+
+
+def test_brake_notice_once_per_episode(tmp_path):
+    box, q, res = _Box(), str(tmp_path / "q"), str(tmp_path / "r")
+    wr.queue_job("sat-aaaaaa", {"word": "friday", "words": ["friday"]}, b"m", b"v", 100.0, q, res)
+    braked = dict(GOOD, rates={"0.2": 0.1, "0.3": 0.05}, woken={"0.2": 10, "0.3": 5})
+    outs = iter([braked, braked, GOOD, braked])
+    for day in range(4):
+        wr.run_queued(lambda *a: dict(next(outs)), queue=q, results=res, now=lambda: 1797150000.0 + day * 86400,
+                      outbox=box)
+    assert box.sent == [("wake_threshold_braked", {"word": "Friday", "threshold": 0.2, "rate": 0.1})] * 2
+
+
+def test_unvalidated_word_notified_once_and_keeps_the_value(tmp_path):
+    box, q, res = _Box(), str(tmp_path / "q"), str(tmp_path / "r")
+    wr.queue_job("sat-aaaaaa", {"word": "sexta_feira", "words": ["friday", "sexta_feira"]}, b"m", b"v", 100.0, q, res)
+    for day in range(3):
+        wr.run_queued(lambda *a: dict(GOOD), queue=q, results=res, now=lambda: 1797150000.0 + day * 86400, outbox=box)
+    assert box.sent == [("wake_threshold_not_judged", {"word": "Sexta-feira"})]
+    assert wr.result_of("sat-aaaaaa", "sexta_feira", res)["proposal"]["threshold"] is None
 
 
 def test_failed_job_stays_queued(tmp_path):
@@ -117,11 +197,11 @@ async def test_night_loop_runs_only_at_night(monkeypatch):
     import asyncio
     calls = []
     hours = iter([14, 3])
-    monkeypatch.setattr(wr, "run_queued", lambda runner=None: calls.append(1) or [])
-    task = asyncio.ensure_future(wr.night_loop(0.01, hour=lambda: next(hours, 14)))
+    monkeypatch.setattr(wr, "run_queued", lambda runner=None, outbox=None: calls.append(outbox) or [])
+    task = asyncio.ensure_future(wr.night_loop("box", 0.01, hour=lambda: next(hours, 14)))
     await asyncio.sleep(0.1)
     task.cancel()
-    assert calls == [1]
+    assert calls == ["box"]
 
 
 def test_ambient_hours_counts_cached_days_with_audio(tmp_path):
@@ -146,16 +226,18 @@ def test_docker_commands_are_isolated_and_low_priority(tmp_path):
     assert "--network none" in s and "friday-asr:1 -n 15 python" in s and "/models:ro" in s
 
 
-def test_transcription_uses_medium_without_prompt():
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[2] / "server/asr/transcribe_fires.py").read_text()
+def test_judge_uses_medium_without_prompt_on_a_short_crop():
+    src = (Path(__file__).resolve().parents[2] / "server/asr/judge_fires.py").read_text()
     assert 'WhisperModel("medium"' in src and "initial_prompt=" not in src and "hotwords=" not in src
+    assert "RATE, BEFORE, AFTER = 16000, 1.5, 0.5" in src
+    assert "return_logits_vocab=True" in src and "txt" not in src  # scores only: no text is written
+    assert not (Path(__file__).resolve().parents[2] / "server/asr/transcribe_fires.py").exists()
 
 
-def test_partial_transcripts_are_kept_and_a_cut_line_is_skipped(tmp_path):
-    p = tmp_path / "asr.ndjson"
-    p.write_text('{"f": "a.wav", "t": 1.0, "txt": "Friday"}\n{"f": "b.wav", "t": 2.0, "tx')
-    assert wr.read_ndjson(str(p)) == [{"f": "a.wav", "t": 1.0, "txt": "Friday"}]
+def test_partial_judge_lines_are_kept_and_a_cut_line_is_skipped(tmp_path):
+    p = tmp_path / "judge.ndjson"
+    p.write_text('{"f": "a.wav", "t": 1.0, "scores": {"friday": -2.0}}\n{"f": "b.wav", "t": 2.0, "sc')
+    assert wr.read_ndjson(str(p)) == [{"f": "a.wav", "t": 1.0, "scores": {"friday": -2.0}}]
     assert wr.read_ndjson(str(tmp_path / "none")) == []
 
 

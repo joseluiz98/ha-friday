@@ -404,7 +404,7 @@ async def main() -> None:
     tasks.append(idle_loop())
     tasks.append(spkgate.enroll_loop(speaker_gate, notices, lambda: spkgate.sats_with_voices(spkgate.VOICES_ROOT)))
     tasks.append(notice_loop(core, notices))
-    tasks.append(wakerates.night_loop())  # Task 11b: room wake rates queued by the voice learning, run at night
+    tasks.append(wakerates.night_loop(notices))  # Task 11b: room wake rates queued by the voice learning, run at night
     app = core.app()
     otahttp.add_routes(app, orch, lambda: status_token)  # satellites: their own tokens; request_install: status token
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer

@@ -20,8 +20,9 @@ from friday_agent_core.notices import Outbox
 DIR = os.environ.get("FRIDAY_VOICE_DECISIONS_DIR", "/srv/friday/state/voice-decisions")
 PROCESSES = ("enrolment", "profile_growth", "gate_threshold", "learned_voice", "wake_threshold")
 # Processes that must write at least one line per night. The others run on demand or are not built yet; when the
-# gate threshold recompute, learned voices and the wake threshold job ship, they join this tuple.
-NIGHTLY = ("profile_growth",)
+# gate threshold recompute and learned voices ship, they join this tuple. The wake threshold job (Task 11b) writes one
+# line per slot each night once a voice learning has uploaded a verifier; before that it is quiet.
+NIGHTLY = ("profile_growth", "wake_threshold")
 STALE_DAYS = 3  # one missed night is noise (VM restart, update); three in a row is a stopped process
 MAX_TEXT = 200
 _lock = threading.Lock()

@@ -48,40 +48,68 @@ Results (replay): "Friday" + pause in one turn 31/36 (before: 1/36). Dialogues s
 ## 2. Wake word threshold (Pi)
 
 **Done** (Task 11b, v0.5.0; owner decisions of 14/12 and 15/12). The system selects the threshold. A person can lock it.
+The process is active in v0.5.0 (owner, 15/12).
 
 1. **Done.** The verifier entry is fixed at 0.2. The voice learning does not write it.
 2. **Done.** After a voice learning, the Pi sends the new verifier to the VM. The Pi does not wait.
-3. **Done.** At night (01:00–05:59), the VM scores the ambient audio of that satellite with this verifier.
+   The upload replaces the old verifier of that satellite and word, and removes the old result.
+3. **Done.** Each night (01:00–05:59), the VM scores the ambient audio of that satellite with this verifier, once.
    The nightly feature cache (`friday-wwt-featcache`, 30 days) gives the audio features.
-4. **Done.** The VM transcribes ±7 s around each fire with the local Whisper **medium**. It gives no prompt and no
-   hotwords (owner, 15/12). With the wake words given in advance, Whisper wrote "Sexta-feira" over TV and silence.
-5. **Done.** A fire with a wake word in the transcript is a real call. The VM removes it from the count.
-   The word list is the list of the 14/12 analysis. Nobody adds sound-alike forms by hand.
-6. **Done.** The VM counts the other fires per hour, for each threshold. It keeps the result.
-7. **Done.** At the next voice learning, the Pi selects the lowest threshold with **0.03 fires per hour or less**
-   (owner, 15/12). It does not select a value above the value in use, unless that value is above the limit too.
-   No threshold under the limit: 0.7. There is no other limit on the result (owner, 15/12).
+4. **Done. Judge** (owner, 15/12). For each fire, the local Whisper **medium** encodes −1.5 s to +0.5 s around the fire.
+   The decoder gives the sum of the log-probabilities of the spoken forms of the word ("Friday", " Friday"), with no
+   prompt. A fire at or above the cut of the word is a call. The VM writes no text.
+   - Cut for "Friday": **−8.41**. Chosen on the owner's labelled clips of 14/12 (75 calls, 31 TV or no-word):
+     leave-one-out 72/75 calls kept, 30/31 TV rejected; on the whole set 70/75 and 31/31.
+   - "Sexta-feira" has no labelled clips. Its score is kept, but it has no cut. The rule does not run for that word:
+     the threshold stays, and the VM sends one notice (owner, 15/12).
+5. **Done.** The VM counts, for each threshold, the fires per hour that are not calls, and the calls that still wake.
+   The calls are the fires (any threshold) that the judge marks, replayed at entry 0.2.
+6. **Done. Rule** (owner, 15/12), on the VM:
+   - Start from the lowest threshold of `0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7`.
+   - Go up only while the fires per hour without the word are above **0.03**, and only as far as necessary.
+   - **Brake:** never go above the highest threshold that still wakes **90%** of the calls that the judge found.
+   - If the target is above the brake, stop at the brake and send one notice: the TV fires are above the target,
+     and a higher threshold would lose calls.
+7. **Done.** At the next voice learning, the Pi applies the threshold of the last result. The approval criteria of the
+   voice learning are checked at that threshold.
 
 Conditions:
 
 - The VM needs **34 h of ambient or more**. With less, the threshold does not change.
-- Transcripts stay in a cache on the VM. The first run on a satellite is long (MK2: 83 min). The next runs transcribe
-  only new fires. A run continues on the next night if the night ends first.
+- No call found: the brake cannot be measured, and the threshold does not change.
+- Judge scores stay in a cache on the VM, per satellite, with the 30-day audio. The first run on a satellite is long
+  (MK2: 84 min for 563 fires). The next runs judge only new fires. A run continues on the next night if the night ends first.
 - **Manual threshold:** a value set by hand in Home Assistant gets a mark. The process does not change it.
   To release it, set the same field to 0 ("automatic"). The help text under the field tells this (owner, 15/12).
 - At the v0.5.0 migration, existing thresholds count as automatic. The MK2 0.2 is not locked.
-- **Notices** (push; Telegram with Task 14): the process changed a threshold (old, new, measured rate); once when
-  there is less than 34 h of ambient. No notice when the value does not change (owner, 15/12).
+- **Notices** (push; Telegram with Task 14):
+  - the process changed a threshold (old, new, measured rate), sent by the Pi when it applies it;
+  - once when there is less than 34 h of ambient;
+  - `wake_threshold_braked`: once each time the rule stops at the brake, again only after a night without the brake;
+  - `wake_threshold_not_judged`: once for a word with no validated cut.
+  - No notice when the value does not change (owner, 15/12).
+- **Decision log:** each night, each satellite and word writes one line (process `wake_threshold`, 4.4), with the
+  proposed value, the rate, the calls, the calls woken and the reason. "Applied" is false: the Pi applies it at the
+  next voice learning.
 
-Measured on 15/12:
+Measured (VM, 15/12):
 
-- Owner's labelled clips of 14/12: Whisper medium found the wake word in 58 of 75 calls.
-  It kept all 31 TV and no-word clips as no-word.
-- MK2, 323 h: no threshold is at 0.03 per hour or less. The rule gives **0.7** (0.071 per hour).
-  Most counted fires are calls that Whisper did not write as the wake word. **Open for the owner** before release.
+- Owner's labelled clips of 14/12 (75 calls, 31 TV or no-word): transcription with Whisper medium found 58/75 calls;
+  the judge keeps 72/75 (leave-one-out) and rejects 30/31 TV. The short crop alone found 54–60/75. The live
+  conversation log confirms 43/75 calls, and it cannot label fires that did not open a conversation.
+- Calls that still wake, labelled calls at entry 0.2: 0.2 → 69/75, 0.3 → 50, 0.4 → 29, 0.5 → 20, 0.6 → 14.
+  Second resident (7 calls): 7, 4, 2, 1, 0.
+- MK2, 323.2 h, with this judge and rule: the judge found 528 calls.
+  - Fires per hour without the word: 0.2 → 0.108, 0.25 → 0.080, 0.3 → 0.077, 0.35 → 0.059, 0.4 → 0.050, 0.5 → 0.025,
+    0.6 → 0.016, 0.7 → 0.009.
+  - Calls that still wake: 0.2 → 527, 0.25 → 497 (94%), 0.3 → 469 (89%), 0.4 → 403, 0.5 → 345.
+  - The target (0.03 per hour) needs 0.5. The brake is 0.25. The rule gives **0.25** (0.080 per hour), with the brake
+    notice. Not applied anywhere on 16/12.
+  - The calls of the night are fires at 0.2 or more, so the brake measured here is less strict than the labelled clips
+    show (0.3 wakes 89% of these calls but 67% of the labelled calls).
 
-Known limit: the rule sees false fires. It does not see missed calls of people with no enrolment.
-The approval criteria of the voice learning program cover that part.
+Known limit: the judge was chosen on 106 clips of one satellite. The margin between the highest TV clip (−8.89) and the
+cut is small.
 
 ## 3. Speaker gate (VM)
 
@@ -175,6 +203,8 @@ Evidence: a profile from 6 clean windows does not fail with the TV on. It bars a
 | `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. One notice. It sends again only after the group grows. | Planned (owner, 15/12) |
 | `profiles_changed` | The set of enrolled people changes | Done (push). Telegram planned. |
 | `voice_process_stale` | A nightly voice process wrote no decision for 3 days (4.4) | Done (push). Telegram planned. |
+| `wake_threshold_changed` / `wake_threshold_no_room_audio` | Wake word threshold changed / less than 34 h of ambient (§2) | Done (push). Telegram planned. |
+| `wake_threshold_braked` / `wake_threshold_not_judged` | The rule stopped at the brake / a word has no validated cut (§2) | Done (push, owner 15/12). Telegram planned. |
 | Profile changed much | — | Not planned now (owner, 15/12) |
 
 ### 4.4 Decision log
@@ -188,10 +218,12 @@ Evidence: a profile from 6 clean windows does not fail with the TV on. It bars a
   - `enrolment`: each time the voices of a satellite change.
   - `profile_growth`: one line each day for each satellite (number of windows learned, lowest cosine to the enrolment).
   - `gate_threshold`: each calibration, applied or refused.
-- Planned: `gate_threshold` for the nightly recompute, `learned_voice` (Task 13), `wake_threshold` (Task 11b).
+  - `wake_threshold`: one line each night for each satellite and word with an uploaded verifier (§2). Proposed value,
+    not applied: the Pi applies it at the next voice learning.
+- Planned: `gate_threshold` for the nightly recompute, `learned_voice` (Task 13).
 - **Watchdog.** If a nightly process writes no line for **3 days**, the VM sends one notice `voice_process_stale`.
   It sends again only after the process writes a new line. Reason: one missed night is normal (restart, update). Three are a stopped process.
-  Today only `profile_growth` is nightly. The other processes join when they run each night.
+  Nightly now: `profile_growth` and `wake_threshold` (owner, 15/12). The other processes join when they run each night.
 - The daily essentials copy includes the log.
 
 ## 5. How the two thresholds interact

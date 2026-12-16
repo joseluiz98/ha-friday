@@ -29,6 +29,8 @@ KINDS = (
     "voice_process_stale",
     "wake_threshold_changed",
     "wake_threshold_no_room_audio",
+    "wake_threshold_braked",
+    "wake_threshold_not_judged",
 )
 
 _LOG = logging.getLogger(__name__)
@@ -144,6 +146,16 @@ def texto(kind: str, data: dict) -> str:
         tem = f"tem {_num(int(hours))} horas" if isinstance(hours, (int, float)) else "tem pouco"
         return (f"{s} não mudou o limiar da palavra {word}: {tem} de som gravado da sala e precisa de "
                 f"{_num(data.get('min_hours', 34))}.")
+    if kind == "wake_threshold_braked":
+        word, th, rate = data.get("word") or "de ativação", data.get("threshold"), data.get("rate")
+        vezes = (f" ({_num(rate)} vez por hora)" if isinstance(rate, (int, float)) and not isinstance(rate, bool)
+                 else "")
+        return (f"{s} ainda acorda com a TV mais do que o combinado na palavra {word}{vezes}; subir mais o limiar "
+                f"faria perder chamadas, então ele fica em {_num(th)}.")
+    if kind == "wake_threshold_not_judged":
+        word = data.get("word") or "de ativação"
+        return (f"{s} não ajusta sozinho o limiar da palavra {word}: ainda não sei reconhecer essa palavra no som "
+                f"da sala, então o limiar fica como está.")
     raise ValueError(f"unknown notice kind: {kind!r}")
 
 
