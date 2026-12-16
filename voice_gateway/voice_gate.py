@@ -37,7 +37,10 @@ MARGEM_REFINO = 0.05   # refina só janelas acima de limiar + margem (spec D9)
 # 0.01 step at which the reference takes no more TV than the profiles do at 0.25 (4.9% of the 123 TV-only windows),
 # pooled and in each of the two sessions: pooled 2.3% (A3 7.0%, BC 1.5%) against 4.9% (A3 7.0%, BC 3.8%). The server
 # judges it at max(this, the satellite's gate threshold), so it is never looser than the profiles.
-REFERENCE_THRESHOLD = 0.42
+# 16/12 re-run (owner OK): production builds a reference only from a QUIET first turn, so the fit above (TV-on
+# requests) was too strict. 175 quiet references (enrolment windows) take 1.0% of the TV windows at 0.25 (A3 2.2%,
+# BC 0.4%), under the profiles' 4.9%; the rule already holds at 0.20 (3.3%). Set to the gate threshold, 0.25.
+REFERENCE_THRESHOLD = 0.25
 REFERENCIA = "conversation"  # `person` of a window accepted by the conversation reference (server: REFERENCE_PERSON)
 ROOM_QUIET_FLOOR_DBFS = -50.0  # a turn is quiet when the room report's noise floor stays at or under this (spec Part 6)
 # Off-beam energy of the TV level: the spec leaves the value to the builder, from logs of the off-beam energy, and that

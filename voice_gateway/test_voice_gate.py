@@ -1291,7 +1291,7 @@ class TestReferenciaPura(unittest.TestCase):
         asyncio.run(vg.cliente_pontuar(SAT, b"\0\0", post=post, reference=[1.0, 0.0], reference_threshold=0.42))
         self.assertNotIn("reference", sent[0][1])
         self.assertEqual((sent[1][1]["reference"], sent[1][1]["reference_threshold"]), ([1.0, 0.0], 0.42))
-        self.assertEqual(vg.REFERENCE_THRESHOLD, 0.42)
+        self.assertEqual(vg.REFERENCE_THRESHOLD, 0.25)
 
 
 if __name__ == "__main__":

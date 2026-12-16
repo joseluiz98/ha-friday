@@ -169,13 +169,16 @@ Without it, the gate drops a follow-up turn that matches no profile.
    - the room report of the first turn is quiet (see the glossary): the floor is −50 dBFS or lower, and there is no music;
    - the first turn was not cut and restarted by a new turn id.
 4. The gateway sends the reference with each window of a follow-up turn. The server compares the window with the profiles first.
-5. If no profile accepts the window, the server compares it with the reference. The window passes if the score is **0.42** or more. The server uses 0.42 or the gate threshold of the satellite, the higher one.
+5. If no profile accepts the window, the server compares it with the reference. The window passes if the score is **0.25** or more. The server uses 0.25 or the gate threshold of the satellite, the higher one.
 6. A window that passes by the reference has the person `conversation`. The turn record shows this name. The profiles do not learn from it.
 7. The gateway holds the reference in memory only. It does not write it. It deletes it when the conversation ends or is cancelled.
 
 Rules for the first turn: a turn with a missing room report, a floor above −50 dBFS, or music never makes a reference. A TV that starts after "Friday" shows in the report of that turn. The turn is then not a source.
 
-**How the value 0.42 was chosen** (VM, 16/12, ECAPA, the 04/12 guided set). The rule is: on the 123 TV-only windows, the reference must take no more TV than the profiles take at the gate threshold 0.25.
+**How the value 0.25 was chosen** (VM, 16/12, ECAPA, the 04/12 guided set).
+
+- **Second test (16/12, used).** Production makes a reference only from a quiet first turn. The test made 175 quiet references from the owner's enrolment windows (2–3 windows each). At 0.25 they accept 1.0 % of the TV windows (A3 2.2 %, BC 0.4 %). The profiles accept 4.9 % at 0.25. The rule is true at 0.20 also (3.3 %). The value is the gate threshold, 0.25, so the reference is never looser than the profiles.
+- **First test (16/12, replaced).** It used TV-on requests, which production never uses as a source. It gave 0.42. The table and notes below are from this first test. The rule is: on the 123 TV-only windows, the reference must take no more TV than the profiles take at the gate threshold 0.25.
 
 | | TV accepted, all 123 windows | Session A3 (43 windows) | Session BC (80 windows) |
 |---|---|---|---|
