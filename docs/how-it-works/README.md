@@ -19,6 +19,7 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 |---|---|
 | [feature-names.md](feature-names.md) | Index of the names the owner gave to parts (WakeSense, VoiceAnchor, AutoVoice Learning), with links |
 | [voice-turns-and-identity.md](voice-turns-and-identity.md) | End of turn, wake word threshold, speaker gate, AutoVoice Learning |
+| [beam-lock.md](beam-lock.md) | Beam lock (DoA) on the MK2: wake direction, lock and release, listen direction, TV sector, re-aim |
 | [../evolution/README.md](../evolution/README.md) | Proposed changes that are not in the code yet (for example growth of learned voices), each with its test |
 
 Design history (specs, plans, measurements) is in `docs/superpowers/`. These documents give the result, not the history.
