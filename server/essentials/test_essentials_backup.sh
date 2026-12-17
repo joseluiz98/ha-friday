@@ -63,6 +63,7 @@ sqlite3 "$O/agents/friday/agent/openclaw-agent.sqlite" "create table transcript_
 SG=$R/state/speaker-gate; SB=$R/state/speaker-gate-backup-campp-20261215
 mkdir -p "$SG/enroll/sat-aaaaaa" "$SG/thresholds" "$SB/enroll/sat-aaaaaa" "$SB/thresholds"
 echo '{"vector":[1]}' > "$SG/enroll/sat-aaaaaa/ana.json"; echo '{"threshold":0.25}' > "$SG/thresholds/sat-aaaaaa.json"
+mkdir -p "$SG/learned/sat-aaaaaa"; echo '{"voices":{}}' > "$SG/learned/sat-aaaaaa/voices.json"
 mkdir -p "$SG/calibration/sat-aaaaaa"; echo '{"vectors":[[1]]}' > "$SG/calibration/sat-aaaaaa/20261215-090000.json"
 echo '{"model":"ecapa"}' > "$SG/model.json"; echo onnx > "$SG/ecapa_voxceleb.onnx"; echo '{}' > "$SG/notices.json"
 echo '{"vector":[2]}' > "$SB/enroll/sat-aaaaaa/ana.json"; echo '{"threshold":0.47}' > "$SB/thresholds/sat-aaaaaa.json"
@@ -116,7 +117,7 @@ done
 [ ! -e "$X/state/voice-decisions/watchdog.json" ] && ok "fora: estado da vigia" || erro "watchdog.json incluído"
 # test_essentials_backup_includes_speaker_gate_state
 for p in speaker-gate/enroll/sat-aaaaaa/ana.json speaker-gate/thresholds/sat-aaaaaa.json speaker-gate/model.json \
-         speaker-gate/calibration/sat-aaaaaa/20261215-090000.json \
+         speaker-gate/calibration/sat-aaaaaa/20261215-090000.json speaker-gate/learned/sat-aaaaaa/voices.json \
          speaker-gate-backup-campp-20261215/enroll/sat-aaaaaa/ana.json speaker-gate-backup-campp-20261215/thresholds/sat-aaaaaa.json; do
   [ -f "$X/state/$p" ] && ok "portão de voz: $p" || erro "portão de voz sem $p"
 done

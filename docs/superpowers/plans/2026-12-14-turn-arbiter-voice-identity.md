@@ -1109,6 +1109,7 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
     (in the speaker gate command, not in `__main__`, which has no command line). Gateway: the gate keeps each turn of
     nobody enrolled with its Pi turn id; after the conversation (opened by the word or the green button, not cancelled,
     answer not cut within 2 s) the turns with a quiet final room report go to the server.
-  - Not done: the gate threshold recompute hook (the recompute is not built); the learned folder is not in the
-    essentials backup (a lost learned voice is learned again).
+  - Not done: the gate threshold recompute hook (the recompute is not built).
+  - Essentials backup: also copies `state/speaker-gate/learned/` (owner, 17/12). Notices use the HA area name as
+    written (owner, 17/12).
   - Measurement data kept on the VM (no audio): `/srv/nobackup/tmp-cache/wake-judge/`, `/srv/nobackup/tmp-cache/voice-check/`.
