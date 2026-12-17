@@ -1,0 +1,207 @@
+"""Clips and labels for the labelling page (plan 2026-12-14, Task 16a). Folders are temp dirs; no household audio."""
+import json
+import os
+import sys
+import time
+import wave
+from pathlib import Path
+
+from aiohttp import web
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents" / "server"))
+from friday_server_agent import labels as lb  # noqa: E402
+
+SAT = "sat-aaaaaa"
+TOKEN = "integration-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+ANSWERS = {"who": "owner", "for_her": "yes", "wake_said": "yes", "whole": "whole", "by": "someone"}
+
+
+def _wav(path: Path, seconds: float = 1.0, rate: int = 16000, mtime: float | None = None) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x01\x00" * int(rate * seconds))
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def _roots(tmp_path):
+    return lb.Roots(incoming=str(tmp_path / "incoming"), gate=str(tmp_path / "gate"),
+                    sessions=str(tmp_path / "sessions"), labels=str(tmp_path / "labels"))
+
+
+async def _client(aiohttp_client, tmp_path):
+    app = web.Application()
+    lb.add_routes(app, lambda: TOKEN, _roots(tmp_path))
+    return await aiohttp_client(app)
+
+
+def _acts(tmp_path) -> Path:
+    return tmp_path / "incoming" / SAT / "gravacoes" / "ativacoes"
+
+
+async def test_lists_activation_clips(aiohttp_client, tmp_path):
+    folder = _acts(tmp_path)
+    _wav(folder / "20261201_101500.wav", 2.0)
+    _wav(folder / "quase_20261201_101600.wav", 1.5)
+    _wav(folder / "barrada_20261201_101700.wav", 1.0)
+    _wav(folder / "sombra_friday_20261201_101800.wav", 1.0)
+    _wav(folder / "contexto_20261201_101500.wav", 30.0)         # the 30 s context is not a clip around an event
+    (folder / "notes.txt").write_text("x")
+    _wav(tmp_path / "gate" / "2026-12-01" / "sess1_t2_dropped.wav", 3.0)
+    _wav(tmp_path / "sessions" / "guided-1" / "a.wav", 4.0)
+    c = await _client(aiohttp_client, tmp_path)
+    r = await c.get("/v1/labels/clips", headers=AUTH)
+    assert r.status == 200
+    clips = await r.json()
+    assert sorted(x["kind"] for x in clips) == ["activation", "barred", "barred", "gate", "near_miss", "session"]
+    act = next(x for x in clips if x["kind"] == "activation")
+    assert set(act) == {"id", "kind", "sat", "at", "seconds"}
+    assert act["sat"] == SAT and act["seconds"] == 2.0 and act["at"].startswith("2026-12-01T10:15:00")
+    assert next(x for x in clips if x["kind"] == "gate")["sat"] is None
+    only = await (await c.get("/v1/labels/clips?kind=near_miss", headers=AUTH)).json()
+    assert [x["kind"] for x in only] == ["near_miss"]
+
+
+async def test_since_filters_and_bad_query_is_400(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    _wav(_acts(tmp_path) / "20261203_101500.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    got = await (await c.get("/v1/labels/clips?since=2026-12-02T00:00:00", headers=AUTH)).json()
+    assert [x["at"][:10] for x in got] == ["2026-12-03"]
+    assert (await c.get("/v1/labels/clips?since=yesterday", headers=AUTH)).status == 400
+    assert (await c.get("/v1/labels/clips?kind=everything", headers=AUTH)).status == 400
+
+
+async def test_audio_is_served_as_the_file_it_is(aiohttp_client, tmp_path):
+    f = _wav(_acts(tmp_path) / "20261201_101500.wav", 1.0)
+    c = await _client(aiohttp_client, tmp_path)
+    clip = (await (await c.get("/v1/labels/clips", headers=AUTH)).json())[0]
+    r = await c.get(f"/v1/labels/clips/{clip['id']}/audio", headers=AUTH)
+    assert r.status == 200 and r.headers["Content-Type"] == "audio/wav"
+    assert await r.read() == f.read_bytes()
+
+
+async def test_audio_route_refuses_path_escape(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    secret = tmp_path / "outside.wav"
+    _wav(secret)
+    (_acts(tmp_path) / "link.wav").symlink_to(secret)          # a link out of the folder is never listed
+    (tmp_path / "gate").mkdir()
+    (tmp_path / "gate" / "2026-12-02").symlink_to(tmp_path / "incoming", target_is_directory=True)
+    c = await _client(aiohttp_client, tmp_path)
+    clips = await (await c.get("/v1/labels/clips", headers=AUTH)).json()
+    assert len(clips) == 1
+    for bad in ("../../outside.wav", "..%2F..%2Foutside.wav", "%2Fetc%2Fpasswd", str(secret),
+                "20261201_101500.wav", "0" * 24, "A" * 24, "x" * 500):
+        r = await c.get(f"/v1/labels/clips/{bad}/audio", headers=AUTH)
+        assert r.status in (400, 404), bad
+    assert (await c.get("/v1/labels/clips/../../outside.wav/audio", headers=AUTH)).status in (400, 404)
+
+
+async def test_label_appends_one_line(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    clip = (await (await c.get("/v1/labels/clips", headers=AUTH)).json())[0]
+    store = tmp_path / "labels" / "labels.ndjson"
+    r = await c.post("/v1/labels", json={"clip": clip["id"], **ANSWERS}, headers=AUTH)
+    assert r.status == 200 and (await r.json())["ok"] is True
+    lines = store.read_text().splitlines()
+    assert len(lines) == 1
+    row = json.loads(lines[0])
+    assert row["clip"] == clip["id"] and row["who"] == "owner" and row["by"] == "someone"
+    assert row["at"] and set(row) == {"clip", "who", "for_her", "wake_said", "whole", "by", "at"}
+    await c.post("/v1/labels", json={"clip": clip["id"], **ANSWERS, "who": "tv"}, headers=AUTH)
+    lines = store.read_text().splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[1])["who"] == "tv" and json.loads(lines[0])["who"] == "owner"   # appended, never rewritten
+    assert oct(store.stat().st_mode & 0o777) == "0o600"
+
+
+async def test_label_rejects_unknown_answer(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    clip = (await (await c.get("/v1/labels/clips", headers=AUTH)).json())[0]
+    store = tmp_path / "labels" / "labels.ndjson"
+    bad_bodies = [
+        {**ANSWERS, "who": "mother"}, {**ANSWERS, "for_her": "maybe"}, {**ANSWERS, "wake_said": True},
+        {**ANSWERS, "whole": "half"}, {**ANSWERS, "by": ""}, {**ANSWERS, "by": 7},
+        {k: v for k, v in ANSWERS.items() if k != "who"},
+        {**ANSWERS, "extra": 1},
+    ]
+    for body in bad_bodies:
+        r = await c.post("/v1/labels", json={"clip": clip["id"], **body}, headers=AUTH)
+        assert r.status == 400, body
+    r = await c.post("/v1/labels", json={"clip": "f" * 24, **ANSWERS}, headers=AUTH)
+    assert r.status == 404                                        # a clip the server does not hold
+    r = await c.post("/v1/labels", data=b"not json", headers=AUTH)
+    assert r.status == 400
+    assert not store.exists()
+
+
+async def test_every_documented_answer_is_accepted(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    clip = (await (await c.get("/v1/labels/clips", headers=AUTH)).json())[0]
+    for who in ("owner", "resident2", "visitor", "tv", "nobody", "unknown"):
+        assert (await c.post("/v1/labels", json={"clip": clip["id"], **ANSWERS, "who": who}, headers=AUTH)).status == 200
+    for whole in ("whole", "cut_start", "cut_end", "tv_attached", "unknown"):
+        assert (await c.post("/v1/labels", json={"clip": clip["id"], **ANSWERS, "whole": whole}, headers=AUTH)).status == 200
+    for v in ("yes", "no", "unknown"):
+        body = {"clip": clip["id"], **ANSWERS, "for_her": v, "wake_said": v}
+        assert (await c.post("/v1/labels", json=body, headers=AUTH)).status == 200
+
+
+async def test_routes_need_the_integration_token(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    clip = (await (await c.get("/v1/labels/clips", headers=AUTH)).json())[0]
+    for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": TOKEN}, {"Authorization": "Bearer "}):
+        assert (await c.get("/v1/labels/clips", headers=headers)).status == 401
+        assert (await c.get(f"/v1/labels/clips/{clip['id']}/audio", headers=headers)).status == 401
+        assert (await c.post("/v1/labels", json={"clip": clip["id"], **ANSWERS}, headers=headers)).status == 401
+    assert not (tmp_path / "labels" / "labels.ndjson").exists()
+
+
+async def test_empty_token_refuses_everything(aiohttp_client, tmp_path):
+    app = web.Application()
+    lb.add_routes(app, lambda: "", _roots(tmp_path))
+    c = await aiohttp_client(app)
+    assert (await c.get("/v1/labels/clips", headers={"Authorization": "Bearer "})).status == 401
+
+
+async def test_missing_source_folders_give_an_empty_list(aiohttp_client, tmp_path):
+    c = await _client(aiohttp_client, tmp_path)                     # nothing exists: not even the roots
+    r = await c.get("/v1/labels/clips", headers=AUTH)
+    assert r.status == 200 and await r.json() == []
+    (tmp_path / "sessions").mkdir()                                  # created empty by the install
+    (tmp_path / "incoming" / SAT).mkdir(parents=True)                # a satellite with no recordings yet
+    assert await (await c.get("/v1/labels/clips", headers=AUTH)).json() == []
+
+
+async def test_unreadable_or_odd_files_are_skipped(aiohttp_client, tmp_path):
+    folder = _acts(tmp_path)
+    folder.mkdir(parents=True)
+    (folder / "20261201_101500.wav").write_bytes(b"not a wav")
+    (folder / "20261201_101501.wav").write_bytes(b"")
+    _wav(folder / "20261201_101502.wav")
+    (tmp_path / "incoming" / "not-a-satellite" / "gravacoes" / "ativacoes").mkdir(parents=True)
+    _wav(tmp_path / "incoming" / "not-a-satellite" / "gravacoes" / "ativacoes" / "20261201_101503.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    got = await (await c.get("/v1/labels/clips", headers=AUTH)).json()
+    assert [x["at"][11:19] for x in got] == ["10:15:02"]
+
+
+def test_clip_ids_are_stable_opaque_and_distinct(tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    _wav(tmp_path / "gate" / "2026-12-01" / "20261201_101500.wav")
+    roots = _roots(tmp_path)
+    first = [c["id"] for c in lb.list_clips(roots)]
+    again = [c["id"] for c in lb.list_clips(roots)]
+    assert first == again and len(set(first)) == 2
+    assert all(lb.ID.fullmatch(i) for i in first)
+    assert not any("wav" in i or "/" in i or SAT in i for i in first)

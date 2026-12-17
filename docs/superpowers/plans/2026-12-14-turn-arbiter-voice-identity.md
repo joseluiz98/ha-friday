@@ -611,9 +611,9 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
 - Storage `/srv/friday/state/labels/labels.ndjson` (append-only: `{clip, answers..., by, at}`).
 - Routes accept only the integration's existing token (same check as the other integration-facing routes).
 
-- [ ] **Step 1: Failing tests:** `test_lists_activation_clips`, `test_audio_route_refuses_path_escape`,
+- [x] **Step 1: Failing tests:** `test_lists_activation_clips`, `test_audio_route_refuses_path_escape`,
   `test_label_appends_one_line`, `test_label_rejects_unknown_answer`.
-- [ ] **Step 2:** Implement; run agents suite; commit `feat(server): clips and labels for the labelling page`.
+- [x] **Step 2:** Implement; run agents suite; commit `feat(server): clips and labels for the labelling page`.
 
 ### Task 16b: Labelling panel in the integration (model: sonnet)
 
@@ -1121,3 +1121,13 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   locked_deg}}` line is logged. Three or more readings that disagree keep today's result (no lock); the Beam lock switch
   still wins (off = no lock). Open for the owner: no guard against a θL that sits inside the TV sector in the two-beam
   path (as today's code never tests θL against the TV); and the fallback does not run when the listening beam is off.
+- **Task 16a (17/12), clips and labels in the server agent.** `labels.py` (routes added in `__main__.py` with the agent
+  token, the same one the integration uses on the websocket). Clip id = `sha256(source, path under the source)[:24]`
+  in hex: opaque, stable, and never turned into a path (the routes list the sources again and serve the file the listing
+  found; links are not followed). Kinds: `activation`, `near_miss`, `barred` (barrada_, sem_voz_, _paciencia_, sombra_),
+  `gate`, `session`. Choices the plan left open, for the owner: (1) `contexto_*` (30 s) files are not listed;
+  (2) shadow clips (`sombra_`) count as `barred`; (3) the audio is served as it is on disk (no conversion): a file that is
+  not 16 kHz mono is served in its own format; (4) a label for a clip the server no longer holds is refused (404), all
+  four answers and `by` are required, and a second label for the same clip is a new line (the last one counts);
+  (5) gate clips have `sat: null` (the file name has no satellite) and `at` = file time; (6) sessions folder:
+  `<sessions>/*.wav` and `<sessions>/<folder>/*.wav`; (7) the list has no `labelled` flag (the page may need it).

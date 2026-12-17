@@ -34,6 +34,7 @@ from .ota import github as otagh
 from .ota import http as otahttp
 from .ota import tls as otatls
 from . import negatives as negmod
+from . import labels as labelsmod
 from . import wake_rates as wakerates
 from . import speaker_gate as spkgate
 from .ota import image as otaimg
@@ -430,6 +431,8 @@ async def main() -> None:
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer
     wakerates.add_routes(app, orch.tokens.check)  # Task 11b: upload (queued for the night) and result, satellite bearer
     spkgate.add_routes(app, speaker_gate, outbox=notices, check=orch.tokens.check)  # scoring: localhost; calibration: OTA bearer
+    labelsmod.ensure_folders(labelsmod.Roots.default())
+    labelsmod.add_routes(app, lambda: token)  # Task 16a: clips and labels for the labelling page; the integration's own token
     provmod.add_routes(app, bundles)  # GET /v1/bundles/{one_time_token}: its own single-use token, no other auth
     runner = web.AppRunner(app)
     await runner.setup()

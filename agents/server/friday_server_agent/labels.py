@@ -1,0 +1,279 @@
+"""Clips and labels for the labelling page (spec 2026-12-14 Part 8; plan Task 16a).
+
+The panel of the integration (admin only, behind the Home Assistant login) lists short clips around events, plays them
+and stores four answers per clip. This module is the server side:
+
+    GET  /v1/labels/clips?kind=<kind>&since=<iso>   -> [{id, kind, sat, at, seconds}], newest first
+    GET  /v1/labels/clips/<id>/audio                -> the WAV as it is on disk (audio/wav)
+    POST /v1/labels {clip, who, for_her, wake_said, whole, by}
+                                                    -> appends one line to <labels>/labels.ndjson
+
+Sources (read only; the audio is streamed from where it is and never copied):
+
+* `activation`, `near_miss`, `barred`: the satellites' nightly uploads,
+  `<incoming>/<sat>/gravacoes/ativacoes/*.wav` (the 30 s `contexto_*` files next to them are not clips: skipped).
+  `barred` holds the wake words the verifier, the voice check, the patience rule or the shadow mode refused.
+* `gate`: the audio the voice gate dropped or cut, `<gate>/<YYYY-MM-DD>/*.wav` (the gateway keeps 7 days).
+* `session`: guided and Echo comparison sessions, `<sessions>/*.wav` and `<sessions>/<folder>/*.wav`.
+
+A clip id is `sha256(source, path under the source)[:24]` in hex. It is opaque: the routes never turn an id into a path.
+They list the sources again, and serve the file the listing itself found. Symbolic links are never followed or listed.
+
+Every route needs the integration's own bearer token (the agent token), checked in constant time.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import re
+import threading
+import time
+import wave
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Callable, Iterator
+
+from aiohttp import web
+
+from .negatives import INCOMING, SAT_ID
+
+KINDS = ("activation", "near_miss", "barred", "gate", "session")
+ANSWERS = {
+    "who": ("owner", "resident2", "visitor", "tv", "nobody", "unknown"),
+    "for_her": ("yes", "no", "unknown"),
+    "wake_said": ("yes", "no", "unknown"),
+    "whole": ("whole", "cut_start", "cut_end", "tv_attached", "unknown"),
+}
+ID = re.compile(r"^[0-9a-f]{24}$")
+_WAV_NAME = re.compile(r"^[A-Za-z0-9_-]+\.wav$")
+_STAMP = re.compile(r"(\d{8})_(\d{6})\.wav$")
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+BY_MAX = 64
+_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class Roots:
+    incoming: str
+    gate: str
+    sessions: str
+    labels: str
+
+    @classmethod
+    def default(cls) -> "Roots":
+        """Read at call time, so a test (or the install) can move every folder with the environment."""
+        return cls(
+            incoming=os.environ.get("FRIDAY_WAKEWORD_INCOMING", INCOMING),
+            gate=os.environ.get("FRIDAY_VOICE_GATE_AUDIO", "/srv/friday/state/voice-gate/audio"),
+            sessions=os.environ.get("FRIDAY_LABEL_SESSIONS", "/srv/wakeword-data/labels/sessions"),
+            labels=os.environ.get("FRIDAY_LABELS_DIR", "/srv/friday/state/labels"))
+
+
+def ensure_folders(roots: Roots) -> None:
+    """The sessions folder is created empty (best effort: a read-only mount only means no sessions to list)."""
+    try:
+        os.makedirs(roots.sessions, exist_ok=True)
+    except OSError:
+        pass
+
+
+def _entries(folder: str) -> list[os.DirEntry]:
+    try:
+        with os.scandir(folder) as it:
+            return sorted(it, key=lambda e: e.name)
+    except OSError:
+        return []
+
+
+def _is_dir(e: os.DirEntry) -> bool:
+    try:
+        return e.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _is_file(e: os.DirEntry) -> bool:
+    try:
+        return e.is_file(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _kind_of_activation_file(name: str) -> str | None:
+    """The kind markers of the satellite's clip names (satellite/program/contexto.py and recordings.title_for)."""
+    if name.startswith("contexto_"):
+        return None
+    if name.startswith("quase_") or "_quase_" in name:
+        return "near_miss"
+    if name.startswith(("sombra_", "barrada_", "sem_voz_")) or "_paciencia_" in name or "_sem_voz_" in name:
+        return "barred"
+    return "activation"
+
+
+def _seconds(path: str) -> float | None:
+    try:
+        with wave.open(path, "rb") as w:
+            rate, frames = w.getframerate(), w.getnframes()
+    except (wave.Error, EOFError, OSError):
+        return None
+    return round(frames / rate, 1) if rate > 0 and frames > 0 else None
+
+
+def _when(name: str, path: str) -> float | None:
+    m = _STAMP.search(name)
+    if m:
+        try:
+            return datetime.strptime(m[1] + m[2], "%Y%m%d%H%M%S").timestamp()  # the satellite's clock, read as local
+        except ValueError:
+            pass
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
+
+
+def _candidates(roots: Roots) -> Iterator[tuple[str, str, str | None, str, str]]:
+    """(kind, source key, sat, relative path, absolute path) of every candidate .wav; links are never followed."""
+    for sat in _entries(roots.incoming):
+        if not (SAT_ID.match(sat.name) and _is_dir(sat)):
+            continue
+        folder = os.path.join(sat.path, "gravacoes", "ativacoes")
+        for f in _entries(folder):
+            kind = _kind_of_activation_file(f.name)
+            if kind and _WAV_NAME.match(f.name) and _is_file(f):
+                yield kind, "incoming", sat.name, f"{sat.name}/{f.name}", f.path
+    for day in _entries(roots.gate):
+        if not (_DAY.match(day.name) and _is_dir(day)):
+            continue
+        for f in _entries(day.path):
+            if _WAV_NAME.match(f.name) and _is_file(f):
+                yield "gate", "gate", None, f"{day.name}/{f.name}", f.path
+    stack = [(roots.sessions, "", 0)]
+    while stack:
+        folder, rel, depth = stack.pop()
+        for e in _entries(folder):
+            if _is_file(e) and _WAV_NAME.match(e.name):
+                yield "session", "sessions", None, f"{rel}{e.name}", e.path
+            elif _is_dir(e) and depth < 1 and re.fullmatch(r"[A-Za-z0-9_.-]+", e.name):
+                stack.append((e.path, f"{rel}{e.name}/", depth + 1))
+
+
+def _clip_id(source: str, rel: str) -> str:
+    return hashlib.sha256(f"{source}\0{rel}".encode()).hexdigest()[:24]
+
+
+def _scan(roots: Roots) -> list[tuple[dict, float, str]]:
+    """[(clip, epoch, absolute path)] newest first; files that are not readable WAVs are left out."""
+    out = []
+    for kind, source, sat, rel, path in _candidates(roots):
+        seconds = _seconds(path)
+        at = _when(os.path.basename(path), path)
+        if seconds is None or at is None:
+            continue
+        iso = datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds")
+        out.append(({"id": _clip_id(source, rel), "kind": kind, "sat": sat, "at": iso, "seconds": seconds}, at, path))
+    out.sort(key=lambda t: (t[1], t[0]["id"]), reverse=True)
+    return out
+
+
+def list_clips(roots: Roots, kind: str | None = None, since: float | None = None) -> list[dict]:
+    return [c for c, at, _ in _scan(roots) if (kind is None or c["kind"] == kind) and (since is None or at >= since)]
+
+
+def find_clip(roots: Roots, clip_id: str) -> str | None:
+    """The path of the clip with this id, or None. The id is only compared with the ids of the listing."""
+    if not isinstance(clip_id, str) or not ID.match(clip_id):
+        return None
+    for c, _, path in _scan(roots):
+        if c["id"] == clip_id:
+            return path
+    return None
+
+
+def validate_label(body) -> tuple[dict | None, str]:
+    """(label without the time, "") or (None, reason). Every answer is required, and only the listed ones are allowed."""
+    if not isinstance(body, dict):
+        return None, "body"
+    if set(body) != {"clip", "by", *ANSWERS}:
+        return None, "fields"
+    if not isinstance(body["clip"], str) or not ID.match(body["clip"]):
+        return None, "clip"
+    for key, allowed in ANSWERS.items():
+        if not isinstance(body[key], str) or body[key] not in allowed:
+            return None, key
+    by = body["by"]
+    if not isinstance(by, str) or not by.strip() or len(by) > BY_MAX:
+        return None, "by"
+    return {"clip": body["clip"], **{k: body[k] for k in ANSWERS}, "by": by}, ""
+
+
+def append_label(roots: Roots, label: dict, now: float | None = None) -> dict:
+    """Appends one line to labels.ndjson (never rewritten; a later line for the same clip supersedes the earlier)."""
+    row = {**label, "at": datetime.fromtimestamp(time.time() if now is None else now).astimezone()
+           .isoformat(timespec="seconds")}
+    line = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+    os.makedirs(roots.labels, mode=0o700, exist_ok=True)
+    with _lock:
+        fd = os.open(os.path.join(roots.labels, "labels.ndjson"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, line)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return row
+
+
+def add_routes(app: web.Application, token: Callable[[], str], roots: Roots | None = None) -> None:
+    """`token()` is the integration's bearer token (the agent token). `roots` default to the VM's folders."""
+    def roots_now() -> Roots:
+        return roots or Roots.default()
+
+    def authorized(request: web.Request) -> bool:
+        want = token() or ""
+        header = request.headers.get("Authorization", "")
+        got = header[7:] if header.startswith("Bearer ") else ""
+        return bool(want) and bool(got) and hmac.compare_digest(got.encode(), want.encode())
+
+    async def clips(request: web.Request) -> web.Response:
+        if not authorized(request):
+            return web.Response(status=401)
+        kind = request.query.get("kind") or None
+        if kind is not None and kind not in KINDS:
+            return web.json_response({"ok": False, "error": "kind"}, status=400)
+        since = None
+        if request.query.get("since"):
+            try:
+                since = datetime.fromisoformat(request.query["since"]).astimezone().timestamp()
+            except ValueError:
+                return web.json_response({"ok": False, "error": "since"}, status=400)
+        return web.json_response(await asyncio.to_thread(list_clips, roots_now(), kind, since))
+
+    async def audio(request: web.Request) -> web.StreamResponse:
+        if not authorized(request):
+            return web.Response(status=401)
+        path = await asyncio.to_thread(find_clip, roots_now(), request.match_info["id"])
+        if path is None:
+            return web.Response(status=404)
+        return web.FileResponse(path, headers={"Content-Type": "audio/wav", "Cache-Control": "private, no-store"})
+
+    async def label(request: web.Request) -> web.Response:
+        if not authorized(request):
+            return web.Response(status=401)
+        try:
+            body = await request.json()
+        except ValueError:
+            return web.json_response({"ok": False, "error": "json"}, status=400)
+        row, reason = validate_label(body)
+        if row is None:
+            return web.json_response({"ok": False, "error": reason}, status=400)
+        if await asyncio.to_thread(find_clip, roots_now(), row["clip"]) is None:
+            return web.json_response({"ok": False, "error": "unknown_clip"}, status=404)
+        saved = await asyncio.to_thread(append_label, roots_now(), row)
+        return web.json_response({"ok": True, "at": saved["at"]})
+
+    app.router.add_get("/v1/labels/clips", clips)
+    app.router.add_get("/v1/labels/clips/{id}/audio", audio)
+    app.router.add_post("/v1/labels", label)
