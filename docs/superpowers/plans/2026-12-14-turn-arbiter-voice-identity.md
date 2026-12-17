@@ -1119,8 +1119,11 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   (`FeixeEscuta.theta_deg`, through `_direcao_aprendida`: None when the listening beam is off or nothing is learned)
   locks the beam at θL, `ultima_decisao` = `locked_learned`, and a `{"lock_fallback": {learned_deg, n_free,
   locked_deg}}` line is logged. Three or more readings that disagree keep today's result (no lock); the Beam lock switch
-  still wins (off = no lock). Open for the owner: no guard against a θL that sits inside the TV sector in the two-beam
-  path (as today's code never tests θL against the TV); and the fallback does not run when the listening beam is off.
+  still wins (off = no lock); the fallback does not run when the listening beam is off. Owner decision (17/12): no
+  fallback toward the TV. If `tv()` is known (both the one-beam and the two-beam path; the one-beam path has no TV
+  sector of its own, so the guard uses the same `TV_SETOR_GRAUS` = 30° test wherever a TV direction is configured) and
+  θL is within that sector, there is no lock and `{"lock_fallback_skipped": {reason: "tv_sector", learned_deg,
+  n_free}}` is logged.
 - **Task 16a (17/12), clips and labels in the server agent.** `labels.py` (routes added in `__main__.py` with the agent
   token, the same one the integration uses on the websocket). Clip id = `sha256(source, path under the source)[:24]`
   in hex: opaque, stable, and never turned into a path (the routes list the sources again and serve the file the listing
