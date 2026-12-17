@@ -1847,6 +1847,32 @@ class TestXvf3800Trava(TestXvf3800):
         log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
         self.assertEqual(log["read_failures"], 2)
 
+    async def test_wake_word_with_two_readings_locks_on_the_learned_direction_and_logs_it(self):
+        s = self._novo_satelite_xvf()
+        s.feixe.theta_deg = 200.0  # the learned listening direction
+        agora = fs.time.monotonic()
+        for dt in (0.4, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(45))
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        self.assertIn(("AEC_FIXEDBEAMSONOFF", [1]), self.link.escritas)
+        self.assertAlmostEqual(s.anel._dir_fixa, 200, delta=1)
+        fb = next(l["lock_fallback"] for l in linhas if "lock_fallback" in l)
+        self.assertEqual((fb["learned_deg"], fb["n_free"]), (200.0, 2))
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertAlmostEqual(log["locked_deg"], 200, delta=1)
+
+    async def test_wake_word_with_two_readings_and_no_learned_direction_does_not_lock(self):
+        s = self._novo_satelite_xvf()
+        s.feixe.theta_deg = None
+        agora = fs.time.monotonic()
+        for dt in (0.4, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(45))
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        self.assertNotIn(("AEC_FIXEDBEAMSONOFF", [1]), self.link.escritas)
+        self.assertFalse(any("lock_fallback" in l for l in linhas))
+
     async def test_no_free_beam_speech_means_no_lock_and_no_ring_direction(self):
         s = self._novo_satelite_xvf()
         agora = fs.time.monotonic()
