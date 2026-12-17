@@ -1,4 +1,7 @@
-# Beam lock (DoA)
+# Direction of arrival (DoA)
+
+This page tells every part of the satellite that uses the direction of sound: wake direction, beam lock, listen
+direction, two-beam listening, TV direction, re-aim and the direction data in the room report (owner, 17/12).
 
 Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 17/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.
@@ -61,7 +64,7 @@ Limits:
 - θL comes from the wake directions of the last 7 days.
 - At idle the focused beams show θL, not the caller. Only the free beam is evidence of the caller at the wake word.
 - MK2 measured (07/12 to 17/12): locked callers were a median of 39° from θL. 56% were more than 30° from θL. θL moved from 185° to 155° in one week.
-- θL is not a lock target. A lock on θL when there are too few readings was tested and taken out of v0.5.0 (owner, 17/12). See §6.
+- θL is not a lock target. A lock on θL when there are too few readings was tested and taken out of v0.5.0 (owner, 17/12). See §9.
 
 ## 4. TV direction and TV sector
 
@@ -81,7 +84,37 @@ Limits:
 - The satellite re-aims if 3 of 4 polls are within ±20° of each other and 30° or more from beam A.
 - MK2 measured: 31 re-aims. 29 used the minimum of 3 polls (about 0.5 s). With the TV on, 9 of 19 went to the TV or door sector. Only 8 of 31 had a caller turn on the new beam after them.
 
-## 6. Open items
+## 6. Two-beam listening (MK2)
+
+**Done.** Setting `two_beam_listening`. Detail of each key: [docs/satellite-settings.md](../satellite-settings.md#two-beam-listening-two_beam_listening-and-six-related-keys).
+
+- During a conversation, beam A points at the caller and beam B at the TV direction.
+- Speech from the TV beam does not go to the model. It does not keep the conversation open.
+- `caller_margin` (dB): beam A must be this much louder than beam B. Then the sound is the caller.
+- `tv_margin` (dB): beam B must be this much louder than beam A. Then the sound is the TV.
+- Between the two margins, the sound is "undecided". It counts as speech until `speech_max` or `caller_silence` ends the turn.
+- The mode needs "Only the wake word interrupts". It does not work with no beam lock on the caller, with no wake word, in whisper mode or on a Jabra. Then the satellite works as in v0.4.6. The journal gives the reason (`why_not` in `two_beam_config`).
+- With no TV direction (the MK2 from 18/11 to 17/12), both beams point at the caller. Then nothing is removed by direction.
+
+## 7. Direction data in the room report
+
+**Done.** The Pi sends a room report with each turn ([voice document §3.1](voice-turns-and-identity.md#31-conversation-anchor)). It holds the off-beam energy: the speech energy that does not come from the locked beam.
+
+- The VM uses it for "quiet room" ([voice document, Names](voice-turns-and-identity.md#names)).
+- The TV level of the off-beam energy (`OFFBEAM_TV_DB` in `voice_gate.py`) is not set. The VM uses the floor and the music flag.
+
+## 8. Logs
+
+| Journal line | What it holds |
+|---|---|
+| `wake_direction` | Number of polls, number of readings (`n_free`), circular mean, result (locked or the reason for no lock). Since 04/12. |
+| `two_beam_config` | Mode on or off, TV direction, `why_not`. Each start. |
+| `two_beam_reaim` | Old and new direction of beam A, number of polls. |
+| `two_beam_summary` | Lock time (`lock_s`) and release reason at the end of a conversation. |
+
+The journal does not keep each poll. Then the logs cannot separate the wake word from TV speech (§9, item 5).
+
+## 9. Open items
 
 1. **Build the beam lock again from the literature** (owner, 17/12). The literature chooses the beam during each utterance and does not lock it for a full request. The analysis in the research folder compares each source with this code.
 2. **Evaluate the TV sector again** (owner, 17/12). Compare our TV direction learning (and PR #66) with the literature: Amazon learns all sources from how often each beam wins, and tells media from people because media does not move.
