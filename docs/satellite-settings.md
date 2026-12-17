@@ -46,3 +46,11 @@ The settings dialog of each satellite (gear → Advanced) keeps its help texts s
 **Music Assistant.** Use the satellite's volume number, or a house mirror of it, as the player's volume control. The player's own volume stays at 100.
 
 **Which player is the satellite's (automatic).** The integration matches the satellite's network MACs with the Music Assistant players, records the match as the satellite's own player and, for a new link, names it after the satellite's room (`media_player.friday_<room>`, device `F.R.I.D.A.Y. <room>` unless you named it), puts it in that area and exposes it to Assist. A working player is never replaced; a missing or unavailable one is replaced if another player of the same satellite is available (for example after swapping cable and Wi-Fi). Changing the satellite's area moves its player too. There is no deadline: it retries when the satellite connects, when a player appears and every 10 minutes. The volume control above is the one manual step. Adding the player to a Music Assistant group is manual too.
+
+## Music ducking (the `ducking` switch, `ducking_level` and `ducking_restore`, Pi keys `music_duck_percent` and `music_restore_s`)
+
+**What it does.** While she speaks, listens or plays a sound, the satellite lowers the music (the `Music` control, not the volume) to `ducking_level` percent (1-25, default 15) and brings it back to 100% `ducking_restore` seconds after the last sound (default 1 s).
+
+**The switch.** Off means the music is not touched at all: it keeps its level while she speaks. On the Pi that is `music_duck_percent` 0, which is never a target level; the switch remembers the last level and turns on with it. If you turn it off while the music is already lowered, it comes back to 100% by itself.
+
+**If the mixer write fails.** The satellite keeps the level it wants and tries again every second until the music is where it should be (it logs `music_duck_error` once, then at most every 30 s). Before this fix a failed restore left the music at 15% until the next conversation or a restart.
