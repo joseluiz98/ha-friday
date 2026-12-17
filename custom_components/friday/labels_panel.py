@@ -36,6 +36,7 @@ YES_NO = ("yes", "no", "unknown")
 WHOLE = ("whole", "cut_start", "cut_end", "tv_attached", "unknown")
 MAX_LIMIT = 1000
 MAX_SAMPLE = 50
+MAX_CONTEXT_S = 30
 MAX_AUDIO_BYTES = 12 * 1024 * 1024  # a websocket message carries the clip: refuse what a page should not hold
 BY_MAX = 64
 
@@ -53,6 +54,7 @@ def server_connection(hass: HomeAssistant):
 def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_list)
     websocket_api.async_register_command(hass, ws_audio)
+    websocket_api.async_register_command(hass, ws_context)
     websocket_api.async_register_command(hass, ws_label)
 
 
@@ -121,6 +123,15 @@ async def ws_list(hass, connection, msg) -> None:
     connection.send_result(msg["id"], clips)
 
 
+def _send_audio(connection, msg, got) -> None:
+    body, ctype = got
+    if len(body) > MAX_AUDIO_BYTES:
+        connection.send_error(msg["id"], "too_large", "the clip is too long to play here")
+        return
+    connection.send_result(msg["id"], {
+        "content_type": ctype or "audio/wav", "wav_base64": base64.b64encode(body).decode("ascii")})
+
+
 @websocket_api.require_admin
 @websocket_api.websocket_command({
     vol.Required("type"): "friday/labels/audio",
@@ -130,14 +141,24 @@ async def ws_list(hass, connection, msg) -> None:
 async def ws_audio(hass, connection, msg) -> None:
     """One clip's WAV, as it is on the server (any rate or channel count; the browser plays it as it is)."""
     got = await _agent(hass, connection, msg, lambda c: c.agent_get(f"/v1/labels/clips/{msg['clip']}/audio"))
-    if got is None:
-        return
-    body, ctype = got
-    if len(body) > MAX_AUDIO_BYTES:
-        connection.send_error(msg["id"], "too_large", "the clip is too long to play here")
-        return
-    connection.send_result(msg["id"], {
-        "content_type": ctype or "audio/wav", "wav_base64": base64.b64encode(body).decode("ascii")})
+    if got is not None:
+        _send_audio(connection, msg, got)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): "friday/labels/context",
+    vol.Required("clip"): vol.Match(r"^[0-9a-f]{24}$"),
+    vol.Optional("seconds"): vol.All(int, vol.Range(min=1, max=MAX_CONTEXT_S)),
+})
+@websocket_api.async_response
+async def ws_context(hass, connection, msg) -> None:
+    """The ~30 s of audio kept next to a clip (or only its last `seconds`). The page names the clip, never a file."""
+    params = {"seconds": str(msg["seconds"])} if "seconds" in msg else None
+    got = await _agent(hass, connection, msg,
+                       lambda c: c.agent_get(f"/v1/labels/clips/{msg['clip']}/context", params))
+    if got is not None:
+        _send_audio(connection, msg, got)
 
 
 @websocket_api.require_admin

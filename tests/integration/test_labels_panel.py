@@ -28,12 +28,14 @@ class LabelAgent(FakeAgent):
         self.posted = []
         self.auth_seen = []
         self.audio_status = 200
+        self.context_status = 200
 
     async def start(self):
         app = web.Application()
         app.router.add_get("/v1/ws", self.handle)
         app.router.add_get("/v1/labels/clips", self.clips)
         app.router.add_get("/v1/labels/clips/{id}/audio", self.audio)
+        app.router.add_get("/v1/labels/clips/{id}/context", self.context)
         app.router.add_post("/v1/labels", self.label)
         self.runner = web.AppRunner(app)
         await self.runner.setup()
@@ -51,6 +53,13 @@ class LabelAgent(FakeAgent):
         if self.audio_status != 200:
             return web.Response(status=self.audio_status)
         return web.Response(body=WAV, content_type="audio/wav")
+
+    async def context(self, request):
+        self.auth_seen.append(request.headers.get("Authorization"))
+        self.queries.append({"context": request.match_info["id"], **request.query})
+        if self.context_status != 200:
+            return web.Response(status=self.context_status)
+        return web.Response(body=WAV + b"ctx", content_type="audio/wav")
 
     async def label(self, request):
         self.auth_seen.append(request.headers.get("Authorization"))
@@ -142,6 +151,27 @@ async def test_ws_audio_returns_the_wav_bytes(hass, hass_ws_client):
     assert msg["success"] is False and msg["error"]["code"] == "not_found"
     msg = await _call(ws, "friday/labels/audio", clip="../etc/passwd")  # an id is 24 hex digits, nothing else
     assert msg["success"] is False and msg["error"]["code"] == "invalid_format"
+    await _stop(hass, entry, agent)
+
+
+async def test_ws_context_is_admin_only_and_forwards_the_window(hass, hass_ws_client, hass_read_only_access_token):
+    agent, entry = await _ready(hass)
+    reader = await hass_ws_client(hass, hass_read_only_access_token)
+    msg = await _call(reader, "friday/labels/context", clip="a" * 24, seconds=15)
+    assert msg["success"] is False and msg["error"]["code"] == "unauthorized" and agent.queries == []
+    ws = await hass_ws_client(hass)
+    msg = await _call(ws, "friday/labels/context", clip="a" * 24, seconds=15)
+    assert msg["success"] and base64.b64decode(msg["result"]["wav_base64"]) == WAV + b"ctx"
+    msg = await _call(ws, "friday/labels/context", clip="a" * 24)           # the whole context
+    assert msg["success"]
+    assert agent.queries == [{"context": "a" * 24, "seconds": "15"}, {"context": "a" * 24}]
+    agent.context_status = 404
+    msg = await _call(ws, "friday/labels/context", clip="a" * 24)
+    assert msg["success"] is False and msg["error"]["code"] == "not_found"
+    for bad in ({"clip": "../x"}, {"clip": "a" * 24, "seconds": 0}, {"clip": "a" * 24, "seconds": 31},
+                {"clip": "contexto_20261201_101500.wav"}):
+        msg = await _call(ws, "friday/labels/context", **bad)
+        assert msg["success"] is False and msg["error"]["code"] == "invalid_format"
     await _stop(hass, entry, agent)
 
 

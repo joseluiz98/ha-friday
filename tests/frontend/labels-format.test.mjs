@@ -89,3 +89,62 @@ test("the next batch asks for ten new clips", () => {
   assert.deepEqual(ListenBatch.request("barred"), { type: "friday/labels/list", sample: 10, kind: "barred" });
   assert.deepEqual(ListenBatch.request(""), { type: "friday/labels/list", sample: 10 });
 });
+
+import {
+  isCompact, paneFor, showMenuButton, listenSources, sourceMessage, peaks, formatClock, KIND_CHIPS, COMPACT_MAX_WIDTH,
+} from "../../custom_components/friday/frontend/labels-format.js";
+
+test("progress ticks follow what happened to each clip", () => {
+  const b = new ListenBatch(mk(4));
+  assert.deepEqual(b.ticks, ["current", "todo", "todo", "todo"]);
+  b.skip();
+  for (const [k, v] of [["who", "tv"], ["for_her", "no"], ["wake_said", "no"], ["whole", "whole"]]) b.answer(k, v);
+  b.markSaved();
+  assert.deepEqual(b.ticks, ["skipped", "saved", "current", "todo"]);
+  b.skip(); b.skip();
+  assert.deepEqual(b.ticks, ["skipped", "saved", "skipped", "skipped"]);
+});
+
+test("one column on a phone, two on a desktop", () => {
+  assert.equal(isCompact(390, false), true);
+  assert.equal(isCompact(COMPACT_MAX_WIDTH, false), true);
+  assert.equal(isCompact(COMPACT_MAX_WIDTH + 1, false), false);
+  assert.equal(isCompact(1400, true), true);       // HA says narrow
+  assert.equal(isCompact(0, false), false);        // not measured yet: wide
+  assert.equal(paneFor(false, false), "both");
+  assert.equal(paneFor(false, true), "both");
+  assert.equal(paneFor(true, false), "list");
+  assert.equal(paneFor(true, true), "detail");
+  assert.equal(showMenuButton(true, "docked"), true);
+  assert.equal(showMenuButton(false, "always_hidden"), true);
+  assert.equal(showMenuButton(false, "docked"), false);
+});
+
+test("context buttons only for a clip that has a context", () => {
+  assert.deepEqual(listenSources({ has_context: false }).map((x) => x.key), ["clip"]);
+  assert.deepEqual(listenSources({}).map((x) => x.key), ["clip"]);
+  const all = listenSources({ has_context: true });
+  assert.deepEqual(all.map((x) => x.label), ["Trecho", "Ouvir mais (15 s)", "Contexto"]);
+  assert.deepEqual(sourceMessage("a".repeat(24), "tail"), { type: "friday/labels/context", clip: "a".repeat(24), seconds: 15 });
+  assert.deepEqual(sourceMessage("a".repeat(24), "full"), { type: "friday/labels/context", clip: "a".repeat(24) });
+  assert.deepEqual(sourceMessage("a".repeat(24), "clip"), { type: "friday/labels/audio", clip: "a".repeat(24) });
+  assert.ok(KIND_CHIPS.near_miss && KIND_CHIPS[""]);
+});
+
+test("waveform peaks are scaled, floored and sized", () => {
+  const samples = new Float32Array(1000);
+  samples[10] = 0.5; samples[510] = -0.25;
+  const p = peaks(samples, 10, 0.1);
+  assert.equal(p.length, 10);
+  assert.equal(p[0], 1);                 // the loudest slice is 1
+  assert.equal(p[5], 0.5);               // half as loud
+  assert.equal(p[9], 0.1);               // silence keeps the floor
+  assert.deepEqual(peaks(new Float32Array(0), 4, 0.1), [0.1, 0.1, 0.1, 0.1]);
+  assert.deepEqual(peaks(new Float32Array(50), 4, 0.1), [0.1, 0.1, 0.1, 0.1]);
+});
+
+test("clock", () => {
+  assert.equal(formatClock(3.9), "0:03");
+  assert.equal(formatClock(75), "1:15");
+  assert.equal(formatClock(NaN), "0:00");
+});

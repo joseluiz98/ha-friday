@@ -60,7 +60,7 @@ async def test_lists_activation_clips(aiohttp_client, tmp_path):
     clips = await r.json()
     assert sorted(x["kind"] for x in clips) == ["activation", "barred", "barred", "gate", "near_miss", "session"]
     act = next(x for x in clips if x["kind"] == "activation")
-    assert set(act) == {"id", "kind", "sat", "at", "seconds", "labelled"}
+    assert set(act) == {"id", "kind", "sat", "at", "seconds", "labelled", "has_context"}
     assert act["sat"] == SAT and act["seconds"] == 2.0 and act["at"].startswith("2026-12-01T10:15:00")
     assert next(x for x in clips if x["kind"] == "gate")["sat"] is None
     only = await (await c.get("/v1/labels/clips?kind=near_miss", headers=AUTH)).json()
@@ -289,3 +289,139 @@ async def test_sample_bounds(aiohttp_client, tmp_path):
     assert len(await (await c.get("/v1/labels/clips?sample=50", headers=AUTH)).json()) == 1
     for bad in ("0", "51", "-1", "ten", "", "2.5"):
         assert (await c.get(f"/v1/labels/clips?sample={bad}", headers=AUTH)).status == 400, bad
+
+
+def _ramp(path: Path, seconds: int = 30, rate: int = 16000) -> Path:
+    """A WAV whose sample value is the whole second it sits in: a crop's position can be read from its first sample."""
+    import struct
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        for s in range(seconds):
+            w.writeframes(struct.pack("<h", s + 1) * rate)
+    return path
+
+
+def _first_sample(body: bytes) -> int:
+    import io
+    import struct
+    with wave.open(io.BytesIO(body), "rb") as w:
+        return struct.unpack("<h", w.readframes(1))[0]
+
+
+def _frames(body: bytes) -> tuple[int, int]:
+    import io
+    with wave.open(io.BytesIO(body), "rb") as w:
+        return w.getnframes(), w.getframerate()
+
+
+async def _ids(c, **query):
+    q = "&".join(f"{k}={v}" for k, v in query.items())
+    return await (await c.get(f"/v1/labels/clips?{q}", headers=AUTH)).json()
+
+
+async def test_context_is_not_listed_but_flagged_on_its_clip(aiohttp_client, tmp_path):
+    folder = _acts(tmp_path)
+    _wav(folder / "20261201_101500.wav", 3.5)
+    _ramp(folder / "contexto_20261201_101500.wav")
+    _wav(folder / "barrada_20261201_101600.wav", 3.5)                   # a rejected clip whose context was evicted
+    _wav(folder / "quase_20261201_101700.wav", 3.5)                     # near misses never get one
+    _wav(tmp_path / "gate" / "2026-12-01" / "s_t1_dropped.wav", 1.0)
+    c = await _client(aiohttp_client, tmp_path)
+    clips = await _ids(c)
+    assert len(clips) == 4 and not any("contexto" in json.dumps(x) for x in clips)
+    assert {x["kind"]: x["has_context"] for x in clips} == {
+        "activation": True, "barred": False, "near_miss": False, "gate": False}
+    assert [x["has_context"] for x in await _ids(c, sample=10) if x["kind"] == "activation"] == [True]
+
+
+async def test_context_crop_has_the_asked_length_and_is_the_tail(aiohttp_client, tmp_path):
+    folder = _acts(tmp_path)
+    clip_file = _wav(folder / "20261201_101500.wav", 3.5)
+    ctx_file = _ramp(folder / "contexto_20261201_101500.wav", 30)
+    c = await _client(aiohttp_client, tmp_path)
+    clip = (await _ids(c))[0]
+    r = await c.get(f"/v1/labels/clips/{clip['id']}/context?seconds=15", headers=AUTH)
+    assert r.status == 200 and r.headers["Content-Type"] == "audio/wav"
+    body = await r.read()
+    assert _frames(body) == (15 * 16000, 16000)
+    assert _first_sample(body) == 16                      # starts at second 15 of 30: the last 15 s, where the word sits
+    full = await c.get(f"/v1/labels/clips/{clip['id']}/context", headers=AUTH)
+    assert full.status == 200 and await full.read() == ctx_file.read_bytes()   # the whole 30 s as it is on disk
+    assert (await c.get(f"/v1/labels/clips/{clip['id']}/audio", headers=AUTH)).status == 200
+    assert (await (await c.get(f"/v1/labels/clips/{clip['id']}/audio", headers=AUTH)).read()) == clip_file.read_bytes()
+    longer = await c.get(f"/v1/labels/clips/{clip['id']}/context?seconds=30", headers=AUTH)
+    assert _frames(await longer.read())[0] == 30 * 16000
+
+
+async def test_context_shorter_than_the_window_is_served_whole(aiohttp_client, tmp_path):
+    folder = _acts(tmp_path)
+    _wav(folder / "20261201_101500.wav", 3.5)
+    ctx = _ramp(folder / "contexto_20261201_101500.wav", 8)          # the program had just started: a short buffer
+    c = await _client(aiohttp_client, tmp_path)
+    clip = (await _ids(c))[0]
+    r = await c.get(f"/v1/labels/clips/{clip['id']}/context?seconds=15", headers=AUTH)
+    assert r.status == 200 and await r.read() == ctx.read_bytes()
+
+
+async def test_context_crop_keeps_other_formats(aiohttp_client, tmp_path):
+    folder = _acts(tmp_path)
+    _wav(folder / "20261201_101500.wav", 3.5)
+    path = folder / "contexto_20261201_101500.wav"
+    with wave.open(str(path), "wb") as w:                              # 48 kHz stereo: the crop keeps the format
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes(b"\x01\x00\x02\x00" * 48000 * 20)
+    c = await _client(aiohttp_client, tmp_path)
+    clip = (await _ids(c))[0]
+    body = await (await c.get(f"/v1/labels/clips/{clip['id']}/context?seconds=15", headers=AUTH)).read()
+    with wave.open(__import__("io").BytesIO(body), "rb") as w:
+        assert (w.getnchannels(), w.getframerate(), w.getnframes()) == (2, 48000, 15 * 48000)
+    path.write_bytes(b"not a wav at all")                              # unreadable as a WAV: served as it is
+    r = await c.get(f"/v1/labels/clips/{clip['id']}/context?seconds=15", headers=AUTH)
+    assert r.status == 200 and await r.read() == b"not a wav at all"
+
+
+async def test_context_missing_is_404_and_clients_cannot_name_a_path(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")                      # no context file
+    _wav(tmp_path / "gate" / "2026-12-01" / "s_t1_dropped.wav", 1.0)
+    _wav(tmp_path / "sessions" / "a.wav", 4.0)
+    secret = _ramp(tmp_path / "outside.wav")
+    (_acts(tmp_path) / "contexto_20261201_101500.wav").symlink_to(secret)   # a link out of the folder is never served
+    c = await _client(aiohttp_client, tmp_path)
+    for clip in await _ids(c):
+        r = await c.get(f"/v1/labels/clips/{clip['id']}/context", headers=AUTH)
+        assert r.status == 404, clip["kind"]                           # missing, a link, a gate clip, a session
+        assert clip["has_context"] is False
+    for bad in ("contexto_20261201_101500.wav", "../../outside.wav", "..%2Foutside.wav", str(secret), "0" * 24, "x" * 300):
+        r = await c.get(f"/v1/labels/clips/{bad}/context", headers=AUTH)
+        assert r.status in (400, 404), bad
+    for bad in ("0", "31", "-1", "x", "", "1.5"):
+        assert (await c.get(f"/v1/labels/clips/{'a' * 24}/context?seconds={bad}", headers=AUTH)).status in (400, 404)
+    assert [x["kind"] for x in await _ids(c)].count("activation") == 1   # the context never appears as a clip
+
+
+async def test_context_needs_the_integration_token(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    _ramp(_acts(tmp_path) / "contexto_20261201_101500.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    clip = (await _ids(c))[0]
+    for headers in ({}, {"Authorization": "Bearer wrong"}):
+        assert (await c.get(f"/v1/labels/clips/{clip['id']}/context", headers=headers)).status == 401
+
+
+async def test_draw_ignores_duration(aiohttp_client, tmp_path):
+    """Clips are never stretched, padded, trimmed or weighted by length: the draw is uniform over the unlabelled."""
+    for n in range(20):
+        _wav(_acts(tmp_path) / f"20261201_10{n:02d}00.wav", 3.5)
+        _wav(tmp_path / "gate" / "2026-12-01" / f"s{n}_t1_dropped.wav", 1.0)
+    c = await _client(aiohttp_client, tmp_path)
+    lengths = []
+    for _ in range(40):
+        lengths += [x["seconds"] for x in await _ids(c, sample=10)]
+    assert set(lengths) == {1.0, 3.5}
+    share = lengths.count(1.0) / len(lengths)
+    assert 0.4 < share < 0.6                                             # 20 of 40 clips are short: about half the draws

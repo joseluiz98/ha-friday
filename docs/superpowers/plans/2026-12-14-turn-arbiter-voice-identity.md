@@ -1162,4 +1162,23 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   with more clips shows up more when the filter is "all" (no balancing by kind); (2) a clip skipped in a round can come
   back in the next draw (it still has no label); (3) the round uses the page's kind filter, not the "só sem rótulo"
   switch; (4) a failed save keeps the clip and its answers on screen with the error.
+- **Task 16b addition 2 (17/12), responsive page, context listens, design.** (a) Server: `GET /v1/labels/clips/<id>/context
+  [?seconds=N]` (1-30) serves the satellite's `contexto_<clip>.wav` found next to the clip by the listing itself (never a
+  path from the client, links refused, only satellite uploads), whole as it is on disk, or its last N seconds cut with the
+  `wave` module in the file's own format (a file shorter than N, or one `wave` cannot read, is served as it is); 404 when
+  there is none. Each clip carries `has_context`. The `contexto_*` files stay out of the list. Websocket: `friday/labels/context`
+  (`clip`, optional `seconds`), admin only. (b) Where the word sits in the 30 s context (satellite/program): the context is
+  the last 375 x 80 ms chunks of the audio buffer. For an activation it is written at detection, so it ENDS at detection
+  and the word, which the program hears about 0.3 s late, ends about 0.3 s before the end (starts roughly 1 s earlier);
+  the request that follows is not in it (only in the 3.5 s clip: 2.0 s before detection plus 1.52 s after). For refused
+  and shadow clips it is written when the clip is saved, 1.52 s after detection, so the word ends about 1.8 s before the
+  end. Either way the word is in the last seconds, and the clip's 3.5 s are the tail of its context. So "Ouvir mais
+  (15 s)" is the last 15 s (no window with audio after the word exists), "Contexto" is all 30 s; near misses never get a
+  context. (c) Sampling stays uniform over the unlabelled (a test draws 40 times from 20 short and 20 long clips and
+  expects about half of each); no clip is stretched, padded or trimmed. (d) The page: waveform drawn from the decoded audio
+  (flat bars if the browser cannot decode), click or arrow keys to seek, one column up to 720 px or when HA says
+  `narrow` (list first, then the clip with a back button, a menu button for the sidebar), 44 px or taller targets, the
+  action bar sticks to the bottom of the card. Choices left open: a "Trecho" button returns from a context to the clip;
+  the draw may bring back a clip that was skipped; the page cannot be seen here (no browser): the layout is checked by
+  tests of the pure helpers and a render smoke test, not by eye.
 

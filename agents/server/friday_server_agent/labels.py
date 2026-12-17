@@ -4,19 +4,23 @@ The panel of the integration (admin only, behind the Home Assistant login) lists
 and stores four answers per clip. This module is the server side:
 
     GET  /v1/labels/clips?kind=<kind>&since=<iso>&limit=<n>
-                                                    -> [{id, kind, sat, at, seconds, labelled}], newest first;
+                                                    -> [{id, kind, sat, at, seconds, labelled, has_context}], newest first;
                                                        `labelled` is true when labels.ndjson has a line for the clip;
                                                        `limit` defaults to 200 and is capped at 1000 (the newest are kept);
                                                        `sample=N` (1-50) instead gives N clips drawn at random among the
                                                        ones with no label yet (fewer if fewer exist; `limit` is ignored)
     GET  /v1/labels/clips/<id>/audio                -> the WAV as it is on disk (audio/wav)
+    GET  /v1/labels/clips/<id>/context[?seconds=N]  -> the ~30 s `contexto_<clip>.wav` kept next to the clip (satellite
+                                                       uploads only); with `seconds` (1-30), its LAST N seconds, in the
+                                                       file's own format. 404 when the clip has no context file.
     POST /v1/labels {clip, who, for_her, wake_said, whole, by}
                                                     -> appends one line to <labels>/labels.ndjson
 
 Sources (read only; the audio is streamed from where it is and never copied):
 
 * `activation`, `near_miss`, `barred`: the satellites' nightly uploads,
-  `<incoming>/<sat>/gravacoes/ativacoes/*.wav` (the 30 s `contexto_*` files next to them are not clips: skipped).
+  `<incoming>/<sat>/gravacoes/ativacoes/*.wav` (the 30 s `contexto_*` files next to them are not clips: skipped; they
+  are reachable only through the context route of their own clip, and `has_context` says whether one exists).
   `barred` holds the wake words the verifier, the voice check, the patience rule or the shadow mode refused.
 * `gate`: the audio the voice gate dropped or cut, `<gate>/<YYYY-MM-DD>/*.wav` (the gateway keeps 7 days).
 * `session`: guided and Echo comparison sessions, `<sessions>/*.wav` and `<sessions>/<folder>/*.wav`.
@@ -31,10 +35,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import io
 import json
 import os
 import random
 import re
+import stat
 import threading
 import time
 import wave
@@ -61,6 +67,8 @@ BY_MAX = 64
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 1000
 MAX_SAMPLE = 50
+CONTEXT_PREFIX = "contexto_"  # satellite/program/contexto.py: the ~30 s next to a clip
+MAX_CONTEXT_S = 30
 _lock = threading.Lock()
 
 
@@ -205,20 +213,33 @@ def labelled_ids(roots: Roots) -> set[str]:
     return out
 
 
+def _context_of(path: str, sat: str | None) -> str | None:
+    """The context file next to an uploaded clip (a regular file, never a link), or None. Only satellite uploads have one."""
+    if sat is None:
+        return None
+    ctx = os.path.join(os.path.dirname(path), CONTEXT_PREFIX + os.path.basename(path))
+    try:
+        return ctx if stat.S_ISREG(os.lstat(ctx).st_mode) else None
+    except OSError:
+        return None
+
+
 def list_clips(roots: Roots, kind: str | None = None, since: float | None = None,
                limit: int = DEFAULT_LIMIT, sample: int | None = None) -> list[dict]:
     """Newest first, after the kind and since filters; at most `limit` (never more than MAX_LIMIT).
 
     With `sample`: that many clips (at most MAX_SAMPLE) drawn at random, without repeats, among the clips with no label
-    yet; the order of the answer is the draw's, not the time's."""
-    picked = [c for c, at, _ in _scan(roots) if (kind is None or c["kind"] == kind) and (since is None or at >= since)]
+    yet; the order of the answer is the draw's, not the time's. The draw is uniform: a clip's length never weights it."""
+    picked = [(c, path) for c, at, path in _scan(roots)
+              if (kind is None or c["kind"] == kind) and (since is None or at >= since)]
     done = labelled_ids(roots)
     if sample is not None:
-        open_ = [c for c in picked if c["id"] not in done]
-        drawn = random.sample(open_, min(max(1, sample), MAX_SAMPLE, len(open_)))
-        return [{**c, "labelled": False} for c in drawn]
-    picked = picked[:max(1, min(limit, MAX_LIMIT))]
-    return [{**c, "labelled": c["id"] in done} for c in picked]
+        open_ = [t for t in picked if t[0]["id"] not in done]
+        picked = random.sample(open_, min(max(1, sample), MAX_SAMPLE, len(open_)))
+    else:
+        picked = picked[:max(1, min(limit, MAX_LIMIT))]
+    return [{**c, "labelled": c["id"] in done, "has_context": _context_of(path, c["sat"]) is not None}
+            for c, path in picked]
 
 
 def find_clip(roots: Roots, clip_id: str) -> str | None:
@@ -229,6 +250,39 @@ def find_clip(roots: Roots, clip_id: str) -> str | None:
         if c["id"] == clip_id:
             return path
     return None
+
+
+def find_context(roots: Roots, clip_id: str) -> str | None:
+    """The context file of the clip with this id (found through the listing, like the clip itself), or None."""
+    if not isinstance(clip_id, str) or not ID.match(clip_id):
+        return None
+    for c, _, path in _scan(roots):
+        if c["id"] == clip_id:
+            return _context_of(path, c["sat"])
+    return None
+
+
+def tail_of(path: str, seconds: int) -> bytes:
+    """The last `seconds` of a WAV, in the file's own format. A file shorter than that, or one the wave module cannot
+    read, comes back as it is on disk."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        with wave.open(io.BytesIO(raw), "rb") as w:
+            keep = int(w.getframerate() * seconds)
+            total = w.getnframes()
+            if total <= keep or keep <= 0:
+                return raw
+            w.setpos(total - keep)
+            frames = w.readframes(keep)
+            params = w.getparams()
+    except (wave.Error, EOFError):
+        return raw
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setparams(params)
+        w.writeframes(frames)
+    return out.getvalue()
 
 
 def validate_label(body) -> tuple[dict | None, str]:
@@ -313,6 +367,29 @@ def add_routes(app: web.Application, token: Callable[[], str], roots: Roots | No
             return web.Response(status=404)
         return web.FileResponse(path, headers={"Content-Type": "audio/wav", "Cache-Control": "private, no-store"})
 
+    async def context(request: web.Request) -> web.StreamResponse:
+        if not authorized(request):
+            return web.Response(status=401)
+        seconds = None
+        if "seconds" in request.query:
+            try:
+                seconds = int(request.query["seconds"])
+            except ValueError:
+                seconds = 0
+            if not 1 <= seconds <= MAX_CONTEXT_S:
+                return web.json_response({"ok": False, "error": "seconds"}, status=400)
+        path = await asyncio.to_thread(find_context, roots_now(), request.match_info["id"])
+        if path is None:
+            return web.Response(status=404)
+        headers = {"Content-Type": "audio/wav", "Cache-Control": "private, no-store"}
+        if seconds is None:
+            return web.FileResponse(path, headers=headers)
+        try:
+            body = await asyncio.to_thread(tail_of, path, seconds)
+        except OSError:
+            return web.Response(status=404)
+        return web.Response(body=body, headers=headers)
+
     async def label(request: web.Request) -> web.Response:
         if not authorized(request):
             return web.Response(status=401)
@@ -330,4 +407,5 @@ def add_routes(app: web.Application, token: Callable[[], str], roots: Roots | No
 
     app.router.add_get("/v1/labels/clips", clips)
     app.router.add_get("/v1/labels/clips/{id}/audio", audio)
+    app.router.add_get("/v1/labels/clips/{id}/context", context)
     app.router.add_post("/v1/labels", label)

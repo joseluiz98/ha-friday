@@ -87,6 +87,7 @@ export class ListenBatch {
     this.answers = {};
     this.saved = 0;
     this.skipped = 0;
+    this.outcomes = []; // "saved" | "skipped", one per clip already left behind
   }
 
   static request(kind) {
@@ -106,11 +107,81 @@ export class ListenBatch {
 
   saveMessage() { return this.done ? null : labelMessage(this.current.id, this.answers); }
 
-  markSaved() { this.saved += 1; this._advance(); }
-  skip() { this.skipped += 1; this._advance(); }
+  // One mark per clip for the progress bar: what happened to the ones behind, then the current one, then the rest.
+  get ticks() {
+    return this.clips.map((_, i) => (i < this.outcomes.length ? this.outcomes[i] : i === this.index ? "current" : "todo"));
+  }
+
+  markSaved() { this.saved += 1; this.outcomes.push("saved"); this._advance(); }
+  skip() { this.skipped += 1; this.outcomes.push("skipped"); this._advance(); }
 
   _advance() {
     this.index += 1;
     this.answers = {};
   }
+}
+
+// ---- layout and player helpers (pure) ----
+
+export const COMPACT_MAX_WIDTH = 720; // px: at or below this, one column (mobile portrait is the MVP)
+
+// One column on a phone; HA's own `narrow` flag (sidebar hidden) counts too.
+export function isCompact(width, narrow) {
+  return Boolean(narrow) || (typeof width === "number" && width > 0 && width <= COMPACT_MAX_WIDTH);
+}
+
+// What the list view shows: both panes side by side, or (compact) the list until a clip is picked, then the clip.
+export function paneFor(compact, hasSelection) {
+  if (!compact) return "both";
+  return hasSelection ? "detail" : "list";
+}
+
+export function showMenuButton(narrow, dockedSidebar) {
+  return Boolean(narrow) || dockedSidebar === "always_hidden";
+}
+
+// Short names for the filter chips (the long ones stay in KINDS).
+export const KIND_CHIPS = {
+  "": "Todos", activation: "Ativações", near_miss: "Quase", barred: "Recusadas", gate: "Portão", session: "Sessões",
+};
+
+// Where a clip can be heard from. The clip itself always; its surrounding audio only when the server has it.
+export function listenSources(clip) {
+  const out = [{ key: "clip", label: "Trecho" }];
+  if (clip?.has_context) {
+    out.push({ key: "tail", label: "Ouvir mais (15 s)", seconds: 15 });
+    out.push({ key: "full", label: "Contexto" });
+  }
+  return out;
+}
+
+// The websocket message that fetches a source's audio.
+export function sourceMessage(clipId, source) {
+  if (source === "tail") return { type: "friday/labels/context", clip: clipId, seconds: 15 };
+  if (source === "full") return { type: "friday/labels/context", clip: clipId };
+  return { type: "friday/labels/audio", clip: clipId };
+}
+
+// `n` bars (0..1) from decoded samples: the largest absolute value in each slice, scaled so the loudest bar is 1.
+// Silence stays flat; a bar never drops below `floor` so the shape of a quiet clip is still visible.
+export function peaks(samples, n = 96, floor = 0.06) {
+  const out = new Array(n).fill(floor);
+  if (!samples || !samples.length || n < 1) return out;
+  const size = samples.length / n;
+  let top = 0;
+  const raw = out.map((_, i) => {
+    const from = Math.floor(i * size);
+    const to = Math.max(from + 1, Math.floor((i + 1) * size));
+    let m = 0;
+    for (let j = from; j < to && j < samples.length; j += 1) m = Math.max(m, Math.abs(samples[j]));
+    top = Math.max(top, m);
+    return m;
+  });
+  if (top <= 0) return out;
+  return raw.map((m) => Math.max(floor, m / top));
+}
+
+export function formatClock(seconds) {
+  const s = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
