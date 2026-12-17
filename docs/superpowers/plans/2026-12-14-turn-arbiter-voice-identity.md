@@ -580,7 +580,7 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
 - [ ] **Step 3:** House side: confirm `friday_notices.yaml` already pushes every `friday_notice` (it does today); no
   change.
 
-### Task 15: Beam lock fallback (model: sonnet) — DONE (Progress log 17/12)
+### Task 15: Beam lock fallback (model: sonnet) — TAKEN OUT of v0.5.0 (owner, 17/12; kept on branch `feat/doa-lock-fallback`)
 
 **Files:**
 - Modify: `satellite/program/friday_satelite.py` (`_travar_na_palavra` ~530–560), `satellite/program/doa.py` if the
@@ -1113,6 +1113,10 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   - Essentials backup: also copies `state/speaker-gate/learned/` (owner, 17/12). Notices use the HA area name as
     written (owner, 17/12).
   - Measurement data kept on the VM (no audio): `/srv/nobackup/tmp-cache/wake-judge/`, `/srv/nobackup/tmp-cache/voice-check/`.
+- **Task 15 taken out of v0.5.0 (owner, 17/12).** The MK2 logs (18/11–17/12) show the fallback would act on about 46% of
+  wake words with a target (θL) a median of 39° from the caller, and in two-beam mode a lock lasts the whole
+  conversation. Commits ee5dd90 and 2b23615 are undone on this branch and kept on `feat/doa-lock-fallback`. Analysis:
+  `docs/research/2026-12-17-doa-beam-lock-review/`; current behaviour: `docs/how-it-works/direction-of-arrival.md`.
 - **Task 15 (17/12), beam lock fallback.** "Too few readings" is the existing `doa.MIN_AMOSTRAS = 3` speech readings in
   `JANELA_DECISAO_S` (1.5 s) of the free beam, counted with `Direcao.contar` (no new constant). In `doa.Regra.palavra`
   (one-beam path and the two-beam path, after the TV-sector retry) a word with fewer than 3 readings and a known θL

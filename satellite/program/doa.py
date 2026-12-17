@@ -190,12 +190,9 @@ class Regra:
     Dois feixes (`dois_feixes()` verdadeiro): trava o feixe do falante e o da TV (`tv()` = (theta_rad, elev_rad) ou None)
     durante a conversa inteira, e ignora o switch Beam lock (os feixes fazem parte do recurso)."""
     def __init__(self, direcao: Direcao, trava: TravaFeixe, ligada, dois_feixes=lambda: False, tv=lambda: None,
-                 processada: Direcao | None = None, aprendida=lambda: None, log=lambda m: None):
-        """`direcao` is the buffer the word decides from (the free beam in production); `processada` only feeds the log.
-        `aprendida()` = the learned listening direction in degrees, or None (none known): the lock falls back to it when
-        the word gives fewer than MIN_AMOSTRAS readings. `log` takes the `lock_fallback` event (a dict)."""
+                 processada: Direcao | None = None):
+        """`direcao` is the buffer the word decides from (the free beam in production); `processada` only feeds the log."""
         self.direcao, self.trava, self._ligada = direcao, trava, ligada
-        self._aprendida, self._log = aprendida, log
         self._dois_feixes, self._tv = dois_feixes, tv
         self.processada = processada
         self.dois_feixes_ativo = False
@@ -215,41 +212,11 @@ class Regra:
             return None
         self._registrar_direcoes(agora)
         theta = self.direcao.decidir(agora)
-        aprendida = False
-        if theta is None:
-            theta = self._theta_aprendida(agora)
-            aprendida = theta is not None
         if theta is None or not self.trava.travar(theta):
             self.ultima_decisao = "lock_failed"
             return None
-        return self._travou(theta, agora, aprendida, "locked")
-
-    def _theta_aprendida(self, agora: float):
-        """The learned direction (radians) when the word gave fewer than MIN_AMOSTRAS readings; None otherwise (enough
-        readings that do not agree keep today's behaviour: no lock). Never toward the TV: a learned direction inside the
-        TV sector (`tv()` known, TV_SETOR_GRAUS) is skipped with a `lock_fallback_skipped` log, as today (no lock)."""
-        if self.direcao.contar(agora) >= MIN_AMOSTRAS:
-            return None
-        graus = self._aprendida()
-        if graus is None:
-            return None
-        theta = math.radians(graus) % (2 * math.pi)
-        tv = self._tv()
-        if tv is not None and _dif_graus(theta, tv[0]) <= TV_SETOR_GRAUS:  # same sector test as the two-beam retry
-            self._log({"lock_fallback_skipped": {"reason": "tv_sector", "learned_deg": round(graus % 360, 1),
-                                                 "n_free": self.direcao.contar(agora)}})
-            return None
-        return theta
-
-    def _travou(self, theta: float, agora: float, aprendida: bool, decisao: str) -> float:
-        graus = math.degrees(theta) % 360
-        if aprendida:
-            self.ultima_decisao = "locked_learned"
-            self._log({"lock_fallback": {"learned_deg": round(graus, 1), "n_free": self.direcao.contar(agora),
-                                         "locked_deg": round(graus, 1)}})
-        else:
-            self.ultima_decisao = decisao
-        return graus
+        self.ultima_decisao = "locked"
+        return math.degrees(theta) % 360
 
     def _registrar_direcoes(self, agora: float) -> None:
         livre = self.direcao.decidir(agora)
@@ -270,17 +237,14 @@ class Regra:
         if theta is None and tv is not None:
             theta = self.direcao.decidir(agora, excluir=(tv[0], TV_SETOR_GRAUS))
             excluida = theta is not None
-        aprendida = False
-        if theta is None:
-            theta = self._theta_aprendida(agora)
-            aprendida = theta is not None
         ok = theta is not None and (self.trava.travar(theta, tv[0], tv[1]) if tv is not None
                                     else self.trava.travar(theta))
         if not ok:
             self.ultima_decisao = "lock_failed"
             return None
+        self.ultima_decisao = "locked_tv_excluded" if excluida else "locked"
         self.dois_feixes_ativo = True
-        return self._travou(theta, agora, aprendida, "locked_tv_excluded" if excluida else "locked")
+        return math.degrees(theta) % 360
 
     def resposta_acabou(self) -> None:
         """The first answer ended (mic reopened, or the word cut her): release the lock, unless it is a whole-conversation one."""
