@@ -186,6 +186,24 @@ class TestRegra(unittest.TestCase):
         self.assertIsNone(r.palavra(10.0))
         self.assertFalse(self.trava.travado)
 
+    def test_no_fallback_when_learned_direction_is_in_tv_sector(self):
+        for dois in (False, True):  # the guard applies wherever a TV direction is known
+            linhas = []
+            trava = doa.TravaFeixe(self.link, log=lambda m: None, relogio=lambda: 10.0)
+            r = doa.Regra(self._com_duas_leituras(), trava, ligada=lambda: True, dois_feixes=lambda d=dois: d,
+                          tv=lambda: (rad(200), rad(45)), aprendida=lambda: 220.0, log=linhas.append)  # 20 deg from the TV
+            self.assertIsNone(r.palavra(10.0))
+            self.assertFalse(trava.travado)
+            self.assertEqual(r.ultima_decisao, "lock_failed")
+            self.assertEqual(linhas, [{"lock_fallback_skipped": {"reason": "tv_sector", "learned_deg": 220.0,
+                                                                 "n_free": 2}}])
+        self.assertEqual(self.link.escritas, [])
+
+    def test_fallback_outside_the_tv_sector_still_locks(self):
+        r = doa.Regra(self._com_duas_leituras(), self.trava, ligada=lambda: True, tv=lambda: (rad(100), rad(45)),
+                      aprendida=lambda: 200.0)
+        self.assertAlmostEqual(r.palavra(10.0), 200, delta=0.5)
+
     def test_fallback_respects_the_beam_lock_switch(self):
         r = doa.Regra(self._com_duas_leituras(), self.trava, ligada=lambda: False, aprendida=lambda: 200.0)
         self.assertIsNone(r.palavra(10.0))

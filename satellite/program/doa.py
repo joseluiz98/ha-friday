@@ -226,11 +226,20 @@ class Regra:
 
     def _theta_aprendida(self, agora: float):
         """The learned direction (radians) when the word gave fewer than MIN_AMOSTRAS readings; None otherwise (enough
-        readings that do not agree keep today's behaviour: no lock)."""
+        readings that do not agree keep today's behaviour: no lock). Never toward the TV: a learned direction inside the
+        TV sector (`tv()` known, TV_SETOR_GRAUS) is skipped with a `lock_fallback_skipped` log, as today (no lock)."""
         if self.direcao.contar(agora) >= MIN_AMOSTRAS:
             return None
         graus = self._aprendida()
-        return None if graus is None else math.radians(graus) % (2 * math.pi)
+        if graus is None:
+            return None
+        theta = math.radians(graus) % (2 * math.pi)
+        tv = self._tv()
+        if tv is not None and _dif_graus(theta, tv[0]) <= TV_SETOR_GRAUS:  # same sector test as the two-beam retry
+            self._log({"lock_fallback_skipped": {"reason": "tv_sector", "learned_deg": round(graus % 360, 1),
+                                                 "n_free": self.direcao.contar(agora)}})
+            return None
+        return theta
 
     def _travou(self, theta: float, agora: float, aprendida: bool, decisao: str) -> float:
         graus = math.degrees(theta) % 360
