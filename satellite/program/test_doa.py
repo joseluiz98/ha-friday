@@ -152,6 +152,52 @@ class TestRegra(unittest.TestCase):
         r.conversa_fechou()
         self.assertFalse(self.trava.travado)
 
+    def _com_duas_leituras(self):
+        d = doa.Direcao()
+        for t in (9.6, 9.8):  # 2 readings: below MIN_AMOSTRAS (3)
+            d.alimentar(t, rad(45))
+        return d
+
+    def test_lock_falls_back_to_learned_direction_with_few_readings(self):
+        linhas = []
+        r = doa.Regra(self._com_duas_leituras(), self.trava, ligada=lambda: True, aprendida=lambda: 200.0,
+                      log=linhas.append)
+        self.assertAlmostEqual(r.palavra(10.0), 200, delta=0.5)  # degrees for the ring
+        self.assertTrue(self.trava.travado)
+        self.assertAlmostEqual(math.degrees(self.trava.theta_a) % 360, 200, delta=0.5)
+        self.assertEqual(r.ultima_decisao, "locked_learned")
+        self.assertEqual(linhas, [{"lock_fallback": {"learned_deg": 200.0, "n_free": 2, "locked_deg": 200.0}}])
+
+    def test_no_fallback_without_learned_direction(self):
+        linhas = []
+        for aprendida in (None, lambda: None):
+            kw = {} if aprendida is None else {"aprendida": aprendida}
+            r = doa.Regra(self._com_duas_leituras(), self.trava, ligada=lambda: True, log=linhas.append, **kw)
+            self.assertIsNone(r.palavra(10.0))
+            self.assertFalse(self.trava.travado)
+            self.assertEqual(r.ultima_decisao, "lock_failed")
+        self.assertEqual((linhas, self.link.escritas), ([], []))
+
+    def test_no_fallback_when_the_readings_are_enough_but_scattered(self):
+        d = doa.Direcao()
+        for t, g in ((9.0, 0), (9.2, 120), (9.4, 240)):  # 3 readings, no agreement: as today, no lock
+            d.alimentar(t, rad(g))
+        r = doa.Regra(d, self.trava, ligada=lambda: True, aprendida=lambda: 200.0)
+        self.assertIsNone(r.palavra(10.0))
+        self.assertFalse(self.trava.travado)
+
+    def test_fallback_respects_the_beam_lock_switch(self):
+        r = doa.Regra(self._com_duas_leituras(), self.trava, ligada=lambda: False, aprendida=lambda: 200.0)
+        self.assertIsNone(r.palavra(10.0))
+        self.assertFalse(self.trava.travado)
+
+    def test_two_beam_word_with_few_readings_locks_on_the_learned_direction(self):
+        r = doa.Regra(self._com_duas_leituras(), self.trava, ligada=lambda: True, dois_feixes=lambda: True,
+                      tv=lambda: (rad(10), rad(45)), aprendida=lambda: 200.0)
+        self.assertAlmostEqual(r.palavra(10.0), 200, delta=0.5)
+        self.assertTrue(r.dois_feixes_ativo)
+        self.assertEqual(r.ultima_decisao, "locked_learned")
+
 
 if __name__ == "__main__":
     unittest.main()

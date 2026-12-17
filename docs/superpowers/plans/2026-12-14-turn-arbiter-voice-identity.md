@@ -580,16 +580,16 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
 - [ ] **Step 3:** House side: confirm `friday_notices.yaml` already pushes every `friday_notice` (it does today); no
   change.
 
-### Task 15: Beam lock fallback (model: sonnet)
+### Task 15: Beam lock fallback (model: sonnet) — DONE (Progress log 17/12)
 
 **Files:**
 - Modify: `satellite/program/friday_satelite.py` (`_travar_na_palavra` ~530–560), `satellite/program/doa.py` if the
   decision lives there.
 - Test: `satellite/program/test_doa.py` (or the test covering the lock)
 
-- [ ] **Step 1: Failing test** `test_lock_falls_back_to_learned_direction_with_few_readings` (2 readings, θL known →
+- [x] **Step 1: Failing test** `test_lock_falls_back_to_learned_direction_with_few_readings` (2 readings, θL known →
   locks at θL, logs `lock_fallback`), `test_no_fallback_without_learned_direction`.
-- [ ] **Step 2:** Implement; run the satellite suite; commit `fix(satellite): lock on the learned direction when the
+- [x] **Step 2:** Implement; run the satellite suite; commit `fix(satellite): lock on the learned direction when the
   wake word gives too few readings`.
 
 ## Phase D: labelling page
@@ -1113,3 +1113,11 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   - Essentials backup: also copies `state/speaker-gate/learned/` (owner, 17/12). Notices use the HA area name as
     written (owner, 17/12).
   - Measurement data kept on the VM (no audio): `/srv/nobackup/tmp-cache/wake-judge/`, `/srv/nobackup/tmp-cache/voice-check/`.
+- **Task 15 (17/12), beam lock fallback.** "Too few readings" is the existing `doa.MIN_AMOSTRAS = 3` speech readings in
+  `JANELA_DECISAO_S` (1.5 s) of the free beam, counted with `Direcao.contar` (no new constant). In `doa.Regra.palavra`
+  (one-beam path and the two-beam path, after the TV-sector retry) a word with fewer than 3 readings and a known θL
+  (`FeixeEscuta.theta_deg`, through `_direcao_aprendida`: None when the listening beam is off or nothing is learned)
+  locks the beam at θL, `ultima_decisao` = `locked_learned`, and a `{"lock_fallback": {learned_deg, n_free,
+  locked_deg}}` line is logged. Three or more readings that disagree keep today's result (no lock); the Beam lock switch
+  still wins (off = no lock). Open for the owner: no guard against a θL that sits inside the TV sector in the two-beam
+  path (as today's code never tests θL against the TV); and the fallback does not run when the listening beam is off.

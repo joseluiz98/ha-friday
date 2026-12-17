@@ -174,7 +174,7 @@ class Satelite:
         self._fim_payload, self._reaim_ativo = None, False
         self.doa_regra = doa.Regra(self.doa_livre, self.doa_trava, ligada=lambda: bool(self.cfg.get("beam_lock", True)),
                                    dois_feixes=lambda: self._dois_feixes_pedido, tv=self._tv_cfg,
-                                   processada=self.doa_dir) \
+                                   processada=self.doa_dir, aprendida=self._direcao_aprendida, log=self._log_doa) \
             if self.xvf is not None else None
         print(json.dumps({"two_beam_config": cfgmod.resumo_dois_feixes(self.cfg, self.placa)}), flush=True)
         camada = placa.montar(self.placa, link=self.xvf)
@@ -536,6 +536,12 @@ class Satelite:
             print(json.dumps(m), flush=True)
         else:
             print(json.dumps({"doa": m}), flush=True)
+
+    def _direcao_aprendida(self):
+        """The learned listening direction (degrees), or None: no listening beam here, the switch is off, or none learned."""
+        if not self._escuta_on():
+            return None
+        return self.feixe.theta_deg
 
     def _tv_cfg(self):
         az = self.cfg.get("tv_azimuth_deg")
