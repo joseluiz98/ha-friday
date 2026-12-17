@@ -107,12 +107,26 @@ Limits:
 
 | Journal line | What it holds |
 |---|---|
-| `wake_direction` | Number of polls, number of readings (`n_free`), circular mean, result (locked or the reason for no lock). Since 04/12. |
+| `wake_direction` | Number of polls, number of readings (`n_free`), circular mean of the decision (`free_deg`), result (locked or the reason for no lock), and the poll list (`poll_log`). Since 04/12. |
 | `two_beam_config` | Mode on or off, TV direction, `why_not`. Each start. |
-| `two_beam_reaim` | Old and new direction of beam A, number of polls. |
+| `two_beam_reaim` | Old and new direction of beam A, number of polls, and the poll list (`poll_log`). |
 | `two_beam_summary` | Lock time (`lock_s`) and release reason at the end of a conversation. |
 
-The journal does not keep each poll. Then the logs cannot separate the wake word from TV speech (§9, item 5).
+Poll list (`poll_log`, 17/12):
+
+- `poll_log` holds each poll of the decision window. The window of `wake_direction` is the last 1.5 s. The window of a re-aim is the last 0.6 s.
+- Each poll is `[ms, deg, energy]`. `ms` is the time from the decision (0 or negative). `deg` is the free-beam direction. `energy` is the free-beam speech energy.
+- A poll with energy 0 is listed. It is not a reading.
+- `deg` is `null` if the board gave no direction. `energy` has 3 significant digits.
+- The list has about 10 polls for a wake word. It holds numbers only, no audio.
+- `free_mean_deg` (in `wake_direction`) is the circular mean of all readings of the window. It is `null` with no reading.
+- With 1 or 2 readings, `free_mean_deg` shows where they pointed. `free_deg` stays `null` below 3 readings.
+- In a `two_beam_reaim` caused by the wake word (`cause`), the list is the free-beam window of that word.
+
+Summary of a conversation with no lock (`pi_unlocked`, 17/12):
+
+- `lock_s` is 0 and `release` is `null`.
+- Before this, the summary repeated the lock time and release reason of the previous lock.
 
 ## 9. Open items
 
@@ -120,5 +134,5 @@ The journal does not keep each poll. Then the logs cannot separate the wake word
 2. **Evaluate the TV sector again** (owner, 17/12). Compare our TV direction learning (and PR #66) with the literature: Amazon learns all sources from how often each beam wins, and tells media from people because media does not move.
 3. **Lock on θL when there are too few readings.** Not in v0.5.0. The work is kept on branch `feat/doa-lock-fallback` (owner, 17/12). Measured risk: it would act on about 46% of wake words with a target that is a median of 39° from the caller.
 4. **Re-aim or release during the request.** Not in the code. If it is added: release to factory auto-select (not re-aim), require 5 or more polls over 1 s or more while the Pi detects speech, and only with a TV direction.
-5. **Log each poll** (time, direction, energy) of the wake window and of a re-aim window. Without it, the logs cannot separate the wake word from the TV.
-6. **Why the free beam gives fewer than 3 readings on 46% of wake words.** A 2.0 s window gives 3 readings on only 25 of 159.
+5. **Why the free beam gives fewer than 3 readings on 46% of wake words.** A 2.0 s window gives 3 readings on only 25 of 159.
+   The `poll_log` of §8 (since 17/12) shows where each poll fell.

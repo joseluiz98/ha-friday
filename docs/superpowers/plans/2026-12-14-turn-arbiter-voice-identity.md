@@ -1186,3 +1186,10 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   the draw may bring back a clip that was skipped; the page cannot be seen here (no browser): the layout is checked by
   tests of the pure helpers and a render smoke test, not by eye.
 
+- **DoA log fixes (17/12, owner-approved):** (1) `TravaFeixe.nova_conversa()` (called at each wake word by
+  `Regra.palavra`) clears `travada_desde`, `motivo_soltura` and `soltada_em`, and `two_beam_summary` reports
+  `release: null` with `lock_s: 0` when the conversation never locked (no more stale values from the previous lock);
+  (2) `doa.py` module docstring rewritten to the free-beam source, about 6 Hz, one-beam release after her first answer and
+  two-beam lock for the whole conversation; (3) `poll_log` (`[ms, deg, energy]` per poll of the decision window) in
+  `wake_direction` and `two_beam_reaim`, and `free_mean_deg` in `wake_direction`. Page `direction-of-arrival.md` §8 and
+  §9 (item 5 done) updated. No change to the beam lock behaviour.

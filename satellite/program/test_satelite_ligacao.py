@@ -1837,6 +1837,21 @@ class TestXvf3800Trava(TestXvf3800):
         self.assertIn("read_failures", log)
         self.assertEqual(log["read_failures"], 0)
 
+    async def test_wake_direction_lists_the_polls_of_the_window_and_the_mean_of_few_readings(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        s.doa_livre.alimentar(agora - 1.0, None, bruto=(fs.math.radians(10), 0.0))     # no energy: not a reading
+        s.doa_livre.alimentar(agora - 0.5, fs.math.radians(100), bruto=(fs.math.radians(100), 0.04321))
+        s.doa_livre.alimentar(agora - 0.2, fs.math.radians(110), bruto=(fs.math.radians(110), 2.0))
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertEqual(log["n_free"], 2)
+        self.assertIsNone(log["free_deg"])  # fewer than 3 readings: no decision ...
+        self.assertAlmostEqual(log["free_mean_deg"], 105.0, delta=0.1)  # ... but the mean of the two is logged
+        self.assertEqual([p[1:] for p in log["poll_log"]], [[10.0, 0.0], [100.0, 0.0432], [110.0, 2.0]])
+        offsets = [p[0] for p in log["poll_log"]]
+        self.assertTrue(all(-1500 <= o <= 0 for o in offsets) and offsets == sorted(offsets))
+
     async def test_read_failures_count_the_usb_failures_since_the_last_word(self):
         s = self._novo_satelite_xvf()
         self.link.falhas_leitura = getattr(self.link, "falhas_leitura", 0) + 2  # after construction: 2 new failures
@@ -2086,6 +2101,52 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertEqual(len(F.conexoes), n)
         self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 300, delta=1)
         self.assertEqual(next(l["two_beam_reaim"]["cause"] for l in linhas if "two_beam_reaim" in l), "wake_word")
+
+    async def test_reaim_lines_carry_the_polls_that_backed_them(self):
+        s, _ = self._conversa()
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        t = fs.time.monotonic()
+        for dt in (0.3, 0.2, 0.1, 0.0):
+            s.reaponta.alimentar(t - dt, fs.math.radians(120), 2.0)
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s._ciclo_doa(t)
+            await asyncio.sleep(0)  # the re-aim runs on the loop, after the poll thread decided
+        ev = next(l["two_beam_reaim"] for l in self._linhas(buf.getvalue()) if "two_beam_reaim" in l)
+        self.assertEqual((ev["cause"], ev["polls"]), ("follow_up", 4))
+        self.assertEqual(ev["poll_log"], [[-300, 120.0, 2.0], [-200, 120.0, 2.0], [-100, 120.0, 2.0], [0, 120.0, 2.0]])
+        # the word said over her answer: the log is the free beam's window
+        s.evento("ela_comecou")
+        agora = fs.time.monotonic()
+        s.doa_livre._amostras.clear(); s.doa_livre._polls.clear()
+        for dt in (0.6, 0.4, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(300), bruto=(fs.math.radians(300), 1.5))
+        linhas = self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
+        ev = next(l["two_beam_reaim"] for l in linhas if "two_beam_reaim" in l)
+        self.assertEqual(ev["cause"], "wake_word")
+        self.assertEqual([p[1:] for p in ev["poll_log"]], [[300.0, 1.5]] * 3)
+
+    async def test_unlocked_conversation_after_a_locked_one_reports_no_lock(self):
+        s, _ = self._conversa()
+        s.doa_trava.soltar("ceiling90")
+        s.doa_trava.soltada_em = s.doa_trava.travada_desde + 5.0  # the first conversation held its lock for 5 s
+        primeiro = next(l["two_beam_summary"] for l in self._imprimindo(lambda: s.evento("botao", "vermelho"))
+                        if "two_beam_summary" in l)
+        self.assertEqual((primeiro["lock_s"], primeiro["release"]), (5.0, "ceiling90"))
+        # second conversation: the free beam has no readings, so the word does not lock (`pi_unlocked`)
+        s.doa_livre._amostras.clear(); s.doa_livre._polls.clear()
+        F.mensagens.clear()
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s.evento("palavra", dict(self.PALAVRA))
+            s.evento("conectou")
+        modo = next(l["two_beam_mode"] for l in self._linhas(buf.getvalue()) if "two_beam_mode" in l)
+        self.assertEqual(modo["mode"], "pi_unlocked")
+        segundo = next(l["two_beam_summary"] for l in self._imprimindo(lambda: s.evento("botao", "vermelho"))
+                       if "two_beam_summary" in l)
+        self.assertEqual((segundo["lock_s"], segundo["release"]), (0.0, None))
 
     async def test_wake_word_reaim_ignores_the_processed_doa_and_a_direction_near_beam_a(self):
         s, _ = self._conversa()  # beam A at 45

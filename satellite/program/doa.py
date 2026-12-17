@@ -1,17 +1,26 @@
-"""DOA v0 do XVF3800: direção de quem disse a palavra e trava de feixe (spec 2026-11-17-xvf3800-support).
+"""DoA do XVF3800: direção de quem disse a palavra e trava de feixe (spec 2026-11-17-xvf3800-support).
 
-Leitura: `AUDIO_MGR_SELECTED_AZIMUTHS[0]` (radianos; NaN quando nenhum feixe tem fala) a ~8 Hz, buffer de 3 s. A palavra é
-reconhecida depois que termina, por isso a direção é a média circular das amostras com fala do último 1,5 s; só vale
-com ≥ 3 amostras e ≥ 70% delas a até 30° da média (melhor não travar do que travar na TV).
+Fonte (desde 04/12, commit 0407332): o feixe livre, `AEC_AZIMUTH_VALUES[2]` (radianos). Uma leitura só vale quando o feixe
+livre tem energia de fala (`AEC_SPENERGY_VALUES[2] > 0`); sem energia a amostra é silêncio (None). A leitura contínua
+roda a cerca de 6 Hz de verdade (cada passada faz três leituras USB; os 8 Hz do `PERIODO_LEITURA_S` são só o teto), com
+buffer de 3 s. A palavra é reconhecida depois que termina, por isso a direção é a média circular das leituras do último
+1,5 s; só vale com ≥ 3 leituras e ≥ 70% delas a até 30° da média (melhor não travar do que travar na TV). O feixe
+processado (`AUDIO_MGR_SELECTED_AZIMUTHS[0]`, a fonte antiga) só alimenta o diário (`processed_deg`).
 
-Regra (dono, 17/11; a mesma do projeto ESPHome da comunidade, revista em 21/11): trava na palavra e fica travada durante
-a primeira troca (o pedido E a resposta dela, nos dois canais); solta quando a primeira resposta termina (o microfone
-reabre ou a palavra a corta: `resposta_acabou`); no resto da conversa vale o comportamento de fábrica (segue quem anda).
+Regra (dono, 17/11; a do projeto ESPHome da comunidade, revista em 21/11 e em 28/11): trava na palavra.
+- Um feixe (v0): fica travado durante a primeira troca (o pedido E a resposta dela, nos dois canais) e solta quando a
+  primeira resposta termina (o microfone reabre ou a palavra a corta: `resposta_acabou`); no resto da conversa vale o
+  comportamento de fábrica (segue quem anda).
+- Dois feixes (MK2, desde 28/11): a trava dura a conversa inteira (`resposta_acabou` não solta); o teto de 90 s é renovado
+  a cada fala de quem chamou (`renovar`), então uma trava pode passar de 90 s.
 Solta também ao fechar a conversa, em erro, no teto de 90 s e na partida do programa (xvf_link.apply_startup).
 Travar = `AEC_FIXEDBEAMSAZIMUTH_VALUES [θ, θ]` → `AEC_FIXEDBEAMSONOFF 1` → canal 1 do feixe travado (`AUDIO_MGR_OP_R
 7 0`, seguro qualquer que seja o comportamento do auto-select) → canal 0, o da conversa, também (`AUDIO_MGR_OP_L 6 0`,
 feixe focado processado 0), conferido por leitura; se a placa não confirmar `6 0`, o canal 0 volta a `8 0` e a trava
 segue só no canal 1. Soltar = `AEC_FIXEDBEAMSONOFF 0` → `AUDIO_MGR_OP_R 7 3` → `AUDIO_MGR_OP_L 8 0`.
+
+Diário (17/12): `wake_direction` e `two_beam_reaim` levam `poll_log`, a lista das leituras da janela de decisão
+(`[ms desde a decisão, azimute livre em graus, energia livre]`), sem áudio.
 """
 import collections
 import json
@@ -40,18 +49,50 @@ def _dif_graus(a: float, b: float) -> float:
     return min(d, 360 - d)
 
 
+def registro_polls(polls, agora: float) -> list:
+    """Journal form of polls `(t, azimuth rad or None, energy or None)`: `[ms from `agora`, azimuth deg or None, energy
+    (3 significant digits) or None]`. Numbers only, JSON-safe (NaN becomes None)."""
+    out = []
+    for t, az, e in polls:
+        graus = None if az is None or math.isnan(az) else round(math.degrees(az), 1) % 360
+        en = None if e is None or not math.isfinite(e) else float(f"{e:.3g}")
+        out.append([round((t - agora) * 1000), graus, en])
+    return out
+
+
 class Direcao:
     def __init__(self, janela_s: float = JANELA_BUFFER_S):
         self._amostras = collections.deque()
+        self._polls = collections.deque()  # every poll, for the journal: (t, raw azimuth or None, energy or None)
         self._janela = janela_s
         self._lock = threading.Lock()
 
-    def alimentar(self, t: float, az_rad) -> None:
+    def alimentar(self, t: float, az_rad, bruto=None) -> None:
+        """`bruto` = (raw azimuth, energy) of the same poll, kept only for the journal (`polls`); without it the poll is
+        logged with the azimuth given here and no energy."""
         fala = az_rad is not None and not (isinstance(az_rad, float) and math.isnan(az_rad))
+        az_b, e_b = (az_rad, None) if bruto is None else bruto
         with self._lock:
             self._amostras.append((t, float(az_rad) if fala else None))
+            self._polls.append((t, None if az_b is None else float(az_b), None if e_b is None else float(e_b)))
             while self._amostras and self._amostras[0][0] < t - self._janela:
                 self._amostras.popleft()
+            while self._polls and self._polls[0][0] < t - self._janela:
+                self._polls.popleft()
+
+    def polls(self, agora: float, janela_s: float = JANELA_DECISAO_S) -> list:
+        """Journal list of the polls in [agora - janela_s, agora] (see `registro_polls`)."""
+        with self._lock:
+            na_janela = [p for p in self._polls if agora - janela_s <= p[0] <= agora]
+        return registro_polls(na_janela, agora)
+
+    def media(self, agora: float, janela_s: float = JANELA_DECISAO_S):
+        """Circular mean (radians) of the speech samples in the window, whatever their number or spread; None with none."""
+        with self._lock:
+            az = [a for t, a in self._amostras if a is not None and agora - janela_s <= t <= agora]
+        if not az:
+            return None
+        return math.atan2(sum(math.sin(a) for a in az), sum(math.cos(a) for a in az))
 
     def contar(self, agora: float, janela_s: float = JANELA_DECISAO_S) -> int:
         """Speech samples (not None) in [agora - janela_s, agora]."""
@@ -82,6 +123,7 @@ class Reaponta:
     def __init__(self):
         self._polls = collections.deque(maxlen=16)
         self.ultimo_polls = 0  # how many polls backed the last positive decision (for `two_beam_reaim`)
+        self.ultimo_log = []  # the polls that decision looked at, in journal form (`registro_polls`)
 
     def alimentar(self, t: float, az_livre, e_livre) -> None:
         self._polls.append((t, az_livre, e_livre))
@@ -103,6 +145,7 @@ class Reaponta:
         if theta_t is not None and _dif_graus(media, theta_t) < REAPONTA_DISTANCIA_GRAUS:
             return None
         self.ultimo_polls = len(validas)
+        self.ultimo_log = registro_polls(ultimas, agora)
         return media
 
 
@@ -114,6 +157,12 @@ class TravaFeixe:
         self.theta_a, self.theta_t = None, None
         self.travada_desde, self.motivo_soltura = None, None
         self.soltada_em = None  # when the beams were last released (the lock duration ends there, not at the close)
+
+    def nova_conversa(self) -> None:
+        """A new conversation starts: forget the previous lock's start, release time and reason, so a conversation that
+        does not lock reports no lock (`two_beam_summary`). A live lock is left alone."""
+        if not self.travado:
+            self.travada_desde, self.motivo_soltura, self.soltada_em = None, None, None
 
     def _sufixo_tv(self) -> str:
         return "" if self.theta_t is None else f", beam_t_deg={math.degrees(self.theta_t) % 360:.0f}"
@@ -143,7 +192,7 @@ class TravaFeixe:
         self._log(f"trava de feixe: travada em {math.degrees(theta_a) % 360:.0f}°{self._sufixo_tv()}")
         return True
 
-    def reapontar(self, theta_a: float, causa: str = "follow_up", polls: int = 0) -> bool:
+    def reapontar(self, theta_a: float, causa: str = "follow_up", polls: int = 0, poll_log=None) -> bool:
         """Re-aim beam A only: rewrite the azimuth pair [θa, current θt]; the TV beam stays."""
         if not self.travado:
             return False
@@ -153,10 +202,11 @@ class TravaFeixe:
         if ok:
             antes = self.theta_a
             self.theta_a = theta_a
-            self._log({"two_beam_reaim": {"cause": causa,
-                                          "from_deg": round(math.degrees(antes) % 360, 1),
-                                          "to_deg": round(math.degrees(theta_a) % 360, 1),
-                                          "polls": polls}})
+            evento = {"cause": causa, "from_deg": round(math.degrees(antes) % 360, 1),
+                      "to_deg": round(math.degrees(theta_a) % 360, 1), "polls": polls}
+            if poll_log is not None:
+                evento["poll_log"] = poll_log
+            self._log({"two_beam_reaim": evento})
         return ok
 
     def renovar(self) -> None:
@@ -197,12 +247,13 @@ class Regra:
         self.processada = processada
         self.dois_feixes_ativo = False
         self.ultima_decisao = ""
-        self.ultima_direcao = {}  # {"free_deg", "n_free", "n_free_2s", "n_polls", "processed_deg"} from the last word that tried to decide
+        self.ultima_direcao = {}  # {"free_deg", "free_mean_deg", "n_free", "n_free_2s", "n_polls", "poll_log", "processed_deg"} from the last word that tried to decide
         self.ocupada = False  # the TV calibration owns the board: no lock on a wake word meanwhile
 
     def palavra(self, agora: float):
         """Na palavra: trava se a direção for consistente; devolve os graus para o anel."""
         self.ultima_direcao = {}  # reset first: a word that does not try to decide must not carry the previous log
+        self.trava.nova_conversa()  # and a new conversation starts with no memory of the previous lock
         if self.ocupada:
             self.ultima_decisao = "board_busy"
             return None
@@ -220,12 +271,15 @@ class Regra:
 
     def _registrar_direcoes(self, agora: float) -> None:
         livre = self.direcao.decidir(agora)
+        media = self.direcao.media(agora)
         proc = self.processada.decidir(agora) if self.processada is not None else None
         self.ultima_direcao = {
             "free_deg": None if livre is None else round(math.degrees(livre) % 360, 1),
             "n_free": self.direcao.contar(agora),
             "n_free_2s": self.direcao.contar(agora, 2.0),
             "n_polls": self.direcao.contar_leituras(agora),
+            "free_mean_deg": None if media is None else round(math.degrees(media) % 360, 1),
+            "poll_log": self.direcao.polls(agora),
             "processed_deg": None if proc is None else round(math.degrees(proc) % 360, 1),
         }
 
@@ -322,7 +376,7 @@ def ler_continuo(link, direcao: Direcao, parar: threading.Event, relogio=time.mo
         az_livre = az[2] if az and len(az) > 2 else None
         e_livre = e[2] if e and len(e) > 2 else None
         if livre is not None:
-            livre.alimentar(t, az_livre if e_livre is not None and e_livre > 0 else None)
+            livre.alimentar(t, az_livre if e_livre is not None and e_livre > 0 else None, bruto=(az_livre, e_livre))
         if ativo is None or not ativo():
             continue
         if energia is not None:

@@ -614,14 +614,15 @@ class Satelite:
             return
         theta = self.reaponta.decidir(t, trava.theta_a, trava.theta_t)
         if theta is not None:  # `_reapontar` closes the window (one re-aim per window), after re-checking it on the loop
-            self.loop.call_soon_threadsafe(self._reapontar, theta, self.reaponta.ultimo_polls, "follow_up")
+            self.loop.call_soon_threadsafe(self._reapontar, theta, self.reaponta.ultimo_polls, "follow_up",
+                                           self.reaponta.ultimo_log)
 
-    def _reapontar(self, theta, polls, causa):
+    def _reapontar(self, theta, polls, causa, poll_log=None):
         if causa == "follow_up" and not self._reaim_ativo:  # a turn began (or the window closed) since the poll decided
             return
         if causa == "follow_up":
             self._reaim_ativo = False
-        if self.dois_feixes and self.doa_trava.reapontar(theta, causa, polls):
+        if self.dois_feixes and self.doa_trava.reapontar(theta, causa, polls, poll_log):
             self.anel.fixar_direcao(math.degrees(theta) % 360)
 
     def _doa_evento(self, nome):
@@ -636,7 +637,8 @@ class Satelite:
             self.doa_regra.conversa_fechou()
             if ouvido is not None:
                 agora = time.monotonic()
-                release = self.doa_trava.motivo_soltura or "closed"
+                # a conversation that never locked reports no lock: 0 s and no release reason (17/12)
+                release = (self.doa_trava.motivo_soltura or "closed") if desde is not None else None
                 fim = self.doa_trava.soltada_em or agora  # after the 90 s ceiling the lock was already over
                 print(json.dumps(ouvido.fechar(agora, 0.0 if desde is None else max(0.0, fim - desde), release)), flush=True)
             self.dois_feixes, self.ouvido, self._fim_payload, self._reaim_ativo = False, None, None, False
@@ -669,9 +671,10 @@ class Satelite:
         if nome in ("fala_comecou", "conectou"):
             self._commit_historico_sem_turnos_pi()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
-            theta = doa.direcao_da_palavra(self.doa_livre, time.monotonic(), self._tv_cfg(), self.doa_trava.theta_a)
+            agora = time.monotonic()
+            theta = doa.direcao_da_palavra(self.doa_livre, agora, self._tv_cfg(), self.doa_trava.theta_a)
             if theta is not None:
-                self._reapontar(theta, 0, "wake_word")
+                self._reapontar(theta, 0, "wake_word", self.doa_livre.polls(agora))
         if nome == "ela_comecou" and self.cfg.get("no_follow_up_while_music", True):
             asyncio.ensure_future(self._marcar_musica())  # 04/11: assíncrono, fora do laço de captura
         if nome == "ela_parou":

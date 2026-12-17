@@ -387,10 +387,54 @@ class TestDirecaoDaPalavraReaponta(unittest.TestCase):
         self.assertEqual(trava.soltada_em, 191.0)
 
 
+class TestMetricasDaTrava(unittest.TestCase):
+    """17/12 (analysis 1.7): an unlocked conversation must not report the previous lock's duration and release."""
+    def _regra(self, link, relogio):
+        trava = doa.TravaFeixe(link, log=lambda m: None, relogio=relogio)
+        livre = doa.Direcao()
+        for t in (9.0, 9.2, 9.4):
+            livre.alimentar(t, rad(45))
+        return doa.Regra(livre, trava, ligada=lambda: True, dois_feixes=lambda: True), trava
+
+    def test_unlocked_conversation_after_a_lock_has_no_lock_metrics(self):
+        agora = {"t": 10.0}
+        regra, trava = self._regra(Link(), lambda: agora["t"])
+        self.assertIsNotNone(regra.palavra(10.0))
+        agora["t"] = 25.0
+        regra.conversa_fechou()
+        self.assertEqual((trava.travada_desde, trava.motivo_soltura, trava.soltada_em), (10.0, "closed", 25.0))
+        agora["t"] = 60.0
+        self.assertIsNone(regra.palavra(60.0))  # next word: no readings in its window, so no lock
+        self.assertEqual((trava.travada_desde, trava.motivo_soltura, trava.soltada_em), (None, None, None))
+        regra.conversa_fechou()  # closing an unlocked conversation records nothing either
+        self.assertEqual((trava.travada_desde, trava.motivo_soltura, trava.soltada_em), (None, None, None))
+
+    def test_failed_lock_after_a_lock_has_no_lock_metrics(self):
+        agora = {"t": 10.0}
+        link = Link()
+        regra, trava = self._regra(link, lambda: agora["t"])
+        regra.palavra(10.0)
+        regra.conversa_fechou()
+        link.ok = False  # the next lock fails on USB
+        agora["t"] = 60.0
+        for t in (59.0, 59.2, 59.4):
+            regra.direcao.alimentar(t, rad(45))
+        self.assertIsNone(regra.palavra(60.0))
+        self.assertIsNone(trava.travada_desde)
+        self.assertFalse(trava.travado)
+
+    def test_reset_never_touches_a_live_lock(self):
+        trava = doa.TravaFeixe(Link(), log=lambda m: None, relogio=lambda: 10.0)
+        trava.travar(rad(30))
+        trava.nova_conversa()
+        self.assertEqual((trava.travada_desde, trava.travado), (10.0, True))
+
+
 class TestRegraFeixeLivre(unittest.TestCase):
     class Trava:
         def __init__(self): self.travas = []
         def travar(self, theta, *a): self.travas.append(math.degrees(theta) % 360); return True
+        def nova_conversa(self): pass
 
     def _buffers(self, livre_graus, proc_graus, n_livre=4):
         livre, proc = doa.Direcao(), doa.Direcao()
@@ -454,6 +498,82 @@ class TestRegraFeixeLivre(unittest.TestCase):
         r = doa.Regra(livre, self.Trava(), ligada=lambda: True)
         r.palavra(10.0)
         self.assertIsNone(r.ultima_direcao["processed_deg"])
+
+
+class TestRegistroPorLeitura(unittest.TestCase):
+    """17/12: the journal keeps each poll of the decision window: [ms from the decision, free azimuth deg, energy]."""
+    class Parar:
+        def __init__(self, n): self.n = n
+        def wait(self, _):
+            self.n -= 1
+            return self.n < 0
+
+    class LinkRoteiro:
+        """Free beam polls: (azimuth rad, energy) per poll; AEC reads in the order the reader asks for them."""
+        def __init__(self, polls): self.polls, self.i = list(polls), -1
+        def read(self, nome): return [1.0]
+        def read_bounded(self, nome):
+            if nome == "AEC_SPENERGY_VALUES":
+                self.i += 1
+                return [0.0, 0.0, self.polls[self.i][1], 0.0]
+            return [0.0, 0.0, self.polls[self.i][0], 0.0]
+
+    def _ler(self, polls, t0=10.0, passo=0.2):
+        tempos = iter(t0 + passo * i for i in range(len(polls)))
+        livre = doa.Direcao()
+        doa.ler_continuo(self.LinkRoteiro(polls), doa.Direcao(), self.Parar(len(polls)),
+                         relogio=lambda: next(tempos), livre=livre)
+        return livre
+
+    def test_wake_direction_lists_every_poll_with_offset_azimuth_and_energy(self):
+        livre = self._ler([(rad(100), 0.04321), (rad(101), 0.0), (rad(102), 0.5), (rad(103), 1.23456)])
+        r = doa.Regra(livre, doa.TravaFeixe(Link(), log=lambda m: None), ligada=lambda: True)
+        r.palavra(10.6)
+        self.assertEqual(r.ultima_direcao["poll_log"],
+                         [[-600, 100.0, 0.0432], [-400, 101.0, 0.0], [-200, 102.0, 0.5], [0, 103.0, 1.23]])
+        self.assertEqual(r.ultima_direcao["n_free"], 3)  # the zero-energy poll is listed but is not a reading
+
+    def test_polls_outside_the_window_are_not_listed_and_nan_azimuth_is_null(self):
+        livre = self._ler([(rad(10), 1.0), (float("nan"), 1.0), (rad(20), 1.0)], t0=8.0, passo=1.0)
+        log = livre.polls(10.0)  # window 1.5 s: only the polls at 9.0 and 10.0
+        self.assertEqual(log, [[-1000, None, 1.0], [0, 20.0, 1.0]])
+        import json
+        json.dumps(log, allow_nan=False)
+
+    def test_mean_of_the_readings_is_logged_with_fewer_than_three(self):
+        livre = self._ler([(rad(100), 1.0), (rad(110), 1.0)])
+        r = doa.Regra(livre, doa.TravaFeixe(Link(), log=lambda m: None), ligada=lambda: True)
+        self.assertIsNone(r.palavra(10.4))
+        self.assertIsNone(r.ultima_direcao["free_deg"])
+        self.assertAlmostEqual(r.ultima_direcao["free_mean_deg"], 105.0, delta=0.1)
+        self.assertEqual(r.ultima_direcao["n_free"], 2)
+
+    def test_mean_is_null_without_readings(self):
+        livre = self._ler([(rad(100), 0.0), (rad(110), 0.0)])
+        r = doa.Regra(livre, doa.TravaFeixe(Link(), log=lambda m: None), ligada=lambda: True)
+        r.palavra(10.2)
+        self.assertIsNone(r.ultima_direcao["free_mean_deg"])
+        self.assertEqual(len(r.ultima_direcao["poll_log"]), 2)
+
+    def test_plain_buffer_logs_polls_without_energy(self):
+        d = doa.Direcao()
+        d.alimentar(9.8, rad(45))
+        d.alimentar(10.0, None)
+        self.assertEqual(d.polls(10.0), [[-200, 45.0, None], [0, None, None]])
+
+    def test_reaim_window_log_and_the_reaim_line(self):
+        r = doa.Reaponta()
+        for i, e in enumerate((1.0, 2.0, 3.0, 4.0)):
+            r.alimentar(10.0 + i * 0.125, rad(230), e)
+        self.assertIsNotNone(r.decidir(10.375, rad(140), rad(10)))
+        self.assertEqual(r.ultimo_log, [[-375, 230.0, 1.0], [-250, 230.0, 2.0], [-125, 230.0, 3.0], [0, 230.0, 4.0]])
+        logs = []
+        t = doa.TravaFeixe(Link(), log=logs.append, relogio=lambda: 1.0)
+        t.travar(rad(140), rad(10), rad(45))
+        t.reapontar(rad(230), causa="follow_up", polls=4, poll_log=r.ultimo_log)
+        ev = [m for m in logs if isinstance(m, dict)][0]["two_beam_reaim"]
+        self.assertEqual(ev["poll_log"], r.ultimo_log)
+        self.assertEqual(ev["polls"], 4)
 
 
 class TestAprenderTv(unittest.TestCase):
