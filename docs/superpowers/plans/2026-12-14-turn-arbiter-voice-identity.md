@@ -1150,3 +1150,16 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   Outro morador / Visita / TV ou outro aparelho / Ninguém (só ruído) / Não sei; no household names in the repo.
   Tests: `tests/integration/test_labels_panel.py`, `tests/frontend/labels-format.test.mjs`, three more in
   `tests/agents/test_labels.py`.
+- **Task 16b addition (17/12), "Escute e pontue" mode.** Owner request: a round of 10 random clips without a label.
+  Server: `GET /v1/labels/clips?sample=N` (1-50, 400 otherwise) returns N clips drawn with `random.sample` among the
+  ones without a label, after the `kind`/`since` filters, no repeats, fewer when fewer exist, `limit` ignored; the
+  websocket command `friday/labels/list` takes `sample` (1-50) and forwards it. Page: `ListenBatch` in
+  `labels-format.js` (tested) holds the round (index, answers, saved, skipped); one clip at a time with the player, the
+  same four questions, "Salvar e próxima" (off until all four are answered, saves only on the click, locks the buttons
+  without redrawing so the audio is not restarted), "Pular" (saves nothing), progress `3/10`, kind and date/time (no
+  file path, no satellite id), a summary after the last ("N de 10 trechos rotulados."), "Mais 10" and "Voltar", and an
+  empty message when nothing is left. Choices the plan left open: (1) the draw is uniform over the clips, so a kind
+  with more clips shows up more when the filter is "all" (no balancing by kind); (2) a clip skipped in a round can come
+  back in the next draw (it still has no label); (3) the round uses the page's kind filter, not the "só sem rótulo"
+  switch; (4) a failed save keeps the clip and its answers on screen with the error.
+

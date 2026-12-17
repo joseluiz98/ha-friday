@@ -118,6 +118,18 @@ async def test_ws_list_defaults_send_no_filter(hass, hass_ws_client):
     await _stop(hass, entry, agent)
 
 
+async def test_ws_list_sample_is_forwarded_and_bounded(hass, hass_ws_client):
+    agent, entry = await _ready(hass)
+    ws = await hass_ws_client(hass)
+    msg = await _call(ws, "friday/labels/list", sample=10, kind="barred")
+    assert msg["success"] and agent.queries == [{"kind": "barred", "sample": "10"}]
+    for bad in (0, 51, "ten"):
+        msg = await _call(ws, "friday/labels/list", sample=bad)
+        assert msg["success"] is False and msg["error"]["code"] == "invalid_format"
+    assert len(agent.queries) == 1
+    await _stop(hass, entry, agent)
+
+
 async def test_ws_audio_returns_the_wav_bytes(hass, hass_ws_client):
     agent, entry = await _ready(hass)
     ws = await hass_ws_client(hass)

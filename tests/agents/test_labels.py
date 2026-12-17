@@ -246,3 +246,46 @@ def test_limit_is_capped_at_the_maximum(tmp_path):
     # the cap applies after the kind filter, not to the whole list first
     _wav(_acts(tmp_path) / "barrada_20261201_101000.wav")
     assert [c["kind"] for c in lb.list_clips(roots, kind="barred", limit=3)] == ["barred"]
+
+
+async def test_sample_returns_random_unlabelled_clips_without_repeats(aiohttp_client, tmp_path):
+    folder = _acts(tmp_path)
+    for n in range(30):
+        _wav(folder / f"20261201_10{n:02d}00.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    everything = await (await c.get("/v1/labels/clips?limit=1000", headers=AUTH)).json()
+    for clip in everything[:12]:                                   # twelve of the thirty already have a label
+        assert (await c.post("/v1/labels", json={"clip": clip["id"], **ANSWERS}, headers=AUTH)).status == 200
+    open_ids = {x["id"] for x in everything if x["id"] not in {y["id"] for y in everything[:12]}}
+    seen = set()
+    for _ in range(6):
+        got = await (await c.get("/v1/labels/clips?sample=10", headers=AUTH)).json()
+        ids = [x["id"] for x in got]
+        assert len(got) == 10 and len(set(ids)) == 10               # the count asked for, no repeat in one batch
+        assert set(ids) <= open_ids and not any(x["labelled"] for x in got)
+        seen |= set(ids)
+    assert len(seen) > 10                                            # a draw, not always the same ten
+
+
+async def test_sample_is_short_when_few_are_open_and_honours_kind(aiohttp_client, tmp_path):
+    folder = _acts(tmp_path)
+    for n in range(3):
+        _wav(folder / f"20261201_10{n:02d}00.wav")
+    _wav(folder / "barrada_20261201_101000.wav")
+    _wav(folder / "quase_20261201_101100.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    got = await (await c.get("/v1/labels/clips?sample=10", headers=AUTH)).json()
+    assert len(got) == 5 and {x["kind"] for x in got} == {"activation", "barred", "near_miss"}   # kinds mixed
+    only = await (await c.get("/v1/labels/clips?sample=10&kind=barred", headers=AUTH)).json()
+    assert [x["kind"] for x in only] == ["barred"]
+    for clip in got:
+        await c.post("/v1/labels", json={"clip": clip["id"], **ANSWERS}, headers=AUTH)
+    assert await (await c.get("/v1/labels/clips?sample=10", headers=AUTH)).json() == []
+
+
+async def test_sample_bounds(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    assert len(await (await c.get("/v1/labels/clips?sample=50", headers=AUTH)).json()) == 1
+    for bad in ("0", "51", "-1", "ten", "", "2.5"):
+        assert (await c.get(f"/v1/labels/clips?sample={bad}", headers=AUTH)).status == 400, bad

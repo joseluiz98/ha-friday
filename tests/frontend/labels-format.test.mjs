@@ -41,3 +41,51 @@ test("errors are in Portuguese", () => {
   assert.match(errorText({ code: "not_connected" }), /não está conectado/);
   assert.match(errorText({ code: "weird" }), /Não foi possível/);
 });
+
+import { ListenBatch, BATCH_SIZE } from "../../custom_components/friday/frontend/labels-format.js";
+
+const mk = (n) => Array.from({ length: n }, (_, i) => ({ id: String(i + 1), kind: "activation", labelled: false }));
+
+test("a batch is ten clips and shows its progress", () => {
+  assert.equal(BATCH_SIZE, 10);
+  const b = new ListenBatch(mk(10));
+  assert.equal(b.current.id, "1");
+  assert.equal(b.progressText, "1/10");
+  assert.equal(b.done, false);
+});
+
+test("save needs all four answers and nothing is saved before the click", () => {
+  const b = new ListenBatch(mk(3));
+  assert.equal(b.canSave, false);
+  b.answer("who", "owner"); b.answer("for_her", "yes"); b.answer("wake_said", "unknown");
+  assert.equal(b.canSave, false);
+  assert.equal(b.saveMessage(), null);
+  b.answer("whole", "whole");
+  assert.equal(b.canSave, true);
+  assert.deepEqual(b.saveMessage(), { type: "friday/labels/label", clip: "1", who: "owner", for_her: "yes", wake_said: "unknown", whole: "whole" });
+  assert.equal(b.saved, 0);                       // still nothing counted until the server accepted it
+});
+
+test("saved moves on with clean answers; skip moves on and saves nothing", () => {
+  const b = new ListenBatch(mk(3));
+  for (const [k, v] of [["who", "tv"], ["for_her", "no"], ["wake_said", "no"], ["whole", "whole"]]) b.answer(k, v);
+  b.markSaved();
+  assert.equal(b.saved, 1); assert.equal(b.current.id, "2"); assert.equal(b.progressText, "2/3");
+  assert.equal(b.canSave, false);                 // the answers of the first clip do not carry over
+  b.skip();
+  assert.equal(b.saved, 1); assert.equal(b.skipped, 1); assert.equal(b.current.id, "3");
+  b.skip();
+  assert.equal(b.done, true); assert.equal(b.current, null);
+  assert.equal(b.summaryText, "1 de 3 trechos rotulados.");
+});
+
+test("a short or empty batch", () => {
+  assert.equal(new ListenBatch(mk(4)).progressText, "1/4");
+  const none = new ListenBatch([]);
+  assert.equal(none.empty, true); assert.equal(none.done, true);
+});
+
+test("the next batch asks for ten new clips", () => {
+  assert.deepEqual(ListenBatch.request("barred"), { type: "friday/labels/list", sample: 10, kind: "barred" });
+  assert.deepEqual(ListenBatch.request(""), { type: "friday/labels/list", sample: 10 });
+});

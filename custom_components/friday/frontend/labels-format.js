@@ -75,3 +75,42 @@ export function errorText(err) {
     default: return "Não foi possível falar com o servidor.";
   }
 }
+
+export const BATCH_SIZE = 10;
+
+// "Escute e pontue": one batch of clips drawn by the server, answered one at a time. Nothing counts as saved until
+// the page has the server's OK (markSaved); skipping saves nothing.
+export class ListenBatch {
+  constructor(clips) {
+    this.clips = clips;
+    this.index = 0;
+    this.answers = {};
+    this.saved = 0;
+    this.skipped = 0;
+  }
+
+  static request(kind) {
+    const msg = { type: "friday/labels/list", sample: BATCH_SIZE };
+    if (kind) msg.kind = kind;
+    return msg;
+  }
+
+  get empty() { return this.clips.length === 0; }
+  get done() { return this.index >= this.clips.length; }
+  get current() { return this.done ? null : this.clips[this.index]; }
+  get progressText() { return `${Math.min(this.index + 1, this.clips.length)}/${this.clips.length}`; }
+  get canSave() { return !this.done && answersComplete(this.answers); }
+  get summaryText() { return `${this.saved} de ${this.clips.length} trechos rotulados.`; }
+
+  answer(key, value) { this.answers[key] = value; }
+
+  saveMessage() { return this.done ? null : labelMessage(this.current.id, this.answers); }
+
+  markSaved() { this.saved += 1; this._advance(); }
+  skip() { this.skipped += 1; this._advance(); }
+
+  _advance() {
+    this.index += 1;
+    this.answers = {};
+  }
+}

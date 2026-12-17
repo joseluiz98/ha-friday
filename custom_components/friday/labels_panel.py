@@ -35,6 +35,7 @@ WHO = ("owner", "resident2", "visitor", "tv", "nobody", "unknown")
 YES_NO = ("yes", "no", "unknown")
 WHOLE = ("whole", "cut_start", "cut_end", "tv_attached", "unknown")
 MAX_LIMIT = 1000
+MAX_SAMPLE = 50
 MAX_AUDIO_BYTES = 12 * 1024 * 1024  # a websocket message carries the clip: refuse what a page should not hold
 BY_MAX = 64
 
@@ -102,11 +103,13 @@ async def _agent(hass, connection, msg, call):
     vol.Required("type"): "friday/labels/list",
     vol.Optional("kind"): vol.In(KINDS),
     vol.Optional("limit"): vol.All(int, vol.Range(min=1, max=MAX_LIMIT)),
+    vol.Optional("sample"): vol.All(int, vol.Range(min=1, max=MAX_SAMPLE)),
 })
 @websocket_api.async_response
 async def ws_list(hass, connection, msg) -> None:
-    """The clips the server holds, newest first: [{id, kind, sat, at, seconds, labelled}]."""
-    params = {k: str(msg[k]) for k in ("kind", "limit") if k in msg}
+    """The clips the server holds, newest first: [{id, kind, sat, at, seconds, labelled}]. With `sample` (1-50): that
+    many clips with no label, drawn at random by the server (the "Escute e pontue" mode)."""
+    params = {k: str(msg[k]) for k in ("kind", "limit", "sample") if k in msg}
     got = await _agent(hass, connection, msg, lambda c: c.agent_get("/v1/labels/clips", params or None))
     if got is None:
         return

@@ -6,7 +6,9 @@ and stores four answers per clip. This module is the server side:
     GET  /v1/labels/clips?kind=<kind>&since=<iso>&limit=<n>
                                                     -> [{id, kind, sat, at, seconds, labelled}], newest first;
                                                        `labelled` is true when labels.ndjson has a line for the clip;
-                                                       `limit` defaults to 200 and is capped at 1000 (the newest are kept)
+                                                       `limit` defaults to 200 and is capped at 1000 (the newest are kept);
+                                                       `sample=N` (1-50) instead gives N clips drawn at random among the
+                                                       ones with no label yet (fewer if fewer exist; `limit` is ignored)
     GET  /v1/labels/clips/<id>/audio                -> the WAV as it is on disk (audio/wav)
     POST /v1/labels {clip, who, for_her, wake_said, whole, by}
                                                     -> appends one line to <labels>/labels.ndjson
@@ -31,6 +33,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -57,6 +60,7 @@ _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 BY_MAX = 64
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 1000
+MAX_SAMPLE = 50
 _lock = threading.Lock()
 
 
@@ -202,11 +206,18 @@ def labelled_ids(roots: Roots) -> set[str]:
 
 
 def list_clips(roots: Roots, kind: str | None = None, since: float | None = None,
-               limit: int = DEFAULT_LIMIT) -> list[dict]:
-    """Newest first, after the kind and since filters; at most `limit` (never more than MAX_LIMIT)."""
+               limit: int = DEFAULT_LIMIT, sample: int | None = None) -> list[dict]:
+    """Newest first, after the kind and since filters; at most `limit` (never more than MAX_LIMIT).
+
+    With `sample`: that many clips (at most MAX_SAMPLE) drawn at random, without repeats, among the clips with no label
+    yet; the order of the answer is the draw's, not the time's."""
     picked = [c for c, at, _ in _scan(roots) if (kind is None or c["kind"] == kind) and (since is None or at >= since)]
-    picked = picked[:max(1, min(limit, MAX_LIMIT))]
     done = labelled_ids(roots)
+    if sample is not None:
+        open_ = [c for c in picked if c["id"] not in done]
+        drawn = random.sample(open_, min(max(1, sample), MAX_SAMPLE, len(open_)))
+        return [{**c, "labelled": False} for c in drawn]
+    picked = picked[:max(1, min(limit, MAX_LIMIT))]
     return [{**c, "labelled": c["id"] in done} for c in picked]
 
 
@@ -276,6 +287,14 @@ def add_routes(app: web.Application, token: Callable[[], str], roots: Roots | No
                 since = datetime.fromisoformat(request.query["since"]).astimezone().timestamp()
             except ValueError:
                 return web.json_response({"ok": False, "error": "since"}, status=400)
+        sample = None
+        if "sample" in request.query:
+            try:
+                sample = int(request.query["sample"])
+            except ValueError:
+                sample = 0
+            if not 1 <= sample <= MAX_SAMPLE:
+                return web.json_response({"ok": False, "error": "sample"}, status=400)
         limit = DEFAULT_LIMIT
         if "limit" in request.query:
             try:
@@ -284,7 +303,7 @@ def add_routes(app: web.Application, token: Callable[[], str], roots: Roots | No
                 limit = 0
             if limit < 1:
                 return web.json_response({"ok": False, "error": "limit"}, status=400)
-        return web.json_response(await asyncio.to_thread(list_clips, roots_now(), kind, since, limit))
+        return web.json_response(await asyncio.to_thread(list_clips, roots_now(), kind, since, limit, sample))
 
     async def audio(request: web.Request) -> web.StreamResponse:
         if not authorized(request):

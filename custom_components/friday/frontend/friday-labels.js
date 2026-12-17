@@ -1,5 +1,5 @@
 import {
-  KINDS, QUESTIONS, clipTitle, clipSubtitle, labelMessage, answersComplete, nextUnlabelled, base64ToBytes, errorText,
+  KINDS, QUESTIONS, clipTitle, clipSubtitle, labelMessage, answersComplete, nextUnlabelled, base64ToBytes, errorText, kindLabel, ListenBatch,
 } from "./labels-format.js";
 
 // "Rótulos de voz": admin-only page. Lists the clips the server holds, plays one, asks four questions and saves.
@@ -39,6 +39,10 @@ const CSS = `
   .save:disabled { opacity: .45; cursor: default; }
   .msg { margin: 10px 0; color: var(--secondary-text-color); }
   .err { margin: 10px 0; color: var(--error-color, #db4437); }
+  .batch { max-width: 760px; margin: 0 auto; }
+  .actions { display: flex; gap: 12px; margin: 8px 0; }
+  .ghost { background: none; color: inherit; border: 1px solid var(--divider-color); border-radius: 6px; padding: 10px 24px; font: inherit; cursor: pointer; }
+  .ghost:disabled { opacity: .45; cursor: default; }
   .empty { padding: 24px; color: var(--secondary-text-color); }
 `;
 
@@ -59,6 +63,7 @@ class FridayLabels extends HTMLElement {
     this._note = "";
     this._error = "";
     this._saving = false;
+    this._batch = null;
     this._inited = false;
     this.attachShadow({ mode: "open" });
   }
@@ -104,26 +109,92 @@ class FridayLabels extends HTMLElement {
   }
 
   async _select(clip) {
-    this._revoke();
     this._selected = clip;
     this._answers = {};
     this._note = "";
     this._error = "";
+    await this._playClip(clip, () => this._selected?.id === clip.id);
+  }
+
+  // Fetches the clip's audio and builds the blob the player uses; `stillCurrent` says whether the page moved on.
+  async _playClip(clip, stillCurrent) {
+    this._revoke();
     this._audioState = clip ? "loading" : "idle";
     this._render();
     if (!clip) return;
     try {
       const res = await this._hass.callWS({ type: "friday/labels/audio", clip: clip.id });
-      if (this._selected?.id !== clip.id) return; // another clip was picked meanwhile
+      if (!stillCurrent()) return; // another clip was picked meanwhile
       const blob = new Blob([base64ToBytes(res.wav_base64)], { type: res.content_type || "audio/wav" });
       this._audioUrl = URL.createObjectURL(blob);
       this._audioState = "ready";
     } catch (err) {
-      if (this._selected?.id !== clip.id) return;
+      if (!stillCurrent()) return;
       this._audioState = "error";
       this._error = errorText(err);
     }
     this._render();
+  }
+
+  // ---- "Escute e pontue" ----
+  async _startBatch() {
+    this._error = "";
+    this._note = "";
+    try {
+      this._batch = new ListenBatch(await this._hass.callWS(ListenBatch.request(this._kind)));
+    } catch (err) {
+      this._error = errorText(err);
+      this._render();
+      return;
+    }
+    await this._showBatchClip();
+  }
+
+  async _showBatchClip() {
+    const b = this._batch;
+    this._revoke();
+    this._audioState = "idle";
+    this._error = "";
+    if (!b || b.done) { this._render(); return; }
+    const clip = b.current;
+    await this._playClip(clip, () => this._batch === b && b.current?.id === clip.id);
+  }
+
+  async _batchSave() {
+    const b = this._batch;
+    const msg = b?.saveMessage();
+    if (!msg || this._saving) return;
+    this._saving = true;
+    this._error = "";
+    // no re-render: it would restart the audio; only lock the buttons
+    const lock = this.shadowRoot.getElementById("bsave");
+    if (lock) { lock.disabled = true; lock.textContent = "Salvando…"; }
+    const skip = this.shadowRoot.getElementById("bskip");
+    if (skip) skip.disabled = true;
+    try {
+      await this._hass.callWS(msg);
+      this._saving = false;
+      b.markSaved();
+      await this._showBatchClip();
+    } catch (err) {
+      this._saving = false;
+      this._error = errorText(err);
+      this._render();
+    }
+  }
+
+  async _batchSkip() {
+    this._batch.skip();
+    await this._showBatchClip();
+  }
+
+  async _leaveBatch() {
+    this._batch = null;
+    this._revoke();
+    this._audioState = "idle";
+    this._selected = null;
+    this._error = "";
+    await this._load();
   }
 
   async _save() {
@@ -148,7 +219,55 @@ class FridayLabels extends HTMLElement {
     this._render();
   }
 
+  _questionsHtml(answers) {
+    return QUESTIONS.map((q) => `<fieldset><legend>${esc(q.text)}</legend><div class="opts">
+      ${q.options.map(([v, t]) => `<label><input type="radio" name="${q.key}" value="${v}"${answers[q.key] === v ? " checked" : ""}>${esc(t)}</label>`).join("")}
+      </div></fieldset>`).join("");
+  }
+
+  _batchHtml() {
+    const b = this._batch;
+    const err = this._error ? `<div class="err">${esc(this._error)}</div>` : "";
+    const head = `<div class="bar"><h1>Escute e pontue</h1>${b.empty || b.done ? "" : `<span>${esc(b.progressText)}</span><button id="leave">Sair</button>`}</div>`;
+    let body;
+    if (b.empty) {
+      body = `<h2>Nada para pontuar</h2><div class="msg">Não há trechos sem rótulo${this._kind ? " neste tipo" : ""}.</div>${err}
+        <div class="actions"><button class="save" id="back">Voltar</button></div>`;
+    } else if (b.done) {
+      body = `<h2>Fim da rodada</h2><div class="msg">${esc(b.summaryText)}${b.skipped ? ` ${b.skipped} pulado${b.skipped > 1 ? "s" : ""}.` : ""}</div>${err}
+        <div class="actions"><button class="save" id="more">Mais 10</button><button class="ghost" id="back">Voltar</button></div>`;
+    } else {
+      const clip = b.current;
+      const player = this._audioState === "ready" ? `<audio controls autoplay src="${this._audioUrl}"></audio>`
+        : this._audioState === "loading" ? `<div class="msg">Carregando o áudio…</div>` : "";
+      body = `<div class="msg">${esc(b.progressText)} · ${esc(kindLabel(clip.kind))} · ${esc(clipTitle(clip))}</div>${player}${this._questionsHtml(b.answers)}
+        <div class="actions"><button class="save" id="bsave"${b.canSave && !this._saving ? "" : " disabled"}>${this._saving ? "Salvando…" : "Salvar e próxima"}</button>
+        <button class="ghost" id="bskip"${this._saving ? " disabled" : ""}>Pular</button></div>${err}`;
+    }
+    return `<style>${CSS}</style>${head}<div class="batch"><div class="detail">${body}</div></div>`;
+  }
+
+  _renderBatch() {
+    const root = this.shadowRoot;
+    root.innerHTML = this._batchHtml();
+    const on = (id, fn) => { const el = root.getElementById(id); if (el) el.onclick = fn; };
+    on("bsave", () => this._batchSave());
+    on("bskip", () => this._batchSkip());
+    on("more", () => this._startBatch());
+    on("back", () => this._leaveBatch());
+    on("leave", () => this._leaveBatch());
+    root.querySelectorAll("input[type=radio]").forEach((r) => {
+      // no re-render here: it would restart the audio that is playing
+      r.onchange = () => {
+        this._batch.answer(r.name, r.value);
+        const button = root.getElementById("bsave");
+        if (button) button.disabled = !this._batch.canSave || this._saving;
+      };
+    });
+  }
+
   _render() {
+    if (this._batch) { this._renderBatch(); return; }
     const rows = this._visible();
     const sel = this._selected;
     const list = rows.length
@@ -161,12 +280,14 @@ class FridayLabels extends HTMLElement {
       <div class="bar"><h1>Rótulos de voz</h1>
         <select id="kind" aria-label="Tipo de trecho">${KINDS.map(([v, t]) => `<option value="${v}"${v === this._kind ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>
         <label><input type="checkbox" id="open"${this._onlyOpen ? " checked" : ""}> só sem rótulo</label>
+        <button id="listen">Escute e pontue</button>
         <button id="refresh">Atualizar</button></div>
       <div class="main${this._narrow ? " narrow" : ""}"><div class="list">${list}</div><div class="detail">${detail}</div></div>`;
     const root = this.shadowRoot;
     root.getElementById("kind").onchange = (e) => { this._kind = e.target.value; this._load(); };
     root.getElementById("open").onchange = (e) => { this._onlyOpen = e.target.checked; this._render(); };
     root.getElementById("refresh").onclick = () => this._load();
+    root.getElementById("listen").onclick = () => this._startBatch();
     root.querySelectorAll(".row").forEach((b) => { b.onclick = () => this._select(this._clips.find((c) => c.id === b.dataset.id)); });
     root.querySelectorAll("input[type=radio]").forEach((r) => {
       // no re-render here: it would restart the audio that is playing
@@ -183,9 +304,7 @@ class FridayLabels extends HTMLElement {
   _detailHtml(clip) {
     const player = this._audioState === "ready" ? `<audio controls autoplay src="${this._audioUrl}"></audio>`
       : this._audioState === "loading" ? `<div class="msg">Carregando o áudio…</div>` : "";
-    const questions = QUESTIONS.map((q) => `<fieldset><legend>${esc(q.text)}</legend><div class="opts">
-      ${q.options.map(([v, t]) => `<label><input type="radio" name="${q.key}" value="${v}"${this._answers[q.key] === v ? " checked" : ""}>${esc(t)}</label>`).join("")}
-      </div></fieldset>`).join("");
+    const questions = this._questionsHtml(this._answers);
     return `<h2>${esc(clipTitle(clip))}</h2><div class="msg">${esc(clipSubtitle(clip))}</div>${player}${questions}
       <button class="save" id="save"${answersComplete(this._answers) && !this._saving ? "" : " disabled"}>${this._saving ? "Salvando…" : "Salvar"}</button>
       ${this._note ? `<div class="msg">${esc(this._note)}</div>` : ""}${this._error ? `<div class="err">${esc(this._error)}</div>` : ""}`;
