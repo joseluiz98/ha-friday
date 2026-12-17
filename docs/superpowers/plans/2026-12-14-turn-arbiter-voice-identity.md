@@ -631,7 +631,7 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
 
 ## Phase E: acceptance, notes, PR
 
-### Task 17: CPU acceptance and release notes (model: sonnet; runs by the controller)
+### Task 17: CPU acceptance and release notes (model: sonnet; runs by the controller) — Steps 1–3 DONE 17/12 (Step 1 FAILED its criterion, owner decides; Step 4 waits for the whole-branch review)
 
 - [ ] **Step 1 (VM):** two concurrent replays (Task 10 `dialogues` and `guided_tv`) with ECAPA scoring live through the
   server agent and the VM's usual load. Pass = gate verdict latency p99 < 1.0 s, zero CPU fail-opens. Fail → report.
@@ -1193,3 +1193,41 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   two-beam lock for the whole conversation; (3) `poll_log` (`[ms, deg, energy]` per poll of the decision window) in
   `wake_direction` and `two_beam_reaim`, and `free_mean_deg` in `wake_direction`. Page `direction-of-arrival.md` §8 and
   §9 (item 5 done) updated. No change to the beam lock behaviour.
+
+- **Task 17 Step 1 (17/12), CPU acceptance: FAIL (gate verdict p99 1.21 s, 8 deadline expiries; owner decides).** VM
+  (4 cores), 934 s, nothing under `/srv/friday/state` touched, production `friday` container untouched (same start
+  time, 0 restarts, idle). How the branch ran: (a) the branch's server agent `speaker_gate` routes (`add_routes`, not the
+  whole `__main__`) as a host process in a scratch venv from `agents/server/requirements.lock` (Python 3.13), ECAPA from
+  the vault (hash checked), scratch state, profiles enrolled from the 04/12 `voicelock2/vozes`; (b) per set, one throwaway
+  container (`python:3.11-slim` + `voice_gateway/requirements.lock`, `--network host`, default CPU shares) with the branch's
+  real `PortaoDeVoz` fed in REAL TIME, one conversation after another (`dialogues` 40 cases/500 s of audio, `guided_tv`
+  43/679 s; each pass complete at least once), scoring live over HTTP against (a) with `PRAZO_S` 1.0 and the real
+  refine calls; beside it `tools/turn_replay/replay.py` looping the same set on a virtual clock (real Silero 6.2, real
+  `TurnModel`, two threads), heavier than real use. Not exercised: learned-voice collect and the conversation reference.
+  Household audio read only; scratch, image and containers deleted; latencies and CPU cached gzipped in
+  `/srv/nobackup/tmp-cache/task17/` (no audio, no vectors).
+  - CPU of the host: mean 83.6% busy, p95 95.3%, max 98.9%; load1 mean 4.27, max 5.41 on 4 cores.
+  - Gate score call (client round trip, every window), ms: `dialogues` n 421, p50 411, p95 520, **p99 582**, max 1501
+    (1 call over 1 s); `guided_tv` n 293, p50 419, p95 543, **p99 1502**, max 1506 (7 over 1 s); both together n 714,
+    p50 415, p95 532, **p99 1212** (8 over 1 s). The deadline-hook view (`nota`, answers that arrived in time): p50 410,
+    p95 519, p99 579 (n 411) and p50 419, p95 515, p99 596 (n 282).
+  - Fail opens: **8 deadline expiries** (1 + 7: the CPU fail open) and 5 + 24 turns of 69 + 55 that ended `fail_open`
+    (the other turns are the 60 s "unavailable" cascade after a late answer). Each deadline expiry cost one client
+    timeout (1 + 5).
+  - Cause (reconstructed from the timestamps, not a new run): the gateway sends one `refine` per accepted window when a
+    turn ends (about 3.6 per turn: 452 refines, 230 timed out at the client's 1.5 s). `SpeakerGate.refine` holds one
+    lock for a 270–290 ms ECAPA embedding, and every request waits on that lock inside a thread of the agent's default
+    pool (8 threads on this host), so a burst of 8 or more fills the pool and the `score` calls (also `to_thread`)
+    queue behind it. With the pool occupancy simulated at 0 to 7 pending refines the 700 score calls have p99 about
+    570 ms and one call over 1 s; with 8 or more, 7 of 8 calls are over 1 s. Back-to-back conversations with no gap are
+    harsher than the house, but one long accepted turn alone gives 7 refines at once.
+  - The two replays under the same load (31 and 84 passes): `dialogues` split 3–5 of 40 (limit 6), median delay 0.92–1.05 s
+    (limit 0.9 at idle: 0.86 s), p90 1.41–1.69 s (limit 1.45), call median 323–405 ms (245 idle); `guided_tv` split 0–1,
+    `grace_empty` 0. So a full CPU also slows the turn model call by about 1.5x and the dialogue delays.
+  - Not changed: no code touched. Options for the owner: give `refine` (and `collect`) their own small executor or a
+    non-blocking try-lock so they never occupy the score pool; send fewer refines per turn; or accept the fail open (the
+    turn goes through unfiltered). Decision needed before the release.
+- **Task 17 Steps 2–3 (17/12).** `docs/release-notes/v0.5.0.md` rewritten (Task 15 not mentioned; DoA journal fix under
+  Fixes; `direction-of-arrival.md` and `docs/evolution/` under Repository tooling; learned voices at 0.40; "Rótulos de
+  voz" with "Escute e pontue"; 8 promotion gate items; `(#N)` placeholders until the PR exists; the CPU result is a Known
+  limit line to remove if the refine starvation is fixed). `scripts/public_surface.py` OK; `test-all.sh` (`FRIDAY_TEST_DIR=ha-friday-wt-turnarb-t17`) ALL GREEN: integration, agents and tools 1773 passed, 29 skipped; voice gateway 899 tests OK (6 skipped); server tools 34, 82, 31 and 16 OK; satellite image 20 OK.
