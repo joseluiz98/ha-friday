@@ -1063,3 +1063,34 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
     days with 3 or more turns, or a refusal of clusters whose windows come only from turns without a request) is
     needed before Task 13 can ship; also the accept rates for strangers need the owner's view of what a learned voice
     may let through.
+- **Task 13 follow-up 5 (16–17/12), pipeline re-run with real-use inputs: FAIL (TV profiles from night 4).** VM,
+  `nice 15`, `--cpu-shares 128`, no network; household audio read only; scratch deleted.
+  - **Real TV false activations (MK2).** 642 "friday" activations of 21/11–15/12 with ambient audio (25 days), each
+    judged by the local Whisper medium keyword score of Task 11b (cut −8.41; on the 14/12 labels 72/75 calls kept,
+    30/31 TV rejected). **228/642 had no spoken word: 9.1 per day** (some may be calls the judge missed, about 4 % of
+    calls). "Sexta-feira" activations (71) are out: that word has no validated cut. Cross-check from the conversation
+    log (05–15/12, 311 activations with an id): 212 led to a tool call; at most ~8 per day led to no real request.
+  - **Real TV clips through the collection rule** (the 10 s after each no-word activation, from the ambient audio):
+    short floor ≤ −50 dBFS 140/228, one voice 98/228, 30 s floor at the wake ≤ −50 (or unknown) 226/228; **all three:
+    68/228 (30 %)**, on 20 of 25 days. The no-word activations are mostly in quiet rooms, so the floor does not stop them.
+  - Speakers: `mls_pt_farfield_v1` (98 speakers; 8 learners with ≥ 15 enrolment files, one stops after day 5; held-out
+    test split). 40 days; per day and learner 3 quiet turns, 2 with real TV at 0/5/10/20 dB, 1 with babble at 5/10 dB;
+    1 two-speaker turn; TV-only turns = the real clips of one real day per simulated day, in calendar order.
+    Collected: quiet 845/855, TV mixed 146/570, babble 1/285, two speakers 3/40, TV-only 136/456.
+  - Result: all 8 learners learned on night 2; **0 merges**; 20 speaker-split profile-nights. **A TV-majority profile
+    exists from night 4** (night 30: five TV profiles of 63, 33, 22, 35 and more windows); 223 profile-nights hold TV
+    windows. Recurring TV alone: first TV profile on night 4 with the real rule, night 3 with the floors ignored.
+  - Accept on held-out windows, learned speaker profiles only (TV profiles left out):
+
+    | Threshold | Same clean | Same TV 20 dB | Same TV 10 dB | Same TV 5 dB | Others clean | Others TV 10 dB | TV-only |
+    |---|---|---|---|---|---|---|---|
+    | 0.25 | 112/112 | 111/112 | 110/110 | 107/112 | 100/120 | 81/120 | 183/698 |
+    | 0.30 | 112/112 | 112/112 | 111/112 | 102/112 | 67/117 | 48/120 | 101/698 |
+    | 0.35 | 112/112 | 109/112 | 112/112 | 100/112 | 36/119 | 18/120 | 34/698 |
+    | 0.40 | 111/112 | 111/112 | 102/109 | 100/112 | 13/117 | 10/120 | 11/698 |
+    | 0.45 | 111/112 | 111/112 | 105/112 | 84/112 | 7/118 | 1/114 | 3/698 |
+
+  - Reading: the profiles of learned voices stay good to 0.40 (same speaker ≥ 89 % even at TV 5 dB) and there let
+    11 % of other speakers and 1.6 % of TV windows through; at 0.25 they let most strangers through. A stricter
+    threshold fixes what a learned voice admits, not the TV profiles: those are built from the TV's own recurring voices
+    in quiet rooms, which the floor, one-voice and spread rules all pass.
