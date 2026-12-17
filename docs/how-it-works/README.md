@@ -9,7 +9,8 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 - Use the active voice. Use one instruction in each sentence.
 - Use one word for one thing. Use the names in the "Names" table of each document.
 - Tell the value and the reason. Tell who decided and when (for example "owner, 15/12/2026").
-- Mark each rule as **Done** (in the code) or **Planned** (approved, not in the code yet).
+- Mark each rule as **Done** (in the code) or **Planned** (decided, only the build is missing).
+- An idea that the owner deferred, or that needs a test before it ships, goes to `docs/evolution/`, not to **Planned** (owner, 17/12).
 - Do not put household audio, transcripts, voice vectors or secrets in these documents.
 - When the code changes, change the document in the same pull request.
 

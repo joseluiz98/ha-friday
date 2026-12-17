@@ -1,6 +1,6 @@
 # Evolution
 
-Ideas that the owner approved for later. Each row points to a document with the full proposal and the test that must pass before the idea ships.
+Ideas that the owner deferred, or that need a test before they ship. A decided change that only needs to be built is **Planned** in its how-it-works page, not here (owner, 17/12). Each row points to a document with the full proposal and the test that must pass before the idea ships.
 
 | Idea | Why it waits | Owner decision | Detailed document |
 |---|---|---|---|
