@@ -50,6 +50,7 @@ WIN_S = 3.0
 HOP_S = 1.5
 RATE = 16000
 MIN_S, MAX_S = 0.5, 3.0
+COLLECT_MAX_S = 15.0     # one turn of the learned-voices collection: at most 15 s (the gateway trims it)
 MAX_REFERENCE_DIM = 1024  # a reference longer than any speaker vector is malformed
 # ECAPA, fitted on the 04/12 guided set (Task 11, 15/12): the 95th percentile of the best score over the 123 TV-only
 # windows was 0.2465 (0.25 shipped, owner); the clamps are an estimate around it (per-session 0.23-0.27).
@@ -393,17 +394,30 @@ class SpeakerGate:
         "conversation". The reference is judged at max(reference_threshold, the satellite's gate threshold), so it is
         never looser than the profiles; a reference of another dimension, or with no profile to compare, is ignored.
         Nothing here is written to disk."""
+        from . import learned_voices  # noqa: PLC0415
+
         if not self.available:
             return {"available": False}
         thr = self.threshold(sat_id)
         profiles = self._profiles(sat_id)
+        learned = learned_voices.profiles(sat_id)
         scores: dict[str, float] = {}
         vector = None
-        if profiles:
+        if profiles or learned:
             emb = _norm(self._embed(_pcm_to_floats(pcm16)))
             vector = [float(x) for x in emb]  # float(): numpy float32 breaks json
             scores = {p: _cos(emb, _effective(prof)) for p, prof in profiles.items() if len(prof["vector"]) == len(emb)}
+            # 17/12 (owner): a learned voice counts only at LEARNED_THRESHOLD (0.40) or more; under it, it is not a score
+            # at all, so the gateway (which accepts at the gate threshold) never lets it through on 0.25
+            bar = max(learned_voices.LEARNED_THRESHOLD, thr)
+            for name, prof in learned.items():
+                if len(prof["vector"]) == len(emb):
+                    s = _cos(emb, prof["vector"])
+                    if s >= bar:
+                        scores[name] = s
         best = max(scores, key=scores.get) if scores else None
+        if best is not None and best in learned:
+            learned_voices.touch(sat_id, best)
         out = {"available": True, "scores": scores, "best": best,
                "score": scores[best] if best else None, "threshold": thr, "vector": vector, "person": best}
         if best is not None and reference is not None and reference_threshold is not None \
@@ -413,6 +427,12 @@ class SpeakerGate:
             if scores[best] < thr and ref_score >= max(float(reference_threshold), thr):
                 out["person"] = REFERENCE_PERSON
         return out
+
+    def window_vectors(self, pcm16: bytes) -> list:
+        """Unit vector of every 3 s window (1.5 s hop) at RMS >= -45 dBFS: the learned-voices collection."""
+        ext = self._ext()
+        return [[float(x) for x in _norm(list(ext(w)))] for w in _windows(_pcm_to_floats(pcm16))
+                if _is_speech(w, ENROLL_MIN_DBFS)]
 
     def refine(self, sat_id: str, person: str, pcm16: bytes) -> bool:
         """Profile growth: add one window, weighted by its margin, only if it scores >= threshold + 0.05 and the new
@@ -573,6 +593,7 @@ async def enroll_pass(gate: SpeakerGate, outbox: Outbox, sats: list, voices_root
                               {"profiles": len(people), "windows": sum(people.values())}, "voices changed")
                 if set(people) != before:
                     outbox.add("profiles_changed", {"people": sorted(people)})
+                await asyncio.to_thread(_merge_learned, gate, outbox, sat)
             lines = await asyncio.to_thread(drift_lines, gate, sat, drift, today)
             for line in lines:
                 LOG.info(json.dumps({DRIFT_LOG_KEY: line}))
@@ -587,6 +608,17 @@ async def enroll_pass(gate: SpeakerGate, outbox: Outbox, sats: list, voices_root
             await asyncio.to_thread(voice_decisions.watchdog, outbox)
         except Exception as err:  # noqa: BLE001 - the watchdog never stops the enrollment loop
             LOG.warning("voice decisions watchdog failed: %s", type(err).__name__)
+
+
+def _merge_learned(gate: SpeakerGate, outbox: Outbox, sat: str) -> None:
+    """After an enrolment: a learned voice that is one of the enrolled people joins that person (spec Part 6)."""
+    from . import learned_voices  # noqa: PLC0415
+
+    thr = gate.threshold(sat)
+    for person, prof in sorted(gate._profiles(sat).items()):
+        for name in learned_voices.merge_on_enrolment(sat, person, prof["vector"], thr):
+            outbox.add("voice_merged", {"device": learned_voices.device(sat), "name": name, "person": person})
+            _log_decision("learned_voice", sat, name, person, {"threshold": thr}, "merged at enrolment")
 
 
 def _log_decision(process, sat, old, new, measures, reason) -> None:
@@ -812,7 +844,52 @@ def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Ou
         _notice("voice_gate_fail_open", data)
         return web.json_response({"ok": True})
 
+    async def collect(request: web.Request) -> web.Response:
+        """Learned voices (Task 13): the turns of one conversation that the gateway found eligible. The audio is turned
+        into window vectors here and dropped; only the vectors of one-voice turns of nobody enrolled are kept."""
+        from . import learned_voices  # noqa: PLC0415
+
+        if request.remote != "127.0.0.1":
+            return web.Response(status=403)
+        try:
+            body = await request.json()
+            sat, conv, day, turns = body["sat_id"], body["conversation"], body["day"], body["turns"]
+            room = body.get("room")
+            if not isinstance(sat, str) or not SAT_ID.match(sat):
+                raise ValueError("sat_id")
+            if not isinstance(conv, str) or not re.fullmatch(r"[\w.:-]{1,80}", conv):
+                raise ValueError("conversation")
+            if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                raise ValueError("day")
+            time.strptime(day, "%Y-%m-%d")
+            if not isinstance(turns, list) or not 1 <= len(turns) <= learned_voices.MAX_TURNS:
+                raise ValueError("turns")
+            pcms = [base64.b64decode(t["pcm16_b64"], validate=True) for t in turns]
+            if any(not MIN_S * RATE * 2 <= len(p) <= COLLECT_MAX_S * RATE * 2 for p in pcms):
+                raise ValueError("length")
+            room = room.strip()[:40] if isinstance(room, str) and room.strip() else None
+        except (ValueError, KeyError, TypeError, binascii.Error) as err:
+            return web.json_response({"ok": False, "error": str(err) if isinstance(err, ValueError) else "bad body"}, status=400)
+        if not gate.available:
+            return web.json_response({"ok": True, "available": False})
+
+        def run() -> dict:
+            thr = gate.threshold(sat)
+            enrolled = learned_voices.enrolled_vectors(gate, sat)
+            out: dict[str, int] = {}
+            for pcm in pcms:
+                res = learned_voices.collect_turn(sat, conv, day, gate.window_vectors(pcm), thr, enrolled, room)
+                out[res] = out.get(res, 0) + 1
+            return out
+
+        try:
+            return web.json_response({"ok": True, "turns": await asyncio.to_thread(run)})
+        except Exception as err:  # noqa: BLE001
+            _log_error(err)
+            return web.json_response({"ok": False, "error": "internal"}, status=500)
+
     app.router.add_post("/v1/speaker_gate/score", score)
+    app.router.add_post("/v1/speaker_gate/collect", collect)
     app.router.add_post("/v1/speaker_gate/refine", refine)
     app.router.add_post("/v1/speaker_gate/calibrate", calibrate)
     app.router.add_post("/v1/speaker_gate/fail_open", fail_open)
@@ -824,7 +901,23 @@ def main(argv: list[str] | None = None) -> int:
     en = sub.add_parser("enroll")
     en.add_argument("--sat", required=True)
     en.add_argument("--voices-root", default=os.environ.get("FRIDAY_WAKEWORD_INCOMING", "/srv/wakeword-data/incoming"))
+    lv = sub.add_parser("learned-voices")
+    lv.add_argument("action", choices=("list", "forget"))
+    lv.add_argument("sat")
+    lv.add_argument("name", nargs="?")
     args = ap.parse_args(argv)
+    if args.cmd == "learned-voices":
+        from . import learned_voices  # noqa: PLC0415
+
+        if args.action == "list":
+            for row in learned_voices.listing(args.sat):
+                print(json.dumps(row, ensure_ascii=False))
+            return 0
+        if not args.name or not learned_voices.forget(args.sat, args.name):
+            print("learned voice not found", file=sys.stderr)
+            return 1
+        print("forgot %s on %s" % (args.name, args.sat))
+        return 0
     gate = SpeakerGate()
     if not gate.available:
         print("speaker gate: model missing, run tools/speaker_gate/fetch_model.sh", file=sys.stderr)

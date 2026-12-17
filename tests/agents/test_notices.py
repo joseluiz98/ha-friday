@@ -26,6 +26,10 @@ SAMPLE = {
     "wake_threshold_no_room_audio": {"device": "satélite da sala", "word": "Friday", "hours": 20.4, "min_hours": 34},
     "wake_threshold_braked": {"word": "Friday", "threshold": 0.2, "rate": 0.105},
     "wake_threshold_not_judged": {"word": "Sexta-feira"},
+    "voice_learned": {"device": "Living Room", "name": "voz_2", "windows": 6, "conversations": 3, "from": "12/12",
+                      "to": "14/12"},
+    "voice_merged": {"name": "voz_2", "person": "Ana"},
+    "voice_pending": {"device": "Living Room", "windows": 4, "conversations": 2, "since": "10/12"},
 }
 
 
@@ -40,6 +44,7 @@ def test_kinds_match_spec():
         "profiles_changed", "threshold_calibrated", "calibration_refused",
         "voice_gate_fail_open", "voice_gate_switched", "voice_process_stale",
         "wake_threshold_changed", "wake_threshold_no_room_audio", "wake_threshold_braked", "wake_threshold_not_judged",
+        "voice_learned", "voice_merged", "voice_pending",
     )
 
 

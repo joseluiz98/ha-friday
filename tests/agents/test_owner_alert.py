@@ -15,7 +15,7 @@ NOW = 1_000_000.0
 URL = "http://127.0.0.1:7860/owner_alert"
 SERVER_VOICE_KINDS = {
     "profiles_changed", "voice_process_stale", "threshold_calibrated", "calibration_refused",
-    "wake_threshold_braked", "wake_threshold_not_judged",
+    "wake_threshold_braked", "wake_threshold_not_judged", "voice_learned", "voice_merged", "voice_pending",
 }
 
 

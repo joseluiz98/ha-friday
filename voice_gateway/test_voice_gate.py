@@ -462,7 +462,7 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         vg._INDISP.clear()
 
     async def montar(self, pontuar=None, reportar=None, prazo_s=1.0, guarda=None, registros=None,
-                     refinar=None, indisp_ttl_s=60.0, avisar=None):
+                     refinar=None, indisp_ttl_s=60.0, avisar=None, turno_da_pi=None):
         self.sala = None  # the room report of the first turn, as the bot gives it (None = no report)
         self.pontuar = pontuar or Pontuar()
         self.reportar = reportar or Reporta()
@@ -482,7 +482,8 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         portao = PortaoDeVoz(SAT, self.pontuar, refinar or refinar_falso,
                              lambda rec, n: self.registros.append((n, rec)), self.guarda, self.reportar,
                              sessao="sessao-a", prazo_s=prazo_s, indisponivel_ttl_s=indisp_ttl_s,
-                             avisar=avisar or avisar_falso, sala_do_primeiro=lambda: self.sala)
+                             avisar=avisar or avisar_falso, sala_do_primeiro=lambda: self.sala,
+                             turno_da_pi=turno_da_pi)
         await portao.setup(FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(),
                                                pipeline_worker=None))
         saida = []
@@ -1198,6 +1199,54 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         n = await self._seguimento(g)
         self.assertEqual(self.pontuar.referencias[n][0], [1.0, 0.0])
+
+
+    # ---- Task 13: turns that may teach a new voice ------------------------------------------------------------------
+
+    async def test_unknown_voice_turn_is_kept_for_learning_with_its_pi_turn(self):
+        g = await self.montar(turno_da_pi=lambda: 7)
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])
+        self.assertEqual([(tid, len(p)) for tid, p in g.para_aprender], [(7, 96000)])
+
+    async def test_turn_of_an_enrolled_person_is_not_kept_for_learning(self):
+        g = await self.montar(turno_da_pi=lambda: 1)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60, best="jose")
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(g.para_aprender, [])
+
+    async def test_learned_voice_and_reference_turns_are_kept_for_learning(self):
+        for pessoa in ("voz_2", vg.REFERENCIA):
+            with self.subTest(pessoa):
+                rec = {"action": "forwarded", "windows": [{"i": 0, "t0": 0.0, "score": 0.6, "person": pessoa}]}
+                self.assertTrue(vg.turno_para_aprender(rec, 0.25))
+        self.assertFalse(vg.turno_para_aprender({"action": "fail_open", "windows": [{"score": 0.1, "person": None}]},
+                                                0.25))
+        self.assertFalse(vg.turno_para_aprender({"action": "dropped", "windows": []}, 0.25))
+
+    async def test_turn_with_loud_room_report_is_not_collected(self):
+        salas = {1: self.QUIETA, 2: {"floor_dbfs": -40.0, "offbeam_db": None, "music": False},
+                 3: {"floor_dbfs": -56.0, "offbeam_db": None, "music": True}}
+        guardados = [(1, b"q"), (2, b"tv"), (3, b"music"), (4, b"no report"), (None, b"no pi turn")]
+        self.assertEqual(vg.turnos_quietos(guardados, salas.get), [b"q"])
+
+    async def test_collect_client_sends_turns_and_room(self):
+        enviados = []
+
+        async def post(caminho, corpo):
+            enviados.append((caminho, corpo))
+            return {"ok": True, "turns": {"stored": 1}}
+        r = await vg.cliente_coletar(SAT, "voz-1", "2026-12-17", "Living Room", [b"\x01\x00" * 4], post=post)
+        self.assertEqual(r["turns"], {"stored": 1})
+        caminho, corpo = enviados[0]
+        self.assertEqual(caminho, "collect")
+        self.assertEqual((corpo["sat_id"], corpo["conversation"], corpo["day"], corpo["room"]),
+                         (SAT, "voz-1", "2026-12-17", "Living Room"))
+        self.assertEqual(len(corpo["turns"]), 1)
 
 
 class TestGuardaAudio(unittest.TestCase):

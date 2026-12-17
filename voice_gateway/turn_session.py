@@ -66,6 +66,11 @@ class TurnSession:
         self.room = None       # latest room report of the current turn (Parts 5-6)
         self._rooms = {}       # turn id -> its latest room report (kept for the conversation reference, Task 12)
 
+    @property
+    def current_turn(self):
+        """The Pi's turn id now (None before the first one): the voice gate tags each of its turns with it (Task 13)."""
+        return self._turn
+
     @staticmethod
     def handshake(settings: TurnSettings):
         return sm.MSG_TURN_PROTOCOL if settings.in_scope else None

@@ -224,32 +224,50 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 
 ### 4.2 Learned voices
 
-**Planned** (Task 13).
+**Done** (Task 13, owner 17/12). Code: `agents/server/friday_server_agent/learned_voices.py`.
 
-1. The VM collects windows of turns that match no profile. Conditions:
-   - wake word or green button opened the conversation;
-   - one voice in the turn;
-   - not cancelled;
-   - quiet room during all of the turn.
-2. Each night, the VM groups the windows (cosine, average linkage, cut at the gate threshold).
-3. A group with 6 windows or more, from 3 conversations or more, on 2 days or more, becomes a profile `voz_N`.
-4. Each night, the VM makes the profile again from all its quiet-room windows of the last 30 days.
-   A learned voice does not learn from everyday turns. Reason: it has a weak anchor (about 6 windows).
-5. When a person does the guided enrolment, a matching learned voice (cosine ≥ threshold + 0.1) joins that person.
-6. A learned voice with no match for 30 days is deleted. Windows older than 30 days are deleted. The system keeps no audio.
+1. After a conversation, the gateway sends the turns that can teach a new voice. Conditions:
+   - the wake word or the green button opened the conversation;
+   - the conversation was not cancelled, and her answer was not cut by a new wake word in 2 s;
+   - the room report of the turn is quiet (floor −50 dBFS or lower, no music);
+   - no window of the turn was accepted by an enrolled person.
+   A turn is 15 s or shorter (the gateway cuts it). The gateway sends at most 6 turns of one conversation.
+2. The VM makes the window vectors and deletes the audio. It keeps a turn only if:
+   - the turn has one voice: each pair of its windows has cosine ≥ the gate threshold;
+   - no window matches an enrolled profile at cosine **0.35** or more (owner, 17/12). That speech is a known person.
+     It grows the profile of that person (4.1). It never makes a new voice.
+3. Each night (01:00–05:59) the VM groups the windows of the last 30 days (cosine, average linkage, cut at the gate threshold).
+4. A group with 6 windows or more, from 3 conversations or more, on 2 days or more, becomes a profile `voz_N`.
+   A group whose centre matches an enrolled profile at 0.35 or more never becomes `voz_N`.
+   The numbers of the names are not used again.
+5. Each night the VM makes the profile again from its group. A learned voice does not learn from everyday turns.
+   Growth of learned voices is deferred: see [learned-voice-growth.md](../evolution/learned-voice-growth.md).
+6. **Learned-voice threshold 0.40** (owner, 17/12). The gate accepts a window as `voz_N` only at cosine 0.40 or more.
+   The gate threshold of the enrolled profiles (0.25) and the conversation reference (0.25) do not change.
+   Reason (far-field test, 17/12): at 0.40 a learned voice accepts its own speaker 89–99 % (also with TV at 5 dB SNR),
+   11 % of other speakers and 1.6 % of TV windows. At 0.25: 83 % of other speakers and 26 % of TV windows.
+7. When a person does the guided enrolment, a matching learned voice (cosine ≥ gate threshold + 0.1) joins that person.
+   The VM deletes the learned profile and the windows that match the person at 0.35 or more.
+8. A learned voice with no match for 30 days is deleted. Windows older than 30 days are deleted. The system keeps no audio.
+9. Command to list or delete: `python -m friday_server_agent.speaker_gate learned-voices list <sat>` and
+   `... learned-voices forget <sat> voz_N`.
 
-**TV protection (required before Task 13 ships).** In a test, the TV made groups of 11 to 69 windows.
-Only the "2 days" rule stopped them. The room level does not detect the TV. Task 13 must add a TV guard.
+**TV.** There is no TV guard other than the rules of step 1 and step 2 (owner, 17/12). Evidence (MK2, 21/11–15/12):
 
-Evidence: a profile from 6 clean windows does not fail with the TV on. It bars about 4 points more owner speech than a full enrolment.
+- 225 of 643 wake word activations had no wake word (local Whisper judge). 68 of them passed the rules of step 1 and 2.
+- The "TV profile" of the test was the owner. 44 of the 68 clips match his profile at cosine 0.25 or more (27 at 0.40 or more).
+  35 of the 68 had a logged answer in the 10 s after the activation. No clip matches the voice of F.R.I.D.A.Y. at 0.40 or more.
+- About a quarter of the clips match nobody. They can be TV, a person without enrolment or a visitor.
+- Rule 2 (0.35) stops the owner's own speech from becoming `voz_N`.
+- Recheck after one week of quiet-room turns on the alpha (real turn audio, not room recordings).
 
 ### 4.3 Notices (push and Telegram)
 
 | Kind | When | Status |
 |---|---|---|
-| `voice_learned` | A new learned voice | Planned (Tasks 13–14) |
-| `voice_merged` | A learned voice joins a person | Planned (Tasks 13–14) |
-| `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. One notice. It sends again only after the group grows. | Planned (owner, 15/12) |
+| `voice_learned` | A new learned voice ("Aprendi uma voz nova em Living Room (voz 2): 6 trechos em 3 conversas, de 12/12 a 14/12.") | Done (push and Telegram) |
+| `voice_merged` | A learned voice joins a person ("A voz que eu chamava de voz 2 é de Ana; juntei as duas.") | Done (push and Telegram) |
+| `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. One notice. It sends again only after the group grows. | Done (push and Telegram) |
 | `profiles_changed` | The set of enrolled people changes | Done (push and Telegram) |
 | `voice_process_stale` | A nightly voice process wrote no decision for 3 days (4.4) | Done (push and Telegram) |
 | `threshold_calibrated` / `calibration_refused` | A voice calibration set a new gate threshold / was refused (the notice names the satellite by its room; with no room, by the name the owner gave the device in Home Assistant; with neither, by its id) | Done (push and Telegram) |
@@ -270,11 +288,11 @@ Evidence: a profile from 6 clean windows does not fail with the TV on. It bars a
 - Naming order for a notice from the VM about a satellite: the room the satellite sent, then the name the owner gave the
   device in Home Assistant (`name_by_user`), then the satellite id. The integration copies that name into
   `satellites.json`, and the VM reads it from the bot's copy of the file. This applies to the calibration notices, the
-  wake word brake notices and `voice_gate_fail_open`.
+  wake word brake notices, the learned-voice notices and `voice_gate_fail_open`.
 - Notices that the satellites send on their own do not pass through the VM. They have push only. They name the room, or
   "o satélite" when the satellite has no room.
-- `voice_learned`, `voice_merged` and `voice_pending` are not built (Task 13 is deferred). When they exist, they join the
-  list of kinds that go to Telegram.
+- `voice_learned`, `voice_merged` and `voice_pending` name the satellite with the same order (the room comes from the
+  gateway with the turns).
 
 ### 4.4 Decision log
 
@@ -289,17 +307,20 @@ Evidence: a profile from 6 clean windows does not fail with the TV on. It bars a
   - `gate_threshold`: each calibration, applied or refused.
   - `wake_threshold`: one line each night for each satellite and word with an uploaded verifier (§2). Proposed value,
     not applied: the Pi applies it at the next voice learning.
-- Planned: `gate_threshold` for the nightly recompute, `learned_voice` (Task 13).
+  - `learned_voice`: one line each night for each satellite with collected windows (windows, voices learned, removed,
+    groups stopped because they are an enrolled person, groups almost learned), and one line for each merge at enrolment.
+- Planned: `gate_threshold` for the nightly recompute.
 - **Watchdog.** If a nightly process writes no line for **3 days**, the VM sends one notice `voice_process_stale`.
   It sends again only after the process writes a new line. Reason: one missed night is normal (restart, update). Three are a stopped process.
-  Nightly now: `profile_growth` and `wake_threshold` (owner, 15/12). The other processes join when they run each night.
+  Nightly now: `profile_growth`, `wake_threshold` (owner, 15/12) and `learned_voice` (17/12).
 - The daily essentials copy includes the log.
 
 ## 5. How the two thresholds interact
 
 - The wake word threshold (Pi) and the gate threshold (VM) are independent. One does not change the other.
 - AutoVoice Learning changes profiles. It does not change the wake word threshold.
-- A lower wake word threshold opens more conversations with the TV. The TV guard of 4.2 stops these from becoming learned voices.
+- A lower wake word threshold opens more conversations with the TV. The rules of 4.2 (quiet room, one voice, nobody
+  enrolled) keep these out of the learned voices; the check after one alpha week confirms it with real turns.
 
 ## 6. Open items
 

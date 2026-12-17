@@ -505,7 +505,7 @@ quiet-room enrolment recordings. Data (MK2, 13/12, 54 labelled clips, ledger
   (< 1.5 s), `test_follow_up_accepted_by_reference`, `test_reference_dropped_with_conversation`.
 - [x] **Step 3:** Implement; run both suites; commit `feat(voice): accept the caller of the conversation in follow-ups`.
 
-### Task 13: Learned voices (model: opus)
+### Task 13: Learned voices (model: opus) — DONE 17/12 (owner decisions: Progress log 17/12)
 
 Part of **AutoVoice Learning** (owner's name, 15/12: all automatic voice learning, profile growth and learned voices).
 Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identity.md` 4.2–4.3):
@@ -541,15 +541,15 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
 - Notice texts: `voice_learned` → "Aprendi uma voz nova {onde} ({nome}): {janelas} trechos em {conversas} conversas,
   de {de} a {ate}."; `voice_merged` → "A voz que eu chamava de {nome} é de {pessoa}; juntei as duas."
 
-- [ ] **Step 1: Failing tests:** `test_learned_voice_rebuilt_nightly_from_quiet_windows_only`,
+- [x] **Step 1: Failing tests:** `test_learned_voice_rebuilt_nightly_from_quiet_windows_only`,
   `test_learned_voice_is_not_refined`, `test_tv_cluster_never_becomes_a_voice` (guard),
   `test_voice_pending_once_and_rearmed_on_growth`, `test_turn_with_loud_room_report_is_not_collected` (gateway side),
   `test_two_voices_in_a_turn_are_not_collected`, `test_profile_needs_six_windows_three_conversations_two_days`,
   `test_learned_profile_survives_enroll_pass`, `test_merge_on_enrolment_renames_and_notifies`,
   `test_expiry_after_30_days`, `test_no_audio_written` (no file under BASE contains PCM after `collect`),
   `test_notice_texts_portuguese`.
-- [ ] **Step 2:** Implement; run agents and gateway suites. Commit `feat(voice): learn new voices`.
-- [ ] **Step 3 (VM, acceptance 3):** dry run over the last two weeks of MK2 conversations (gate audio + room data
+- [x] **Step 2:** Implement; run agents and gateway suites. Commit `feat(voice): learn new voices`.
+- [x] **Step 3 (VM, acceptance 3):** replaced by the 16–17/12 measurements and a promotion-gate check after one alpha week (owner). dry run over the last two weeks of MK2 conversations (gate audio + room data
   where available): list clusters; the controller asks the owner to listen to one window per cluster. Pass = no cluster
   from the TV or an unknown source.
 
@@ -1094,3 +1094,21 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
     11 % of other speakers and 1.6 % of TV windows through; at 0.25 they let most strangers through. A stricter
     threshold fixes what a learned voice admits, not the TV profiles: those are built from the TV's own recurring voices
     in quiet rooms, which the floor, one-voice and spread rules all pass.
+- **Task 13 (17/12), owner decisions and implementation.** The owner listened to the "TV profile" sample: the voices
+  were the owner. Measured (MK2, 21/11–15/12, ECAPA, house profiles rebuilt from the enrolment files): 225/643
+  activations without the spoken word; 68 pass the collection rule; 44/68 match an owner profile at ≥ 0.25 (27 at
+  ≥ 0.40); 35/68 had a logged answer within 10 s; none matches F.R.I.D.A.Y.'s voice at ≥ 0.40 (2 at ≥ 0.25); about a
+  quarter match nobody. Decisions: learned voices judged at **0.40** (`LEARNED_THRESHOLD`; enrolled 0.25 and reference
+  0.25 unchanged); a window or group at ≥ **0.35** to an enrolled profile never becomes `voz_N`; no TV guard beyond the
+  collection rule (no request/tool-call guard, no wake judge); no growth of learned voices (deferred:
+  `docs/evolution/learned-voice-growth.md`); recheck after one quiet-room alpha week (promotion gate).
+  - Implemented: `learned_voices.py` (collection, nightly grouping 01:00–05:59, expiry, merge at enrolment,
+    `voice_pending`, decision log `learned_voice`, now in `NIGHTLY`), route `POST /v1/speaker_gate/collect`
+    (localhost, 1–6 turns of 0.5–15 s; audio never written), learned profiles in `score` only at ≥ 0.40, notices
+    `voice_learned`/`voice_merged`/`voice_pending` (push and Telegram), CLI `speaker_gate learned-voices list|forget`
+    (in the speaker gate command, not in `__main__`, which has no command line). Gateway: the gate keeps each turn of
+    nobody enrolled with its Pi turn id; after the conversation (opened by the word or the green button, not cancelled,
+    answer not cut within 2 s) the turns with a quiet final room report go to the server.
+  - Not done: the gate threshold recompute hook (the recompute is not built); the learned folder is not in the
+    essentials backup (a lost learned voice is learned again).
+  - Measurement data kept on the VM (no audio): `/srv/nobackup/tmp-cache/wake-judge/`, `/srv/nobackup/tmp-cache/voice-check/`.

@@ -240,6 +240,24 @@ def make_set_dispatch(orch, state: dict, push_state, ota_state_push, push_log, f
     return set_dispatch
 
 
+async def learned_loop(gate, outbox, period_s: float = 600, clock=time.time) -> None:
+    """Learned voices: one grouping pass per night (01:00-05:59), after the wake rates (same night hours)."""
+    from . import learned_voices  # noqa: PLC0415
+
+    done_night = None
+    while True:
+        now = clock()
+        lt = time.localtime(now)
+        night = time.strftime("%Y-%m-%d", lt)
+        if lt.tm_hour in wakerates.NIGHT_HOURS and done_night != night:
+            try:
+                await asyncio.to_thread(learned_voices.night_pass, gate, outbox, now)
+                done_night = night
+            except Exception as err:  # noqa: BLE001
+                LOG.warning("learned voices night pass failed: %s", type(err).__name__)
+        await asyncio.sleep(period_s)
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO)
     token = _read(os.environ.get("FRIDAY_AGENT_TOKEN_FILE", f"{SECRETS}/agent_token"))
@@ -405,7 +423,8 @@ async def main() -> None:
     tasks.append(idle_loop())
     tasks.append(spkgate.enroll_loop(speaker_gate, notices, lambda: spkgate.sats_with_voices(spkgate.VOICES_ROOT)))
     tasks.append(notice_loop(core, notices, also=owner_alert.make_mirror()))  # voice notices also on Telegram
-    tasks.append(wakerates.night_loop(notices))  # Task 11b: room wake rates queued by the voice learning, run at night
+    tasks.append(wakerates.night_loop(notices))
+    tasks.append(learned_loop(speaker_gate, notices))  # Task 13: learned voices grouped once a night  # Task 11b: room wake rates queued by the voice learning, run at night
     app = core.app()
     otahttp.add_routes(app, orch, lambda: status_token)  # satellites: their own tokens; request_install: status token
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer

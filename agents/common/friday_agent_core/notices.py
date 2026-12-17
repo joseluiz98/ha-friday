@@ -31,6 +31,9 @@ KINDS = (
     "wake_threshold_no_room_audio",
     "wake_threshold_braked",
     "wake_threshold_not_judged",
+    "voice_learned",
+    "voice_merged",
+    "voice_pending",
 )
 
 _LOG = logging.getLogger(__name__)
@@ -156,7 +159,26 @@ def texto(kind: str, data: dict) -> str:
         word = data.get("word") or "de ativação"
         return (f"{s} não ajusta sozinho o limiar da palavra {word}: ainda não sei reconhecer essa palavra no som "
                 f"da sala, então o limiar fica como está.")
+    if kind == "voice_learned":
+        return (f"Aprendi uma voz nova {_onde(data)} ({_voz(data.get('name'))}): {data.get('windows')} trechos em "
+                f"{data.get('conversations')} conversas, de {data.get('from')} a {data.get('to')}.")
+    if kind == "voice_merged":
+        return f"A voz que eu chamava de {_voz(data.get('name'))} é de {data.get('person')}; juntei as duas."
+    if kind == "voice_pending":
+        return (f"Estou quase aprendendo uma voz nova {_onde(data)}: {data.get('windows')} trechos em "
+                f"{data.get('conversations')} conversas, parada desde {data.get('since')}.")
     raise ValueError(f"unknown notice kind: {kind!r}")
+
+
+def _onde(data: dict) -> str:
+    """Where a learned voice is: "em <room or name of the satellite>"."""
+    device = data.get("device")
+    return f"em {device}" if device else "em casa"
+
+
+def _voz(name) -> str:
+    """voz_2 -> voz 2."""
+    return str(name or "sem nome").replace("_", " ")
 
 
 def _parse(raw: Any) -> tuple[list[dict], dict[str, float]]:

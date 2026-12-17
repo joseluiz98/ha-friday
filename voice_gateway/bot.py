@@ -1142,6 +1142,15 @@ class RegistroObserver(BaseObserver):
             logger.exception("falha ao gravar o turno no NDJSON")
 
 
+async def _coletar_vozes(sat_id, sessao, sala, amostras):
+    """Task 13: post the eligible turns to the server agent (best effort: a failure loses only this sample)."""
+    try:
+        r = await vg.cliente_coletar(sat_id, sessao, datetime.now().strftime("%Y-%m-%d"), sala, amostras)
+        logger.info(f"learned voices [{sessao}] {len(amostras)} turn(s) sent: {r.get('turns')}")
+    except Exception as err:  # noqa: BLE001
+        logger.warning(f"learned voices [{sessao}] not sent ({type(err).__name__})")
+
+
 class DeferredVolumeObserver(BaseObserver):
     """08/12: o volume de fechamento de uma habilidade espera a voz dela parar (voice_skills.DeferredVolume). `apply`
     recebe o que venceu e não pode bloquear. Só olha a primeira passagem de cada quadro (padrão do RegistroObserver)."""
@@ -1481,7 +1490,11 @@ async def bot(runner_args: RunnerArguments):
 
     llm._handle_server_message = _mensagem_vigiada
 
+    fala_desde = [None]   # Task 13: when her current answer started (monotonic); an early cut makes no voice sample
+    corte_cedo = [False]
+
     def vigia_fala():
+        fala_desde[0] = time.monotonic()
         if sem_resposta:
             sem_resposta.respondeu()
         latencia = vigia.speech_started()
@@ -1932,7 +1945,9 @@ async def bot(runner_args: RunnerArguments):
                             guarda_audio, vg.reportar_fail_open, sessao=sessao,
                             avisar=avisar_portao,
                             # Task 12: the room report of the Pi's first turn; None without the protocol = no reference
-                            sala_do_primeiro=lambda: sessao_turnos.final_room(1) if sessao_turnos else None) \
+                            sala_do_primeiro=lambda: sessao_turnos.final_room(1) if sessao_turnos else None,
+                            # Task 13: the Pi's turn id of each gate turn (its room report decides learned voices)
+                            turno_da_pi=lambda: sessao_turnos.current_turn if sessao_turnos else None) \
         if pi_turns and sm.voice_gate(corpo) else None
     if portao:
         turnos.ligar_portao(lambda: portao.turnos_abertos)  # I7
@@ -2008,6 +2023,8 @@ async def bot(runner_args: RunnerArguments):
                 logger.info(f"botão vermelho [{sessao}]: {n} tarefa(s) cancelada(s)")
                 await runner.cancel()
             elif msg.type == "cortar_fala":  # v0.3.7 (M6): a palavra cortou o recado na Pi
+                if fala_desde[0] is not None and time.monotonic() - fala_desde[0] <= 2.0:
+                    corte_cedo[0] = True  # Task 13 (spec Part 6 cond. 3): her answer was cut within 2 s
                 armou = corte.cut()
                 logger.info(f"fala cortada pela palavra [{sessao}]: geração em curso descartada={armou}")
                 await worker.queue_frames([_quadros.InterruptionWorkerFrame()])
@@ -2109,6 +2126,14 @@ async def bot(runner_args: RunnerArguments):
             ab_fim.append(True)
             ab.end(sessao, arm)
         pending = turnos.fechar(datetime.now().timestamp())  # 08/12: turno pendente (ação sem fala, ou pedido sem resposta)
+        if portao and sessao_turnos and portao.para_aprender and sm.turn_proposals(corpo) \
+                and not (entrega or timer or apresentacao) and not cancelamento.cancelled and not corte_cedo[0]:
+            # Task 13 (learned voices, spec 2026-12-14 Part 6): opened by the word or the green button, not cancelled,
+            # answer not cut within 2 s; each turn's final room report must be quiet. Audio leaves memory here.
+            amostras = vg.turnos_quietos(portao.para_aprender, sessao_turnos.final_room)
+            portao.para_aprender.clear()
+            if amostras:
+                _manter(asyncio.create_task(_coletar_vozes(satelite_id, sessao, sm.comodo(corpo), amostras)))
         if pending:
             GRAVADOR.enviar(pending)
         # Pedidos ao cérebro em andamento NÃO são cancelados: com a conversa fechada, viram push.

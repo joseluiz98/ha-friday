@@ -5,8 +5,7 @@ sentence, to the owner's Telegram, through the bot that already holds the Telegr
 `announce.py`: the bearer is the announce token (the agent creates it, the bot reads it), never logged. Every failure
 is swallowed here: Telegram is extra, the push must go out anyway.
 
-Kinds that reach Telegram are the ones the VM itself puts in its outbox. Planned for the learned voices (Task 13,
-not built): `voice_learned`, `voice_merged`, `voice_pending`; add them here when they join `notices.KINDS`.
+Kinds that reach Telegram are the ones the VM itself puts in its outbox, the learned voices (Task 13) included.
 Notices that the satellites emit on their own (`wake_threshold_changed`, `wake_threshold_no_room_audio`,
 `voice_gate_switched`) go from the satellite to Home Assistant and never pass through the VM: push only.
 """
@@ -30,6 +29,9 @@ TELEGRAM_KINDS = frozenset({
     "calibration_refused",
     "wake_threshold_braked",
     "wake_threshold_not_judged",
+    "voice_learned",
+    "voice_merged",
+    "voice_pending",
 })
 
 
