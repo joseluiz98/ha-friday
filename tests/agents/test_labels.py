@@ -60,7 +60,7 @@ async def test_lists_activation_clips(aiohttp_client, tmp_path):
     clips = await r.json()
     assert sorted(x["kind"] for x in clips) == ["activation", "barred", "barred", "gate", "near_miss", "session"]
     act = next(x for x in clips if x["kind"] == "activation")
-    assert set(act) == {"id", "kind", "sat", "at", "seconds"}
+    assert set(act) == {"id", "kind", "sat", "at", "seconds", "labelled"}
     assert act["sat"] == SAT and act["seconds"] == 2.0 and act["at"].startswith("2026-12-01T10:15:00")
     assert next(x for x in clips if x["kind"] == "gate")["sat"] is None
     only = await (await c.get("/v1/labels/clips?kind=near_miss", headers=AUTH)).json()
@@ -205,3 +205,44 @@ def test_clip_ids_are_stable_opaque_and_distinct(tmp_path):
     assert first == again and len(set(first)) == 2
     assert all(lb.ID.fullmatch(i) for i in first)
     assert not any("wav" in i or "/" in i or SAT in i for i in first)
+
+
+async def test_labelled_flag_follows_the_label_file(aiohttp_client, tmp_path):
+    _wav(_acts(tmp_path) / "20261201_101500.wav")
+    _wav(_acts(tmp_path) / "20261201_101600.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    clips = await (await c.get("/v1/labels/clips", headers=AUTH)).json()
+    assert [x["labelled"] for x in clips] == [False, False]
+    assert (await c.post("/v1/labels", json={"clip": clips[1]["id"], **ANSWERS}, headers=AUTH)).status == 200
+    clips = await (await c.get("/v1/labels/clips", headers=AUTH)).json()
+    assert {x["id"]: x["labelled"] for x in clips} == {clips[0]["id"]: False, clips[1]["id"]: True}
+    # a damaged or foreign line in the file never hides a clip or breaks the list
+    with open(tmp_path / "labels" / "labels.ndjson", "a") as f:
+        f.write("not json\n[1]\n" + json.dumps({"clip": 7}) + "\n")
+    again = await (await c.get("/v1/labels/clips", headers=AUTH)).json()
+    assert {x["id"]: x["labelled"] for x in again} == {clips[0]["id"]: False, clips[1]["id"]: True}
+
+
+async def test_limit_keeps_the_newest_and_has_bounds(aiohttp_client, tmp_path):
+    for minute in range(10, 15):
+        _wav(_acts(tmp_path) / f"20261201_10{minute}00.wav")
+    c = await _client(aiohttp_client, tmp_path)
+    got = await (await c.get("/v1/labels/clips?limit=2", headers=AUTH)).json()
+    assert [x["at"][11:16] for x in got] == ["10:14", "10:13"]               # newest first, cut after sorting
+    assert len(await (await c.get("/v1/labels/clips", headers=AUTH)).json()) == 5   # default is 200
+    assert len(await (await c.get("/v1/labels/clips?limit=1000", headers=AUTH)).json()) == 5
+    for bad in ("0", "-3", "many", "1.5", ""):
+        assert (await c.get(f"/v1/labels/clips?limit={bad}", headers=AUTH)).status == 400, bad
+    assert lb.DEFAULT_LIMIT == 200 and lb.MAX_LIMIT == 1000
+
+
+def test_limit_is_capped_at_the_maximum(tmp_path):
+    for second in range(5):
+        _wav(_acts(tmp_path) / f"20261201_1015{second:02d}.wav")
+    roots = _roots(tmp_path)
+    assert len(lb.list_clips(roots, limit=lb.MAX_LIMIT + 5000)) == 5
+    assert len(lb.list_clips(roots)) == 5
+    assert len(lb.list_clips(roots, limit=3)) == 3
+    # the cap applies after the kind filter, not to the whole list first
+    _wav(_acts(tmp_path) / "barrada_20261201_101000.wav")
+    assert [c["kind"] for c in lb.list_clips(roots, kind="barred", limit=3)] == ["barred"]

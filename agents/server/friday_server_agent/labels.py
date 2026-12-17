@@ -3,7 +3,10 @@
 The panel of the integration (admin only, behind the Home Assistant login) lists short clips around events, plays them
 and stores four answers per clip. This module is the server side:
 
-    GET  /v1/labels/clips?kind=<kind>&since=<iso>   -> [{id, kind, sat, at, seconds}], newest first
+    GET  /v1/labels/clips?kind=<kind>&since=<iso>&limit=<n>
+                                                    -> [{id, kind, sat, at, seconds, labelled}], newest first;
+                                                       `labelled` is true when labels.ndjson has a line for the clip;
+                                                       `limit` defaults to 200 and is capped at 1000 (the newest are kept)
     GET  /v1/labels/clips/<id>/audio                -> the WAV as it is on disk (audio/wav)
     POST /v1/labels {clip, who, for_her, wake_said, whole, by}
                                                     -> appends one line to <labels>/labels.ndjson
@@ -52,6 +55,8 @@ _WAV_NAME = re.compile(r"^[A-Za-z0-9_-]+\.wav$")
 _STAMP = re.compile(r"(\d{8})_(\d{6})\.wav$")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 BY_MAX = 64
+DEFAULT_LIMIT = 200
+MAX_LIMIT = 1000
 _lock = threading.Lock()
 
 
@@ -179,8 +184,30 @@ def _scan(roots: Roots) -> list[tuple[dict, float, str]]:
     return out
 
 
-def list_clips(roots: Roots, kind: str | None = None, since: float | None = None) -> list[dict]:
-    return [c for c, at, _ in _scan(roots) if (kind is None or c["kind"] == kind) and (since is None or at >= since)]
+def labelled_ids(roots: Roots) -> set[str]:
+    """Ids of the clips that have at least one line in labels.ndjson (damaged or foreign lines are skipped)."""
+    out: set[str] = set()
+    try:
+        with open(os.path.join(roots.labels, "labels.ndjson"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    clip = json.loads(line).get("clip")
+                except (ValueError, AttributeError):
+                    continue
+                if isinstance(clip, str) and ID.match(clip):
+                    out.add(clip)
+    except OSError:
+        pass
+    return out
+
+
+def list_clips(roots: Roots, kind: str | None = None, since: float | None = None,
+               limit: int = DEFAULT_LIMIT) -> list[dict]:
+    """Newest first, after the kind and since filters; at most `limit` (never more than MAX_LIMIT)."""
+    picked = [c for c, at, _ in _scan(roots) if (kind is None or c["kind"] == kind) and (since is None or at >= since)]
+    picked = picked[:max(1, min(limit, MAX_LIMIT))]
+    done = labelled_ids(roots)
+    return [{**c, "labelled": c["id"] in done} for c in picked]
 
 
 def find_clip(roots: Roots, clip_id: str) -> str | None:
@@ -249,7 +276,15 @@ def add_routes(app: web.Application, token: Callable[[], str], roots: Roots | No
                 since = datetime.fromisoformat(request.query["since"]).astimezone().timestamp()
             except ValueError:
                 return web.json_response({"ok": False, "error": "since"}, status=400)
-        return web.json_response(await asyncio.to_thread(list_clips, roots_now(), kind, since))
+        limit = DEFAULT_LIMIT
+        if "limit" in request.query:
+            try:
+                limit = int(request.query["limit"])
+            except ValueError:
+                limit = 0
+            if limit < 1:
+                return web.json_response({"ok": False, "error": "limit"}, status=400)
+        return web.json_response(await asyncio.to_thread(list_clips, roots_now(), kind, since, limit))
 
     async def audio(request: web.Request) -> web.StreamResponse:
         if not authorized(request):

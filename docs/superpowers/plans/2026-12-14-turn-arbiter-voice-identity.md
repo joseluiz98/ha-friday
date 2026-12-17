@@ -623,11 +623,11 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   "Rótulos de voz"), websocket commands proxying Task 16a with `@websocket_api.require_admin`.
 - Test: `tests/integration/test_labels_panel.py` (or the integration's test layout)
 
-- [ ] **Step 1: Failing tests:** `test_panel_registered_admin_only`, `test_ws_list_requires_admin`,
+- [x] **Step 1: Failing tests:** `test_panel_registered_admin_only`, `test_ws_list_requires_admin`,
   `test_ws_label_forwards_answers`.
-- [ ] **Step 2:** Implement the panel: list with filter by kind, player, four questions each with "Não sei", save.
+- [x] **Step 2:** Implement the panel: list with filter by kind, player, four questions each with "Não sei", save.
   Same pattern as the Jarvis Logbook panel (`/config/dev/ha-claude-voice/custom_components/claude_voice/`).
-- [ ] **Step 3:** Run the integration suite; commit `feat(integration): voice labelling page`.
+- [x] **Step 3:** Run the integration suite; commit `feat(integration): voice labelling page`.
 
 ## Phase E: acceptance, notes, PR
 
@@ -1134,3 +1134,19 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   four answers and `by` are required, and a second label for the same clip is a new line (the last one counts);
   (5) gate clips have `sat: null` (the file name has no satellite) and `at` = file time; (6) sessions folder:
   `<sessions>/*.wav` and `<sessions>/<folder>/*.wav`; (7) the list has no `labelled` flag (the page may need it).
+- **Task 16b (17/12), labelling panel in the integration.** `labels_panel.py` registers the panel (`friday-labels`,
+  sidebar "Rótulos de voz", `require_admin=True`, served from `/friday_frontend/friday-labels.js?v=<version>`, same
+  static folder as the cards) and three websocket commands, each `@websocket_api.require_admin`: `friday/labels/list`
+  (`kind`, `limit` 1–1000), `friday/labels/audio` (`clip`, 24 hex digits only) and `friday/labels/label` (`clip` + the
+  four answers, checked against the server's lists). They use the server agent's own connection (`agent_get`, new
+  `agent_post_json`), so the token stays in HA. Server side, two small additions: each clip carries `labelled` (a line in
+  labels.ndjson), and the list takes `limit` (default 200, capped at 1000, newest kept; 400 for a value below 1 or not a
+  number). Choices the plan left open, for the owner: (1) the audio goes to the page as base64 inside the websocket
+  result and the page plays it from a blob (no URL at all); a clip over 12 MB is refused (`too_large`); (2) `by` is the
+  signed-in administrator's name, taken in HA and never sent by the page; (3) the page shows 200 clips, newest first, with
+  a "só sem rótulo" switch on by default, and after "Salvar" opens the next clip without a label; (4) saving needs all
+  four questions answered ("Não sei" counts), and a labelled clip can be labelled again (the last line counts);
+  (5) a `limit` above 1000 on the server is capped, not refused; (6) the answers' words in the page: who = Dono da casa /
+  Outro morador / Visita / TV ou outro aparelho / Ninguém (só ruído) / Não sei; no household names in the repo.
+  Tests: `tests/integration/test_labels_panel.py`, `tests/frontend/labels-format.test.mjs`, three more in
+  `tests/agents/test_labels.py`.

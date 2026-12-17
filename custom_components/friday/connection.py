@@ -223,6 +223,19 @@ class FridayConnection:
             body = await resp.read()
             return resp.status, body, resp.content_type
 
+    async def agent_post_json(
+        self, path: str, payload: dict, timeout: float = 15
+    ) -> tuple[int, bytes, str]:
+        """POST a JSON body to an HTTP route of the agent; returns (status, body, content type)."""
+        session = async_get_clientsession(self.hass)
+        async with session.post(
+            f"http://{self._host}:{self._port}{path}", json=payload,
+            headers={"Authorization": f"Bearer {self._token}"},
+            timeout=aiohttp.ClientTimeout(total=timeout),
+        ) as resp:
+            body = await resp.read()
+            return resp.status, body, resp.content_type
+
     async def _run(self) -> None:
         backoff = BACKOFF_START
         while True:
