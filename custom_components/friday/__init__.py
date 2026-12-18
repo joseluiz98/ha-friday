@@ -18,7 +18,7 @@ from homeassistant.util import slugify
 
 from .connection import FridayConnection
 from .general import entity_id_for, general_listeners
-from . import image_view, music_link, provisioning, self_update
+from . import image_view, labels_panel, music_link, provisioning, self_update
 from .recordings import RecordingView
 from .services import async_register_services
 from .const import (
@@ -51,6 +51,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.http.register_view(image_view.FridayImageView())
     hass.http.register_view(image_view.FridayImageListView())
     await _async_register_card(hass)
+    await _async_register_labels_panel(hass)
     return True
 
 
@@ -72,6 +73,14 @@ async def _async_register_card(hass: HomeAssistant) -> None:
         return  # frontend not loaded (e.g. headless): the card is simply unavailable
     for card in ("friday-activations-card", "friday-ota-card"):
         add_extra_js_url(hass, f"{CARD_URL}/{card}.js?v={version}")
+
+
+async def _async_register_labels_panel(hass: HomeAssistant) -> None:
+    """17/12: the admin-only "Rótulos de voz" page (served from the same folder as the cards)."""
+    from homeassistant.loader import async_get_integration
+
+    labels_panel.async_register_ws(hass)
+    await labels_panel.async_register_panel(hass, (await async_get_integration(hass, DOMAIN)).version)
 
 
 LEGACY_TITLE_PREFIX = "F.R.I.D.A.Y. "

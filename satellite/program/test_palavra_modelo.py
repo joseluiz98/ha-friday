@@ -206,7 +206,7 @@ class TestVerificadorDaExtra(unittest.TestCase):
             f = FabricaVerif()
             m, com = pm.criar(f, cfg, avisar=lambda t: None, carregar=_carregar)
             self.assertFalse(com)  # `com` continua dizendo se a FRIDAY tem verificador
-            self.assertEqual(f.chamadas[-1]["custom_verifier_threshold"], 0.5)
+            self.assertEqual(f.chamadas[-1]["custom_verifier_threshold"], 0.2)  # Task 11b: entrada fixa
             self.assertEqual(m.custom_verifier_models, {"sexta_feira": ("pkl", vs)})
 
     def test_o_da_extra_quebrado_mantem_o_da_friday(self):
@@ -240,23 +240,21 @@ class EntradaDoVerificadorTest(unittest.TestCase):
     def cfg(self, **kw):
         return {"verificador": "/v.pkl", "limiar_verificador": 0.5, "limiar_palavra": 0.6, "palavras_extras": [], **kw}
 
-    def test_acompanha_o_menor_limiar_de_palavra_com_verificador(self):
+    def test_entry_is_fixed_and_ignores_the_stored_verifier_threshold(self):
+        # Task 11b (15/12): entrada fixa em 0,2; o `limiar_verificador` gravado (0,5 no MK2) não vale mais
         e = pm.entrada_do_verificador
-        self.assertEqual(e(self.cfg()), 0.5)
-        self.assertEqual(e(self.cfg(limiar_palavra=0.42)), 0.42)
-        self.assertEqual(e(self.cfg(limiar_verificador=0.3, limiar_palavra=0.42)), 0.3)
-        extra = {"nome": "sexta_feira", "arquivo": "/s.onnx", "limiar": 0.4, "modo": "ativa", "verificador": "/s.pkl"}
-        self.assertEqual(e(self.cfg(limiar_palavra=0.42, palavras_extras=[extra])), 0.4)
-        # palavra sem verificador não puxa a entrada para baixo
-        self.assertEqual(e(self.cfg(palavras_extras=[dict(extra, verificador=None)])), 0.5)
-        self.assertEqual(e(self.cfg(verificador=None, limiar_palavra=0.2, palavras_extras=[extra])), 0.4)
+        self.assertEqual(e(self.cfg()), 0.2)
+        self.assertEqual(e(self.cfg(limiar_verificador=0.5, limiar_palavra=0.42)), 0.2)
+        extra = {"nome": "sexta_feira", "arquivo": "/s.onnx", "limiar": 0.15, "modo": "ativa", "verificador": "/s.pkl"}
+        self.assertEqual(e(self.cfg(palavras_extras=[extra])), 0.15)   # palavra à mão abaixo de 0,2 puxa a entrada
+        self.assertEqual(e(self.cfg(palavras_extras=[dict(extra, verificador=None)])), 0.2)
 
     def test_ajustar_muda_o_modelo_sem_recarregar(self):
         class M: custom_verifier_threshold = 0.5
         m = M()
         pm.ajustar(m, self.cfg(limiar_palavra=0.42))
-        self.assertEqual(m.custom_verifier_threshold, 0.42)
-        pm.ajustar(m, self.cfg(limiar_palavra=0.7))
-        self.assertEqual(m.custom_verifier_threshold, 0.5)
+        self.assertEqual(m.custom_verifier_threshold, 0.2)
+        pm.ajustar(m, self.cfg(limiar_palavra=0.1))
+        self.assertEqual(m.custom_verifier_threshold, 0.1)
 
 

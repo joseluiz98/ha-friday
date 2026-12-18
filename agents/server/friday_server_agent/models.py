@@ -22,7 +22,7 @@ VOICES = ["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede",
           "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird",
           "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"]
 RATES = ("slow", "normal", "fast")
-DEFAULT_VOICE_MODEL = "gemini-3.8-live"
+DEFAULT_VOICE_MODEL = "gemini-4-live"
 DEFAULT_LUCID = "gemini-3.8-flash"
 DEFAULT_EMBEDDINGS = "gemini-embedding-2"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
@@ -136,6 +136,7 @@ class ModelStore:
     def set_voice_model(self, name: str) -> None:
         vs = _read_json(self.voice_path)
         vs["model"] = f"models/{name}"
+        vs["migrated_to_gemini4"] = True  # an explicit choice: the gateway's one-time move to Gemini 4 must not redo it
         _write_json(self.voice_path, vs)
 
     def set_lucid(self, name: str) -> None:

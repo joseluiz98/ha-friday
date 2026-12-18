@@ -26,6 +26,14 @@ KINDS = (
     "calibration_refused",
     "voice_gate_fail_open",
     "voice_gate_switched",
+    "voice_process_stale",
+    "wake_threshold_changed",
+    "wake_threshold_no_room_audio",
+    "wake_threshold_braked",
+    "wake_threshold_not_judged",
+    "voice_learned",
+    "voice_merged",
+    "voice_pending",
 )
 
 _LOG = logging.getLogger(__name__)
@@ -60,6 +68,13 @@ def _hora(value: Any) -> str | None:
             return None
     text = str(value).strip()
     return text or None
+
+
+def _num(value: Any) -> str:
+    """0.55 -> 0,55 (decimal comma; no trailing zeros)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    return f"{value:g}".replace(".", ",")
 
 
 def texto(kind: str, data: dict) -> str:
@@ -112,7 +127,58 @@ def texto(kind: str, data: dict) -> str:
         if data.get("on"):
             return f"{s} voltou a confirmar quem está falando antes de responder."
         return f"{s} parou de confirmar quem está falando; qualquer voz pode responder agora."
+    if kind == "voice_process_stale":
+        what = {
+            "profile_growth": "o aprendizado das vozes que já conheço",
+            "gate_threshold": "o ajuste de quem eu deixo falar comigo",
+            "learned_voice": "o aprendizado de vozes novas",
+            "wake_threshold": "o ajuste de quando eu acordo",
+        }.get(data.get("process"), "um dos meus aprendizados de voz")
+        days = data.get("days")
+        quando = f"Há {days} dias" if days is not None else "Há alguns dias"
+        return f"{quando} não registro {what}; acho que algo parou."
+    if kind == "wake_threshold_changed":
+        word, old, new, rate = data.get("word") or "de ativação", data.get("old"), data.get("new"), data.get("rate")
+        base = f"{s} mudou sozinho o limiar da palavra {word} de {_num(old)} para {_num(new)}"
+        if isinstance(rate, (int, float)) and not isinstance(rate, bool):
+            return f"{base}; no som gravado da sala, ela acordaria sem ninguém chamar {_num(rate)} vez por hora."
+        return f"{base}."
+    if kind == "wake_threshold_no_room_audio":
+        word = data.get("word") or "de ativação"
+        hours = data.get("hours")
+        tem = f"tem {_num(int(hours))} horas" if isinstance(hours, (int, float)) else "tem pouco"
+        return (f"{s} não mudou o limiar da palavra {word}: {tem} de som gravado da sala e precisa de "
+                f"{_num(data.get('min_hours', 34))}.")
+    if kind == "wake_threshold_braked":
+        word, th, rate = data.get("word") or "de ativação", data.get("threshold"), data.get("rate")
+        vezes = (f" ({_num(rate)} vez por hora)" if isinstance(rate, (int, float)) and not isinstance(rate, bool)
+                 else "")
+        return (f"{s} ainda acorda com a TV mais do que o combinado na palavra {word}{vezes}; subir mais o limiar "
+                f"faria perder chamadas, então ele fica em {_num(th)}.")
+    if kind == "wake_threshold_not_judged":
+        word = data.get("word") or "de ativação"
+        return (f"{s} não ajusta sozinho o limiar da palavra {word}: ainda não sei reconhecer essa palavra no som "
+                f"da sala, então o limiar fica como está.")
+    if kind == "voice_learned":
+        return (f"Aprendi uma voz nova {_onde(data)} ({_voz(data.get('name'))}): {data.get('windows')} trechos em "
+                f"{data.get('conversations')} conversas, de {data.get('from')} a {data.get('to')}.")
+    if kind == "voice_merged":
+        return f"A voz que eu chamava de {_voz(data.get('name'))} é de {data.get('person')}; juntei as duas."
+    if kind == "voice_pending":
+        return (f"Estou quase aprendendo uma voz nova {_onde(data)}: {data.get('windows')} trechos em "
+                f"{data.get('conversations')} conversas, parada desde {data.get('since')}.")
     raise ValueError(f"unknown notice kind: {kind!r}")
+
+
+def _onde(data: dict) -> str:
+    """Where a learned voice is: "em <room or name of the satellite>"."""
+    device = data.get("device")
+    return f"em {device}" if device else "em casa"
+
+
+def _voz(name) -> str:
+    """voz_2 -> voz 2."""
+    return str(name or "sem nome").replace("_", " ")
 
 
 def _parse(raw: Any) -> tuple[list[dict], dict[str, float]]:
@@ -260,8 +326,10 @@ class Outbox:
             _LOG.warning("notice outbox not saved: %s", exc)
 
 
-async def drain(core, outbox: Outbox) -> int:
-    """Push the owner notices due now, only while Home Assistant is connected; each is marked sent after its push."""
+async def drain(core, outbox: Outbox, also: Callable[[dict], Any] | None = None) -> int:
+    """Push the owner notices due now, only while Home Assistant is connected; each is marked sent after its push.
+    `also` (optional, async) gets each notice right after its push worked (the server agent sends the voice ones to
+    Telegram). It is extra: when it fails the notice is still marked sent and the next one still goes out."""
     if not core.connected():
         return 0
     async with outbox.drain_lock:
@@ -273,14 +341,20 @@ async def drain(core, outbox: Outbox) -> int:
                 await core.push_event("notice", item["kind"],
                                       {**item["data"], "message": item["message"], "count": item["count"]})
                 sent.append(item["id"])
+                if also is not None:
+                    try:
+                        await also(item)
+                    except Exception as err:  # noqa: BLE001 - the extra leg never costs the notice
+                        _LOG.warning("owner notice extra leg failed: %s", type(err).__name__)
         finally:
             outbox.sent(sent)  # only what was pushed; the rest stays pending
     return len(sent)
 
 
-async def notice_loop(core, outbox: Outbox, every_s: float = 5.0, tick_s: float = 1.0, on_connect=None) -> None:
+async def notice_loop(core, outbox: Outbox, every_s: float = 5.0, tick_s: float = 1.0, on_connect=None,
+                      also=None) -> None:
     """Drains on every (re)connect of Home Assistant and then every `every_s` while connected. `on_connect` (optional,
-    async) runs once per connect, before the drain."""
+    async) runs once per connect, before the drain. `also` goes to `drain`."""
     was_up = False
     last = None
     while True:
@@ -294,7 +368,7 @@ async def notice_loop(core, outbox: Outbox, every_s: float = 5.0, tick_s: float 
                 except Exception as err:  # noqa: BLE001 - the next connect retries
                     _LOG.warning("on-connect step failed: %s", type(err).__name__)
             try:
-                await drain(core, outbox)
+                await drain(core, outbox, also)
             except Exception as err:  # noqa: BLE001 - the next pass retries
                 _LOG.warning("owner notices not delivered this pass: %s", type(err).__name__)
         was_up = up

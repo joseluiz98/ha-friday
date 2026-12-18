@@ -42,6 +42,10 @@ echo SEGREDO_GEMINIKEYVALUE > "$R/secrets/gemini_api_key"; echo lixo > "$R/cache
 echo SEGREDO_CANALTOKENVALUE > "$R/state/canal_casa.token"
 # 23/10: o registro de habilidades ensinadas à voz é a única coisa de state/ que entra; a senha e o resto ficam fora
 mkdir -p "$R/state/skills"; echo '{"skills": []}' > "$R/state/skills/skills.json"
+mkdir -p "$R/state/voice-decisions"; echo '{"process":"profile_growth"}' > "$R/state/voice-decisions/decisions.ndjson"
+echo '{}' > "$R/state/voice-decisions/watchdog.json"
+# 18/12: dos rótulos de voz entra só o labels.ndjson (o resto da pasta, se houver, fica fora)
+mkdir -p "$R/state/labels"; echo '{"clip":"abc","who":"owner"}' > "$R/state/labels/labels.ndjson"; echo lixo > "$R/state/labels/outro.tmp"
 echo '{"notify_new_skill": false}' > "$R/state/skills/config.json"
 printf -- '-----BEGIN KEY-----\nSEGREDO_SSHKEYLINEVALUE\n-----END KEY-----\n' > "$R/secrets/haos_ssh"
 # segredos que vazaram por VALOR em colunas comuns (19/10, banco real): retrato da config resolvida e ferramentas lidas
@@ -57,6 +61,15 @@ sqlite3 "$O/agents/friday/agent/openclaw-agent.sqlite" "create table transcript_
   insert into standing_intents values(1,'aviso SEGREDO_CANALTOKENVALUE');
   create virtual table standing_intents_fts using fts5(trigger_keywords, content='standing_intents', content_rowid='intent_key');
   insert into standing_intents_fts(standing_intents_fts) values('rebuild');"
+# v0.5.0: estado do portão de voz (perfis, limiares, marcador) e a cópia do CAM++; os .onnx ficam fora
+SG=$R/state/speaker-gate; SB=$R/state/speaker-gate-backup-campp-20261215
+mkdir -p "$SG/enroll/sat-aaaaaa" "$SG/thresholds" "$SB/enroll/sat-aaaaaa" "$SB/thresholds"
+echo '{"vector":[1]}' > "$SG/enroll/sat-aaaaaa/ana.json"; echo '{"threshold":0.25}' > "$SG/thresholds/sat-aaaaaa.json"
+mkdir -p "$SG/learned/sat-aaaaaa"; echo '{"voices":{}}' > "$SG/learned/sat-aaaaaa/voices.json"
+mkdir -p "$SG/calibration/sat-aaaaaa"; echo '{"vectors":[[1]]}' > "$SG/calibration/sat-aaaaaa/20261215-090000.json"
+echo '{"model":"ecapa"}' > "$SG/model.json"; echo onnx > "$SG/ecapa_voxceleb.onnx"; echo '{}' > "$SG/notices.json"
+echo '{"vector":[2]}' > "$SB/enroll/sat-aaaaaa/ana.json"; echo '{"threshold":0.47}' > "$SB/thresholds/sat-aaaaaa.json"
+echo onnx > "$SB/campplus_16k.onnx"
 for d in 20261001 20261002 20261003; do echo velho > "$B/friday-essentials-$d.tar.zst"; done
 
 # roda <ponto> [tipo]: o tipo padrão é o do / (no teste o "/" faz o papel do Samba montado)
@@ -100,7 +113,21 @@ done
 [ "$(sqlite3 "$XO/state/openclaw.sqlite" 'select count(*) from device_auth_tokens')" = 0 ] && ok "tabelas de segredo esvaziadas" \
   || erro "device_auth_tokens não foi esvaziada"
 [ -f "$X/state/skills/skills.json" ] && ok "registro de habilidades no backup" || erro "state/skills/skills.json ausente do backup"
-[ "$(find "$X/state" -type f | wc -l)" -eq 1 ] && ok "de state/ só o registro de habilidades" || erro "state/ com mais que o registro: $(find "$X/state" -type f)"
+[ "$(find "$X/state" -type f ! -path '*/speaker-gate*' | wc -l)" -eq 3 ] && ok "de state/ só o registro de habilidades, o de decisões de voz, os rótulos e o portão de voz" || erro "state/ com mais que o registro: $(find "$X/state" -type f)"
+# test_essentials_backup_includes_voice_decisions
+[ -f "$X/state/voice-decisions/decisions.ndjson" ] && ok "registro de decisões de voz no backup" || erro "decisions.ndjson ausente do backup"
+[ ! -e "$X/state/voice-decisions/watchdog.json" ] && ok "fora: estado da vigia" || erro "watchdog.json incluído"
+# test_essentials_backup_includes_voice_labels
+[ -f "$X/state/labels/labels.ndjson" ] && ok "rótulos de voz no backup" || erro "labels.ndjson ausente do backup"
+[ ! -e "$X/state/labels/outro.tmp" ] && ok "fora: o resto da pasta de rótulos" || erro "arquivo extra da pasta de rótulos incluído"
+# test_essentials_backup_includes_speaker_gate_state
+for p in speaker-gate/enroll/sat-aaaaaa/ana.json speaker-gate/thresholds/sat-aaaaaa.json speaker-gate/model.json \
+         speaker-gate/calibration/sat-aaaaaa/20261215-090000.json speaker-gate/learned/sat-aaaaaa/voices.json \
+         speaker-gate-backup-campp-20261215/enroll/sat-aaaaaa/ana.json speaker-gate-backup-campp-20261215/thresholds/sat-aaaaaa.json; do
+  [ -f "$X/state/$p" ] && ok "portão de voz: $p" || erro "portão de voz sem $p"
+done
+[ -z "$(find "$X/state" -name '*.onnx')" ] && ok "modelos .onnx fora" || erro "modelo .onnx no backup"
+[ ! -e "$X/state/speaker-gate/notices.json" ] && ok "fora: avisos do portão" || erro "notices.json incluído"
 for p in secrets cache state/canal_casa.token home/.openclaw/credentials home/.openclaw/cache home/.openclaw/tmp home/.openclaw/logs \
          home/.openclaw/media home/.openclaw/agents/friday/agent/auth-profiles.json; do
   [ ! -e "$X/$p" ] && ok "fora: $p" || erro "incluído por engano: $p"

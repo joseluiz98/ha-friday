@@ -19,6 +19,14 @@ if [ ! -s "$T" ]; then
   "$D/venv/bin/python" -c "import secrets;print(secrets.token_urlsafe(32))" > "$T"
 fi
 chmod 600 "$T"
+# speaker gate model (v0.5.0, ECAPA) from the vault; without it the gate keeps CAM++ (the migration checks the hash)
+SG=${FRIDAY_SPEAKER_GATE_DIR:-/srv/friday/state/speaker-gate}
+ECAPA_SHA=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["files"]["server/models/ecapa_voxceleb.onnx"]["sha256"])' ../vault/manifest.json)
+if [ "$(sha256sum "$SG/ecapa_voxceleb.onnx" 2>/dev/null | cut -d' ' -f1)" != "$ECAPA_SHA" ]; then
+  mkdir -p "$SG"
+  python3 ../scripts/vault.py fetch server/models/ecapa_voxceleb.onnx "$SG/ecapa_voxceleb.onnx" \
+    || echo "install: ECAPA model not fetched from the vault; the speaker gate keeps CAM++" >&2
+fi
 cp server/friday-server-agent.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable friday-server-agent

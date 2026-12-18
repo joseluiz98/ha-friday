@@ -15,7 +15,7 @@ class Deps:
         self.satelites = dict(SAT)
         self._presenca, self._ip_wifi = presenca, ip_wifi
         self.respostas = {"192.0.2.15": "vou_abrir"} if respostas is None else respostas
-        self.tocadas, self.registros = [], []
+        self.tocadas, self.registros, self.tipos = [], [], []
         self.espera_conexao_s, self.espera_fim_s = 0.5, 0.5
 
     async def presenca(self):
@@ -26,8 +26,9 @@ class Deps:
     async def ip_wifi(self, sid):
         return self._ip_wifi
 
-    async def campainha(self, ip, senha, eid):
+    async def campainha(self, ip, senha, eid, tipo=None):
         self.tocadas.append(ip)
+        self.tipos.append(tipo)
         r = self.respostas.get(ip)
         if r is None or isinstance(r, Exception):
             raise ConnectionError(ip)
@@ -37,8 +38,9 @@ class Deps:
         self.registros.append(linha)
 
 
-async def simular_satelite(deps, atender=True, conectar=True, atraso=0.05):
-    """O que o bot faz quando a Pi abre a conversa de entrega."""
+async def simular_satelite(deps, atender=True, conectar=True, atraso=0.05, falar=True):
+    """O que o bot faz quando a Pi abre a conversa de entrega: ela fala (`falar`), alguém responde (`atender`) e a
+    conversa termina."""
     for _ in range(200):  # até 2 s: se o bot não criou a entrega (ex.: "fora de casa"), não há o que simular
         if deps.entregas.ativas():
             break
@@ -50,6 +52,8 @@ async def simular_satelite(deps, atender=True, conectar=True, atraso=0.05):
     if conectar:
         e = deps.entregas.conectou(eid)
         assert e.texto
+        if falar:
+            deps.entregas.falou(eid)
         if atender:
             deps.entregas.atendida(eid)
         deps.entregas.terminou(eid)
@@ -82,6 +86,51 @@ class TestEntregar(unittest.IsolatedAsyncioTestCase):
         r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa"}, d),
                                     simular_satelite(d, atender=False))
         self.assertEqual(r["resultado"], "nao_entregue")
+
+    async def test_a_spoken_unanswered_reminder_is_falado(self):
+        # 2026-12-18: the satellite closes a reminder right after her speech, so nobody can answer; the brain's
+        # Telegram rule must not read that as a failure
+        d = Deps()
+        r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": "lembrete"}, d),
+                                    simular_satelite(d, atender=False))
+        self.assertEqual(r, {"resultado": "falado", "satelite": "sat-0a1b2c"})
+        self.assertEqual(d.registros[-1]["resultado"], "falado")
+
+    async def test_a_spoken_unanswered_aviso_stays_nao_entregue(self):
+        for tipo in ("aviso", "aprendizagem"):
+            d = Deps()
+            r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": tipo}, d),
+                                        simular_satelite(d, atender=False))
+            self.assertEqual(r["resultado"], "nao_entregue", tipo)
+
+    async def test_a_reminder_with_the_button_is_entregue(self):
+        d = Deps()
+        r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": "lembrete"}, d),
+                                    simular_satelite(d, atender=True))
+        self.assertEqual(r["resultado"], "entregue")
+
+    async def test_a_reminder_that_was_never_spoken_stays_nao_entregue(self):
+        d = Deps()
+        r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": "lembrete"}, d),
+                                    simular_satelite(d, atender=False, falar=False))
+        self.assertEqual(r["resultado"], "nao_entregue")
+        d = Deps()
+        r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": "lembrete"}, d),
+                                    simular_satelite(d, conectar=False))
+        self.assertEqual(r["resultado"], "nao_entregue")
+
+    async def test_the_doorbell_carries_the_delivery_type(self):
+        # 2026-12-18: the satellite closes a reminder after her speech; it learns the type from the doorbell
+        for tipo in ("lembrete", "aviso", "aprendizagem"):
+            d = Deps()
+            await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": tipo}, d),
+                                 simular_satelite(d))
+            self.assertEqual(d.tipos, [tipo])
+
+    async def test_a_request_without_type_rings_as_aviso(self):
+        d = Deps()
+        await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa"}, d), simular_satelite(d))
+        self.assertEqual(d.tipos, ["aviso"])
 
     async def test_pi_nao_abre_a_conversa_e_nao_entregue(self):
         d = Deps()
@@ -361,6 +410,67 @@ class TestAvisoCadastro(unittest.TestCase):
         self.assertTrue(cc.e_aviso_de_cadastro({"tipo": "cadastro_voz"}))
         self.assertFalse(cc.e_aviso_de_cadastro({"tipo": "timer_nao_atendido"}))
         self.assertFalse(cc.e_aviso_de_cadastro(None))
+
+
+class TestOwnerAlert(unittest.TestCase):
+    """POST /owner_alert {text}: the VM's server agent tells the owner on Telegram (the same sender as /satellite_alert)."""
+
+    def run_alert(self, header, body, via="telegram"):
+        sent = []
+
+        async def send(texto):
+            sent.append(texto)
+            return via
+
+        r = asyncio.run(cc.handle_owner_alert("segredo", header, body, send))
+        return r, sent
+
+    def test_owner_alert_requires_token(self):
+        for header in (None, "Bearer outro", "segredo", "Bearer "):
+            (status, saida), sent = self.run_alert(header, {"text": "Oi"})
+            self.assertEqual(status, 401, header)
+            self.assertEqual(sent, [], header)  # nothing leaves without the token
+        (status, _), sent = self.run_alert("Bearer segredo", {"text": "Oi"})
+        self.assertEqual((status, sent), (200, ["Oi"]))
+
+    def test_owner_alert_refuses_when_the_token_file_is_empty(self):
+        sent = []
+
+        async def send(texto):
+            sent.append(texto)
+            return "telegram"
+
+        status, _ = asyncio.run(cc.handle_owner_alert("", "Bearer ", {"text": "Oi"}, send))
+        self.assertEqual((status, sent), (401, []))
+
+    def test_owner_alert_sends_telegram_text(self):
+        (status, saida), sent = self.run_alert("Bearer segredo", {"text": "  Atualizei o reconhecimento de voz de Ana.  "})
+        self.assertEqual(status, 200)
+        self.assertEqual(saida, {"enviado": "telegram"})
+        self.assertEqual(sent, ["Atualizei o reconhecimento de voz de Ana."])  # trimmed, the text as it came
+
+    def test_owner_alert_reports_the_brain_fallback(self):
+        (status, saida), _ = self.run_alert("Bearer segredo", {"text": "Oi"}, via="cerebro")
+        self.assertEqual((status, saida), (200, {"enviado": "cerebro"}))
+
+    def test_owner_alert_failure_is_a_502(self):
+        (status, saida), sent = self.run_alert("Bearer segredo", {"text": "Oi"}, via="falhou")
+        self.assertEqual((status, saida), (502, {"enviado": "falhou"}))
+        self.assertEqual(sent, ["Oi"])
+
+    def test_owner_alert_bad_body_is_a_400_and_sends_nothing(self):
+        for body in (None, [], {}, {"text": ""}, {"text": "   "}, {"text": 7}, {"text": "x" * (cc.MAX_TEXTO + 1)}):
+            (status, _), sent = self.run_alert("Bearer segredo", body)
+            self.assertEqual((status, sent), (400, []), body)
+
+    def test_owner_alert_route_wiring_and_brain_fallback_wording(self):
+        """The brain reads the fallback prompt: it must not call the owner's house "satélite" (designing-for-friday)."""
+        t = open(os.path.join(os.path.dirname(__file__), "bot.py")).read()
+        corpo = t.split('@app.post("/owner_alert")', 1)[1].split("@app.", 1)[0]
+        self.assertIn("cc.handle_owner_alert(", corpo)
+        self.assertIn("_ler_token_announce()", corpo)  # the agent's own token, as /announce
+        self.assertNotIn("satélite", corpo)
+        self.assertIn("telegram_via_cerebro_casa", corpo)
 
 
 class TestCadastroComCache(unittest.TestCase):

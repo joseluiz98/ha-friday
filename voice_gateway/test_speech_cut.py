@@ -89,7 +89,7 @@ class TestFiacaoNoBot(unittest.TestCase):
 
     def test_pi_message_arms_the_cut_and_interrupts(self):
         i = self.src.index('msg.type == "cortar_fala"')
-        trecho = self.src[i:i + 400]
+        trecho = self.src[i:self.src.index("elif msg.type", i + 1)]  # the whole branch, however long
         self.assertIn("corte.cut()", trecho)
         self.assertIn("InterruptionWorkerFrame()", trecho)
 

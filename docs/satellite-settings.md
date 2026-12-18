@@ -1,48 +1,147 @@
 # Satellite settings: the long version
 
 The settings dialog of each satellite (gear → Advanced) keeps its help texts short. This page holds what does not fit there.
+It is the one place for the key, the meaning, the default and the fallback of these settings.
+The how-it-works pages tell what each mechanism does, and link here.
+
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
+Code: `agents/satellite/friday_satellite_agent/capabilities.py` (keys and ranges in Home Assistant),
+`satellite/program/configuracao.py` (Pi keys, defaults and limits).
+
+## End-of-speech pause (`end_of_speech_pause`, Pi key `end_of_speech_pause_s`)
+
+**What it does.** The pause after which the satellite ends a turn by itself. Default 0.8 s. Range 0.5 to 2.0 s.
+In a conversation that uses the turn protocol, the VM decides the end of the turn, and this pause is not used.
+The satellite uses it in the other conversations, and when the VM does not answer the protocol in time.
+The rule is in [voice-turns-and-identity.md §1](how-it-works/voice-turns-and-identity.md#1-end-of-turn).
 
 ## Continuous sound cutoff (`continuous_speech_limit`, Pi key `speech_max_s`)
 
-**What it does.** The satellite ends the conversation when it hears sound with no pause for this many seconds, while she is not speaking and nothing is pending with the brain. It exists so that TV, music or noise that the speech detector takes for a voice does not keep the microphone open forever. Default: 15 s. Origin: R13 of the satellite media spec (2026-10-21).
+**What it does.** The satellite ends the conversation when it hears sound with no pause for this many seconds.
+It does this only while she does not speak and no request waits for the brain.
+It exists so that TV, music or noise that the speech detector takes for a voice does not keep the microphone open.
+Default: 15 s. Range: 0, or 5 to 120 s. Origin: R13 of the satellite media spec (21/10).
 
 **How the count works.**
-- The count starts when the detector hears speech start and restarts on every pause it notices.
-- Speech that was already going on when the conversation opened (one breath: "Friday, turn on the…") or that began during her answer holds the conversation open, up to this limit (v0.4.6).
-- Nothing pending with the brain: a request still waiting for the brain is never cut by this limit.
+- The count starts when the detector hears speech start. It starts again at each pause that the detector notices.
+- Speech that started before the conversation opened (one breath: "Friday, turn on the…") counts. Speech that started during her answer counts too.
+- A request that still waits for the brain is never cut by this limit.
+- In two-beam mode, the voice of the caller starts the count again (see below).
 
 **The trade-off.**
-- The detector may miss the short pauses of a long dictation. On 10 Nov a 15 s reminder dictation was cut at the limit, so the office satellite (MK1) runs with 0.
-- **0 = off:** no dictation is ever cut, but a sound that never pauses (TV) keeps the conversation open until she ends it herself. This is a known open problem (evolution item 25, 25 Nov).
-- A higher value (for example 30 s) keeps most dictations and still closes on TV, only later.
+- The detector can miss the short pauses of a long dictation. On 10/11 the limit cut a 15 s dictation of a reminder. Thus the office satellite (MK1) uses 0 (house setting).
+- **0 = off.** No dictation is cut. But a sound that never pauses (TV) keeps the conversation open until she ends it. This is an open problem: see [continuous-sound-cutoff.md](evolution/continuous-sound-cutoff.md).
+- A higher value (for example 30 s) keeps most dictations. It still closes on TV, but later.
 
 ## Two-beam listening (`two_beam_listening` and six related keys)
 
-**What it does.** On XVF3800 boards the satellite listens with two beams during a conversation: one aimed at the person who called her, one aimed at the TV. Speech that comes from the TV beam does not reach her and does not keep the conversation open. It needs "Only the wake word interrupts" to be on.
+**What it does.** On XVF3800 boards the satellite listens with two beams during a conversation.
+Beam A points at the person who called her. Beam B points at the TV.
+Speech from the TV beam does not reach her and does not keep the conversation open.
+The mechanism is in [direction-of-arrival.md §6](how-it-works/direction-of-arrival.md#6-two-beam-listening-mk2).
 
-**When it falls back to v0.4.6 behavior.** With no direction lock on the caller, with no wake word starting the conversation, in whisper mode, or on a Jabra (which has no beams), the satellite behaves as in v0.4.6: the continuous sound cutoff applies and nothing is filtered by direction. The reason is written to the satellite journal (`why_not` in the `two_beam_config` line), not shown in the entity's attributes.
+Default: on. It needs "Only the wake word interrupts" (`only_wake_word_interrupts`) on, and an XVF3800 board.
+The six related keys are `tv_azimuth`, `tv_elevation`, `caller_margin`, `tv_margin`, `caller_silence` and `turn_ceiling`.
+In two-beam mode the "Beam lock" switch (`beam_lock`) has no effect.
 
-**Learn TV direction.** The "Learn TV direction" button listens for a short time while the TV is playing and stores `tv_azimuth` (degrees as the board sees it; -1 = no TV) and `tv_elevation`. The `TV direction learn` event reports `stored` or `refused`. It refuses with one of these reasons: `too_few_frames` (the room is too quiet), `spread` (the sound has no stable direction), `near_caller` (the direction is too close to where the caller usually stands), `aborted` (a conversation started meanwhile) or `error` (a USB failure). The board is always released at the end. Set the values by hand if you prefer.
+**When it is not used.**
+- The settings do not allow it: the board is not an XVF3800, the switch is off, or "Only the wake word interrupts" is off.
+  The journal line `two_beam_config` gives the reason in `why_not` (`board`, `off`, `only_word_off`).
+- The conversation does not allow it: whisper mode, or no wake word opened it.
+  Then the satellite behaves as in v0.4.6: the continuous sound cutoff applies, and nothing is filtered by direction.
+- The lock on the caller fails. Then the mode is `pi_unlocked`: the Pi still controls the turns, with no direction filter.
+  This is the default ("Satellite turns without beam lock", `pi_turns_without_lock`, on). With that switch off, the satellite behaves as in v0.4.6.
+- The journal line `two_beam_mode` gives the reason of each conversation in `reason`. The entity attributes do not show it.
+
+**Learn TV direction.** The "Learn TV direction" button listens while the TV plays, for about 40 s.
+It works only when the satellite is idle. It stores `tv_azimuth` and `tv_elevation`.
+- `tv_azimuth`: degrees as the board sees them, −1 to 359. −1 = no TV (the default).
+- `tv_elevation`: 0 to 80 degrees, default 0.
+- The `TV direction learn` event reports `stored` or `refused`. The reasons to refuse are:
+  - `too_few_frames`: the room is too quiet (it needs 40 frames);
+  - `spread`: the sound has no stable direction;
+  - `near_caller`: the direction is less than 45° from where callers usually stand;
+  - `aborted`: a conversation started;
+  - `error`: a USB failure, or a failure to store the result.
+- The board goes back to idle at the end. You can also set the two values by hand.
 
 **The margins.**
-- `caller_margin` (dB): how much louder the caller's beam must be than the TV beam for the sound to count as the caller.
-- `tv_margin` (dB): how much louder the TV beam must be than the caller's beam for the sound to count as the TV.
-- Between the two, the sound is undecided: it counts as speech (so it can hold the turn open) until `speech_max` or the caller-silence rule ends it. Larger margins decide less often but wrongly less often.
-- `caller_silence` (s) ends the turn after this long without the caller's voice, even if other sound goes on.
+- `caller_margin` (dB, default 3.0, 0 to 20): the caller beam must be this much louder than the TV beam. Then the sound counts as the caller.
+- `tv_margin` (dB, default 6.0, 0 to 20): the TV beam must be this much louder than the caller beam. Then the sound counts as the TV. TV sound never counts as speech.
+- Between the two margins the sound is undecided. It counts as speech, so it can keep the turn open.
+- `caller_silence` (s, default 1.5, 0.5 to 5): after this time without the caller voice, undecided sound stops counting as speech. The normal pause then ends the turn.
+- Larger margins decide less often, and they are wrong less often.
 
-**The turn ceiling.** `turn_ceiling` (default 60 s) is the longest single turn. Longer speech is split in two and the conversation goes on; it is not cut.
+**The turn ceiling.** `turn_ceiling` (s, default 60, 10 to 300) is the longest single turn.
+Longer speech is split in two, and the conversation goes on. It is not cut.
 
 ## Volume (the `volume` number, Pi keys `volume_pct` and `volume`)
 
-**What it does.** One volume per satellite, 0-100%, for voice and music together. Each percent from 1 to 100 has its own loudness. The board sits on its own level at or above the asked loudness (Jabra: 12 steps of 4 dB, one per ring LED; XVF3800: 61 levels of 1 dB) and an ALSA softvol named `Fine` attenuates the rest. The ducking of the music while she speaks is a separate control (`Music`).
+**What it does.** One volume for each satellite, 0-100%, for voice and music together. Each percent from 1 to 100 has its own loudness.
+The board goes to its nearest level at or above the requested loudness. An ALSA softvol named `Fine` (−6 to 0 dB) lowers the rest.
+- Jabra: 12 levels, 4 dB apart, one for each ring LED.
+- XVF3800: 61 levels, 1 dB apart.
+
+Ducking of the music while she speaks is a different control (`Music`, below).
 
 **What you will notice.**
 - The Jabra ring still shows steps: 70% and 77% light the same LEDs and sound different.
-- The percents 0, 9, 18, 27, 36, 45, 55, 64, 73, 82, 91 and 100 sound as positions 0-11 did before (position 0 is new on the XVF3800: 4 dB under 9%). Below 9% it now keeps getting quieter. Volume never mutes.
-- "Volume 1-10", "louder"/"quieter" and the Jabra buttons move one step, as before.
-- `volume` in the satellite's configuration is the position 0-11, kept so that a rollback to an older release has a close volume.
-- After a rollback, the music player keeps the new audio chain until it restarts, so voice and music can differ by up to 4 dB until then.
+- The percents 0, 9, 18, 27, 36, 45, 55, 64, 73, 82, 91 and 100 sound as the old positions 0-11.
+  On the XVF3800, position 0 is 4 dB below 9%. Below 9% the sound gets quieter. The volume never mutes.
+- "Volume 1-10", "louder", "quieter" and the Jabra buttons move one step.
+- `volume` in the Pi configuration is the position (written 1 to 11). It is there so that a rollback to an older release gets a near volume.
+- After a rollback, the music player keeps the new audio chain until it starts again. Voice and music can differ by up to 4 dB until then.
 
-**Music Assistant.** Use the satellite's volume number, or a house mirror of it, as the player's volume control. The player's own volume stays at 100.
+**Music Assistant.** Use the volume number of the satellite, or a house copy of it, as the volume control of the player.
+Keep the volume of the player itself at 100. A notification in Home Assistant tells you to do this.
 
-**Which player is the satellite's (automatic).** The integration matches the satellite's network MACs with the Music Assistant players, records the match as the satellite's own player and, for a new link, names it after the satellite's room (`media_player.friday_<room>`, device `F.R.I.D.A.Y. <room>` unless you named it), puts it in that area and exposes it to Assist. A working player is never replaced; a missing or unavailable one is replaced if another player of the same satellite is available (for example after swapping cable and Wi-Fi). Changing the satellite's area moves its player too. There is no deadline: it retries when the satellite connects, when a player appears and every 10 minutes. The volume control above is the one manual step. Adding the player to a Music Assistant group is manual too.
+**Which player is the satellite's (automatic).**
+- The integration finds the Music Assistant player that has a network MAC of the satellite. It records it as the player of the satellite.
+- For a new link, it names the player after the room: `media_player.friday_<room>`, device `F.R.I.D.A.Y. <room>`. It does not rename a player that you named.
+- It puts the player in that area and exposes it to Assist. If you move the satellite to another area, its player moves too.
+- It keeps a player that works. It replaces a missing or unavailable player when another player of the same satellite is available (for example after a change from cable to Wi-Fi).
+- It tries again when the satellite connects, when a player appears, 60 s after start and every 10 minutes. There is no time limit.
+- Two steps stay manual: the volume control above, and adding the player to a Music Assistant group.
+
+## Music ducking (the `ducking` switch, `ducking_level` and `ducking_restore`, Pi keys `music_duck_percent` and `music_restore_s`)
+
+**What it does.** While she speaks, listens or plays a sound, the satellite lowers the music to `ducking_level` percent.
+It changes the `Music` control, not the volume.
+`ducking_restore` seconds after the last sound, the music goes back to 100%.
+- `ducking_level`: 1 to 50%, default 15, the same on every board.
+- `ducking_restore`: 0 to 10 s, default 1 s.
+
+**The range.** The maximum is 50%. The `Music` softvol is linear in dB over 40 dB.
+Thus 15% is −34 dB, 25% is −30 dB and 50% is −20 dB. At 50% the music keeps about a tenth of its level while she speaks.
+A higher level lets the microphone hear more of the music during a turn.
+If she hears wrong words or ends turns early with music on, lower the level.
+Home Assistant offers the range that the satellite reports. The Pi refuses a value above 50.
+A value above 50 in the saved settings of the satellite (edited by hand) counts as 50.
+
+**The switch.** Off: the satellite does not change the music. On the Pi, off is `music_duck_percent` 0.
+The switch keeps the last level and turns on with it.
+The "Ducking level" number is next to the switch on the device page.
+If you move the number while the switch is off, ducking turns on. The switch shows on when the satellite has stored the level.
+If you turn the switch off while the music is low, the music goes back to 100% by itself.
+
+**If the mixer write fails.** The satellite keeps the level it wants. It tries again each second until the music is correct.
+It logs `music_duck_error` at the first failure, then at most each 30 s.
+
+**When the program stops.** On a clean stop (`systemctl stop`, an update, or a fatal error) the satellite sets the music back to 100% before it exits.
+It tries once. A failure is logged once as `music_restore_error` and does not hold the exit. With the switch off, it does not touch the music.
+A crash or a power cut cannot do this. The program sets the music to 100% again when it starts.
+
+## Wake word threshold (`wakeword_<name>_sensitivity`, Pi keys `limiar_palavra` and `limiar_palavra_manual`)
+
+**What it does.** The score that the wake word model must reach on the Pi. One value for each word on each satellite.
+Range in Home Assistant: 0 to 0.99, step 0.01. The VM proposes the value, and the Pi applies it at the next voice learning.
+The process is in [voice-turns-and-identity.md §2](how-it-works/voice-turns-and-identity.md#2-wake-word-threshold-pi).
+For an extra word (for example "Sexta-feira") the Pi keys are `limiar` and `limiar_manual` in `palavras_extras`.
+
+**Automatic or manual.**
+- A value that you set gets a manual mark. The automatic process does not change a value with this mark.
+- To release it, set the field to 0 ("automatic"). The value in use stays until the process changes it. The help text under the field tells this (owner, 15/12).
+- Only a **different** value sets the mark: a value typed in the Advanced form, or `friday.set_setting` from a service call or an automation.
+- The same value again, or a save of the Advanced form with another field changed, sends nothing. A change smaller than 0.005 counts as the same value (owner, 16/12).
+- The Pi writes the threshold with 2 decimals, the step of the field (owner, 16/12).
+- A threshold with no mark counts as automatic. Thus at the v0.5.0 update all thresholds are automatic.

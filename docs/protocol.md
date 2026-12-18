@@ -10,8 +10,9 @@ format is JSON text frames. The reference implementation of the parsing is
 
 - URL: `ws://<host>:<port>/v1/ws`
 - Header: `Authorization: Bearer <token>`; the agent answers `401` without it.
-- Satellite: port `8701`; the token is the satellite's local-port password
-  from `/etc/friday-satelite/config.json`.
+- Satellite: port `8701`. The token is the one Home Assistant gave at adoption (`ha_token` in
+  `/etc/friday-satelite/`). Without it, the token is the local-port password from
+  `/etc/friday-satelite/config.json`. While the satellite waits for adoption, it uses a random token.
 - Server: port `8801`; the token is in `/srv/friday/secrets/agent_token`
   (new file, mode 600).
 - Never put tokens in the repository, logs or terminal output.
@@ -41,7 +42,8 @@ Sent right after connecting.
 - `category`: `null`, `"config"` or `"diagnostic"`.
 - Absent fields mean the Home Assistant default.
 - A descriptor whose `platform` is not one of the eight above is skipped (its
-  key is reported in `Hello.skipped`); the rest of the hello is still used.
+  key goes to `Hello.skipped`, which nothing shows); the rest of the hello is still used.
+- `device.hw_version` is optional; no agent sends it today.
 - `enabled_default: false` creates the entity disabled in the entity registry (the user can enable it); used for
   `wifi_ssid`, so the network name is not recorded unless asked for.
 - `hidden: true` marks a protocol-only command: it is never turned into an
@@ -105,7 +107,8 @@ Becomes a logbook entry.
 {"type":"capabilities","capabilities":[<descriptor>, ...]}
 ```
 
-Replaces the whole list; the integration reloads the config subentry.
+Replaces the whole list; the integration reloads its config entry (all agents). A reconnect whose hello has another
+capability list does the same.
 
 ## Home Assistant to agent
 
@@ -148,4 +151,70 @@ integration proxies them behind Home Assistant auth.
   newest first; a bad or missing date is 400.
 - `GET /v1/recordings/{name}` returns the WAV (`audio/wav`). The name must match
   `^[A-Za-z0-9_-]+\.wav$` and resolve inside the recordings folder (`FRIDAY_SAT_RECORDINGS`,
-  default `/home/jose/gravacoes/ativacoes`); anything else, or a missing file, is 404.
+  default: a folder in the home of the satellite user); anything else, or a missing file, is 404.
+  The listing shows only names that end in `_YYYYMMDD_HHMMSS.wav`.
+
+## Turn protocol (satellite and voice gateway, RTVI messages)
+
+Spec `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`, Parts 1 and 2. The voice gateway,
+not the satellite, decides when the caller's turn ends. Both sides must speak it; otherwise each side does what it did
+before (Gemini's server VAD, or the satellite's own `speech_stopped` at its pause).
+
+- **Handshake.** The satellite adds `turn_proposals: 1` to the WebRTC offer body. The gateway uses the protocol only
+  when the conversation was opened by a person (not a delivery, timer or presentation conversation) and is not
+  whispered; then, on client connect, it sends `{"evento": "turn_protocol", "version": 1}`. Without that message the
+  satellite closes turns as before. In such a conversation Gemini's server VAD is off (the MK1 included).
+- **Satellite to gateway** (client messages, all with `turn_id`, numbered per conversation from 1):
+  - `speech_started {turn_id, opened_by?}`: a turn starts. `opened_by` is optional (`wake` | `green` | `follow`);
+    missing, turn 1 counts as `wake` and later turns as `follow`. A higher id opens a new turn; messages with an
+    older id are ignored.
+  - `end_candidate {turn_id, pause_seq, silence_s, since_open_s, spoke_after_wake, forced, room}` after 0.5 s of
+    silence and every 0.25 s while it lasts. `pause_seq` starts at 1 and grows by one after each `speech_resumed`.
+    `forced: true` = green button. `room = {floor_dbfs: float|null, offbeam_db: float|null, music: bool}`.
+  - `speech_resumed {turn_id}`: speech again inside the same turn after a candidate.
+  - `speech_stopped {turn_id, fallback: true, room}`: the satellite's absolute fallback (2.0 s of silence with no
+    decision; 3.0 s while the turn is still in the grace: opened by the word or the button, nothing said yet). The gateway honours it and sends no decision back.
+- **Gateway to satellite** (server messages): `{"evento": "turn_decision", "turn_id": n, "decision": "end", "source": s}`,
+  sent after the turn was already closed towards Gemini. `source` is one of `model`, `guardrail`, `grace_empty`,
+  `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`. (`pi_fallback` is only a gateway log value: the
+  Pi already closed that turn.)
+- **Pi side (satellite program).**
+  - *Offer.* The offer carries `turn_proposals: 1` when a person opened the conversation (wake word or green button;
+    not a delivery, timer or presentation), it is not whispered and `only_wake_word_interrupts` is on. Nothing else
+    changes in the offer.
+  - *Waiting for the answer.* From the offer until `turn_protocol` arrives (or until 1.0 s after the connection, for an
+    old gateway) the detector already holds a pause up to the absolute limit (2.0 s), so "Friday" + a breath is not
+    closed before the gateway answers. After that wait without an answer the Pi uses its end-of-speech pause setting for the rest of
+    the conversation; a late `turn_protocol` still switches it to the protocol and replays the turn start. From the
+    offer on, `speech_started` / `speech_stopped` carry `turn_id` (harmless to an old gateway); `end_candidate` and
+    `speech_resumed` go only after `turn_protocol`. On the MK1 (no Pi-driven turns before) the answer also turns on
+    `speech_started` / `speech_stopped` for the conversation.
+  - *Turn ids.* A `speech_started` opens turn n+1 unless a turn is open (a repeated start keeps its id). `opened_by` is
+    `wake` for the turn after the word opened the conversation or cut her answer, `green` for the turn after the button
+    opened it, `follow` otherwise (an opening older than 10 s without speech does not label a later turn).
+  - *`end_candidate`.* `pause_seq` counts the pauses the gateway saw: it grows by one at each `speech_resumed`, which
+    the Pi sends only when a candidate of that pause went out. `since_open_s` runs from the wake-word detection (the
+    button press), not from the message, for the turn the word or button opened, so the grace is measured from the
+    word. `spoke_after_wake` is true once two speech frames are seen after the detection time + 0.1 s + 0.3 s (the press time
+    for the button); always true in `follow` turns. `forced` is true only for the green button (see *Buttons*).
+  - *Buttons* (conversations that speak the protocol; without it the green button cuts and closes after her answer, as
+    before). The green button never closes the conversation. While the caller talks it sends `end_candidate` with
+    `forced: true` (the current `pause_seq`, `silence_s` 0.0) and changes nothing locally: the gateway ends the turn at
+    once (`source: green`) and the decision ends it on the Pi like any other, without the 1.5 s of silence the generic
+    cut sends. In a quiet follow-up window it plays the start sound, reopens the mic and restarts the open wait; the
+    next turn is `opened_by: green`. While she speaks it cuts her like the wake word (`parar_fala`), and the next turn
+    is `opened_by: green`. While muted the green button plays the error sound, and so does the red one when idle (mute unknown at start:
+    silent). The red button is unchanged: in a conversation it hangs up, also while muted. Only the Jabra (MK1) has buttons.
+  - *Decision.* `turn_decision` is applied by the capture thread before the next frame: it ends the detector's speech
+    and the maestro does what it does at the end of speech today (sound, light, state, reply deadline) **without
+    sending `speech_stopped`**: the gateway already closed the turn, and a second stop would run its stop path twice.
+    A decision for another turn, or one that arrives after the Pi's fallback already closed that speech, is dropped.
+  - *Other stops.* A cut by the Pi (her answer closing the mic, the green button, the turn ceiling) still sends a
+    `speech_stopped` with the turn id and the room report; only the detector's 2.0 s fallback adds `fallback: true`.
+  - *Room report.* `floor_dbfs` = highest 20th-percentile noise floor sampled per frame since the word/turn start;
+    `offbeam_db` = loudest of the two beams other than the locked one (10·log10 of the XVF energy; `null` without a
+    fresh two-beam read, so always `null` on the MK1 and in conversations without the two-beam lock); `music` = the
+    Sendspin poll said it was playing (that poll runs only where the music-tolerant wake word is enabled, the Jabra by
+    default; elsewhere `music` is always false).
+- **Model switch and log line.** The switch file on the VM and the gateway log line of each end are in
+  [voice-turns-and-identity.md](how-it-works/voice-turns-and-identity.md#1-end-of-turn) (§1 and §6).

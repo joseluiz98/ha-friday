@@ -105,6 +105,9 @@ class Maestro:
         self.pendentes = 0
         self._recado = False  # v0.3.7: resposta pendente/entrega sendo falada: mic fechado, só a palavra interrompe
         self._recado_fim = None  # v0.3.7: pausa dentro do recado: o mic só abre se ela não voltar em RECADO_PAUSA_S
+        # 2026-12-18: the delivery being spoken is a reminder: at the end of her speech the conversation closes instead of
+        # reopening the mic (like a timer ring, which opens none). Cleared by anything that turns it into a conversation.
+        self._lembrete = False
         # 21/11: the recado is a normal answer closed by only_wake_word_interrupts (light stays "respondendo")
         self._resposta_normal = False
         # 21/11: the bot told us Gemini completed the turn (`resposta_completa`): the mic reopens at her stop
@@ -112,6 +115,9 @@ class Maestro:
         self.mudo_software = False  # v0.3.7: mudo pela config; o anel leva o bit do mudo (sem ele, o programa o retém)
         self._prazo = None  # (motivo, instante)
         self.pi_turns = False  # two-beam: the Pi's speech start/stop drive the bot's turns (set by turnos_pi at connect)
+        # 2026-12-14: the server answered `turn_protocol`: this conversation's speech start/stop go to the bot on both
+        # boards, and the turn ends at the server's decision (`fim_decidido`) or the Pi's absolute fallback
+        self.turn_proto = False
         self._connected = False  # 08/12: this conversation's `conectou` already arrived
         self._start_sent = False  # 08/12: a `speech_started` already went out before it
         self._alguem_falando = False
@@ -179,15 +185,17 @@ class Maestro:
             return True
         return e not in ABERTO  # PARADA, CORTADA e AGUARDANDO abrem/reabrem; aberta sem recado ignora
 
-    def campainha(self, entrega_id: str, agora: float, ocupado=False):
+    def campainha(self, entrega_id: str, agora: float, ocupado=False, tipo=None):
         """POST /doorbell (spec 2026-10-12 §3): ("calado" | "na_fila" | "vou_abrir", ações). `ocupado`: o programa
-        espera o veredito da disputa de uma palavra (spec 2026-11-16): a palavra vem antes, a entrega espera na fila."""
+        espera o veredito da disputa de uma palavra (spec 2026-11-16): a palavra vem antes, a entrega espera na fila.
+        `tipo`: o tipo da entrega que o bot manda (2026-12-18); só "lembrete" muda algo, os outros e a falta de tipo
+        seguem como sempre."""
         if self.nao_perturbe:
             return "calado", []
         if ocupado or self.estado != PARADA or self._alarme is not None or self.mudo is None:
-            self._fila_entregas.append((entrega_id, agora))
+            self._fila_entregas.append((entrega_id, agora, tipo))
             return "na_fila", []
-        return "vou_abrir", self._filtrar(self._abrir_entrega(agora, entrega_id))
+        return "vou_abrir", self._filtrar(self._abrir_entrega(agora, entrega_id, tipo))
 
     def anuncio(self, anuncio_id: str, agora: float, ocupado=False, idade_s: float = 0):
         """POST /announce (spec 2026-11-20): ("calado" | "na_fila" | "vou_tocar" | "expirado", ações). Mesmo contrato da
@@ -418,21 +426,24 @@ class Maestro:
         """24/11: o aviso falado do timer vem depois da rampa e de `voltas_antes_do_nome` voltas do alarme."""
         return agora + self.a.rampa_s + self.a.voltas_antes_do_nome * self.a.volta_alarme_s
 
-    def _abrir_entrega(self, agora, entrega_id):
-        return self._fechar_mic_do_recado([("volume_alerta", True), ("som", "lembrete")] + self._abrir_propria(
+    def _abrir_entrega(self, agora, entrega_id, tipo=None):
+        acoes = self._fechar_mic_do_recado([("volume_alerta", True), ("som", "lembrete")] + self._abrir_propria(
             agora, "entrega", {"entrega": entrega_id}))
+        self._lembrete = tipo == "lembrete"
+        return acoes
 
     def _proxima_da_fila(self, agora):
         if self._fila_alarmes:
             return self._iniciar_alarme(agora, self._fila_alarmes.pop(0))
         while self._fila_entregas:
-            eid, desde = self._fila_entregas.pop(0)
+            eid, desde, tipo = self._fila_entregas.pop(0)
             if agora - desde <= self.a.fila_entrega_max_s and not self.nao_perturbe and self.mudo is not None:
-                return self._abrir_entrega(agora, eid)
+                return self._abrir_entrega(agora, eid, tipo)
         return self._proximo_anuncio(agora)
 
     def _cortar(self, agora, motivo):
         self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
+        self._lembrete = False
         self.estado = CORTADA
         self._motivo_corte = motivo
         self._prazo = ("resposta", agora + self.a.resposta_max_s)
@@ -474,6 +485,10 @@ class Maestro:
     def _palavra(valor):
         return valor.get("wake_word") if isinstance(valor, dict) else None
 
+    def _dirige(self) -> bool:
+        """The Pi's speech start/stop drive the bot's turns: two-beam, or the turn protocol accepted by the server."""
+        return self.pi_turns or self.turn_proto
+
     def turnos_pi(self, ativo: bool) -> None:
         """Two-beam: the program calls it right after deciding the mode at `conectar`; `_zerar` clears it."""
         self.pi_turns = bool(ativo)
@@ -481,7 +496,7 @@ class Maestro:
     def _aviso(self, e, tipo):
         """D7: em conversa sussurrada aberta, o início/fim da fala vai ao bot (o Live roda sem VAD do servidor)."""
         # revisão final (20/10): só com a conexão aberta; o que aconteceu antes vai no `conectou`
-        if not ((self.whisper or self.pi_turns) and e == OUVINDO):
+        if not ((self.whisper or self._dirige()) and e == OUVINDO):
             return []
         self._start_sent = self._start_sent or tipo == "speech_started"
         return [("avisar_bot", tipo)]
@@ -631,6 +646,12 @@ class Maestro:
             # 24/11 (revisão I1): o botão também para o timer cuja palavra abriu esta conversa (alarme pausado)
             acoes = self._encerrar_alarme(agora, "botao")
             return acoes + (self._cancelar(agora) if valor == "vermelho" else self._cortar(agora, "botao"))
+        if nome == "botao" and self.mudo is True and (valor != "vermelho" or e == PARADA):
+            # 2026-12-14 (spec parte 4): com o mudo ligado o botão não faz nada, mas avisa (antes: ignorado, sem aviso).
+            # O vermelho dentro de uma conversa ainda cortando (cortada/aguardando) segue cancelando, como sempre.
+            # Mudo desconhecido (`None`, partida) continua calado: o som de erro acende a luz, e a retenção do anel
+            # (`_atualizar_retencao`) é quem protege o Jabra mudo pelo botão (test_ring: held_jabra_writes_nothing).
+            return [("som", "erro")]
         if nome == "botao" and valor == "vermelho":
             # Spec 2026-11-04: o vermelho corta tudo e fecha, em qualquer estado de conversa aberta. Parado, só o
             # verde abre. (Alarme e cadastro já foram tratados acima: qualquer cor os encerra como antes.)
@@ -662,8 +683,9 @@ class Maestro:
         if nome == "palavra":
             if self._recado and e in ABERTO and self.mudo is False:  # só a palavra ativa corta o recado
                 self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
+                self._lembrete = False  # a person talked to her: from here it is a normal conversation
                 herdada = []
-                if self.pi_turns and self._detector_falando and not self._alguem_falando:
+                if self._dirige() and self._detector_falando and not self._alguem_falando:
                     # two-beam: "Friday, <request>" in one breath cuts her with the speech already running
                     self._alguem_falando, self._fala_desde = True, agora
                     herdada = [("avisar_bot", "speech_started")]
@@ -674,6 +696,8 @@ class Maestro:
             return self._abrir(agora, "palavra" if e == PARADA else self._abertura["como_abriu"],
                                self._sussurro(valor), self._palavra(valor))
         if nome == "botao":
+            if e == OUVINDO and self.turn_proto:  # 2026-12-14: conversa com o protocolo de turnos: o verde não fecha
+                return self._verde_no_protocolo(agora)
             if e in ABERTO:
                 return self._cortar(agora, "botao")
             if self.mudo is not False:
@@ -693,22 +717,19 @@ class Maestro:
                         self._prazo = None
                     return [("avisar_bot", "speech_started")]
                 return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]
-            if not (self.pi_turns and e in ABERTO and first) or self._start_sent or self._recado or self._mic_fechado:
+            if not (self._dirige() and e in ABERTO and first):
                 return []
-            if not self._da_conversa("palavra"):  # two-beam: the turn opens only if someone is speaking right now
-                return [("avisar_bot", "speech_started")] if self._alguem_falando else []
-            if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
-                # nobody speaking for the maestro: sound carrying on from before a close, not this caller
-                self.start_replays_ended_speech = not self._alguem_falando
-                return [("avisar_bot", "speech_started")]
-            # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again
-            self.start_replays_ended_speech = not self._alguem_falando  # read before it is cleared
-            self._alguem_falando, self._fala_desde = False, None
-            # 08/12: the word and what came with it ended while connecting. As without Pi-driven turns (the MK1), all
-            # of it goes to the model, which decides; no guess whether there was a request.
-            if self._prazo and self._prazo[0] == "espera_inicial":  # it ended before the opening: now wait for her
-                self._prazo = self._reply_deadline(agora)
-            return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]
+            return self._replay_inicio(agora)
+        if nome == "turn_protocol":  # 2026-12-14: the server accepted the protocol (may land before or after `conectou`)
+            if e == PARADA or self.whisper:
+                return []
+            self.turn_proto = True
+            # before `conectou` that one replays the start; after it, this is the only chance (late answer included)
+            return self._replay_inicio(agora) if (e in ABERTO and self._connected) else []
+        if nome == "fim_decidido":  # the server ended the turn (the program already closed it towards the bot); `valor` = its source
+            return [a for a in self._trata("fala_parou", agora, None) if a != ("avisar_bot", "speech_stopped")]
+        if nome == "fala_pausa":  # a proposal went to the server: nothing changes here until the end is decided
+            return []
         if nome == "fala_quem_chamou":  # two-beam: the caller is speaking: never ages into the continuous-sound cutoff
             if e in ABERTO and self._alguem_falando:
                 self._fala_desde = agora
@@ -728,7 +749,7 @@ class Maestro:
             self._fala_desde = agora
             if self._prazo and self._prazo[0] in ("espera_inicial", "continuacao"):
                 self._prazo = None
-            if self.pi_turns and self._mic_fechado:  # the mic is cut: no audio would reach a window opened now
+            if self._dirige() and self._mic_fechado:  # the mic is cut: no audio would reach a window opened now
                 return []
             return self._aviso(e, "speech_started")
         if nome == "fala_parou":
@@ -763,7 +784,7 @@ class Maestro:
                 self._recado, self._resposta_normal = True, True  # 21/11: toda resposta fecha o mic; só a palavra corta
             if self._recado:
                 self._mic_fechado = False
-                if self.pi_turns and self._alguem_falando:
+                if self._dirige() and self._alguem_falando:
                     # two-beam: her answer closes the mic over a turn still open at the bot: close it here, so the
                     # maestro knows nobody is "speaking" for the bot; `_reabrir`/the word reopen it if she is still talking
                     reabrir = [("avisar_bot", "speech_stopped")]
@@ -847,14 +868,71 @@ class Maestro:
             return acoes
         return []
 
+    def _verde_no_protocolo(self, agora):
+        """Botão verde numa conversa que fala o protocolo de turnos (spec 2026-12-14 parte 4, owner D5): ele nunca fecha a
+        conversa. Três linhas da tabela, em ordem: ela falando, quem chamou falando, janela quieta."""
+        if self._recado or self._ela_falando:
+            # interrompe como a palavra (`parar_fala` corta o som e o resto da fala dela): o turno de quem chamou abre
+            # com id novo, aberto "por botão" (o programa marca a abertura); se ninguém falar, a espera de sempre fecha
+            self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
+            herdada = []
+            if self._detector_falando and not self._alguem_falando:  # "Friday... " já falando: o turno começa na hora
+                self._alguem_falando, self._fala_desde = True, agora
+                herdada = [("avisar_bot", "speech_started")]
+            return [("parar_fala", "green"), ("microfone", True), ("luz", "ouvindo")] + herdada \
+                + [("fim_da_resposta", None)]
+        if self._alguem_falando and not self._mic_fechado:
+            # "terminei": a Pi propõe o fim com `forced`; quem encerra é a decisão do servidor (volta como `fim_decidido`)
+            return [("avisar_bot", ("end_candidate_forced", None))]
+        # janela quieta (ou microfone fechado esperando a resposta): reabre o microfone e recomeça a espera, nada fecha
+        self._mic_fechado = False
+        tempos = {"espera_inicial": self.a.espera_inicial_s, "continuacao": self.a.continuacao_s,
+                  "resposta_curta": self.a.espera_resposta_s, "resposta": self.a.resposta_max_s}
+        tipo = self._prazo[0] if self._prazo else "continuacao"
+        if tipo in tempos:  # o mesmo prazo, recomeçando agora (um prazo de outro tipo, como o do cérebro, fica)
+            self._prazo = (tipo, agora + tempos[tipo])
+            if tipo in _SILENCE:
+                self._silence_ref, self._segment_accepted, self._short_used = (tipo, agora), False, False
+        self._completa = False
+        return [("som", "inicio"), ("microfone", True), ("luz", "ouvindo"), ("abertura_turno", "green")]
+
+    def _replay_inicio(self, agora):
+        """What the bot has not heard yet when the Pi starts driving the turns of an open conversation (at `conectou`,
+        or when the server answers the protocol later): the speech running now, and its end if it already ended."""
+        if self._start_sent or self._recado or self._mic_fechado:
+            return []
+        if not self._da_conversa("palavra"):  # two-beam: the turn opens only if someone is speaking right now
+            if not self._alguem_falando:
+                return []
+            self._start_sent = True
+            return [("avisar_bot", "speech_started")]
+        if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
+            # nobody speaking for the maestro: sound carrying on from before a close, not this caller
+            self.start_replays_ended_speech = not self._alguem_falando
+            self._start_sent = True
+            return [("avisar_bot", "speech_started")]
+        # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again
+        self.start_replays_ended_speech = not self._alguem_falando  # read before it is cleared
+        self._alguem_falando, self._fala_desde = False, None
+        # 08/12: the word and what came with it ended while connecting. As without Pi-driven turns (the MK1), all
+        # of it goes to the model, which decides; no guess whether there was a request.
+        if self._prazo and self._prazo[0] == "espera_inicial":  # it ended before the opening: now wait for her
+            self._prazo = self._reply_deadline(agora)
+        self._start_sent = True
+        return [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")]
+
     def _reabrir(self, parou):
         """End of a recado (21/11): the mic opens as before v0.3.7 and the program learns the answer ended (the beam lock
-        releases). `parou` = when she really stopped: the follow-up deadlines count from there."""
+        releases). `parou` = when she really stopped: the follow-up deadlines count from there.
+        2026-12-18: the end of a reminder delivery closes the conversation: the mic never opens, the room is not heard
+        (the timer-ring rule). The wake word still opens a normal conversation."""
+        if self._lembrete and self._recado and self.estado in ABERTO:
+            return self._fechar(parou, "lembrete", som=None)
         self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
         herdada = []
         if self._detector_falando and not self._alguem_falando:  # 25/11: speech begun during the recado now counts
             self._alguem_falando, self._fala_desde = True, parou
-            herdada = [("avisar_bot", "speech_started")] if (self.whisper or self.pi_turns) else []
+            herdada = [("avisar_bot", "speech_started")] if (self.whisper or self._dirige()) else []
         acoes = [("microfone", True), ("luz", "ouvindo")] + herdada + self._trata("ela_parou", parou, None)
         if ("fim_da_resposta", None) not in acoes:
             acoes.append(("fim_da_resposta", None))

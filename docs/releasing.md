@@ -26,8 +26,8 @@ numbers. The release version only says what the owner can expect.
 - **A step the maintainer does in the house** outside the release (a package, a brain fact, a one-time script) does
   not bump the number and is listed under `## House side`. If the owner has to do it, it is breaking.
 
-`scripts/public_surface.py` enforces what can be read from the sources (CI `release-notes` job and
-`scripts/test-all.sh`). It does not see names built at run time, behaviour changes or house steps: those are the
+`scripts/public_surface.py` enforces what can be read from the sources (the CI `release-notes` job on each PR,
+and `scripts/test-all.sh`). It does not see names built at run time, behaviour changes or house steps: those are the
 author's and the reviewer's check on every PR.
 
 ## Which number to bump
@@ -82,8 +82,9 @@ undone without the snapshot. Before publishing it as a pre-release:
 - `binary_sensor.friday_server_snapshot_ready` (**Snapshot available**) must be on (for the first release that carries the sensor, read `hasFeature` and the token's permissions on the Proxmox host instead), and
 - the last `vzdump` of the VM must be less than 26 h old.
 
-The release's Promotion gate lists both. The server agent also holds such an update by itself when the snapshot is
-not ready, but that is the last line of defence, not the check.
+The release's Promotion gate lists both. The server agent also holds a container update by itself when the Proxmox host says the
+snapshot is not ready. It does not hold it when the host does not answer, and it does not look at the diff. It is the
+last line of defence, not the check.
 
 ## Why not CalVer
 

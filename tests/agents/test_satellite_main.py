@@ -292,6 +292,7 @@ def _calibration_app(status, seen):
     async def h(request):
         seen["auth"] = request.headers.get("Authorization")
         seen["sat"] = request.query.get("sat_id")
+        seen["device"] = request.query.get("device")
         seen["body"] = await request.read()
         return web.Response(status=status, body=b"{}")
 
@@ -306,8 +307,18 @@ async def test_calibration_upload_posts_the_wav_and_deletes_it(tmp_path, aiohttp
     wav = tmp_path / "calibracao.wav"
     wav.write_bytes(b"RIFF-sixty-seconds")
     assert await m.upload_calibration(_Updater(f"http://127.0.0.1:{srv.port}"), str(wav)) == "ok"
-    assert seen == {"auth": "Bearer tok", "sat": "sat-cccccc", "body": b"RIFF-sixty-seconds"}
-    assert not wav.exists()
+    assert seen == {"auth": "Bearer tok", "sat": "sat-cccccc", "device": None, "body": b"RIFF-sixty-seconds"}
+    assert not wav.exists()  # an old program sends no room: nothing is added to the request
+
+
+async def test_calibration_upload_carries_the_room(tmp_path, aiohttp_server):
+    from friday_satellite_agent import __main__ as m
+    seen = {}
+    srv = await aiohttp_server(_calibration_app(200, seen))
+    wav = tmp_path / "calibracao.wav"
+    wav.write_bytes(b"x")
+    assert await m.upload_calibration(_Updater(f"http://127.0.0.1:{srv.port}"), str(wav), device="sala de teste") == "ok"
+    assert seen["device"] == "sala de teste" and seen["sat"] == "sat-cccccc"
 
 
 async def test_calibration_4xx_is_final_and_deletes_the_wav(tmp_path, aiohttp_server):
@@ -367,3 +378,12 @@ async def test_calibrate_press_when_the_program_does_not_answer():
     from friday_satellite_agent.program import ProgramError
     assert await m.calibrate_voice_check(_Prog(exc=ProgramError(500))) == {"ok": False, "error": "unavailable"}
     assert await m.calibrate_voice_check(_Prog(exc=OSError())) == {"ok": False, "error": "unavailable"}
+
+
+def test_calibration_device_is_the_room_or_none():
+    from friday_satellite_agent import __main__ as m
+    assert m.calibration_device({"arquivo": "/x", "device": " Sala de teste "}) == "Sala de teste"
+    assert m.calibration_device({"arquivo": "/x"}) is None  # an old program
+    assert m.calibration_device({"device": "   "}) is None
+    assert m.calibration_device({"device": 7}) is None and m.calibration_device(None) is None
+    assert len(m.calibration_device({"device": "x" * 90})) == 40

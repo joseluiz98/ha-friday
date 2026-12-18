@@ -1,20 +1,16 @@
 #!/usr/bin/env bash
-# Fetch the speaker-embedding model for the speaker gate (CAM++, idempotent, sha256-verified).
+# Put the speaker gate's ECAPA model (v0.5.0) in place from the vault (idempotent, sha256-checked). Run on the VM as
+# root from the repo root; `agents/server/install.sh` does the same on every install. The CAM++ model it replaced is
+# kept only in the migration backup (state/speaker-gate-backup-campp-*).
 set -euo pipefail
+cd "$(dirname "$0")/../.."
 DIR="${FRIDAY_SPEAKER_GATE_DIR:-/srv/friday/state/speaker-gate}"
-MODEL="$DIR/campplus_16k.onnx"
-URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
-SHA="53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b"  # 28281165 bytes
-
+NAME="server/models/ecapa_voxceleb.onnx"
+MODEL="$DIR/ecapa_voxceleb.onnx"
+SHA=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["files"][sys.argv[2]]["sha256"])' vault/manifest.json "$NAME")
 if [ -f "$MODEL" ] && [ "$(sha256sum "$MODEL" | cut -d' ' -f1)" = "$SHA" ]; then
   echo "model already present"; exit 0
 fi
 mkdir -p "$DIR"
-TMP="$MODEL.part"
-curl -fL --retry 3 -o "$TMP" "$URL"
-if [ "$(sha256sum "$TMP" | cut -d' ' -f1)" != "$SHA" ]; then
-  rm -f "$TMP" "$MODEL"
-  echo "sha256 mismatch, file deleted" >&2; exit 1
-fi
-mv "$TMP" "$MODEL"
+python3 scripts/vault.py fetch "$NAME" "$MODEL"
 echo "model installed"

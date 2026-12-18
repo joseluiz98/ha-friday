@@ -20,6 +20,7 @@ from friday_agent_core.notices import KINDS
 VERSION = _version.installed_version(_version.FILE)
 WHISPER_DEFAULT_DB = 5.5
 DUCK_DEFAULT = 15
+DUCK_MAX = 50  # 17/12: the ducking level's maximum, the same on every board; the Pi clamp (MUSIC_DUCK_MAX) is the same
 FOLLOW_UP_DEFAULT = 5
 INT_KEYS = {"ducking_level", "alarm_volume", "follow_up_window", "continuous_speech_limit", "xvf_sys_delay",
             "turn_ceiling", "tv_azimuth", "tv_elevation"}
@@ -100,7 +101,7 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
            category=c, mode="box", icon="mdi:timer-sand", hidden=True),
         # 11/11: ducking and its level stay on the device page; only the restore delay is engineering
         _d("ducking", "switch", "Music ducking", category=c, icon="mdi:music-note-minus"),
-        _d("ducking_level", "number", "Ducking level", min=1, max=25, step=1, unit="%", category=c, mode="box"),
+        _d("ducking_level", "number", "Ducking level", min=1, max=DUCK_MAX, step=1, unit="%", category=c, mode="box"),
         _d("ducking_restore", "number", "Ducking restore delay", min=0, max=10, step=0.5, unit="s",
            category=c, mode="box", hidden=True),
         _d("voice_enabled", "switch", "Voice Program", category=c, icon="mdi:account-voice"),
@@ -160,8 +161,10 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
         n = w["nome"]
         out.append(_d(f"wakeword_{n}_mode", "select", f"Wake word {n} mode", category=c,
                       options=["active", "shadow", "off"], icon="mdi:microphone-message", hidden=True))
-        out.append(_d(f"wakeword_{n}_sensitivity", "number", f"Wake word {n} threshold", category=c,
-                      min=0.05, max=0.99, step=0.01, mode="box", hidden=True))
+        # Task 11b (owner 15/12): a value set here is the owner's and the voice learning never changes it; 0 gives
+        # the threshold back to the voice learning (the value in use stays until the next learning)
+        out.append(_d(f"wakeword_{n}_sensitivity", "number", f"Wake word {n} threshold (0 = automatic)", category=c,
+                      min=0, max=0.99, step=0.01, mode="box", hidden=True))
     out += [
         _d("program_state", "sensor", "Program state", device_class="enum",
            options=["off", "idle", "listening", "conversation"], category="diagnostic"),
@@ -358,9 +361,12 @@ class Mapper:
         if kind == "mode":
             mode = MODES_BACK.get(value)
             return {"wakeword": (name, mode)} if mode else None
-        if name == "friday":
-            return {"config": {"limiar_palavra": value}}
-        extras = [dict(e, limiar=value) if e.get("nome") == name else e for e in cfg.get("palavras_extras", [])]
+        release = not value  # 0 = automatic (owner 15/12): drop the mark, keep the value in use
+        if name == "friday":  # Task 11b: set by hand = the owner's; the voice learning never changes it
+            return {"config": {"limiar_palavra_manual": False} if release
+                    else {"limiar_palavra": value, "limiar_palavra_manual": True}}
+        extras = [(dict(e, limiar_manual=False) if release else dict(e, limiar=value, limiar_manual=True))
+                  if e.get("nome") == name else e for e in cfg.get("palavras_extras", [])]
         return {"config": {"palavras_extras": extras}}
 
 

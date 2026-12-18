@@ -71,9 +71,21 @@ def test_wakeword_mode_mapping():
     assert st["wakeword_sexta_feira_sensitivity"] == 0.35
     assert m.to_program(CFG, "wakeword_sexta_feira_mode", "off") == {"wakeword": ("sexta_feira", "desligada")}
     assert m.to_program(CFG, "wakeword_friday_mode", "active") == {"wakeword": ("friday", "ativa")}
-    assert m.to_program(CFG, "wakeword_friday_sensitivity", 0.4) == {"config": {"limiar_palavra": 0.4}}
+    # Task 11b: a threshold set by hand is the owner's; voice learning never changes it
+    assert m.to_program(CFG, "wakeword_friday_sensitivity", 0.4) == {
+        "config": {"limiar_palavra": 0.4, "limiar_palavra_manual": True}}
     r = m.to_program(CFG, "wakeword_sexta_feira_sensitivity", 0.2)["config"]["palavras_extras"]
-    assert r == [{"nome": "sexta_feira", "modo": "sombra", "limiar": 0.2}]
+    assert r == [{"nome": "sexta_feira", "modo": "sombra", "limiar": 0.2, "limiar_manual": True}]
+
+
+def test_sensitivity_zero_gives_the_threshold_back_to_the_voice_learning():
+    # owner 15/12: release = set the existing threshold setting to 0 ("automatic"); the value in use stays
+    m = cap.Mapper()
+    assert m.to_program(CFG, "wakeword_friday_sensitivity", 0) == {"config": {"limiar_palavra_manual": False}}
+    r = m.to_program(CFG, "wakeword_sexta_feira_sensitivity", 0.0)["config"]["palavras_extras"]
+    assert r == [{"nome": "sexta_feira", "modo": "sombra", "limiar": 0.35, "limiar_manual": False}]
+    d = {x["key"]: x for x in cap.controls_from_config({}, [{"nome": "friday"}])}["wakeword_friday_sensitivity"]
+    assert d["min"] == 0 and "automatic" in d["name"].lower()
 
 
 def test_whisper_off_is_null():
@@ -656,3 +668,29 @@ def test_aviso_is_persisted_as_a_notice_and_unknown_kinds_are_ignored(tmp_path):
     assert tr.on_event("aviso", {"deg": 1}) is None
     assert cap.Tracker(path=None).on_event("aviso", {"aviso": "listen_beam_learned", "deg": 1}) is None
     assert len(Outbox(str(tmp_path / "notices.json"), clock=lambda: 1000.0).due(1000.0)) == 1
+
+
+def test_ducking_level_cap_is_the_programs_cap():
+    """17/12: the number's maximum (50) is the Pi clamp's: HA must not offer a value the program refuses."""
+    import re
+
+    src = (Path(__file__).resolve().parents[2] / "satellite" / "program" / "configuracao.py").read_text()
+    program_cap = int(re.search(r"^MUSIC_DUCK_MAX\s*=\s*(\d+)", src, re.M).group(1))
+    ctl = {d["key"]: d for d in cap.controls_from_config(CFG, WW)}
+    assert ctl["ducking_level"]["max"] == program_cap == cap.DUCK_MAX == 50 and ctl["ducking_level"]["min"] == 1
+    # siblings on the device page: same device, both settings, neither hidden
+    assert ctl["ducking"]["category"] == ctl["ducking_level"]["category"] == "config"
+    assert not ctl["ducking"].get("hidden") and not ctl["ducking_level"].get("hidden")
+
+
+def test_moving_the_level_with_the_switch_off_shows_the_switch_on():
+    """The level number and the switch are on the same device page. Moving the level while ducking is off turns it
+    on in the program, and the state the agent publishes next says so (true state, not the intent)."""
+    m = cap.Mapper()
+    cfg = dict(CFG, music_duck_percent=0)
+    assert m.state(cfg, WW, None)["ducking"] is False
+    plan = m.to_program(cfg, "ducking_level", 40.0)
+    assert plan == {"config": {"music_duck_percent": 40}}
+    cfg = dict(cfg, **plan["config"])  # what the program stores after the PUT; the agent then refreshes
+    st = m.state(cfg, WW, None)
+    assert st["ducking"] is True and st["ducking_level"] == 40

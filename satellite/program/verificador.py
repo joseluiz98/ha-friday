@@ -3,8 +3,13 @@ detector quadro a quadro (igual à captura) e o portão de aprovação. Lógica 
 (test_verificador.py). Quem extrai as características e treina é o treino_verificador.py, só na Pi."""
 from detectores import DetectorPalavra
 
-LIMIARES_VERIFICADOR = (0.2, 0.3, 0.4, 0.5)  # 0,5 só filtra o que a base já aceita: não cria disparo novo
-LIMIARES_PALAVRA = (0.5, 0.6, 0.7)
+# Task 11b (dono, 14–15/12): o aprendizado de voz escolhia o limiar do verificador mais alto e a palavra em 0,5–0,7
+# julgando só gravações de cadastro (sala quieta); o MK2 ficou difícil de acordar. Agora a entrada do verificador é fixa
+# e o limiar da palavra sai do ambiente da própria sala (taxas medidas na VM, `escolher_limiar`).
+ENTRADA_VERIFICADOR = 0.2
+LIMIARES_PALAVRA = (0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7)
+TETO_DISPAROS_H = 0.03        # disparos por hora sem a palavra no ambiente da sala (dono, 15/12)
+MIN_HORAS_AMBIENTE = 34       # com 33,3 h um único disparo já é 0,03/h: abaixo disso a taxa não diz nada
 CORTE_POSITIVO = 0.3                 # D11: positivos a partir de 0,3 (a biblioteca usa 0,5)
 CORTE_PALAVRA_NA_FALA_LIVRE = 0.5    # "Friday" dito sem querer na fala livre
 VIZINHOS = 12                        # ~1 s em volta dele sai dos negativos
@@ -46,14 +51,16 @@ def aceita(base, notas, vad, lv, limiar, limiar_voz):
     return False
 
 
-def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS):
+def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LIMIARES_PALAVRA):
     """Validação cruzada por grupo (sessão): cada clipe é avaliado só pelo modelo que não viu o grupo dele.
     clipes: dicts com "cat", "grupo", "base", "vad", "rotulo" e "quadros". treinar(lista) → modelo;
     notas_de(modelo, clipe) → nota do verificador por quadro. Devolve {(lv, limiar): {cat: [aceitos, total]}} e,
-    por limiar da palavra, a referência {("base", limiar): {cat: [aceitos, total]}} (só a base, sem treinar)."""
+    por limiar da palavra, a referência {("base", limiar): {cat: [aceitos, total]}} (só a base, sem treinar).
+    A entrada do verificador é sempre ENTRADA_VERIFICADOR; `limiares_palavra` pode trazer o limiar em uso (ex. 0,42)."""
     d = dobras([c["grupo"] for c in clipes], k)
-    tabela = {(lv, lp): {} for lv in LIMIARES_VERIFICADOR for lp in LIMIARES_PALAVRA}
-    for lp in LIMIARES_PALAVRA:
+    lps = sorted(set(limiares_palavra) | {REFERENCIA_PALAVRA})
+    tabela = {(ENTRADA_VERIFICADOR, lp): {} for lp in lps}
+    for lp in lps:
         cats = tabela.setdefault(("base", lp), {})
         for c in clipes:
             par = cats.setdefault(c["cat"], [0, 0])
@@ -104,25 +111,98 @@ def criterios(cats, antes, base=None):
     return r
 
 
-def escolher(tabela, antes, lv_fixo=None):
-    """(aprovado, (lv, limiar), textos, falhou). Entre as combinações que passam: o limiar do verificador mais alto
-    (só filtra o que a base já aceita; limiar baixo julga notas que nenhum dado de avaliação cobre), depois a que deixa
-    passar menos falsas e a que aceita mais. Sem nenhuma: a que cumpre mais critérios, e `falhou` é o primeiro
-    critério que ela não cumpre."""
-    melhor = None
-    # 23/11: o limiar do verificador é um só para todas as palavras (custom_verifier_threshold): com ele já em uso, a
-    # palavra nova só pode ser avaliada nele (sem ele na tabela, vale a escolha livre de antes)
-    fixo = lv_fixo if lv_fixo in {k[0] for k in tabela if k[0] != "base"} else None
-    for combo, cats in sorted((k, v) for k, v in tabela.items() if k[0] != "base" and (fixo is None or k[0] == fixo)):
-        cs = criterios(cats, antes, tabela.get(("base", REFERENCIA_PALAVRA)))
-        oks = sum(1 for ok, _ in cs if ok)
-        f = cats.get("falsas", [0, 0])
-        aceitos = sum(p[0] for c, p in cats.items() if c not in ("falsas", "fala_livre"))
-        chave = (oks == len(cs), oks, combo[0], -f[0], aceitos)
-        if melhor is None or chave > melhor[0]:
-            melhor = (chave, combo, cs)
-    chave, combo, cs = melhor
-    return chave[0], combo, [t for _, t in cs], next((t for ok, t in cs if not ok), None)
+def escolher(tabela, antes, limiar_palavra):
+    """(aprovado, (entrada, limiar), textos, falhou): os critérios do D17 no limiar da palavra já escolhido pela sala
+    (`escolher_limiar`). Limiar fora da tabela: reprovado (nunca aprova o que não foi avaliado)."""
+    combo = (ENTRADA_VERIFICADOR, limiar_palavra)
+    cats = tabela.get(combo)
+    if cats is None:
+        return False, combo, [], f"o limiar {limiar_palavra} não foi avaliado"
+    cs = criterios(cats, antes, tabela.get(("base", REFERENCIA_PALAVRA)))
+    return all(ok for ok, _ in cs), combo, [t for _, t in cs], next((t for ok, t in cs if not ok), None)
+
+
+MOTIVOS_SALA = {
+    "room_audio": f"ambiente da sala insuficiente (preciso de {MIN_HORAS_AMBIENTE} h)",
+    "not_judged": "a palavra ainda não tem juiz validado no som da sala",
+    "no_calls": "nenhuma chamada achada no som da sala: o freio não dá para medir",
+}
+
+
+def escolher_limiar(sala, anterior, manual=False):
+    """(limiar, motivo). `sala`: a última medida da VM ({"ok", "hours", "proposal"}); quem aplica a regra do dono
+    (15/12) é a VM (`wake_rates.choose`: o menor limiar com até TETO_DISPAROS_H disparos sem a palavra por hora, nunca
+    acima do mais alto que ainda acorda 90% das chamadas achadas). Manual (posto à mão pelo dono): nunca muda. Sem
+    medida, sem proposta ou proposta vazia: fica o em uso."""
+    if manual and anterior is not None:
+        return anterior, "manual"
+    atual = REFERENCIA_PALAVRA if anterior is None else anterior
+    if not isinstance(sala, dict) or not sala.get("ok"):
+        return atual, "sem medida da sala"
+    p = sala.get("proposal")
+    if not isinstance(p, dict):
+        return atual, "sem medida da sala"
+    lp = p.get("threshold")
+    if not isinstance(lp, (int, float)) or isinstance(lp, bool):
+        return atual, MOTIVOS_SALA.get(p.get("reason"), "sem proposta da sala")
+    return float(lp), None
+
+
+def decidir(tabela, antes, sala, anterior, manual):
+    """O resultado do treino de uma palavra: limiar pela sala, aprovação pelos critérios do D17 nesse limiar."""
+    lp, motivo_limiar = escolher_limiar(sala, anterior, manual)
+    ok, (lv, lp), textos, falhou = escolher(tabela, antes, lp)
+    cats = tabela.get((lv, lp), {})
+    n, f = cats.get("nova"), cats.get("falsas")
+    numeros = {"nova": f"{n[0]}/{n[1]}" if n else None, "aceitas": n[0] if n else None,
+               "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None, "textos": textos}
+    taxa = (sala.get("proposal") or {}).get("rate") if motivo_limiar is None else None
+    return {"aprovado": ok, "motivo": falhou, "numeros": numeros, "limiar_verificador": lv, "limiar_palavra": lp,
+            "limiar_motivo": motivo_limiar, "taxa": taxa}
+
+
+def avisos_do_limiar(r, palavra, anterior, manual, envio, avisado_pouco):
+    """(avisos, avisado_pouco). Task 11b (dono, 15/12): o processo automático mudou o limiar → um aviso com o antigo,
+    o novo e a taxa medida; o envio do verificador novo achou menos de MIN_HORAS_AMBIENTE de som da sala → um aviso só,
+    rearmado quando um envio achar horas suficientes. Valor igual, reprovado ou limiar do dono: nada."""
+    av = []
+    novo = r.get("limiar_palavra")
+    if r.get("aprovado") and not manual and anterior is not None and novo is not None and abs(novo - anterior) > 1e-9:
+        av.append({"aviso": "wake_threshold_changed", "word": palavra, "old": anterior, "new": novo,
+                   "rate": r.get("taxa")})
+    if isinstance(envio, dict) and envio.get("ok") and isinstance(envio.get("hours"), (int, float)):
+        if envio["hours"] < MIN_HORAS_AMBIENTE:
+            if not avisado_pouco:
+                av.append({"aviso": "wake_threshold_no_room_audio", "word": palavra, "hours": envio["hours"],
+                           "min_hours": MIN_HORAS_AMBIENTE})
+            avisado_pouco = True
+        else:
+            avisado_pouco = False
+    return av, avisado_pouco
+
+
+def finalizar(r, antes, anterior, manual, pedir_taxas, apagar):
+    """Do resultado do treino (`treino_verificador.executar`) ao resultado da palavra. `pedir_taxas(modelo_tmp)` →
+    {"ok", "hours", "proposal"} medidas na VM (não é chamado quando o limiar é do dono);
+    reprovado apaga o modelo temporário."""
+    if "tabela" not in r:
+        return r
+    sala = {"ok": False, "skipped": "manual"} if manual else (pedir_taxas(r["modelo_tmp"]) or {"ok": False})
+    d = decidir(tabela_de_json(r["tabela"]), antes, sala, anterior, manual)
+    out = {k: v for k, v in r.items() if k != "tabela"}
+    out.update(d, sala={k: v for k, v in sala.items() if k in ("ok", "error", "hours", "skipped")})
+    if not d["aprovado"]:
+        apagar(out.pop("modelo_tmp"))
+    return out
+
+
+def tabela_para_json(tabela):
+    """A tabela do `avaliar` (chaves tupla) atravessa o processo do treino como lista."""
+    return [[k[0], k[1], v] for k, v in tabela.items()]
+
+
+def tabela_de_json(linhas):
+    return {(a, b): v for a, b, v in linhas}
 
 
 def ouviu_mal(bases):

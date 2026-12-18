@@ -153,6 +153,25 @@ class TestDucking(Base):
             self.s.duck_tique(t + i * 0.05)
         self.assertEqual(F.music[-1], 100)
 
+    async def test_shutdown_restores_music_lowered_by_a_conversation(self):
+        self.s.maestro.estado = "ouvindo"
+        t = time.monotonic()
+        for i in range(10):
+            self.s.duck_tique(t + i * 0.05)
+        self.assertEqual(F.music[-1], 15)
+        self.s.encerrar()
+        self.assertEqual(F.music[-1], 100)
+
+    async def test_shutdown_with_ducking_off_leaves_the_music_alone(self):
+        self.s.ao_mudar_config(dict(self.s.cfg, music_duck_percent=0))
+        n = len(F.music)
+        self.s.maestro.estado = "ouvindo"
+        t = time.monotonic()
+        for i in range(10):
+            self.s.duck_tique(t + i * 0.05)
+        self.s.encerrar()
+        self.assertEqual(F.music[n:], [])
+
     async def test_hot_config_changes_duck_level(self):
         self.s.ao_mudar_config(dict(self.s.cfg, music_duck_percent=5))
         self.s.maestro.estado = "ouvindo"
@@ -160,6 +179,18 @@ class TestDucking(Base):
         for i in range(10):
             self.s.duck_tique(t + i * 0.05)
         self.assertEqual(F.music[-1], 5)
+
+
+class TestSaidaLimpa(unittest.TestCase):
+    """18/12: `principal()` needs the whole board to run, so the wiring is checked in its source: SIGTERM stops the
+    loop, and the music is restored before anything that can hang (the disputa close)."""
+
+    def test_sigterm_stops_the_loop_and_restores_music_first(self):
+        import inspect
+        src = inspect.getsource(fs.principal)
+        self.assertIn("signal.SIGTERM", src)
+        self.assertIn("parar.is_set()", src)
+        self.assertLess(src.index("s.encerrar()"), src.index("s.disputa.fechar()"))
 
 
 class TestMusicTolerantWake(Base):
@@ -393,6 +424,15 @@ class TestCampainha(Base):
         self.assertEqual(c.dados["entrega"], "abcd1234")
         self.assertIn("lembrete_elevenlabs.wav", F.sons)
         self.assertTrue(self.s.volume.em_alerta)
+
+    async def test_campainha_leva_o_tipo_ao_maestro(self):
+        # 2026-12-18: o tipo da campainha chega ao maestro (o fechamento em si está em test_maestro)
+        self.assertEqual(self.s.campainha("abcd1234", "lembrete"), "vou_abrir")
+        self.assertTrue(self.s.maestro._lembrete)
+
+    async def test_campainha_sem_tipo_segue_como_sempre(self):
+        self.assertEqual(self.s.campainha("abcd1234"), "vou_abrir")
+        self.assertFalse(self.s.maestro._lembrete)
 
     async def test_botao_na_entrega_avisa_o_bot(self):
         self.s.campainha("abcd1234")
@@ -1837,6 +1877,21 @@ class TestXvf3800Trava(TestXvf3800):
         self.assertIn("read_failures", log)
         self.assertEqual(log["read_failures"], 0)
 
+    async def test_wake_direction_lists_the_polls_of_the_window_and_the_mean_of_few_readings(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        s.doa_livre.alimentar(agora - 1.0, None, bruto=(fs.math.radians(10), 0.0))     # no energy: not a reading
+        s.doa_livre.alimentar(agora - 0.5, fs.math.radians(100), bruto=(fs.math.radians(100), 0.04321))
+        s.doa_livre.alimentar(agora - 0.2, fs.math.radians(110), bruto=(fs.math.radians(110), 2.0))
+        linhas = self._imprimindo(lambda: s._travar_na_palavra())
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertEqual(log["n_free"], 2)
+        self.assertIsNone(log["free_deg"])  # fewer than 3 readings: no decision ...
+        self.assertAlmostEqual(log["free_mean_deg"], 105.0, delta=0.1)  # ... but the mean of the two is logged
+        self.assertEqual([p[1:] for p in log["poll_log"]], [[10.0, 0.0], [100.0, 0.0432], [110.0, 2.0]])
+        offsets = [p[0] for p in log["poll_log"]]
+        self.assertTrue(all(-1500 <= o <= 0 for o in offsets) and offsets == sorted(offsets))
+
     async def test_read_failures_count_the_usb_failures_since_the_last_word(self):
         s = self._novo_satelite_xvf()
         self.link.falhas_leitura = getattr(self.link, "falhas_leitura", 0) + 2  # after construction: 2 new failures
@@ -2001,7 +2056,8 @@ class TestDoisFeixesLigacao(TestXvf3800):
             s.energia.atualizar(t + i * 0.08, [4.0, 0.0, 1.0, 1.0])
             s.ouvido.alimentar(0.9, t + i * 0.08, True, True, "ouvindo")
         s.evento("fala_comecou")
-        self.assertEqual(F.mensagens[-1], ("speech_started", {"tv_active": False}))
+        tipo, dados = F.mensagens[-1]  # 2026-12-14: a conversation that offered the turn protocol also carries turn ids
+        self.assertEqual((tipo, dados["tv_active"]), ("speech_started", False))
         s._fim_payload, _ = s.ouvido.fala("fala_parou", t + 1, False, *s._beam_deg())
         s.evento("fala_parou")
         tipo, dados = F.mensagens[-1]
@@ -2085,6 +2141,52 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertEqual(len(F.conexoes), n)
         self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 300, delta=1)
         self.assertEqual(next(l["two_beam_reaim"]["cause"] for l in linhas if "two_beam_reaim" in l), "wake_word")
+
+    async def test_reaim_lines_carry_the_polls_that_backed_them(self):
+        s, _ = self._conversa()
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        t = fs.time.monotonic()
+        for dt in (0.3, 0.2, 0.1, 0.0):
+            s.reaponta.alimentar(t - dt, fs.math.radians(120), 2.0)
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s._ciclo_doa(t)
+            await asyncio.sleep(0)  # the re-aim runs on the loop, after the poll thread decided
+        ev = next(l["two_beam_reaim"] for l in self._linhas(buf.getvalue()) if "two_beam_reaim" in l)
+        self.assertEqual((ev["cause"], ev["polls"]), ("follow_up", 4))
+        self.assertEqual(ev["poll_log"], [[-300, 120.0, 2.0], [-200, 120.0, 2.0], [-100, 120.0, 2.0], [0, 120.0, 2.0]])
+        # the word said over her answer: the log is the free beam's window
+        s.evento("ela_comecou")
+        agora = fs.time.monotonic()
+        s.doa_livre._amostras.clear(); s.doa_livre._polls.clear()
+        for dt in (0.6, 0.4, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(300), bruto=(fs.math.radians(300), 1.5))
+        linhas = self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
+        ev = next(l["two_beam_reaim"] for l in linhas if "two_beam_reaim" in l)
+        self.assertEqual(ev["cause"], "wake_word")
+        self.assertEqual([p[1:] for p in ev["poll_log"]], [[300.0, 1.5]] * 3)
+
+    async def test_unlocked_conversation_after_a_locked_one_reports_no_lock(self):
+        s, _ = self._conversa()
+        s.doa_trava.soltar("ceiling90")
+        s.doa_trava.soltada_em = s.doa_trava.travada_desde + 5.0  # the first conversation held its lock for 5 s
+        primeiro = next(l["two_beam_summary"] for l in self._imprimindo(lambda: s.evento("botao", "vermelho"))
+                        if "two_beam_summary" in l)
+        self.assertEqual((primeiro["lock_s"], primeiro["release"]), (5.0, "ceiling90"))
+        # second conversation: the free beam has no readings, so the word does not lock (`pi_unlocked`)
+        s.doa_livre._amostras.clear(); s.doa_livre._polls.clear()
+        F.mensagens.clear()
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s.evento("palavra", dict(self.PALAVRA))
+            s.evento("conectou")
+        modo = next(l["two_beam_mode"] for l in self._linhas(buf.getvalue()) if "two_beam_mode" in l)
+        self.assertEqual(modo["mode"], "pi_unlocked")
+        segundo = next(l["two_beam_summary"] for l in self._imprimindo(lambda: s.evento("botao", "vermelho"))
+                       if "two_beam_summary" in l)
+        self.assertEqual((segundo["lock_s"], segundo["release"]), (0.0, None))
 
     async def test_wake_word_reaim_ignores_the_processed_doa_and_a_direction_near_beam_a(self):
         s, _ = self._conversa()  # beam A at 45
@@ -2268,11 +2370,54 @@ class TestQuietRoom(TestXvf3800):
             s._end_speech_prob(0.2, self.PCM, vad)
             self.assertEqual(vad.calls, ["reset", loud])
 
+    class SileroVad(Vad):
+        """What `end_vad.SileroEndVad` looks like to the program: the same two methods plus the flag."""
+        drives_turns = True
+
+    async def test_silero_is_the_end_of_speech_source_in_a_conversation_the_pi_drives_with_no_gain(self):
+        s, vad = self._satelite(), self.SileroVad()
+        s._turn_gain_db = None
+        s.maestro.pi_turns = False
+        self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.2)  # not a driven conversation: the wake VAD's value
+        self.assertEqual(vad.calls, [])
+        s.maestro.pi_turns = True
+        with mock.patch.object(fs, "np", self.NP):
+            self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.9)
+            self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.9)
+        raw = ([1000, -1000], 640)  # no gain: the raw frame
+        self.assertEqual(vad.calls, ["reset", raw, raw])  # reset once, when the conversation starts
+        s.maestro.pi_turns = False
+        self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.2)  # conversation over
+        s.maestro.pi_turns = True
+        vad.calls.clear()
+        with mock.patch.object(fs, "np", self.NP):
+            s._end_speech_prob(0.2, self.PCM, vad)
+        self.assertEqual(vad.calls, ["reset", raw])  # the next conversation starts clean
+
+    async def test_silero_hears_the_quiet_room_gain_in_front(self):
+        s, _ = self._open(-58.0)
+        vad = self.SileroVad()
+        with mock.patch.object(fs, "np", self.NP):
+            self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.9)
+        self.assertEqual(vad.calls, ["reset", ([3981, -3981], 640)])
+
+    async def test_a_silero_that_breaks_hands_back_the_wake_vad_value_and_never_raises(self):
+        class Broken(self.SileroVad):
+            def predict(self, x, frame_size=480):
+                raise RuntimeError("model died")
+        s, vad = self._satelite(), Broken()
+        s.maestro.pi_turns = True
+        with mock.patch.object(fs, "np", self.NP):
+            lines = self._imprimindo(lambda: s._end_speech_prob(0.2, self.PCM, vad))
+            self.assertEqual(s._end_speech_prob(0.3, self.PCM, vad), 0.3)  # and it is not retried
+        self.assertEqual([l for l in lines if "end_vad" in l], [{"end_vad": "failed", "error": "RuntimeError"}])
+        self.assertEqual(vad.calls, ["reset"])
+
     async def test_capture_loop_wiring(self):
         import inspect
         source = inspect.getsource(fs.Satelite.captura)
         body = source.split("while True:", 1)[1]
-        self.assertIn("vad_end = VAD()", source.split("while True:", 1)[0])
+        self.assertIn("vad_end = end_vad.create(VAD,", source.split("while True:", 1)[0])  # Silero 6.2 or today's VAD
         self.assertIn("self.room_floor.feed(pcm)", body)
         self.assertLess(body.index("self.recentes.append(pcm)"), body.index("self.room_floor.feed(pcm)"))
         self.assertIn("dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())", body)

@@ -35,9 +35,17 @@ def _fake(model):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    monkeypatch.setattr(sg, "BASE", str(tmp_path))
     monkeypatch.setattr(sg, "MODEL", str(tmp_path / "m.onnx"))
+    monkeypatch.setattr(sg, "CAMPP_MODEL", str(tmp_path / "campp.onnx"))
+    monkeypatch.setattr(sg, "MARKER", str(tmp_path / "model.json"))
+    monkeypatch.setattr(sg, "STAMP_FILE", str(tmp_path / "enroll_state.json"))
     monkeypatch.setattr(sg, "ENROLL_DIR", str(tmp_path / "enroll"))
     monkeypatch.setattr(sg, "THRESH_DIR", str(tmp_path / "thresholds"))
+    monkeypatch.setattr(sg, "CAL_DIR", str(tmp_path / "calibration"))
+    from friday_server_agent import voice_decisions  # noqa: PLC0415
+    monkeypatch.setattr(voice_decisions, "DIR", str(tmp_path / "voice-decisions"))
+    (tmp_path / "model.json").write_text('{"model": "ecapa"}')  # migrated: ECAPA is the model of these tests
     return tmp_path
 
 
@@ -166,10 +174,74 @@ def test_score_picks_best_person(env):
     assert gate.score("sat-bbbbbb", _pcm(1))["best"] is None
 
 
-def test_score_returns_threshold_default_047(env):
+def _fake_ref(model):
+    table = {1: [1.0, 0.0], 2: [0.0, 1.0], 3: [0.6, 0.8], 9: [0.0, 5.0]}
+    return lambda samples: table[round(samples[0] * 32768)]
+
+
+def test_score_returns_the_window_vector(env):
     (env / "m.onnx").write_bytes(b"x")
     _profile(env, "ana", [1.0, 0.0])
-    assert sg.SpeakerGate(_fake).score(SAT, _pcm(1, 3.0))["threshold"] == 0.47
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0))
+    assert r["vector"] == pytest.approx([0.0, 1.0])  # unit length, plain floats (json)
+    assert all(type(x) is float for x in r["vector"])
+    assert sg.SpeakerGate(_fake).score("sat-bbbbbb", _pcm(9, 3.0))["vector"] is None  # no profile: nothing embedded
+
+
+def test_reference_accepts_the_conversation_caller_below_the_profile(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0), reference=[0.0, 1.0], reference_threshold=0.42)
+    assert r["person"] == "conversation" and r["reference_score"] == pytest.approx(1.0)
+    assert r["best"] == "ana" and r["score"] == pytest.approx(0.0)  # the profile's own numbers stay true
+
+
+def test_reference_does_not_replace_a_profile_that_accepts(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(1, 3.0), reference=[1.0, 0.0], reference_threshold=0.42)
+    assert r["person"] == "ana"
+
+
+def test_reference_below_its_threshold_is_not_accepted(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_fake_ref)
+    r = gate.score(SAT, _pcm(3, 3.0), reference=[0.0, 1.0], reference_threshold=0.9)  # cos 0.8 < 0.9
+    assert r["person"] == "ana" and r["reference_score"] == pytest.approx(0.8)
+    assert gate.score(SAT, _pcm(3, 3.0))["person"] == "ana" and "reference_score" not in gate.score(SAT, _pcm(3, 3.0))
+
+
+def test_reference_threshold_is_never_below_the_gate_threshold(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_fake)
+    ref = [0.866025, 0.5]  # cosine 0.5 with the window [0, 1]
+    assert gate.score(SAT, _pcm(2, 3.0), reference=ref, reference_threshold=0.42)["person"] == "conversation"
+    d = env / "thresholds"
+    d.mkdir()
+    (d / (SAT + ".json")).write_text(json.dumps({"threshold": 0.6, "calibrated_at": "x", "windows": 10}))
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(2, 3.0), reference=ref, reference_threshold=0.42)
+    assert r["person"] != "conversation" and r["reference_score"] == pytest.approx(0.5, abs=1e-4)  # judged at 0.6
+
+
+def test_reference_of_another_dimension_is_ignored(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0), reference=[0.0, 1.0, 0.0], reference_threshold=0.42)
+    assert r["person"] == "ana" and "reference_score" not in r
+
+
+def test_reference_without_profiles_is_ignored(env):
+    (env / "m.onnx").write_bytes(b"x")
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0), reference=[0.0, 1.0], reference_threshold=0.42)
+    assert r["best"] is None and r["score"] is None and r.get("person") is None
+
+
+def test_threshold_defaults_to_fitted_ecapa_value(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    assert sg.SpeakerGate(_fake).score(SAT, _pcm(1, 3.0))["threshold"] == 0.25
 
 
 def test_threshold_reads_per_satellite_file(env):
@@ -178,40 +250,14 @@ def test_threshold_reads_per_satellite_file(env):
     (d / (SAT + ".json")).write_text(json.dumps({"threshold": 0.6, "calibrated_at": "x", "windows": 10}))
     gate = sg.SpeakerGate(_fake)
     assert gate.threshold(SAT) == 0.6
-    assert gate.threshold("sat-bbbbbb") == 0.47
+    assert gate.threshold("sat-bbbbbb") == 0.25
 
 
 def test_refine_ignores_window_below_threshold_plus_005(env):
     (env / "m.onnx").write_bytes(b"x")
     path = _profile(env, "ana", [1.0, 0.0])
-    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(2)) is False  # cos 0.0 < 0.52
+    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(2)) is False  # cos 0.0 < 0.30
     assert json.loads(path.read_text())["online"]["n"] == 0
-
-
-def test_refine_moves_profile_but_keeps_enroll_anchor(env):
-    (env / "m.onnx").write_bytes(b"x")
-    path = _profile(env, "ana", [1.0, 0.0])
-    gate = sg.SpeakerGate(_fake)
-    assert gate.refine(SAT, "ana", _pcm(1)) is True  # cos 1.0 >= 0.52
-    data = json.loads(path.read_text())
-    assert data["vector"] == pytest.approx([1.0, 0.0])
-    assert data["online"]["n"] == 1
-    assert data["online"]["mean"] == pytest.approx([1.0, 0.0])
-    assert gate.score(SAT, _pcm(1))["scores"]["ana"] == pytest.approx(1.0)
-
-
-def test_refine_running_mean_and_cap(env):
-    (env / "m.onnx").write_bytes(b"x")
-    path = _profile(env, "ana", [1.0, 0.0], online={"mean": [1.0, 0.0], "n": 199})
-    gate = sg.SpeakerGate(_fake)
-    # online mean [1,0] n=199 + window [1,0] (score 1.0): n goes to the cap of 200, mean stays [1,0]
-    assert gate.refine(SAT, "ana", _pcm(1)) is True
-    data = json.loads(path.read_text())
-    assert data["online"]["n"] == 200
-    assert data["online"]["mean"] == pytest.approx([1.0, 0.0])
-    # at the cap the update is exponential (alpha 1/200): n stays 200
-    assert gate.refine(SAT, "ana", _pcm(1)) is True
-    assert json.loads(path.read_text())["online"]["n"] == 200
 
 
 def test_refine_unknown_person_is_false(env):
@@ -258,6 +304,34 @@ async def test_score_route_rejects_more_than_3s(env):
         assert (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1, 3.0)))).status == 200
 
 
+async def test_score_route_takes_the_reference_and_returns_the_vector(env):
+    _profile(env, "ana", [1.0, 0.0])
+    async with await _client(env) as c:
+        body = _body(pcm=_pcm(9, 3.0)) | {"reference": [0.0, 1.0], "reference_threshold": 0.42}
+        r = await c.post("/v1/speaker_gate/score", json=body)
+        data = await r.json()
+        assert r.status == 200 and data["person"] == "conversation" and data["vector"] == pytest.approx([0.0, 1.0])
+        plain = await (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(9, 3.0)))).json()
+        assert plain["person"] == "ana" and "reference_score" not in plain
+
+
+@pytest.mark.parametrize("bad", [
+    {"reference": [0.0, 1.0]},                                    # no threshold
+    {"reference": [0.0, 1.0], "reference_threshold": "x"},
+    {"reference": [0.0, 1.0], "reference_threshold": 1.5},
+    {"reference": [0.0, 1.0], "reference_threshold": float("nan")},
+    {"reference": "abc", "reference_threshold": 0.42},
+    {"reference": [0.0, "a"], "reference_threshold": 0.42},
+    {"reference": [0.0] * 5000, "reference_threshold": 0.42},
+    {"reference": [True, False], "reference_threshold": 0.42},
+])
+async def test_score_route_rejects_a_malformed_reference(env, bad):
+    _profile(env, "ana", [1.0, 0.0])
+    async with await _client(env) as c:
+        r = await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(9, 3.0)) | bad)
+        assert r.status == 400 and (await r.json())["error"] == "reference"
+
+
 async def test_refine_route(env):
     _profile(env, "ana", [1.0, 0.0])
     async with await _client(env) as c:
@@ -267,35 +341,6 @@ async def test_refine_route(env):
         assert bad.status == 400
         dots = await c.post("/v1/speaker_gate/refine", json={"sat_id": SAT, "person": "..", "pcm16_b64": base64.b64encode(_pcm(1)).decode()})
         assert dots.status == 400
-
-
-def test_score_uses_online_mean_when_it_differs_from_enroll(env):
-    (env / "m.onnx").write_bytes(b"x")
-    _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 1})
-    # effective vector = norm([1,0] + [0,1]) = [0.707, 0.707]; window [0,1] -> cos 0.707
-    r = sg.SpeakerGate(_fake).score(SAT, _pcm(2))
-    assert r["scores"]["ana"] == pytest.approx(0.5 ** 0.5)
-
-
-def test_refine_running_mean_is_exact_below_cap(env):
-    (env / "m.onnx").write_bytes(b"x")
-    path = _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 1})
-    # window [1,0] scores 0.707 vs the effective vector (>= 0.52): running mean (1*[0,1] + [1,0]) / 2
-    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(1)) is True
-    data = json.loads(path.read_text())
-    assert data["online"]["n"] == 2
-    assert data["online"]["mean"] == pytest.approx([0.5, 0.5])
-    assert data["vector"] == pytest.approx([1.0, 0.0])
-
-
-def test_refine_exponential_value_at_cap(env):
-    (env / "m.onnx").write_bytes(b"x")
-    path = _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 200})
-    assert sg.SpeakerGate(_fake).refine(SAT, "ana", _pcm(1)) is True
-    data = json.loads(path.read_text())
-    # alpha = 1/200: [0,1]*(199/200) + [1,0]*(1/200) = [0.005, 0.995]
-    assert data["online"]["n"] == 200
-    assert data["online"]["mean"] == pytest.approx([0.005, 0.995])
 
 
 def test_score_scores_a_short_turn_between_1_5_and_3_s(env):
@@ -350,14 +395,14 @@ def test_nearest_rank_percentile():
     assert sg._nearest_rank(vals, 0.95) == _nearest(vals, 0.95) == vals[37]
 
 
-def test_calibrate_sets_95th_percentile(env):
+def test_calibrate_writes_threshold_from_ecapa_scores(env):
     (env / "m.onnx").write_bytes(b"x")
     _profile(env, "ana", [1.0, 0.0])
-    scores = [0.5 + 0.005 * i for i in range(39)]
+    scores = [0.2 + 0.005 * i for i in range(39)]  # ECAPA scale: the 95th percentile falls inside 0.15-0.60
     gate = sg.SpeakerGate(_score_fake)
     r = gate.calibrate(SAT, _cal_samples(scores))
     assert r["result"] == "stored" and r["reason"] is None
-    assert r["old"] == 0.47 and r["windows"] == 39
+    assert r["old"] == 0.25 and r["windows"] == 39
     assert r["new"] == pytest.approx(_nearest(scores, 0.95))
     assert gate.threshold(SAT) == pytest.approx(_nearest(scores, 0.95))
     data = json.loads((env / "thresholds" / (SAT + ".json")).read_text())
@@ -371,7 +416,7 @@ def test_calibrate_refuses_under_20_speech_windows(env):
     gate = sg.SpeakerGate(_score_fake)
     r = gate.calibrate(SAT, _cal_samples([0.5] * 19))
     assert r["result"] == "refused" and r["reason"] == "too_few_speech_windows" and r["windows"] == 19
-    assert gate.threshold(SAT) == 0.47
+    assert gate.threshold(SAT) == 0.25
     assert not (env / "thresholds" / (SAT + ".json")).exists()
 
 
@@ -392,10 +437,10 @@ def test_calibrate_refuses_out_of_range(env):
     (env / "m.onnx").write_bytes(b"x")
     _profile(env, "ana", [1.0, 0.0])
     gate = sg.SpeakerGate(_score_fake)
-    high = gate.calibrate(SAT, _cal_samples([0.9] * 39))
+    high = gate.calibrate(SAT, _cal_samples([0.7] * 39))
     low = gate.calibrate(SAT, _cal_samples([0.1] * 39))
     assert high["reason"] == "out_of_range" and low["reason"] == "out_of_range"
-    assert gate.threshold(SAT) == 0.47
+    assert gate.threshold(SAT) == 0.25
 
 
 def test_calibrate_refuses_without_profiles(env):
@@ -406,12 +451,12 @@ def test_calibrate_refuses_without_profiles(env):
 
 def test_drift_lines_once_per_day_per_person(env):
     (env / "m.onnx").write_bytes(b"x")
-    _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 1})
+    _profile(env, "ana", [1.0, 0.0], online={"sum": [0.0, 200.0], "w": 1.0, "n": 1})
     gate = sg.SpeakerGate(_score_fake)
     state = {}
     lines = sg.drift_lines(gate, SAT, state, "2026-12-05")
     assert len(lines) == 1
-    assert lines[0]["person"] == "ana" and lines[0]["online_n"] == 1 and lines[0]["threshold"] == 0.47
+    assert lines[0]["person"] == "ana" and lines[0]["online_n"] == 1 and lines[0]["threshold"] == 0.25
     assert lines[0]["cos"] == pytest.approx(0.5 ** 0.5, abs=1e-3)  # enroll [1,0] vs effective [0.707, 0.707]
     assert sg.drift_lines(gate, SAT, state, "2026-12-05") == []
     assert len(sg.drift_lines(gate, SAT, state, "2026-12-06")) == 1
@@ -457,11 +502,11 @@ async def test_enroll_pass_skips_satellite_without_root_and_without_model(env):
 
 
 async def test_restart_keeps_online_refinement(env, tmp_path):
-    """A restart must not re-enroll a satellite whose voices did not change: the online mean would be wiped."""
+    """A restart must not re-enroll a satellite whose voices did not change: the profile growth would be wiped."""
     (env / "m.onnx").write_bytes(b"x")
     root = env / "voices"
     _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
-    _profile(env, "ana", [1.0, 0.0], online={"mean": [0.0, 1.0], "n": 5})
+    _profile(env, "ana", [1.0, 0.0], online={"sum": [0.0, 5.0], "w": 5.0, "n": 5})
     stamp_file = tmp_path / "enroll_state.json"
     outbox = Outbox(str(tmp_path / "notices.json"), clock=lambda: NOW)
     gate = sg.SpeakerGate(_fake)
@@ -471,10 +516,10 @@ async def test_restart_keeps_online_refinement(env, tmp_path):
     await asyncio.sleep(0.5)
     task.cancel()
     assert json.loads(stamp_file.read_text())[SAT]
-    # the process restarts: same voices, so no re-enrollment and the online mean survives
+    # the process restarts: same voices, so no re-enrollment and the profile growth survives
     data = json.loads((env / "enroll" / SAT / "ana.json").read_text())
     assert data["online"]["n"] == 0  # the first run did enroll (no online mean yet)
-    data["online"] = {"mean": [0.0, 1.0], "n": 5}
+    data["online"] = {"sum": [0.0, 5.0], "w": 5.0, "n": 5}
     (env / "enroll" / SAT / "ana.json").write_text(json.dumps(data))
     task = asyncio.create_task(sg.enroll_loop(gate, outbox, lambda: [SAT], every_s=3600,
                                               voices_root=str(root), stamp_file=str(stamp_file)))
@@ -519,10 +564,10 @@ def test_enroll_writes_no_profile_for_all_silence(env):
 
 
 @pytest.mark.parametrize("bruto, esperado", [
-    (float("nan"), 0.47), (float("inf"), 0.47), (float("-inf"), 0.47),  # M10: NaN/inf = o limiar inicial
-    (1.5, 0.80), (-1.0, 0.30), (0.6, 0.6),                              # M10: fora de 0.30-0.80 é limitado
+    (float("nan"), 0.25), (float("inf"), 0.25), (float("-inf"), 0.25),  # M10: NaN/inf = o limiar inicial
+    (1.5, 0.60), (-1.0, 0.15), (0.4, 0.4),                              # ECAPA: fora de 0.15-0.60 é limitado
 ])
-def test_threshold_is_clamped_and_never_nan(env, bruto, esperado):
+def test_clamps_follow_ecapa_range(env, bruto, esperado):
     d = env / "thresholds"
     d.mkdir(parents=True, exist_ok=True)
     (d / (SAT + ".json")).write_text(json.dumps({"threshold": bruto}))  # json grava NaN/Infinity sem reclamar
@@ -598,3 +643,421 @@ def test_enroll_writes_nothing_when_no_file_has_voice(env):
     _wav_parts(atual / "tentativa_01.wav", [(1.5, 0.0)])
     assert sg.SpeakerGate(lambda m: (lambda s: [1.0, 0.0])).enroll(SAT, str(root)) == {}
     assert not (env / "enroll" / SAT / "ana.json").exists()
+
+
+# --- v0.5.0: ECAPA (Task 11) ---------------------------------------------------------------------------------------
+
+def _ecapa_fake(model):
+    """192-d vectors: marker 1 -> e0, 2 -> e1."""
+    def run(samples):
+        v = [0.0] * 192
+        v[round(samples[0] * 32768) - 1] = 1.0
+        return v
+    return run
+
+
+def test_refine_updates_online_mean_with_ecapa_vectors(env):
+    (env / "m.onnx").write_bytes(b"x")
+    anchor = [1.0] + [0.0] * 191
+    path = _profile(env, "ana", anchor)
+    gate = sg.SpeakerGate(_ecapa_fake)
+    assert gate.refine(SAT, "ana", _pcm(1)) is True
+    data = json.loads(path.read_text())
+    assert data["online"]["n"] == 1 and len(data["online"]["sum"]) == 192
+    assert gate.refine(SAT, "ana", _pcm(2)) is False  # orthogonal: below 0.25 + 0.05
+
+
+def test_profile_of_another_model_is_never_compared(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "old", [1.0] * 512)          # a CAM++ leftover
+    _profile(env, "ana", [1.0] + [0.0] * 191)
+    r = sg.SpeakerGate(_ecapa_fake).score(SAT, _pcm(1))
+    assert set(r["scores"]) == {"ana"}
+
+
+def test_without_marker_campp_model_and_values_stay(env):
+    (env / "model.json").unlink()
+    (env / "campp.onnx").write_bytes(b"x")
+    loaded = []
+    gate = sg.SpeakerGate(lambda m: loaded.append(m) or (lambda s: [1.0, 0.0]))
+    assert gate.available and gate.threshold(SAT) == 0.47
+    gate._ext()
+    assert loaded == [str(env / "campp.onnx")]
+
+
+def _campp_state(env, sha_ok=True, monkeypatch=None):
+    """A CAM++ install: model, profiles on two satellites, a threshold, stamps; the ECAPA model with its hash."""
+    (env / "model.json").unlink()
+    (env / "campp.onnx").write_bytes(b"campp")
+    _profile(env, "ana", [1.0, 0.0])
+    other = env / "enroll" / "sat-bbbbbb"
+    other.mkdir(parents=True)
+    (other / "bia.json").write_text(json.dumps({"vector": [0.0, 1.0]}))
+    (env / "thresholds").mkdir()
+    (env / "thresholds" / (SAT + ".json")).write_text(json.dumps({"threshold": 0.5}))
+    (env / "enroll_state.json").write_text(json.dumps({SAT: "x"}))
+    (env / "m.onnx").write_bytes(b"ecapa")
+    if monkeypatch is not None:
+        import hashlib
+        monkeypatch.setattr(sg, "MODEL_SHA256", hashlib.sha256(b"ecapa" if sha_ok else b"other").hexdigest())
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "sessao.wav", 1)
+    return root
+
+
+@pytest.fixture
+def mig(tmp_path, monkeypatch):
+    base = tmp_path / "state" / "speaker-gate"
+    base.mkdir(parents=True)
+    for name, val in (("BASE", base), ("MODEL", base / "m.onnx"), ("CAMPP_MODEL", base / "campp.onnx"),
+                      ("MARKER", base / "model.json"), ("STAMP_FILE", base / "enroll_state.json"),
+                      ("ENROLL_DIR", base / "enroll"), ("THRESH_DIR", base / "thresholds")):
+        monkeypatch.setattr(sg, name, str(val))
+    (base / "model.json").write_text("{}")
+    return base
+
+
+def _migrate(base, **kw):
+    return sg.migrate_from_campp([SAT], voices_root=str(base / "voices"), today="20261215",
+                                 gate=sg.SpeakerGate(_ecapa_fake, model="ecapa"), **kw)
+
+
+def test_migration_backs_up_and_verifies_before_changing(mig, monkeypatch):
+    _campp_state(mig, monkeypatch=monkeypatch)
+    before = {p.relative_to(mig): p.read_bytes() for p in mig.rglob("*") if p.is_file()}
+    order = []
+    real_copy, real_replace = sg.shutil.copytree, sg.os.replace
+    monkeypatch.setattr(sg.shutil, "copytree", lambda *a, **k: order.append("backup") or real_copy(*a, **k))
+    monkeypatch.setattr(sg.os, "replace", lambda *a: order.append("change") or real_replace(*a))
+    assert _migrate(mig) == "migrated"
+    assert order[0] == "backup"
+    backup = mig.parent / "speaker-gate-backup-campp-20261215"
+    assert {p.relative_to(backup): p.read_bytes() for p in backup.rglob("*") if p.is_file()} == before
+    assert json.loads((mig / "model.json").read_text()) == {"model": "ecapa"}
+    assert len(json.loads((mig / "enroll" / SAT / "ana.json").read_text())["vector"]) == 192
+    assert not (mig / "enroll" / "sat-bbbbbb" / "bia.json").exists()   # every CAM++ profile goes
+    assert not (mig / "enroll_state.json").exists()                     # the loop enrols every satellite again
+
+
+def test_migration_aborts_and_keeps_campp_if_backup_fails(mig, monkeypatch):
+    _campp_state(mig, monkeypatch=monkeypatch)
+    real_sha = sg._sha_file
+    monkeypatch.setattr(sg, "_sha_file", lambda p: "bad" if "backup" in p else real_sha(p))  # a copy that differs
+    assert _migrate(mig) == "backup_failed"
+    assert (mig / "thresholds" / (SAT + ".json")).exists()
+    assert json.loads((mig / "enroll" / SAT / "ana.json").read_text())["vector"] == [1.0, 0.0]
+    assert sg.active_model() == "campp"
+    assert (mig.parent / "speaker-gate-backup-campp-20261215").is_dir()  # never deleted
+    monkeypatch.setattr(sg.shutil, "copytree", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    assert _migrate(mig) == "backup_failed" and sg.active_model() == "campp"
+
+
+def test_migration_keeps_campp_without_a_good_ecapa_model(mig, monkeypatch):
+    _campp_state(mig, sha_ok=False, monkeypatch=monkeypatch)
+    assert _migrate(mig) == "no_model"
+    assert not list(mig.parent.glob("speaker-gate-backup-campp-*")) and sg.active_model() == "campp"
+
+
+def test_migration_moves_campp_thresholds_aside(mig, monkeypatch):
+    _campp_state(mig, monkeypatch=monkeypatch)
+    _migrate(mig)
+    assert not (mig / "thresholds" / (SAT + ".json")).exists()
+    assert json.loads((mig / "thresholds" / (SAT + ".campp")).read_text()) == {"threshold": 0.5}
+    assert sg.SpeakerGate(_ecapa_fake).threshold(SAT) == 0.25
+
+
+def test_migration_runs_once(mig, monkeypatch):
+    _campp_state(mig, monkeypatch=monkeypatch)
+    assert _migrate(mig) == "migrated"
+    assert _migrate(mig) == "done"
+    assert len(list(mig.parent.glob("speaker-gate-backup-campp-*"))) == 1
+
+
+async def test_enroll_pass_enrols_again_after_a_migration(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    state = {}
+    outbox = Outbox(str(env / "notices.json"), clock=lambda: NOW)
+    gate = sg.SpeakerGate(_fake)
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state)
+    (env / "enroll" / SAT / "ana.json").unlink()
+    sg._migration_gen[0] += 1
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state)
+    assert (env / "enroll" / SAT / "ana.json").exists()
+
+
+def test_model_hash_matches_the_vault_manifest():
+    manifest = json.loads((Path(__file__).resolve().parents[2] / "vault" / "manifest.json").read_text())
+    assert manifest["files"]["server/models/ecapa_voxceleb.onnx"]["sha256"] == sg.MODEL_SHA256
+
+
+# --- v0.5.0: profile growth with a strong anchor (owner, 15/12) ----------------------------------------------------
+
+def _vec_fake(table):
+    """marker -> vector, so a test can put any window anywhere."""
+    return lambda model: (lambda samples: table[round(samples[0] * 32768)])
+
+
+def test_refine_adds_weighted_window_to_anchor_200(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [2.0, 0.0])  # a raw enrolment mean: e is its unit vector
+    gate = sg.SpeakerGate(_vec_fake({1: [1.0, 0.0]}))
+    assert gate.refine(SAT, "ana", _pcm(1)) is True  # score 1.0: weight clip((1 - 0.30) / 0.10) = 1
+    on = json.loads(path.read_text())["online"]
+    assert on["sum"] == pytest.approx([1.0, 0.0]) and on["w"] == pytest.approx(1.0) and on["n"] == 1
+    assert json.loads(path.read_text())["vector"] == pytest.approx([2.0, 0.0])  # the anchor never changes
+
+
+def test_effective_profile_is_normalised_200_anchor_plus_sum(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [3.0, 0.0], online={"sum": [0.0, 50.0], "w": 50.0, "n": 50})
+    r = sg.SpeakerGate(_vec_fake({2: [0.0, 1.0]})).score(SAT, _pcm(2))
+    assert r["scores"]["ana"] == pytest.approx(50 / (200 ** 2 + 50 ** 2) ** 0.5)
+
+
+@pytest.mark.parametrize("score, weight", [(0.30, 0.1), (0.31, 0.1), (0.35, 0.5), (0.40, 1.0), (0.9, 1.0)])
+def test_growth_weight_clips_between_01_and_1(score, weight):
+    assert sg.growth_weight(score, 0.25) == pytest.approx(weight)
+
+
+def test_refine_skips_window_below_threshold_plus_005(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0])
+    s = 0.29  # threshold 0.25 + 0.05 = 0.30
+    gate = sg.SpeakerGate(_vec_fake({1: [s, (1 - s * s) ** 0.5]}))
+    assert gate.refine(SAT, "ana", _pcm(1)) is False
+    assert json.loads(path.read_text())["online"] == {"mean": None, "n": 0}
+
+
+def test_refine_skips_window_that_would_take_profile_under_095_of_anchor(env):
+    (env / "m.onnx").write_bytes(b"x")
+    # profile at the edge: norm(200*[1,0] + [0,65.7]) has cos 0.95007 to the anchor
+    path = _profile(env, "ana", [1.0, 0.0], online={"sum": [0.0, 65.7], "w": 65.7, "n": 65})
+    gate = sg.SpeakerGate(_vec_fake({2: [0.0, 1.0], 1: [1.0, 0.0]}))
+    # [0,1] scores 0.312 (passes the margin, weight 0.12) but would take the profile to cos 0.9499: skipped
+    assert gate.refine(SAT, "ana", _pcm(2)) is False
+    assert json.loads(path.read_text())["online"]["n"] == 65
+    # a window on the anchor pulls the profile back: accepted
+    assert gate.refine(SAT, "ana", _pcm(1)) is True
+    assert json.loads(path.read_text())["online"]["n"] == 66
+
+
+def test_effective_profile_never_under_095_of_anchor_after_many_windows(env):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_vec_fake({1: [0.7, 0.71414]}))  # same off-anchor window, again and again
+    for _ in range(400):
+        gate.refine(SAT, "ana", _pcm(1))
+    prof = json.loads(path.read_text())
+    assert sg._cos(prof["vector"], sg._effective(prof)) >= 0.95
+
+
+@pytest.mark.parametrize("online", [{"mean": None, "n": 0}, {"mean": [0.0, 1.0], "n": 7}, None, {}])
+def test_old_online_state_counts_as_empty(env, online):
+    (env / "m.onnx").write_bytes(b"x")
+    path = _profile(env, "ana", [1.0, 0.0])
+    data = json.loads(path.read_text())
+    data["online"] = online
+    path.write_text(json.dumps(data))
+    gate = sg.SpeakerGate(_vec_fake({2: [0.0, 1.0], 1: [1.0, 0.0]}))
+    assert gate.score(SAT, _pcm(2))["scores"]["ana"] == pytest.approx(0.0, abs=1e-6)  # old mean ignored
+    assert gate.refine(SAT, "ana", _pcm(1)) is True
+    on = json.loads(path.read_text())["online"]
+    assert on["n"] == 1 and on["sum"] == pytest.approx([1.0, 0.0]) and "mean" not in on
+
+
+# --- v0.5.0: enrolment uses speech only (owner, 15/12) -------------------------------------------------------------
+
+def test_enroll_keeps_only_windows_with_half_speech_when_a_vad_is_given(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "sessao_01.wav", 1, seconds=6.0)  # windows at 0, 1.5, 3.0 s
+    fractions = iter([0.5, 0.49, 0.9])
+    gate = sg.SpeakerGate(lambda m: (lambda s: [1.0, 0.0]), speech_fraction=lambda w: next(fractions))
+    assert gate.enroll(SAT, str(root)) == {"ana": 2}
+
+
+def test_enroll_fallback_also_needs_half_speech(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    atual = root / SAT / "vozes" / "ana" / "atual"
+    _wav(atual / "sessao_01.wav", 1)
+    _wav(atual / "tentativa_01.wav", 9)
+    seen: list = []
+    frac = {1: 0.1, 9: 0.8}
+    gate = sg.SpeakerGate(_recording(seen), speech_fraction=lambda w: frac[round(w[0] * 32768)])
+    assert gate.enroll(SAT, str(root)) == {"ana": 1}
+    assert seen == [9]  # the natural file has no half-speech window: the tentativa enrols ana
+
+
+def test_enroll_without_vad_keeps_todays_rms_rule(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "sessao_01.wav", 1)
+    assert sg.SpeakerGate(_vec_fake({1: [1.0, 0.0]})).enroll(SAT, str(root)) == {"ana": 1}
+
+
+# --- v0.5.0: calibration keeps the TV vectors (owner, 15/12) -------------------------------------------------------
+
+def _cal_files(env):
+    d = env / "calibration" / SAT
+    return sorted(d.glob("*.json")) if d.is_dir() else []
+
+
+def test_calibrate_keeps_tv_vectors_with_date_and_no_audio(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    monkeypatch.setattr(sg, "CAL_DIR", str(env / "calibration"))
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_score_fake).calibrate(SAT, _cal_samples([0.2] * 30))
+    assert r["result"] == "stored"
+    files = _cal_files(env)
+    assert len(files) == 1
+    data = json.loads(files[0].read_text())
+    assert data["model"] == "ecapa" and data["dim"] == 2 and len(data["vectors"]) == 30
+    assert data["created"] and data["threshold"] == pytest.approx(r["new"])
+    assert set(data) == {"created", "model", "dim", "vectors", "threshold", "result"}  # vectors only, never samples
+    assert all(isinstance(x, float) for v in data["vectors"] for x in v)
+
+
+def test_calibrate_keeps_vectors_also_when_out_of_range(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    monkeypatch.setattr(sg, "CAL_DIR", str(env / "calibration"))
+    _profile(env, "ana", [1.0, 0.0])
+    r = sg.SpeakerGate(_score_fake).calibrate(SAT, _cal_samples([0.9] * 30))
+    assert r["result"] == "refused" and r["reason"] == "out_of_range"
+    data = json.loads(_cal_files(env)[0].read_text())
+    assert data["result"] == "out_of_range" and data["threshold"] is None and len(data["vectors"]) == 30
+
+
+def test_calibrate_keeps_nothing_under_20_speech_windows(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    monkeypatch.setattr(sg, "CAL_DIR", str(env / "calibration"))
+    _profile(env, "ana", [1.0, 0.0])
+    sg.SpeakerGate(_score_fake).calibrate(SAT, _cal_samples([0.2] * 10))
+    assert _cal_files(env) == []
+
+
+def test_calibration_vectors_keep_the_last_ten(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    monkeypatch.setattr(sg, "CAL_DIR", str(env / "calibration"))
+    _profile(env, "ana", [1.0, 0.0])
+    d = env / "calibration" / SAT
+    d.mkdir(parents=True)
+    for k in range(12):
+        (d / ("2026120%d-0000%02d.json" % (1, k))).write_text("{}")
+    sg.SpeakerGate(_score_fake).calibrate(SAT, _cal_samples([0.2] * 30))
+    files = _cal_files(env)
+    assert len(files) == sg.CAL_KEEP == 10
+    assert files[0].name == "20261201-000003.json"  # the oldest are deleted first
+
+
+# --- v0.5.0: decision log (owner, 15/12) ---------------------------------------------------------------------------
+
+def _decisions(env):
+    p = env / "voice-decisions" / "decisions.ndjson"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def test_calibration_writes_a_decision(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    gate = sg.SpeakerGate(_score_fake)
+    r = gate.calibrate(SAT, _cal_samples([0.2] * 30))
+    gate.calibrate(SAT, _cal_samples([0.9] * 30))
+    rows = _decisions(env)
+    assert [(d["process"], d["applied"], d["reason"]) for d in rows] == [
+        ("gate_threshold", True, "calibration"), ("gate_threshold", False, "out_of_range")]
+    assert rows[0]["old"] == 0.25 and rows[0]["new"] == pytest.approx(r["new"])
+    assert rows[0]["measures"] == {"windows": 30, "percentile": 0.95, "profiles": 1}
+
+
+async def test_enroll_pass_logs_enrolment_and_daily_growth(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    outbox = Outbox(str(env / "notices.json"), clock=lambda: NOW)
+    gate = sg.SpeakerGate(_fake)
+    state: dict = {}
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
+    await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-06")
+    rows = _decisions(env)
+    assert [d["process"] for d in rows] == ["enrolment", "profile_growth", "profile_growth"]
+    assert rows[0]["new"] == 1 and rows[0]["measures"] == {"profiles": 1, "windows": 1}
+    g = rows[1]
+    assert g["sat"] == SAT and g["new"] == 0 and g["measures"] == {"profiles": 1, "min_cos_to_enrolment": 1.0}
+    assert all("vector" not in json.dumps(d) for d in rows)
+
+
+async def test_enroll_pass_runs_the_watchdog_once_a_day(env, monkeypatch):
+    (env / "m.onnx").write_bytes(b"x")
+    calls = []
+    from friday_server_agent import voice_decisions  # noqa: PLC0415
+    monkeypatch.setattr(voice_decisions, "watchdog", lambda outbox, now=None: calls.append(1) or [])
+    outbox = Outbox(str(env / "notices.json"), clock=lambda: NOW)
+    state: dict = {}
+    for day in ("2026-12-05", "2026-12-05", "2026-12-06"):
+        await sg.enroll_pass(sg.SpeakerGate(_fake), outbox, [], str(env / "voices"), state, today=day)
+    assert len(calls) == 2
+
+
+# ---- refine and collect never take the threads that `score` needs (Task 17, 17/12) -------------------------------------
+import time  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+
+
+def _slow_on_marker_7(delay):
+    def factory(model):
+        fast = _fake(model)
+
+        def run(samples):
+            if round(samples[0] * 32768) == 7:  # only the windows of the flood are slow
+                time.sleep(delay)
+                return [1.0, 0.0]
+            return fast(samples)
+        return run
+    return factory
+
+
+async def _score_time_during(env, flood, n=20, delay=0.15):
+    """Seconds a score call takes while `n` `flood` requests are in flight (the slow windows take `delay` s each)."""
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    # the agent's loop has asyncio's default pool: min(32, cpus + 4) = 8 threads on the VM; the test runner's is larger
+    # (set_default_executor is blocked by the Home Assistant test loop, so the attribute is assigned)
+    asyncio.get_running_loop()._default_executor = ThreadPoolExecutor(max_workers=8)
+    app = web.Application()
+    gate = sg.SpeakerGate(_slow_on_marker_7(delay))
+    sg.add_routes(app, gate)
+    async with TestClient(TestServer(app)) as c:
+        tasks = [asyncio.ensure_future(flood(c)) for _ in range(n)]
+        await asyncio.sleep(0.3)  # the flood has taken whatever threads it can
+        t0 = time.monotonic()
+        r = await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1)))
+        took = time.monotonic() - t0
+        assert r.status == 200 and (await r.json())["best"] == "ana"
+        await asyncio.gather(*tasks)
+    return took
+
+
+async def test_score_answers_within_its_deadline_while_refines_flood_the_agent(env):
+    body = {"sat_id": SAT, "person": "ana", "pcm16_b64": base64.b64encode(_pcm(7)).decode()}
+
+    async def refine(c):
+        return await c.post("/v1/speaker_gate/refine", json=body)
+
+    assert await _score_time_during(env, refine) < 0.5  # PRAZO_S of the gateway is 1.0 s
+
+
+async def test_score_answers_within_its_deadline_while_collects_flood_the_agent(env, monkeypatch):
+    from friday_server_agent import learned_voices  # noqa: PLC0415
+    monkeypatch.setattr(learned_voices, "collect_turn", lambda *a, **k: "stored")
+    body = {"sat_id": SAT, "conversation": "voz-20261217-101010", "day": "2026-12-17",
+            "turns": [{"pcm16_b64": base64.b64encode(
+                struct.pack("<24000h", *([7] + [3277] * 23999))).decode()}] * 6}  # voice level: each window is embedded
+
+    async def collect(c):
+        return await c.post("/v1/speaker_gate/collect", json=body)
+
+    assert await _score_time_during(env, collect, n=16, delay=0.05) < 0.25  # 16 requests x 6 slow windows

@@ -20,7 +20,17 @@ class Entrega:
         self.id, self.destino, self.texto, self.tipo = eid, destino, texto, tipo
         self.conexao = asyncio.Event()
         self.atendida_ = False
+        self.falada_ = False
         self.fim = asyncio.get_running_loop().create_future()
+
+
+def resultado_da_entrega(e: Entrega) -> str:
+    """`entregue`: alguém respondeu depois da fala. 18/12: um lembrete falado fecha a conversa logo depois da fala (como
+    o toque de um timer) e ninguém tem como responder; o resultado é `falado`, que o cérebro também copia no Telegram
+    (dono, 18/12: recebe fora de casa ou de fones). Aviso e aprendizagem seguem `entregue`/`nao_entregue`."""
+    if e.atendida_:
+        return "entregue"
+    return "falado" if e.tipo == "lembrete" and e.falada_ else "nao_entregue"
 
 
 class Entregas:
@@ -48,10 +58,15 @@ class Entregas:
         if e:
             e.atendida_ = True
 
+    def falou(self, eid):
+        e = self._d.get(eid)
+        if e:
+            e.falada_ = True
+
     def terminou(self, eid):
         e = self._d.get(eid)
         if e and not e.fim.done():
-            e.fim.set_result("entregue" if e.atendida_ else "nao_entregue")
+            e.fim.set_result(resultado_da_entrega(e))
 
     def remover(self, eid):
         self._d.pop(eid, None)
@@ -262,14 +277,15 @@ async def handle_wake_claim(arbiter, sats: dict, authorization, body) -> tuple[i
     return 200, await arbiter.claim(sid, body)  # the authenticated sid wins; a satellite_id in the body is ignored
 
 
-async def _tocar(deps, sid, eid):
-    """Campainha no IP do cabo; se ele não responder, no IP do Wi-Fi informado no status (spec D9)."""
+async def _tocar(deps, sid, eid, tipo):
+    """Campainha no IP do cabo; se ele não responder, no IP do Wi-Fi informado no status (spec D9). O tipo da entrega
+    vai junto (2026-12-18): o satélite fecha o microfone ao fim de um lembrete."""
     sat = deps.satelites[sid]
     for ip in (sat["ip"], await deps.ip_wifi(sid)):
         if not ip:
             continue
         try:
-            return await deps.campainha(ip, sat["senha"], eid)
+            return await deps.campainha(ip, sat["senha"], eid, tipo)
         except Exception:
             continue
     return None
@@ -298,7 +314,7 @@ async def entregar(corpo, deps) -> dict:
     e = deps.entregas.criar(destino, texto, tipo)
     linha["id"] = e.id
     try:
-        resposta = await _tocar(deps, sid, e.id)
+        resposta = await _tocar(deps, sid, e.id, tipo)
         linha["campainha_em"], linha["campainha"] = round(time.time(), 1), resposta
         if resposta is None:
             return _fim(deps, linha, {"resultado": "sem_satelite"})
@@ -314,7 +330,7 @@ async def entregar(corpo, deps) -> dict:
         try:
             resultado = await asyncio.wait_for(asyncio.shield(e.fim), deps.espera_fim_s)
         except asyncio.TimeoutError:
-            resultado = "entregue" if e.atendida_ else "nao_entregue"
+            resultado = resultado_da_entrega(e)
         return _fim(deps, linha, {"resultado": resultado, "satelite": sid})
     finally:
         deps.entregas.remover(e.id)
@@ -408,6 +424,20 @@ async def play_for_satellite(sid: str, query, deps) -> dict:
     if not isinstance(r, dict) or not r.get("ok"):
         return {"ok": False}
     return {"ok": True, "title": r.get("title")}
+
+
+async def handle_owner_alert(expected_token, header, body, send):
+    """POST /owner_alert {text}: the VM's server agent tells the owner something on Telegram (voice notices). Same
+    sender as /satellite_alert (`send` = mandar_telegram). The caller is the server agent, not a satellite, so the
+    check is the agent's own token (the one of /announce), not a satellite password. Returns (status, body)."""
+    if not token_confere(expected_token, header):
+        return 401, {"erro": "não autorizado"}
+    texto = body.get("text") if isinstance(body, dict) else None
+    texto = texto.strip() if isinstance(texto, str) else ""
+    if not 1 <= len(texto) <= MAX_TEXTO:
+        return 400, {"erro": f"text de 1 a {MAX_TEXTO} caracteres"}
+    via = await send(texto)
+    return (502 if via == "falhou" else 200), {"enviado": via}
 
 
 async def mandar_telegram(texto, direto, via_cerebro) -> str:

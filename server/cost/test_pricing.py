@@ -22,6 +22,10 @@ class PricingTest(unittest.TestCase):
         rec = r("gemini-3.8-live", input_audio=M, output_audio=M, output_text=M)
         self.assertAlmostEqual(pricing.list_cost_usd(rec, P), 3 + 12 + 4.5)
 
+    def test_gemini4_live_costs_the_same_as_38_live(self):
+        rec = r("gemini-4-live", input_audio=M, output_audio=M, output_text=M)
+        self.assertAlmostEqual(pricing.list_cost_usd(rec, P, date(2026, 12, 14)), 3 + 12 + 4.5)
+
     def test_cache_falls_back_to_input_price(self):
         self.assertAlmostEqual(pricing.list_cost_usd(r("gemini-3.8-live", cache_read_audio=M), P), 3.00)
         self.assertAlmostEqual(pricing.list_cost_usd(r("gemini-3.8-flash", cache_read_text=M), P), 0.075)

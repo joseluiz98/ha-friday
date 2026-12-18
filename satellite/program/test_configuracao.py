@@ -41,6 +41,17 @@ class TestConfig(unittest.TestCase):
             with self.assertRaises(ValueError, msg=str(ruim)):
                 c.validar_mudancas(atual, ruim)
 
+    def test_manual_threshold_mark(self):  # Task 11b: limiar posto à mão pelo dono
+        novo = c.validar_mudancas({}, {"limiar_palavra": 0.3, "limiar_palavra_manual": True})
+        self.assertTrue(novo["limiar_palavra_manual"])
+        with self.assertRaises(ValueError):
+            c.validar_mudancas({}, {"limiar_palavra_manual": "sim"})
+        ex = {"nome": "sexta_feira", "arquivo": "/m/sexta_feira.onnx", "limiar": 0.5, "modo": "ativa", "limiar_manual": True}
+        self.assertTrue(c.validar_palavras_extras([ex])[0]["limiar_manual"])
+        self.assertNotIn("limiar_manual", c.validar_palavras_extras([dict(ex, limiar_manual=False)])[0])
+        with self.assertRaises(ValueError):
+            c.validar_palavras_extras([dict(ex, limiar_manual=1)])
+
     def test_validar_aceita_e_mescla(self):
         atual = dict(c.PADROES, senha_porta_local="x" * 32)
         novo = c.validar_mudancas(atual, {"espera_inicial_s": 5, "limiar_palavra": 0.45, "gravar_ativacoes": True,
@@ -68,10 +79,28 @@ class TestConfig(unittest.TestCase):
 class TestMusicConfig(unittest.TestCase):
     def test_music_duck_percent_bounds(self):
         self.assertEqual(c.PADROES["music_duck_percent"], 15)
-        with self.assertRaises(ValueError):
-            c.validar_mudancas(dict(c.PADROES), {"music_duck_percent": 26})
-        for v in (0, 25):
+        self.assertEqual(c.MUSIC_DUCK_MAX, 50)  # 17/12: the owner raised the cap from 25
+        for ruim in (c.MUSIC_DUCK_MAX + 1, 100, -1, 15.5, True, "15"):
+            with self.assertRaises(ValueError, msg=repr(ruim)):
+                c.validar_mudancas(dict(c.PADROES), {"music_duck_percent": ruim})
+        for v in (0, 25, 26, c.MUSIC_DUCK_MAX):
             self.assertEqual(c.validar_mudancas(dict(c.PADROES), {"music_duck_percent": v})["music_duck_percent"], v)
+
+    def _carregar_duck(self, valor):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "config.json")
+            with open(p, "w") as f:
+                json.dump({"music_duck_percent": valor}, f)
+            return c.carregar(p, os.path.join(d, "house.json"))["music_duck_percent"]
+
+    def test_stored_duck_percent_is_clamped_on_load(self):
+        self.assertEqual(self._carregar_duck(40), 40)
+        self.assertEqual(self._carregar_duck(c.MUSIC_DUCK_MAX), c.MUSIC_DUCK_MAX)
+        self.assertEqual(self._carregar_duck(80), c.MUSIC_DUCK_MAX)  # hand-edited or from a build with a higher cap
+        self.assertEqual(self._carregar_duck(0), 0)  # 0 = the switch off
+        self.assertEqual(self._carregar_duck(-3), 0)
+        self.assertEqual(self._carregar_duck("lixo"), c.PADROES["music_duck_percent"])
+        self.assertEqual(self._carregar_duck(None), c.PADROES["music_duck_percent"])
 
     def test_music_restore_s_bounds(self):
         self.assertEqual(c.PADROES["music_restore_s"], 1.0)

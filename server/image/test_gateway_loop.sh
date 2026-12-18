@@ -58,6 +58,13 @@ EOF
 chmod +x "$TMP/bin/remendo_falso" "$TMP/bin/curl"
 export GW_REMENDO="$TMP/bin/remendo_falso" REMENDO_LOG="$TMP/remendo.log" GW_DIST="$TMP/dist"
 
+# 18/12: the test never touches /srv/friday/state: every file the loop writes lives in $TMP.
+export GW_ESTADO_QUENTE="$TMP/warm-brain.json" GW_MARCA_REINICIO="$TMP/restarted-in-process" \
+  GW_VERSAO_ARQ="$TMP/openclaw.version"
+for v in GW_ESTADO_QUENTE GW_MARCA_REINICIO GW_DOCTOR_MARCA GW_VERSAO_ARQ GW_PID_FILE; do
+  case "${!v:-}" in "$TMP"/*) ;; *) erro "$v aponta para fora do diretório do teste: ${!v:-<padrão>}" ;; esac
+done
+
 # 0. A versão em execução é anotada para a porta de status; ilegível = sem arquivo (nunca uma versão velha).
 export GW_VERSAO_ARQ="$TMP/openclaw.version"
 mkdir -p "$TMP/v/dist"; echo '{"version":"2026.11.6"}' > "$TMP/v/package.json"

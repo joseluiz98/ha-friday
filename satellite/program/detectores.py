@@ -127,19 +127,44 @@ class PicoDaFala:
 class DetectorFala:
     """VAD com histerese, em pedaços de 80 ms: começa após `comeca_apos` pedaços de fala e para após
     `para_apos` pedaços sem fala (padrão: 160 ms e 800 ms). `max_quadros` (opcional) é o teto de um turno:
-    depois desse tanto de pedaços seguidos falando, emite "fala_parou" com `parou_por_teto` e o turno se divide."""
-    def __init__(self, limiar=0.5, comeca_apos=2, para_apos=10, max_quadros=None):
+    depois desse tanto de pedaços seguidos falando, emite "fala_parou" com `parou_por_teto` e o turno se divide.
+
+    Modo proposta (spec 2026-12-14, protocolo de turnos): com `proposta_apos` (pedaços, 6 = 0,5 s) o detector emite
+    "fala_pausa" ao completar esse silêncio e de novo a cada `proposta_cada` pedaços, até `para_apos`, que continua
+    sendo o "fala_parou" (o limite absoluto da Pi). `silencio_s` é o silêncio visto no momento do evento. `retomou`
+    fica verdadeiro no pedaço em que a fala volta depois de uma proposta (`pausa_seq` sobe: é a pausa seguinte);
+    `encerrar()` fecha a fala em curso por decisão de fora (a próxima fala começa limpa)."""
+    QUADRO_S = 0.08
+
+    def __init__(self, limiar=0.5, comeca_apos=2, para_apos=10, max_quadros=None, proposta_apos=None, proposta_cada=3):
         self.limiar, self.comeca_apos, self.para_apos = limiar, comeca_apos, para_apos
         self.max_quadros = max_quadros
+        self.proposta_apos, self.proposta_cada = proposta_apos, proposta_cada
         self.falando, self._seq = False, 0
         self.parou_por_teto, self._n_falando = False, 0
+        self.pausa_seq, self.retomou, self._propos = 1, False, False
+
+    @property
+    def silencio_s(self) -> float:
+        return round(self._seq * self.QUADRO_S, 2) if self.falando else 0.0
+
+    def _novo_turno(self):
+        self.pausa_seq, self.retomou, self._propos = 1, False, False
 
     def iniciar_falando(self):
         """Conversa sussurrada (spec 2026-10-20 §4.2): a fala já está em andamento; só o fim é emitido."""
         self.falando, self._seq = True, 0
         self.parou_por_teto, self._n_falando = False, 0
+        self._novo_turno()
+
+    def encerrar(self):
+        """O servidor decidiu o fim do turno: a fala em curso acaba aqui, sem evento; a próxima começa limpa."""
+        self.falando, self._seq = False, 0
+        self.parou_por_teto, self._n_falando = False, 0
+        self._novo_turno()
 
     def alimentar(self, prob: float):
+        self.retomou = False
         e_fala = prob >= self.limiar
         evento = None
         if e_fala != self.falando:
@@ -147,7 +172,13 @@ class DetectorFala:
             if self._seq >= (self.comeca_apos if e_fala else self.para_apos):
                 self.falando, self._seq = e_fala, 0
                 evento = "fala_comecou" if e_fala else "fala_parou"
+                self._novo_turno()
+            elif (self.falando and self.proposta_apos is not None and self._seq >= self.proposta_apos
+                  and (self._seq - self.proposta_apos) % self.proposta_cada == 0):
+                evento, self._propos = "fala_pausa", True
         else:
+            if self._propos and self._seq:  # a fala voltou dentro da pausa: a proposta anterior ficou velha
+                self.retomou, self.pausa_seq, self._propos = True, self.pausa_seq + 1, False
             self._seq = 0
         if self.max_quadros is None:
             return evento
@@ -160,8 +191,30 @@ class DetectorFala:
             if self._n_falando >= self.max_quadros:
                 self.falando, self._seq, self._n_falando = False, 0, 0
                 self.parou_por_teto = True
+                self._novo_turno()
                 return "fala_parou"
         return evento
+
+
+class RelatorioSala:
+    """A sala durante um turno (spec 2026-12-14, partes 5 e 6): o maior piso de ruído (dBFS), a maior energia dos
+    feixes fora do travado (dB; None sem a leitura) e se a música dela tocou. Um turno com a TV ligada no meio aparece
+    aqui mesmo que a palavra tenha sido dita numa sala quieta."""
+    def __init__(self):
+        self.iniciar()
+
+    def iniciar(self):
+        self._piso, self._fora, self._musica = None, None, False
+
+    def alimentar(self, floor_dbfs, offbeam_db, music):
+        if floor_dbfs is not None:
+            self._piso = floor_dbfs if self._piso is None else max(self._piso, floor_dbfs)
+        if offbeam_db is not None:
+            self._fora = offbeam_db if self._fora is None else max(self._fora, offbeam_db)
+        self._musica = self._musica or bool(music)
+
+    def resumo(self) -> dict:
+        return {"floor_dbfs": r1(self._piso), "offbeam_db": r1(self._fora), "music": self._musica}
 
 
 class EnergiaFeixes:

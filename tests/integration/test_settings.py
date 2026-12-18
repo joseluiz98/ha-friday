@@ -11,7 +11,7 @@ def _caps():
     return [
         d("volume", "number", "Volume", min=0, max=100, step=1),
         d("ducking", "switch", "Ducking", hidden=True),
-        d("ducking_level", "number", "Level", min=1, max=25, step=1, hidden=True),
+        d("ducking_level", "number", "Level", min=1, max=50, step=1, hidden=True),
         d("ducking_restore", "number", "Restore", min=0, max=10, step=0.5, hidden=True),
         d("continuous_speech_limit", "number", "Cutoff", min=0, max=120, step=5, hidden=True),
         d("wakeword_friday_mode", "select", "M", options=["active", "shadow", "off"], hidden=True),
@@ -129,3 +129,16 @@ def test_kill_switches_are_advanced_settings():
         adv = json.loads((base / f).read_text())["config_subentries"]["satellite"]["step"]["advanced"]
         for k in ("pi_turns_without_lock", "listen_beam"):
             assert adv["data"][k] and 0 < len(adv["data_description"][k]) <= 220
+
+
+def test_wake_word_threshold_fields_explain_automatic():
+    """Task 11b (owner 15/12): the "0 = automatic" rule shows right under every wake word threshold field."""
+    import json, pathlib
+    base = pathlib.Path(st.__file__).parent
+    for f in ("strings.json", "translations/en.json", "translations/pt-BR.json"):
+        adv = json.loads((base / f).read_text())["config_subentries"]["satellite"]["step"]["advanced"]
+        keys = [k for k in adv["data"] if k.startswith("wakeword_") and k.endswith("_sensitivity")]
+        assert keys
+        for k in keys:
+            text = adv["data_description"].get(k, "")
+            assert "0" in text and 0 < len(text) <= 220, (f, k)

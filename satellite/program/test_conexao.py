@@ -23,6 +23,22 @@ class TestRtvi(unittest.TestCase):
                                         "data": {"evento": "nao_perturbe", "ligado": True}}), ("nao_perturbe", True))
         self.assertIsNone(traduzir_rtvi({"label": "rtvi-ai", "type": "bot-llm-text"}))
 
+    def test_turn_protocol_and_decision_are_translated(self):  # 2026-12-14
+        def srv(d):
+            return {"type": "server-message", "data": d}
+        self.assertEqual(traduzir_rtvi(srv({"evento": "turn_protocol", "version": 1})), ("turn_protocol", 1))
+        self.assertEqual(traduzir_rtvi(srv({"evento": "turn_decision", "turn_id": 3, "decision": "end", "source": "model"})),
+                         ("turn_decision", {"turn_id": 3, "source": "model"}))
+
+    def test_bad_turn_decisions_are_ignored(self):
+        def srv(d):
+            return {"type": "server-message", "data": d}
+        for d in ({"evento": "turn_decision", "turn_id": 0, "decision": "end"},
+                  {"evento": "turn_decision", "turn_id": True, "decision": "end"},
+                  {"evento": "turn_decision", "turn_id": 2, "decision": "wait"},
+                  {"evento": "turn_decision", "decision": "end"}):
+            self.assertIsNone(traduzir_rtvi(srv(d)), d)
+
     def test_voice_gate_verdicts(self):  # 06/12
         for v in ("accepted", "short", "ended", "dropped"):
             self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "voice_gate", "verdict": v}}),
@@ -239,8 +255,11 @@ class TestPorta(unittest.IsolatedAsyncioTestCase):
         self.cfg = c.carregar(self.p); self.mudancas = []
         self.campainhas = []
 
-        def campainha(eid):
+        self.tipos = []
+
+        def campainha(eid, tipo=None):
             self.campainhas.append(eid)
+            self.tipos.append(tipo)
             return "vou_abrir"
         app = porta_local.criar_app(self.p, lambda: {"estado": "parada"}, self.mudancas.append, campainha)
         self.cli = TestClient(TestServer(app)); await self.cli.start_server()
@@ -280,6 +299,19 @@ class TestPorta(unittest.IsolatedAsyncioTestCase):
         r = await self.cli.post("/doorbell", headers=self.h, json={"mensagem": "abcd1234ef"})
         self.assertEqual((r.status, await r.json()), (200, {"resposta": "vou_abrir"}))
         self.assertEqual(self.campainhas, ["abcd1234ef"])
+
+    async def test_campainha_leva_o_tipo_da_entrega(self):
+        # 2026-12-18: o tipo ("lembrete") chega ao maestro; só valores conhecidos passam
+        for corpo, esperado in (({"mensagem": "abcd1234ef", "tipo": "lembrete"}, "lembrete"),
+                                ({"mensagem": "abcd1234ef", "tipo": "aviso"}, "aviso"),
+                                ({"mensagem": "abcd1234ef", "tipo": "aprendizagem"}, "aprendizagem"),
+                                ({"mensagem": "abcd1234ef"}, None),  # bot antigo: sem tipo, como sempre
+                                ({"mensagem": "abcd1234ef", "tipo": "x" * 500}, None),
+                                ({"mensagem": "abcd1234ef", "tipo": 7}, None)):
+            self.tipos.clear()
+            r = await self.cli.post("/doorbell", headers=self.h, json=corpo)
+            self.assertEqual(r.status, 200, corpo)
+            self.assertEqual(self.tipos, [esperado], corpo)
 
     async def test_campainha_sem_senha_401(self):
         r = await self.cli.post("/doorbell", json={"mensagem": "abcd1234ef"})

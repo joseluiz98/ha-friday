@@ -150,9 +150,9 @@
           "description": "Engineering settings of this satellite. Only the values you change are sent.",
           "data": {
             "wakeword_friday_mode": "Wake word friday mode",
-            "wakeword_friday_sensitivity": "Wake word friday threshold",
+            "wakeword_friday_sensitivity": "Wake word friday threshold (0 = automatic)",
             "wakeword_sexta_feira_mode": "Wake word sexta_feira mode",
-            "wakeword_sexta_feira_sensitivity": "Wake word sexta_feira threshold",
+            "wakeword_sexta_feira_sensitivity": "Wake word sexta_feira threshold (0 = automatic)",
             "ducking_restore": "Ducking restore delay",
             "continuous_speech_limit": "Continuous sound cutoff",
             "two_beam_listening": "Two-beam listening",
@@ -184,7 +184,9 @@
             "record_activations": "Keeps about 3.5 s around each activation for analysis",
             "music_tolerant_wake": "While music plays here (and 5 s after), the wake words skip the voice verifier and need less voice. For the Jabra, whose echo processing chops the voice under music. Default: on with the Jabra, off with the XVF3800.",
             "pi_turns_without_lock": "When the listening beam cannot lock on the caller, the satellite still lets the Pi drive that conversation's turns. Off: those conversations keep the usual turn handling.",
-            "listen_beam": "Points the listening beam at the caller, away from the TV. Off: the satellite listens as it did before."
+            "listen_beam": "Points the listening beam at the caller, away from the TV. Off: the satellite listens as it did before.",
+            "wakeword_friday_sensitivity": "Set by hand, it is yours: the voice learning never changes it. 0 = automatic: the voice learning chooses it again (the value in use stays until then).",
+            "wakeword_sexta_feira_sensitivity": "Set by hand, it is yours: the voice learning never changes it. 0 = automatic: the voice learning chooses it again (the value in use stays until then)."
           }
         }
       },

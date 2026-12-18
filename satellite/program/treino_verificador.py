@@ -150,16 +150,11 @@ def notas_de(modelo, c):
         return modelo.predict_proba(np.asarray(c["feats"], dtype=np.float32))[:, -1].tolist()
 
 
-def _numeros(cats):
-    n, f = cats.get("nova"), cats.get("falsas")
-    return {"nova": f"{n[0]}/{n[1]}" if n else None, "aceitas": n[0] if n else None,
-            "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None}
-
-
 def executar(ident, nome, pasta_nova, limiar_voz, antes, saida_dir="/home/jose/modelos", palavra=pw.PRINCIPAL,
-             modelo=None, lv_fixo=None):
-    """Treina e julga o verificador de UMA palavra. `lv_fixo`: o limiar do verificador já em uso (é um só para todas
-    as palavras): a palavra é avaliada nele, e se só passaria em outro, é reprovada dizendo isso."""
+             modelo=None, anterior=None):
+    """Treina o verificador de UMA palavra e devolve a tabela da validação cruzada (entrada fixa 0,2, cada limiar da
+    faixa e o `anterior` em uso) com o modelo final num arquivo temporário. Quem escolhe o limiar (pelas taxas da sala,
+    medidas na VM com este modelo) e aprova é o processo do satélite (`verificador.decidir`, Task 11b)."""
     _baixa_prioridade()
     rotulos = ng.carregar_rotulos(f"{RAIZ}/rotulos.json")  # 23/11: só o MK1 tem o acervo de 15/10; sem ele é vazio
     neg = ng.escolher()
@@ -174,20 +169,13 @@ def executar(ident, nome, pasta_nova, limiar_voz, antes, saida_dir="/home/jose/m
         return {"aprovado": False, "numeros": {}, "palavra": palavra,
                 "motivo": f"o modelo base mal ouviu o {pw.nome_falado(palavra)} de {nome} (nota abaixo de 0,3 em {mal} de {len(novas)})",
                 "negativos": resumo}
-    tabela = vf.avaliar(cl, treinar, notas_de, limiar_voz)
-    aprovado, (lv, lp), textos, falhou = vf.escolher(tabela, antes, lv_fixo)
-    if not aprovado and lv_fixo is not None and vf.escolher(tabela, antes)[0]:
-        falhou = (f"só passa com o limiar {vf.escolher(tabela, antes)[1][0]} do verificador, e o que está em uso é "
-                  f"{lv_fixo}; mudar o limiar afetaria as outras palavras")
-    r = {"palavra": palavra, "aprovado": aprovado, "motivo": falhou, "numeros": dict(_numeros(tabela[(lv, lp)]), textos=textos),
-         "limiar_verificador": lv, "limiar_palavra": lp, "negativos": resumo}
-    if aprovado:
-        modelo = treinar(cl)
-        fd, tmp = tempfile.mkstemp(dir=saida_dir, prefix=f".verificador-{palavra}-", suffix=".pkl")
-        with os.fdopen(fd, "wb") as f:
-            pickle.dump(modelo, f)
-        r["modelo_tmp"] = tmp
-    return r
+    lps = vf.LIMIARES_PALAVRA + ((float(anterior),) if isinstance(anterior, (int, float)) else ())
+    tabela = vf.avaliar(cl, treinar, notas_de, limiar_voz, limiares_palavra=lps)
+    final = treinar(cl)
+    fd, tmp = tempfile.mkstemp(dir=saida_dir, prefix=f".verificador-{palavra}-", suffix=".pkl")
+    with os.fdopen(fd, "wb") as f:
+        pickle.dump(final, f)
+    return {"palavra": palavra, "tabela": vf.tabela_para_json(tabela), "modelo_tmp": tmp, "negativos": resumo}
 
 
 def _conferir_recortes():
@@ -201,7 +189,7 @@ def _avaliar_previo():
     rotulos = ng.carregar_rotulos(f"{RAIZ}/rotulos.json")
     cl = clipes("jose", None, Extrator(), rotulos)
     tabela = vf.avaliar(cl, treinar, notas_de, 0.6)
-    for combo, cats in sorted((k, v) for k, v in tabela.items() if k[0] != "base"):
+    for combo, cats in sorted(((k, v) for k, v in tabela.items() if k[0] != "base"), key=lambda kv: kv[0][1]):
         print(json.dumps({"combo": combo, "cats": cats, "base": tabela[("base", vf.REFERENCIA_PALAVRA)],
                           "criterios": vf.criterios(cats, {}, tabela[("base", vf.REFERENCIA_PALAVRA)])}, ensure_ascii=False), flush=True)
 
@@ -209,7 +197,7 @@ def _avaliar_previo():
 def _executar_cli(args_json):
     a = json.loads(args_json)
     print(json.dumps(executar(a["ident"], a["nome"], a["pasta"], a["limiar_voz"], a["antes"],
-                              palavra=a.get("palavra", pw.PRINCIPAL), modelo=a.get("modelo"), lv_fixo=a.get("lv_fixo")),
+                              palavra=a.get("palavra", pw.PRINCIPAL), modelo=a.get("modelo"), anterior=a.get("anterior")),
                      ensure_ascii=False), flush=True)
 
 

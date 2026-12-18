@@ -20,7 +20,7 @@ from . import capabilities as cap
 from . import diagnostics as diagmod
 from . import eq as eqmod
 from . import hardware as hw
-from . import local, negatives, ota, pairing, provision, recordings, server_watch
+from . import local, negatives, ota, wake_rates, pairing, provision, recordings, server_watch
 from . import ring_preview, room_sensors, usb_watch
 from . import wifi
 from .announce import Keeper, lan_ip as _lan_ip
@@ -113,11 +113,17 @@ class VoiceSwitch:
         return res if not res.get("ok") else {"ok": True}
 
 
-async def upload_calibration(updater, path: str, last_try: bool = False) -> str:
+def calibration_device(dados) -> str | None:
+    """The room the program sent with its `calibracao` event (`comodo`), or None (an old program, or no room set)."""
+    device = dados.get("device") if isinstance(dados, dict) else None
+    return device.strip()[:40] or None if isinstance(device, str) else None
+
+
+async def upload_calibration(updater, path: str, last_try: bool = False, device: str | None = None) -> str:
     """Sends the voice-check calibration wav to the VM (OTA bearer and pinned certificate, as the negatives do).
     "ok" or "final" (a 4xx is final): the wav is deleted. "retry" (offline, no credentials, 5xx): the wav is kept for
     one retry at the next connect; with `last_try` it is deleted and the result is "dropped". Never raises, never
-    logs the bearer."""
+    logs the bearer. `device` is the satellite's room: the VM names it in the calibration notices."""
     if not os.path.exists(path):
         return "dropped"
     outcome = "retry"
@@ -128,7 +134,8 @@ async def upload_calibration(updater, path: str, last_try: bool = False) -> str:
                 body = f.read()
             import aiohttp
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as http:
-                async with http.post(f"{s['url']}{CALIBRATION_ROUTE}", params={"sat_id": updater.sat_id}, data=body,
+                async with http.post(f"{s['url']}{CALIBRATION_ROUTE}", params={"sat_id": updater.sat_id, **({"device": device} if device else {})},
+                                     data=body,
                                      headers={"Authorization": f"Bearer {token}", "Content-Type": "audio/wav"},
                                      ssl=updater.http._ssl(s["fingerprint"])) as r:
                     status = r.status
@@ -412,7 +419,7 @@ async def main() -> None:
         memo["state"]["wifi_change"] = "running"
         return {"ok": True, "data": {"status": "started"}}
 
-    calibration_pending: set[str] = set()  # uploads that failed on the link: one retry at the next connect
+    calibration_pending: dict[str, str | None] = {}  # uploads that failed on the link (path -> room): one retry at the next connect
     background: set = set()  # fire-and-forget tasks: the loop keeps only weak references to them
 
     def spawn(coro) -> None:
@@ -420,14 +427,14 @@ async def main() -> None:
         background.add(task)
         task.add_done_callback(background.discard)
 
-    async def calibration_job(path: str) -> None:
-        if await upload_calibration(updater, path) == "retry":
-            calibration_pending.add(path)
+    async def calibration_job(path: str, device: str | None = None) -> None:
+        if await upload_calibration(updater, path, device=device) == "retry":
+            calibration_pending[path] = device
 
     async def calibration_on_connect() -> None:
-        for path in list(calibration_pending):
-            calibration_pending.discard(path)
-            await upload_calibration(updater, path, last_try=True)
+        for path, device in list(calibration_pending.items()):
+            calibration_pending.pop(path, None)
+            await upload_calibration(updater, path, last_try=True, device=device)
 
     async def drain_notices_now() -> None:
         try:
@@ -439,7 +446,7 @@ async def main() -> None:
         if tipo == "calibracao":  # the program's 60 s capture, in a background task (the event loop never waits)
             path = dados.get("arquivo") if isinstance(dados, dict) else None
             if isinstance(path, str) and path:
-                spawn(calibration_job(path))
+                spawn(calibration_job(path, calibration_device(dados)))
             return
         out = tracker.on_event(tipo, dados)
         if tipo == "onboarding":
@@ -562,7 +569,13 @@ async def main() -> None:
         st = await asyncio.to_thread(os.stat, os.path.dirname(os.path.dirname(negatives.DEST)))  # the home's owner, to hand the folder over
         return await negatives.fetch(updater, min(max(seconds, 60.0), 1800.0), owner=(st.st_uid, st.st_gid))
 
-    app = local.make_app(token, on_event, core.app(), on_negatives)
+    async def on_wake_rates(body: dict) -> dict:
+        return await wake_rates.upload(updater, body)
+
+    async def on_wake_rates_result(body: dict) -> dict:
+        return await wake_rates.result(updater, body)
+
+    app = local.make_app(token, on_event, core.app(), on_negatives, on_wake_rates, on_wake_rates_result)
     if pairable:
         pairing.add_routes(app, session, sat_id, on_paired)
     # 21/11: satellites adopted with the spoken code are called by HA with ha_token; legacy ones (hand-paired)

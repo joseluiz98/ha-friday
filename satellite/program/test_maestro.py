@@ -140,22 +140,6 @@ class TestContinuacao(Base):
 
 
 class TestCorte(Base):
-    def test_botao_ouvindo_corta_e_fecha_depois_da_resposta(self):
-        self.abrir_e_conectar()
-        self.m.evento("fala_comecou", 1.2)
-        self.assertEqual(tipos(self.m.evento("botao", 2.0)), ["som:fim", "luz:parada", "cortar"])
-        self.assertEqual(self.m.estado, "cortada")
-        self.m.evento("ela_comecou", 4.0)
-        acoes = self.m.evento("ela_parou", 6.0)
-        self.assertEqual(tipos(acoes), ["luz:parada", "desconectar"])
-        self.assertEqual(registro(acoes)["como_fechou"], "botao")
-
-    def test_corte_sem_continuacao_mesmo_com_tempo(self):
-        self.abrir_e_conectar()
-        self.m.evento("botao", 2.0); self.m.evento("ela_comecou", 3.0)
-        self.assertEqual(self.m.evento("tique", 3.5), [])
-        self.assertEqual(self.m.estado, "cortada")
-
     def test_botao_durante_conectando_corta(self):
         self.m.evento("palavra", 0.0)
         self.assertEqual(tipos(self.m.evento("botao", 0.5)), ["som:fim", "luz:parada", "cortar"])
@@ -339,10 +323,14 @@ class TestFalhas(Base):
 
 
 class TestMudo(Base):
-    def test_palavra_e_botao_ignorados_com_mudo(self):
+    def test_palavra_ignorada_e_botao_com_som_de_erro_com_mudo(self):
         self.m.evento("mudo", 0.0, True)
         self.assertEqual(self.m.evento("palavra", 1.0), [])
-        self.assertEqual(self.m.evento("botao", 2.0), [])
+        self.assertEqual(self.m.evento("botao", 2.0), [("som", "erro")])  # 14/12: o botão com mudo avisa
+
+    def test_botao_sem_saber_o_mudo_continua_calado(self):
+        m = Maestro(Ajustes(), mudo_inicial=None)  # partida: o mudo ainda é desconhecido, nada se escreve
+        self.assertEqual(m.evento("botao", 1.0), [])
 
     def test_soltar_mudo_restaura_luz(self):
         self.m.evento("mudo", 0.0, True)
@@ -531,7 +519,7 @@ class TestMudoDesconhecidoNaPartida(unittest.TestCase):
     def test_start_with_mute_on_does_not_open(self):
         self.m.evento("nao_perturbe", 0.0, True)
         self.assertEqual(self.m.evento("mudo", 0.5, True), [])
-        self.assertEqual(self.m.evento("botao", 1.0), [])
+        self.assertEqual(self.m.evento("botao", 1.0), [("som", "erro")])  # mute known to be on: the button says so (14/12)
         self.assertEqual(tipos(self.m.evento("mudo", 9.0, False)), ["luz:nao_perturbe"])
 
 
@@ -631,12 +619,6 @@ class TestBotaoVermelho(Base):
         self.m.evento("ela_comecou", 3.0); self.m.evento("ela_parou", 4.0)
         self.m.evento("tique", 12.0)
         assert self.m.estado == "aguardando"
-
-    def test_verde_ouvindo_mantem_o_corte_de_hoje(self):
-        self.abrir_e_conectar()
-        acoes = self.m.evento("botao", 5.0, "verde")
-        self.assertEqual(self.m.estado, "cortada")
-        self.assertNotIn("cancelar_conversa", tipos(acoes))
 
     def test_vermelho_ouvindo_cancela_e_fecha(self):
         self.abrir_e_conectar()
@@ -1657,3 +1639,300 @@ class TestPiTurns(unittest.TestCase):
         m = self.novo()
         self.assertEqual(m.evento("fala_quem_chamou", 1.0), [])
         self.assertIsNone(m._fala_desde)
+
+
+class TestBotaoVerdeProtocolo(unittest.TestCase):
+    """Spec 2026-12-14 parte 4 (plano, tarefa 8): o verde deixa de fechar a conversa. Cada linha da tabela de botões."""
+
+    def conversa(self, protocolo=True):
+        m = Maestro(Ajustes(only_wake_word_interrupts=True))
+        m.evento("palavra", 0.0, {"wake_word": "friday"})
+        m.evento("conectou", 1.0)
+        if protocolo:
+            m.evento("turn_protocol", 1.1, 1)
+        return m
+
+    def test_green_while_caller_talks_ends_turn_keeps_conversation(self):
+        m = self.conversa()
+        m.evento("fala_comecou", 2.0)
+        acoes = m.evento("botao", 3.0, "verde")
+        self.assertEqual(acoes, [("avisar_bot", ("end_candidate_forced", None))])  # nothing closes or cuts on the Pi
+        self.assertEqual(m.estado, "ouvindo")
+        self.assertTrue(m._alguem_falando)  # the end is the server's decision, which returns as `fim_decidido`
+        acoes = m.evento("fim_decidido", 3.1)
+        self.assertNotIn("desconectar", tipos(acoes))
+        self.assertEqual(m._prazo[0], "resposta_curta")
+        self.assertEqual(m.estado, "ouvindo")
+        m.evento("ela_comecou", 4.0)
+        m.evento("resposta_completa", 5.5)
+        m.evento("ela_parou", 6.0)  # only_wake_word_interrupts: the answer closed the mic, its end reopens it
+        self.assertEqual(m.estado, "ouvindo")  # the follow-up window, as after any answer
+        self.assertEqual(m._prazo, ("continuacao", 6.0 + m.a.continuacao_s))
+
+    def test_green_in_quiet_window_reopens_mic_and_restarts_window(self):
+        m = self.conversa()
+        m.evento("fala_comecou", 2.0)
+        m.evento("fim_decidido", 3.0)
+        m.evento("ela_comecou", 4.0)
+        m.evento("resposta_completa", 5.5)
+        m.evento("ela_parou", 6.0)
+        self.assertEqual(m._prazo, ("continuacao", 6.0 + m.a.continuacao_s))
+        acoes = m.evento("botao", 10.0, "verde")
+        self.assertEqual(tipos(acoes), ["som:inicio", "microfone:True", "luz:ouvindo", "abertura_turno:green"])
+        self.assertEqual(m._prazo, ("continuacao", 10.0 + m.a.continuacao_s))  # restarted from the press
+        self.assertEqual(m.estado, "ouvindo")
+        self.assertEqual(m.evento("tique", 17.9), [])  # the old deadline (14.0) no longer closes it
+        self.assertEqual(m.estado, "ouvindo")
+
+    def test_green_with_the_mic_closed_awaiting_the_reply_reopens_it(self):
+        m = Maestro(Ajustes(only_wake_word_interrupts=True, close_mic_awaiting_reply=True))
+        m.evento("palavra", 0.0, {"wake_word": "friday"})
+        m.evento("conectou", 1.0)
+        m.evento("turn_protocol", 1.1, 1)
+        m.evento("fala_comecou", 2.0)
+        m.evento("fim_decidido", 3.0)  # the mic closed waiting for her answer
+        self.assertTrue(m._mic_fechado)
+        m.evento("fala_comecou", 4.0)  # room noise with the mic closed: nobody is "caller talking" for the server
+        acoes = m.evento("botao", 5.0, "verde")
+        self.assertIn(("microfone", True), acoes)
+        self.assertNotIn(("avisar_bot", ("end_candidate_forced", None)), acoes)
+        self.assertFalse(m._mic_fechado)
+
+    def test_green_while_she_speaks_interrupts_like_wake_word(self):
+        m = self.conversa()
+        m.evento("fala_comecou", 2.0)
+        m.evento("fim_decidido", 3.0)
+        m.evento("ela_comecou", 4.0)
+        self.assertTrue(m._recado)
+        verde = m.evento("botao", 5.0, "verde")
+        self.assertEqual(tipos(verde), ["parar_fala:green", "microfone:True", "luz:ouvindo"])
+        self.assertFalse(m._recado)
+        self.assertEqual(m.estado, "ouvindo")
+        # the same as the word does, except for who opened the turn
+        w = self.conversa()
+        w.evento("fala_comecou", 2.0)
+        w.evento("fim_decidido", 3.0)
+        w.evento("ela_comecou", 4.0)
+        palavra = w.evento("palavra", 5.0, {"wake_word": "friday"})
+        self.assertEqual(tipos(palavra), ["parar_fala", "microfone:True", "luz:ouvindo"])
+
+    def test_green_while_she_speaks_takes_the_speech_already_running(self):
+        m = self.conversa()
+        m.evento("fala_comecou", 2.0)
+        m.evento("fim_decidido", 3.0)
+        m.evento("ela_comecou", 4.0)
+        m.evento("fala_comecou", 4.5)  # the caller talks over her; during a recado it is room sound for the bot
+        acoes = m.evento("botao", 5.0, "verde")
+        self.assertIn(("avisar_bot", "speech_started"), acoes)
+        self.assertTrue(m._alguem_falando)
+
+    def test_button_while_muted_plays_error_sound(self):
+        for cor in ("verde", "vermelho", None):
+            m = Maestro(Ajustes(), mudo_inicial=True)
+            self.assertEqual(m.evento("botao", 1.0, cor), [("som", "erro")], cor)
+            self.assertEqual(m.estado, "parada")
+        m = Maestro(Ajustes(only_wake_word_interrupts=True))  # muted and still finishing a cut conversation
+        m.evento("palavra", 0.0, {"wake_word": "friday"})
+        m.evento("conectou", 1.0)
+        m.evento("mudo", 2.0, True)
+        self.assertEqual(m.estado, "cortada")
+        self.assertEqual(m.evento("botao", 3.0, "verde"), [("som", "erro")])
+
+    def test_green_without_protocol_keeps_old_cut(self):
+        m = self.conversa(protocolo=False)
+        m.evento("fala_comecou", 1.2)
+        self.assertEqual(tipos(m.evento("botao", 2.0, "verde")), ["som:fim", "luz:parada", "cortar"])
+        self.assertEqual(m.estado, "cortada")
+        m.evento("ela_comecou", 4.0)
+        acoes = m.evento("ela_parou", 6.0)
+        self.assertEqual(tipos(acoes), ["luz:parada", "desconectar"])  # the conversation closes after her answer
+        self.assertEqual(registro(acoes)["como_fechou"], "botao")
+        m = self.conversa(protocolo=False)  # and with time to spare there is still no continuation
+        m.evento("botao", 2.0)
+        m.evento("ela_comecou", 3.0)
+        self.assertEqual(m.evento("tique", 3.5), [])
+        self.assertEqual(m.estado, "cortada")
+        m = self.conversa(protocolo=False)
+        self.assertNotIn("cancelar_conversa", tipos(m.evento("botao", 5.0, "verde")))
+
+    def test_green_while_still_connecting_keeps_the_cut(self):
+        m = Maestro(Ajustes(only_wake_word_interrupts=True))
+        m.evento("palavra", 0.0, {"wake_word": "friday"})
+        m.evento("turn_protocol", 0.3, 1)  # the answer landed before `conectou`
+        self.assertEqual(m.estado, "conectando")
+        self.assertEqual(tipos(m.evento("botao", 0.5, "verde")), ["som:fim", "luz:parada", "cortar"])
+
+    def test_green_in_other_states_is_as_before(self):
+        m = self.conversa()
+        m.evento("fala_comecou", 2.0)
+        m.evento("fim_decidido", 3.0)
+        m.evento("cerebro_pendente", 3.5, 1)
+        m.evento("tique", 12.0)
+        self.assertEqual(m.estado, "aguardando")  # waiting for the brain: the green reopens the mic (unchanged)
+        self.assertEqual(tipos(m.evento("botao", 13.0, "verde")), ["som:inicio", "luz:ouvindo", "microfone:True"])
+        m = Maestro(Ajustes())  # idle: opens
+        self.assertEqual(tipos(m.evento("botao", 0.0, "verde")), ["som:inicio", "luz:ouvindo", "conectar"])
+
+    def test_red_unchanged_in_every_state(self):
+        def vermelho(m, t):
+            acoes = m.evento("botao", t, "vermelho")
+            return tipos(acoes), m.estado
+        m = Maestro(Ajustes())  # idle: nothing
+        self.assertEqual(vermelho(m, 0.0), ([], "parada"))
+        m = self.conversa()  # listening, nobody talking
+        self.assertEqual(vermelho(m, 2.0), (["cancelar_conversa", "som:fim", "luz:parada", "desconectar"], "parada"))
+        m = self.conversa()  # caller talking
+        m.evento("fala_comecou", 2.0)
+        self.assertIn("cancelar_conversa", vermelho(m, 3.0)[0])
+        self.assertEqual(m.estado, "parada")
+        m = self.conversa()  # she is speaking
+        m.evento("fala_comecou", 2.0)
+        m.evento("fim_decidido", 3.0)
+        m.evento("ela_comecou", 4.0)
+        self.assertIn("cancelar_conversa", vermelho(m, 5.0)[0])
+        self.assertEqual(m.estado, "parada")
+        m = self.conversa()  # waiting for the brain
+        m.evento("fala_comecou", 2.0)
+        m.evento("fim_decidido", 3.0)
+        m.evento("cerebro_pendente", 3.5, 1)
+        m.evento("tique", 12.0)
+        self.assertEqual(m.estado, "aguardando")
+        self.assertIn("cancelar_conversa", vermelho(m, 13.0)[0])
+        self.assertEqual(m.estado, "parada")
+        m = self.conversa(protocolo=False)  # no protocol: as always
+        self.assertIn("cancelar_conversa", vermelho(m, 2.0)[0])
+
+
+class TestLembreteFechaDepoisDaFala(unittest.TestCase):
+    """2026-12-18: a reminder delivery speaks with the mic closed and then closes the conversation, like a timer ring
+    (which opens no conversation at all). Room noise after the reminder is never taken as a request. The wake word
+    still opens a normal conversation. Only the `lembrete` type does this: `aviso` can ask a question."""
+
+    def abrir(self, tipo="lembrete", ajustes=None, t=0.0):
+        m = Maestro(ajustes or Ajustes())
+        m.mudo = False
+        r, acoes = m.campainha("e1abcdef", t, tipo=tipo)
+        self.assertEqual(r, "vou_abrir")
+        m.evento("conectou", t + 0.5)
+        m.evento("ela_comecou", t + 1.0)
+        return m
+
+    def mic_aberto(self, acoes):
+        return ("microfone", True) in acoes
+
+    def fim_da_fala(self, m, parou=4.5):
+        """She stops: the pause of 1.5 s runs out (a tick) and the recado ends."""
+        return m.evento("ela_parou", parou) + m.evento("tique", parou + 1.6)
+
+    def test_the_mic_never_reopens_when_the_reminder_ends(self):
+        m = self.abrir()
+        m.evento("resposta_completa", 4.0)
+        acoes = self.fim_da_fala(m)
+        self.assertFalse(self.mic_aberto(acoes))
+        self.assertIn("desconectar", [a[0] for a in acoes])
+        self.assertEqual(m.estado, "parada")
+        self.assertEqual(next(a[1] for a in acoes if a[0] == "registrar")["como_fechou"], "lembrete")
+
+    def test_the_conversation_closes_without_an_end_sound(self):
+        m = self.abrir()
+        m.evento("resposta_completa", 4.0)
+        self.assertNotIn("som", [a[0] for a in self.fim_da_fala(m)])
+
+    def test_the_pause_path_also_closes(self):  # no resposta_completa: the 1.5 s pause runs out (only_wake_word off)
+        m = self.abrir()
+        self.assertEqual(m.evento("ela_parou", 4.5), [])
+        acoes = m.evento("tique", 6.1)
+        self.assertFalse(self.mic_aberto(acoes))
+        self.assertIn("desconectar", [a[0] for a in acoes])
+
+    def test_the_pause_path_with_only_the_wake_word_interrupts(self):
+        m = self.abrir(ajustes=Ajustes(only_wake_word_interrupts=True))
+        m.evento("ela_parou", 4.5)
+        acoes = m.evento("resposta_completa", 4.6)
+        self.assertFalse(self.mic_aberto(acoes))
+        self.assertIn("desconectar", [a[0] for a in acoes])
+
+    def test_a_pause_inside_the_reminder_does_not_close(self):
+        m = self.abrir()
+        m.evento("ela_parou", 4.5)
+        m.evento("ela_comecou", 5.0)  # she speaks again within the 1.5 s pause
+        self.assertEqual(m.estado, "ouvindo")
+        self.assertEqual(m.evento("tique", 6.6), [])
+
+    def test_the_mic_stays_closed_all_through_the_delivery(self):
+        m = self.abrir()
+        for t, nome in ((2.0, "fala_comecou"), (3.0, "fala_parou")):  # room speech while she talks
+            self.assertFalse(self.mic_aberto(m.evento(nome, t)))
+
+    def test_the_wake_word_during_the_reminder_opens_a_normal_conversation(self):
+        m = self.abrir()
+        acoes = m.evento("palavra", 2.0, {"wake_word": "friday"})
+        self.assertIn(("microfone", True), acoes)
+        m.evento("ela_comecou", 8.0)  # her answer to the person
+        m.evento("resposta_completa", 9.0)
+        acoes = self.fim_da_fala(m, 9.5)
+        self.assertNotIn("desconectar", [a[0] for a in acoes])  # as any answer: the follow-up window stays open
+        self.assertEqual(m.estado, "ouvindo")
+
+    def test_the_button_during_the_reminder_cuts_it_and_the_next_answer_is_normal(self):
+        m = self.abrir()
+        acoes = m.evento("botao", 2.0, "verde")
+        self.assertIn(("avisar_bot", "atendida"), acoes)
+        self.assertEqual(m.estado, "cortada")
+        self.assertFalse(m._lembrete)
+
+    def test_other_delivery_types_keep_the_mic_open(self):
+        for tipo in ("aviso", "aprendizagem", None):
+            m = self.abrir(tipo=tipo)
+            m.evento("resposta_completa", 4.0)
+            acoes = self.fim_da_fala(m)
+            self.assertTrue(self.mic_aberto(acoes), tipo)
+            self.assertNotIn("desconectar", [a[0] for a in acoes], tipo)
+
+    def test_an_unknown_type_is_treated_as_no_type(self):
+        m = self.abrir(tipo="qualquer")
+        m.evento("resposta_completa", 4.0)
+        self.assertTrue(self.mic_aberto(self.fim_da_fala(m)))
+
+    def test_a_queued_reminder_keeps_its_type(self):
+        m = Maestro(Ajustes())
+        m.mudo = False
+        m.evento("palavra", 0.0)  # a conversation is open: the doorbell waits in the queue
+        m.evento("conectou", 0.5)
+        self.assertEqual(m.campainha("e1abcdef", 1.0, tipo="lembrete")[0], "na_fila")
+        m.evento("encerrar", 2.0)
+        acoes = m.evento("tique", 3.0)
+        self.assertIn("conectar", [a[0] for a in acoes])
+        m.evento("conectou", 3.5)
+        m.evento("ela_comecou", 4.0)
+        m.evento("resposta_completa", 6.0)
+        acoes = self.fim_da_fala(m, 6.5)
+        self.assertFalse(self.mic_aberto(acoes))
+        self.assertIn("desconectar", [a[0] for a in acoes])
+
+    def test_the_next_conversation_is_not_marked(self):
+        m = self.abrir()
+        m.evento("resposta_completa", 4.0)
+        self.fim_da_fala(m)
+        m.evento("palavra", 10.0, {"wake_word": "friday"})
+        m.evento("conectou", 10.5)
+        m.evento("ela_comecou", 11.0)
+        m.evento("resposta_completa", 12.0)
+        self.assertNotIn("desconectar", [a[0] for a in self.fim_da_fala(m, 12.5)])
+        self.assertEqual(m.estado, "ouvindo")
+
+    def test_the_timer_ring_is_unchanged(self):  # no conversation, one recorded notice, the word opens a normal one
+        m = Maestro(Ajustes(volta_alarme_s=1.65, rampa_s=3.0, voltas_antes_do_nome=3, alarme_max_s=300.0))
+        m.mudo = False
+        acoes = m.evento("timer_venceu", 0.0, {"id": "t1", "nome": "arroz", "duracao_s": 600, "termino": 0.0})
+        self.assertNotIn("conectar", [a[0] for a in acoes])
+        self.assertEqual(m.estado, "alarme")
+        acoes = m.evento("tique", 3.0 + 3 * 1.65 + 0.1)
+        self.assertEqual([a[0] for a in acoes], ["aviso_timer"])
+        acoes = m.evento("palavra", 9.0, {"wake_word": "friday"})
+        self.assertIn("conectar", [a[0] for a in acoes])
+        m.evento("conectou", 9.5)
+        m.evento("ela_comecou", 10.0)
+        m.evento("resposta_completa", 11.0)
+        self.assertNotIn("desconectar", [a[0] for a in self.fim_da_fala(m, 11.5)])
+        self.assertEqual(m.estado, "ouvindo")

@@ -18,6 +18,9 @@ class TestPayloadPath(unittest.TestCase):
         self.assertEqual(vp.payload_path("satellite/sounds/atuais-20261012/fim_a.wav"), "programa/sons/fim_a.wav")
         self.assertEqual(vp.payload_path("satellite/sounds/onboarding/ready.wav"), "programa/sons/onboarding/ready.wav")
         self.assertEqual(vp.payload_path("satellite/models/friday.onnx"), "modelos/friday.onnx")
+        # the end-of-speech model lives next to the program (vendor/), so the OTA package carries it too
+        self.assertEqual(vp.payload_path("satellite/program/vendor/silero_vad_v6.2.onnx"),
+                         "programa/vendor/silero_vad_v6.2.onnx")
         self.assertEqual(vp.payload_path("satellite/image/ha_authorized_key.pub"), "ha_authorized_key.pub")
         self.assertEqual(vp.payload_path("satellite/sendspin/sendspin-cli.tar.gz"), "sendspin/sendspin-cli.tar.gz")
         self.assertIsNone(vp.payload_path("other/thing"))

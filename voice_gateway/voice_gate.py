@@ -33,6 +33,23 @@ URL_BASE = "http://127.0.0.1:8801/v1/speaker_gate/"  # o mesmo agente de voz que
 PRAZO_S = 1.0          # veredito mais tarde que isso = fail open (spec R3)
 LIMIAR_INICIAL = 0.47  # até o primeiro veredito da sessão
 MARGEM_REFINO = 0.05   # refina só janelas acima de limiar + margem (spec D9)
+# 16/12 (Task 12, conversation reference, spec 2026-12-14 C4). Fitted on the 04/12 guided set with ECAPA: the smallest
+# 0.01 step at which the reference takes no more TV than the profiles do at 0.25 (4.9% of the 123 TV-only windows),
+# pooled and in each of the two sessions: pooled 2.3% (A3 7.0%, BC 1.5%) against 4.9% (A3 7.0%, BC 3.8%). The server
+# judges it at max(this, the satellite's gate threshold), so it is never looser than the profiles.
+# 16/12 re-run (owner OK): production builds a reference only from a QUIET first turn, so the fit above (TV-on
+# requests) was too strict. 175 quiet references (enrolment windows) take 1.0% of the TV windows at 0.25 (A3 2.2%,
+# BC 0.4%), under the profiles' 4.9%; the rule already holds at 0.20 (3.3%). Set to the gate threshold, 0.25.
+REFERENCE_THRESHOLD = 0.25
+REFERENCIA = "conversation"  # `person` of a window accepted by the conversation reference (server: REFERENCE_PERSON)
+ROOM_QUIET_FLOOR_DBFS = -50.0  # a turn is quiet when the room report's noise floor stays at or under this (spec Part 6)
+# Off-beam energy of the TV level: the spec leaves the value to the builder, from logs of the off-beam energy, and that
+# report exists only since this release (Task 7), so no log has it. Not set = not checked; the floor and the music
+# flag still gate the reference. Task 13 must set it from the first logs.
+OFFBEAM_TV_DB = None
+# Task 13 (learned voices): a turn of nobody enrolled goes to the server after the conversation, at most this long
+COLETA_MAX_S = 15.0
+COLETA_MAX_TURNOS = 6
 RATE = 16000
 TRECHO = 640           # 20 ms de PCM 16 kHz mono 16 bit: o áudio retido sai em pedaços pequenos
 RAIZ_AUDIO = "/srv/friday/state/voice-gate/audio"
@@ -45,6 +62,42 @@ CORTADO = "cortado"       # parar emitido; o resto do turno é descartado
 LIVRE = "livre"           # 05/12 (A): 1º turno sem janela aceita em 6 s; vai ao vivo, sem filtro, até o Stop da Pi
 SEM_ACEITE_PRIMEIRO_S = 6.0  # 05/12 (A): sem janela aceita em tanto áudio, o 1º turno segue sem filtro
 SEM_ACEITE_SEGUIDO_S = 6.0   # 05/12 (B): sem janela aceita em tanto áudio, o seguimento é descartado
+
+
+def room_is_quiet(room, offbeam_tv_db=None) -> bool:
+    """Spec 2026-12-14 Part 6 condition 4, used by the conversation reference (and by learned voices): the turn's room
+    report has a noise floor at or under -50 dBFS, no music and, once the TV level is known, off-beam energy under it.
+    Anything the report does not prove (no report, no floor, a missing music flag) is not quiet."""
+    if not isinstance(room, dict):
+        return False
+    floor = room.get("floor_dbfs")
+    if isinstance(floor, bool) or not isinstance(floor, (int, float)) or not math.isfinite(floor):
+        return False
+    if floor > ROOM_QUIET_FLOOR_DBFS or room.get("music") is not False:
+        return False
+    limite = offbeam_tv_db if offbeam_tv_db is not None else OFFBEAM_TV_DB
+    if limite is not None:
+        fora = room.get("offbeam_db")
+        if isinstance(fora, bool) or not isinstance(fora, (int, float)) or not math.isfinite(fora) or fora >= limite:
+            return False
+    return True
+
+
+def reference_vector(vetores):
+    """The conversation reference: the unit-length mean of the first turn's window vectors, or None when there is no
+    usable vector (empty, sizes that differ, a zero mean)."""
+    vetores = list(vetores)
+    if not vetores or any(len(v) != len(vetores[0]) for v in vetores):
+        return None
+    media = [sum(c) / len(vetores) for c in zip(*vetores)]
+    n = math.sqrt(sum(x * x for x in media))
+    return [x / n for x in media] if n > 1e-9 else None
+
+
+def _vetor_valido(v) -> bool:
+    return (isinstance(v, list) and 0 < len(v) <= 1024
+            and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)
+            and any(v))
 
 
 class DecisorTurno:
@@ -152,7 +205,7 @@ class DecisorTurno:
         self._pendentes.discard(indice)
         self._veredictos.append({"i": indice, "t0": 1.5 * indice,
                                  "score": float(score), "person": pessoa})
-        aceita = score >= self._limiar
+        aceita = score >= self._limiar or pessoa == REFERENCIA  # the reference has its own threshold (server side)
         acoes = []
         if self._estado == SEGURANDO:
             if aceita:
@@ -343,8 +396,55 @@ async def post_http(caminho: str, corpo: dict) -> dict:
         return await r.json()
 
 
-async def cliente_pontuar(sat_id: str, pcm: bytes, post=post_http) -> dict:
-    return await post("score", {"sat_id": sat_id, "pcm16_b64": base64.b64encode(pcm).decode()})
+async def cliente_pontuar(sat_id: str, pcm: bytes, post=post_http, reference=None, reference_threshold=None) -> dict:
+    corpo = {"sat_id": sat_id, "pcm16_b64": base64.b64encode(pcm).decode()}
+    if reference is not None:  # Task 12: only follow-ups of a conversation whose first turn made a reference
+        corpo |= {"reference": reference, "reference_threshold": reference_threshold}
+    return await post("score", corpo)
+
+
+_sessao_coleta = None
+
+
+async def cliente_coletar(sat_id: str, conversa: str, dia: str, sala, pcms: list, post=None) -> dict:
+    """Task 13: POST the eligible turns of one conversation to the server (it keeps window vectors, never audio)."""
+    corpo = {"sat_id": sat_id, "conversation": conversa, "day": dia,
+             "turns": [{"pcm16_b64": base64.b64encode(p).decode()} for p in pcms]}
+    if sala:
+        corpo["room"] = sala
+    if post is not None:
+        return await post("collect", corpo)
+    global _sessao_coleta
+    import aiohttp
+    if _sessao_coleta is None or _sessao_coleta.closed:  # the server embeds ~9 windows per turn: not the 1.5 s of score
+        _sessao_coleta = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
+    async with _sessao_coleta.post(URL_BASE + "collect", json=corpo) as r:
+        r.raise_for_status()
+        return await r.json()
+
+
+def turno_para_aprender(rec, limiar) -> bool:
+    """Task 13: a gate turn that may teach a new voice. It was scored (at least one window), not fail open, and no
+    window was taken by an enrolled person (a person name that is not the conversation reference or a learned voz_N).
+    The server checks the rest (one voice; nobody enrolled at 0.35 or more)."""
+    if not isinstance(rec, dict) or rec.get("action") == "fail_open" or not rec.get("windows"):
+        return False
+    for w in rec["windows"]:
+        pessoa = w.get("person")
+        conhecida = pessoa and pessoa != REFERENCIA and not str(pessoa).startswith("voz_")
+        if conhecida and isinstance(w.get("score"), (int, float)) and w["score"] >= limiar:
+            return False
+    return True
+
+
+def turnos_quietos(guardados, sala_do_turno) -> list:
+    """Task 13, condition 4: keep the turns whose Pi turn has a final room report that is quiet. Each item of
+    `guardados` is (pi turn id, pcm); `sala_do_turno(id)` gives the final report or None."""
+    out = []
+    for tid, pcm in guardados:
+        if tid is not None and room_is_quiet(sala_do_turno(tid)):
+            out.append(pcm)
+    return out
 
 
 async def cliente_refinar(sat_id: str, pessoa: str, pcm: bytes, post=post_http) -> dict:
@@ -427,6 +527,8 @@ class _Turno:
         self.janelas = {}             # i -> pcm (para refinar as janelas aceitas)
         self.prazos = {}              # i -> tarefa do prazo de 1 s
         self.descartado = bytearray()  # áudio descartado/cortado do turno, gravado uma vez no fim
+        self.pi_turno = None          # Task 13: the Pi's turn id when this gate turn opened (for its room report)
+        self.vetores = {}             # Task 12: i -> unit vector of each scored window (only kept for gate turn 1; memory only)
 
 
 class PortaoDeVoz(FrameProcessor):
@@ -435,7 +537,8 @@ class PortaoDeVoz(FrameProcessor):
     DecisorTurno e a publicação dos seus quadros acontecem sob um único lock, para a ordem dos quadros valer."""
 
     def __init__(self, sat_id, pontuar, refinar, ao_registrar, guarda, reportar, sessao="", prazo_s=PRAZO_S,
-                 indisponivel_ttl_s=INDISPONIVEL_TTL_S, relogio=time.monotonic, avisar=None):
+                 indisponivel_ttl_s=INDISPONIVEL_TTL_S, relogio=time.monotonic, avisar=None, sala_do_primeiro=None,
+                 turno_da_pi=None):
         super().__init__()
         self._sat_id, self._pontuar, self._refinar = sat_id, pontuar, refinar
         self._ao_registrar, self._guarda, self._reportar = ao_registrar, guarda, reportar
@@ -453,6 +556,19 @@ class PortaoDeVoz(FrameProcessor):
         self._fo_avisou = False       # fail open já avisado nesta conversa
         self._fo_since = None
         self._fo_razao = None
+        # Task 12: the conversation reference lives here, in memory, and goes with the conversation. `_sala` gives the
+        # final room report of the Pi's first turn (None while it is not over or was never sent).
+        self._sala = sala_do_primeiro or (lambda: None)
+        self._turno1 = None           # the first gate turn: the only source of the reference
+        self._pi_parou_1 = False      # the Pi has stopped turn 1: its room report is final
+        # Task 13: the turns that may teach a new voice, (Pi turn id, pcm), in memory until the conversation ends
+        self._turno_da_pi = turno_da_pi or (lambda: None)
+        self.para_aprender = []
+
+    @property
+    def referencia_pronta(self) -> bool:
+        """True while the first turn left window vectors for a reference (the room is judged when it is used)."""
+        return self._turno1 is not None and bool(self._turno1.vetores)
 
     @property
     def ultimo_descartado(self) -> bool:
@@ -471,6 +587,7 @@ class PortaoDeVoz(FrameProcessor):
             await self.push_frame(frame, direction)
             return
         if isinstance(frame, (EndFrame, CancelFrame)):
+            self._turno1 = None   # the reference is dropped with the conversation
             for tarefa in list(self._tarefas):
                 tarefa.cancel()
             await self.push_frame(frame, direction)
@@ -496,13 +613,18 @@ class PortaoDeVoz(FrameProcessor):
                 self._checar_fim(anterior)
             self._n += 1
             t = _Turno(DecisorTurno(self._n == 1, self._limiar, rate=RATE), self._n, self._limiar)
+            t.pi_turno = self._turno_da_pi()
             self._turno = t
+            if self._n == 1:
+                self._turno1 = t
             self._fo_drenar()
             if self._indisponivel():  # I2: o portão está fora há pouco: não segura o turno
                 await self._executar(t, t.d.falhar(), "indisponivel")
 
     async def _parar_pi(self, frame):
         async with self._lock:
+            if self._turno1 is not None:
+                self._pi_parou_1 = True  # the Pi's first turn is over: its room report is final
             t = self._turno
             if t is None:
                 if self._segmento:  # o segmento nunca abriu (sem áudio depois do corte): o Stop não sai
@@ -560,12 +682,35 @@ class PortaoDeVoz(FrameProcessor):
         if not self._fo_avisou and t.d.registro()["action"] == "fail_open":
             self._avisar_fail_open(razao or "falha")
 
+    async def reset_turn(self):
+        """Spec 2026-12-14 (turn protocol): the Pi opened a new turn id while this turn was still open (a cut on the
+        Pi). The old turn's held audio and pending scores are dropped, its verdicts never reach the satellite, and an
+        open Gemini window is closed. The next audio opens a fresh segment, held as usual."""
+        async with self._lock:
+            t = self._turno
+            if t is None:
+                self._segmento = False
+                return
+            t.sem_aviso = True
+            if t is self._turno1:
+                self._turno1 = None  # a cut first turn is no caller sample: no reference from it
+            for tarefa in t.prazos.values():
+                tarefa.cancel()
+            t.prazos.clear()
+            if t.d._estado in (ACEITO, FALHA, LIVRE):  # "iniciar" went out: the window is open on Gemini
+                await self.push_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            t.d._fechado = True
+            self._turno = None
+            self._segmento = True
+            logger.info(f"voice-gate [{self._sessao}] turn {t.n} reset by a new turn id (held audio dropped)")
+
     def _abrir_segmento(self):
         """05/12 (C): depois de um corte ou de um descarte com a Pi aberta, o áudio seguinte é um seguimento novo,
         com número de turno próprio (o registro sai por segmento) e sem a palavra de ativação."""
         self._segmento = False
         self._n += 1
         t = _Turno(DecisorTurno(False, self._limiar, rate=RATE, continuacao=True), self._n, self._limiar)
+        t.pi_turno = self._turno_da_pi()
         self._turno = t
         self._fo_drenar()
         return t
@@ -604,12 +749,27 @@ class PortaoDeVoz(FrameProcessor):
         t.janelas[i] = pcm
         self._fo_drenar()
         t.prazos[i] = self._segundo_plano(self._prazo_depois(t, i))
-        self._segundo_plano(self._pontuar_depois(t, i, pcm))
+        self._segundo_plano(self._pontuar_depois(t, i, pcm, self._referencia_para(t)))
 
-    async def _pontuar_depois(self, t, i, pcm):
+    def _referencia_para(self, t):
+        """The conversation reference for a window of turn `t`, or None. Only follow-ups after the Pi's first turn is
+        over use it, and only when that turn was scored (at least one window vector, so at least 1.5 s of audio) in a
+        quiet room by its own room report (spec 2026-12-14 C4). It is rebuilt from memory on each call: the report is
+        judged as it stands, never remembered as quiet."""
+        src = self._turno1
+        if src is None or t is src or not self._pi_parou_1 or not src.vetores:
+            return None
+        if not room_is_quiet(self._sala()):
+            return None
+        return reference_vector([src.vetores[i] for i in sorted(src.vetores)])
+
+    async def _pontuar_depois(self, t, i, pcm, referencia=None):
         r, razao = None, "indisponivel"
         try:
-            r = await self._pontuar(self._sat_id, pcm)
+            if referencia is None:
+                r = await self._pontuar(self._sat_id, pcm)
+            else:
+                r = await self._pontuar(self._sat_id, pcm, reference=referencia, reference_threshold=REFERENCE_THRESHOLD)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - falha do agente = fail open, nunca levanta
@@ -620,6 +780,10 @@ class PortaoDeVoz(FrameProcessor):
         if disponivel:
             score, person = r.get("score"), r.get("best")
             razao = "sem_nota"
+            if referencia is not None and r.get("person") == REFERENCIA:
+                person = REFERENCIA  # only believed when a reference was sent: it took a window the profiles refused
+            if t is self._turno1 and _vetor_valido(r.get("vector")):
+                t.vetores[i] = [float(x) for x in r["vector"]]  # memory only: never in the turn record or on disk
         if score is None:
             self._marcar_indisponivel()
         else:
@@ -670,8 +834,12 @@ class PortaoDeVoz(FrameProcessor):
             self._avisar_veredito(t, "ended")
         if rec["action"] in ("forwarded", "trimmed"):
             for w in rec["windows"]:
-                if w["score"] >= t.limiar + MARGEM_REFINO and w["person"] and w["i"] in t.janelas:
+                if w["score"] >= t.limiar + MARGEM_REFINO and w["person"] and w["person"] != REFERENCIA \
+                        and w["i"] in t.janelas:
                     self._segundo_plano(self._refinar_depois(w["person"], t.janelas[w["i"]]))
+        if not t.sem_aviso and turno_para_aprender(rec, t.limiar) and len(self.para_aprender) < COLETA_MAX_TURNOS \
+                and len(t.d._buf) >= RATE * 2 * 3:
+            self.para_aprender.append((t.pi_turno, bytes(t.d._buf[:int(COLETA_MAX_S * RATE) * 2])))
         if t.descartado:
             acao = "dropped" if rec["action"] == "dropped" else "trimmed"
             self._segundo_plano(_em_thread(self._guarda.gravar, self._sessao, t.n, acao, bytes(t.descartado)))

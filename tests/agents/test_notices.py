@@ -21,6 +21,15 @@ SAMPLE = {
     "calibration_refused": {"reason": "pouca fala", "windows": 3},
     "voice_gate_fail_open": {"device": "satélite da sala", "state": "start", "since": "21:10", "reason": "y"},
     "voice_gate_switched": {"device": "satélite da sala", "on": False, "origin": "painel"},
+    "voice_process_stale": {"process": "profile_growth", "days": 4},
+    "wake_threshold_changed": {"device": "satélite da sala", "word": "Friday", "old": 0.55, "new": 0.3, "rate": 0.012},
+    "wake_threshold_no_room_audio": {"device": "satélite da sala", "word": "Friday", "hours": 20.4, "min_hours": 34},
+    "wake_threshold_braked": {"word": "Friday", "threshold": 0.2, "rate": 0.105},
+    "wake_threshold_not_judged": {"word": "Sexta-feira"},
+    "voice_learned": {"device": "Living Room", "name": "voz_2", "windows": 6, "conversations": 3, "from": "12/12",
+                      "to": "14/12"},
+    "voice_merged": {"name": "voz_2", "person": "Ana"},
+    "voice_pending": {"device": "Living Room", "windows": 4, "conversations": 2, "since": "10/12"},
 }
 
 
@@ -33,7 +42,9 @@ def test_kinds_match_spec():
     assert KINDS == (
         "listen_beam_learned", "listen_beam_moved", "listen_beam_guard", "routing_fallback",
         "profiles_changed", "threshold_calibrated", "calibration_refused",
-        "voice_gate_fail_open", "voice_gate_switched",
+        "voice_gate_fail_open", "voice_gate_switched", "voice_process_stale",
+        "wake_threshold_changed", "wake_threshold_no_room_audio", "wake_threshold_braked", "wake_threshold_not_judged",
+        "voice_learned", "voice_merged", "voice_pending",
     )
 
 
@@ -281,3 +292,31 @@ async def test_two_concurrent_drains_push_each_notice_exactly_once(tmp_path):
     a, b = await asyncio.gather(nt.drain(core, ob), nt.drain(core, ob))
     assert sorted(kind for kind, _ in core.pushed) == ["listen_beam_learned", "routing_fallback"]
     assert a + b == 2
+
+
+def test_voice_process_stale_text_is_plain_first_person():
+    t = texto("voice_process_stale", {"process": "profile_growth", "days": 4})
+    assert t == "Há 4 dias não registro o aprendizado das vozes que já conheço; acho que algo parou."
+    assert "modelo" not in t and "servidor" not in t
+
+
+def test_texto_wake_threshold_sentences():
+    """Task 11b (owner 15/12): plain Portuguese, decimal comma, no internals."""
+    assert texto("wake_threshold_changed", SAMPLE["wake_threshold_changed"]) == (
+        "O satélite da sala mudou sozinho o limiar da palavra Friday de 0,55 para 0,3; no som gravado da sala, "
+        "ela acordaria sem ninguém chamar 0,012 vez por hora.")
+    assert texto("wake_threshold_changed", {"word": "Friday", "old": 0.55, "new": 0.3}) == (
+        "O satélite mudou sozinho o limiar da palavra Friday de 0,55 para 0,3.")
+    assert texto("wake_threshold_no_room_audio", SAMPLE["wake_threshold_no_room_audio"]) == (
+        "O satélite da sala não mudou o limiar da palavra Friday: tem 20 horas de som gravado da sala e "
+        "precisa de 34.")
+
+
+def test_texto_wake_threshold_brake_and_not_judged():
+    """Task 11b (owner 15/12): the night job's two notices, plain Portuguese, no internals."""
+    assert texto("wake_threshold_braked", SAMPLE["wake_threshold_braked"]) == (
+        "O satélite ainda acorda com a TV mais do que o combinado na palavra Friday (0,105 vez por hora); subir mais "
+        "o limiar faria perder chamadas, então ele fica em 0,2.")
+    assert texto("wake_threshold_not_judged", SAMPLE["wake_threshold_not_judged"]) == (
+        "O satélite não ajusta sozinho o limiar da palavra Sexta-feira: ainda não sei reconhecer essa palavra no som "
+        "da sala, então o limiar fica como está.")

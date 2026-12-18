@@ -14,7 +14,8 @@ from voice_gate import DecisorTurno, GuardaAudio, PortaoDeVoz
 IN_CONTAINER = importlib.util.find_spec("pipecat") is not None  # pipecat only exists in the friday image
 if IN_CONTAINER:
     from pipecat.clocks.system_clock import SystemClock
-    from pipecat.frames.frames import InputAudioRawFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame
+    from pipecat.frames.frames import (CancelFrame, EndFrame, InputAudioRawFrame, UserStartedSpeakingFrame,
+                                       UserStoppedSpeakingFrame)
     from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
     from pipecat.utils.asyncio.task_manager import TaskManager
 
@@ -362,17 +363,22 @@ class Pontuar:
     """pontuar falso: cada chamada fica pendente até o teste responder pelo número da chamada."""
 
     def __init__(self):
-        self.pedidos, self.futuros = [], {}
+        self.pedidos, self.futuros, self.referencias = [], {}, []
 
-    async def __call__(self, sat_id, pcm):
+    async def __call__(self, sat_id, pcm, reference=None, reference_threshold=None):
         n = len(self.pedidos)
         self.pedidos.append(pcm)
+        self.referencias.append((reference, reference_threshold))
         self.futuros[n] = asyncio.get_running_loop().create_future()
         return await self.futuros[n]
 
-    def responde(self, n, score, best="ana", threshold=0.47, available=True):
-        self.futuros[n].set_result({"available": available, "score": score, "best": best,
-                                    "threshold": threshold})
+    def responde(self, n, score, best="ana", threshold=0.47, available=True, vector=None, person=None):
+        r = {"available": available, "score": score, "best": best, "threshold": threshold}
+        if vector is not None:
+            r["vector"] = vector
+        if person is not None:
+            r["person"] = person
+        self.futuros[n].set_result(r)
 
     def falha(self, n):
         self.futuros[n].set_exception(RuntimeError("servidor fora"))
@@ -456,7 +462,8 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         vg._INDISP.clear()
 
     async def montar(self, pontuar=None, reportar=None, prazo_s=1.0, guarda=None, registros=None,
-                     refinar=None, indisp_ttl_s=60.0, avisar=None):
+                     refinar=None, indisp_ttl_s=60.0, avisar=None, turno_da_pi=None):
+        self.sala = None  # the room report of the first turn, as the bot gives it (None = no report)
         self.pontuar = pontuar or Pontuar()
         self.reportar = reportar or Reporta()
         self.guarda = guarda or Guarda()
@@ -475,7 +482,8 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         portao = PortaoDeVoz(SAT, self.pontuar, refinar or refinar_falso,
                              lambda rec, n: self.registros.append((n, rec)), self.guarda, self.reportar,
                              sessao="sessao-a", prazo_s=prazo_s, indisponivel_ttl_s=indisp_ttl_s,
-                             avisar=avisar or avisar_falso)
+                             avisar=avisar or avisar_falso, sala_do_primeiro=lambda: self.sala,
+                             turno_da_pi=turno_da_pi)
         await portao.setup(FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(),
                                                pipeline_worker=None))
         saida = []
@@ -494,6 +502,43 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
 
     async def para(self, portao):
         await self.quadro(portao, UserStoppedSpeakingFrame())
+
+    # spec 2026-12-14 (turn protocol): a new turn id drops the old turn's held audio and pending scores
+    async def test_reset_turn_drops_held_audio_and_late_verdict(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        await g.reset_turn()
+        self.pontuar.responde(0, 0.05)  # late verdict of the old turn: would be "dropped"
+        await asyncio.sleep(0.02)
+        self.assertEqual(self.saida, [])
+        self.assertEqual(self.avisos, [])
+        await self.quadro(g, entrada(3.0))  # the new turn's audio: held in a fresh segment
+        self.assertEqual(self.saida, [])
+        await self.pontuar.espera(2)
+        self.pontuar.responde(1, 0.60)
+        await asyncio.sleep(0.02)
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio"])
+        self.assertEqual(bytes_de_audio(self.saida), 96000)
+        self.assertEqual(self.avisos, ["accepted"])
+
+    async def test_reset_turn_after_accept_closes_the_open_window(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await asyncio.sleep(0.02)
+        await g.reset_turn()
+        self.assertEqual(tipos_de_quadro(self.saida), ["start", "audio", "stop"])
+        self.assertEqual(self.avisos, ["accepted"])
+
+    async def test_reset_turn_without_a_turn_is_a_no_op(self):
+        g = await self.montar()
+        await g.reset_turn()
+        await self.quadro(g, entrada(0.5))
+        self.assertEqual(tipos_de_quadro(self.saida), ["audio"])
 
     async def test_no_start_before_verdict(self):
         g = await self.montar()
@@ -924,6 +969,286 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
                          [("sessao-a", 2, "dropped", 96000)])
 
 
+    # ---- Task 12: the conversation reference (spec 2026-12-14 Part 5, C4) -----------------------------------------
+
+    QUIETA = {"floor_dbfs": -56.0, "offbeam_db": None, "music": False}
+
+    async def _primeiro_sem_voz_conhecida(self, g, vetor, segundos=3.0, fim=True):
+        """Turn 1 of an unknown caller: scored, no profile reaches the threshold; the Pi stops it."""
+        await self.fala(g)
+        await self.quadro(g, entrada(segundos))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.10, vector=vetor)
+        await asyncio.sleep(0.01)
+        if fim:
+            await self.para(g)
+            await asyncio.sleep(0.01)
+
+    async def _seguimento(self, g, segundos=3.0):
+        n = len(self.pontuar.pedidos)
+        await self.fala(g)
+        await self.quadro(g, entrada(segundos))
+        await self.pontuar.espera(n + 1)
+        return n
+
+    async def test_reference_built_only_from_quiet_first_turn(self):
+        casos = [
+            ("quiet", self.QUIETA, True),
+            ("loud room", {"floor_dbfs": -40.0, "offbeam_db": None, "music": False}, False),
+            ("floor at the limit", {"floor_dbfs": -50.0, "offbeam_db": None, "music": False}, True),
+            ("just above the limit", {"floor_dbfs": -49.9, "offbeam_db": None, "music": False}, False),
+            ("music", {"floor_dbfs": -56.0, "offbeam_db": None, "music": True}, False),
+            ("no floor yet", {"floor_dbfs": None, "offbeam_db": None, "music": False}, False),
+            ("no music field", {"floor_dbfs": -56.0, "offbeam_db": None}, False),
+            ("no report", None, False),
+        ]
+        for nome, sala, esperado in casos:
+            with self.subTest(nome):
+                vg._FILAS_FO.clear()
+                g = await self.montar()
+                self.sala = sala
+                await self._primeiro_sem_voz_conhecida(g, [3.0, 4.0])
+                n = await self._seguimento(g)
+                ref, limiar = self.pontuar.referencias[n]
+                if esperado:
+                    self.assertEqual(ref, [0.6, 0.8])  # unit mean of the first turn's window vectors
+                    self.assertEqual(limiar, vg.REFERENCE_THRESHOLD)
+                else:
+                    self.assertEqual((ref, limiar), (None, None))
+                self.assertEqual(self.pontuar.referencias[0], (None, None))  # the first turn never has one
+
+    async def test_reference_is_the_mean_of_all_scored_windows_of_the_first_turn(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self.fala(g)
+        await self.quadro(g, entrada(4.6))          # window 0 (3 s), window 1 (1.5..4.5 s)
+        await self.pontuar.espera(2)
+        self.pontuar.responde(0, 0.10, vector=[1.0, 0.0])
+        self.pontuar.responde(1, 0.10, vector=[0.0, 1.0])
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        n = await self._seguimento(g)
+        ref, _ = self.pontuar.referencias[n]
+        self.assertAlmostEqual(ref[0], 0.70710678, places=6)
+        self.assertAlmostEqual(ref[1], 0.70710678, places=6)
+
+    async def test_no_reference_from_short_first_turn(self):
+        for segundos, esperado in ((1.0, False), (1.4, False), (1.5, True)):
+            with self.subTest(segundos=segundos):
+                g = await self.montar()
+                self.sala = self.QUIETA
+                await self.fala(g)
+                await self.quadro(g, entrada(segundos))
+                await self.para(g)                  # fim_da_fala scores a tail window only from 1.5 s
+                if segundos >= 1.5:
+                    await self.pontuar.espera(1)
+                    self.pontuar.responde(0, 0.10, vector=[1.0, 0.0])
+                await asyncio.sleep(0.01)
+                n = await self._seguimento(g)
+                self.assertEqual(self.pontuar.referencias[n][0] is not None, esperado)
+
+    async def test_follow_up_accepted_by_reference(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])
+        antes = len(self.saida)
+        n = await self._seguimento(g)
+        self.assertEqual(self.saida[antes:], [])    # held until the verdict
+        # the profile score is far below the threshold; the server says the reference took the window
+        self.pontuar.responde(n, 0.05, person="conversation", vector=[1.0, 0.0])
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+        self.assertEqual(self.avisos[-1], "accepted")
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        rec = self.registros[-1][1]
+        self.assertEqual(rec["action"], "forwarded")
+        self.assertEqual(rec["windows"][0]["person"], "conversation")
+        self.assertEqual(self.refinos, [])          # the reference is no enrolled person: nothing to refine
+
+    async def test_reference_accepts_even_when_the_calibrated_threshold_is_higher(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.10, threshold=0.6, vector=[1.0, 0.0])
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        antes = len(self.saida)
+        n = await self._seguimento(g)
+        self.pontuar.responde(n, 0.30, threshold=0.6, person="conversation")
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+
+    async def test_follow_up_without_reference_match_is_dropped_as_before(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])
+        antes = len(self.saida)
+        n = await self._seguimento(g)
+        self.pontuar.responde(n, 0.05, person="ana", vector=[0.0, 1.0])
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.saida[antes:], [])
+        self.assertEqual(self.registros[-1][1]["action"], "dropped")
+
+    async def test_server_answer_conversation_is_ignored_when_no_reference_was_sent(self):
+        g = await self.montar()
+        self.sala = {"floor_dbfs": -40.0, "offbeam_db": None, "music": False}  # loud: no reference sent
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])
+        antes = len(self.saida)
+        n = await self._seguimento(g)
+        self.assertEqual(self.pontuar.referencias[n], (None, None))
+        self.pontuar.responde(n, 0.05, person="conversation")
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.saida[antes:], [])
+
+    async def test_reference_dropped_with_conversation(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])
+        self.assertTrue(g.referencia_pronta)
+        await self.quadro(g, EndFrame())
+        self.assertFalse(g.referencia_pronta)
+        # a new conversation (a new gate) starts with none, whatever the room report says
+        g2 = await self.montar()
+        self.sala = self.QUIETA
+        self.assertFalse(g2.referencia_pronta)
+        await self.fala(g2)
+        await self.quadro(g2, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.assertEqual(self.pontuar.referencias[0], (None, None))
+
+    async def test_reference_dropped_when_the_conversation_is_cancelled(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])
+        await self.quadro(g, CancelFrame())
+        self.assertFalse(g.referencia_pronta)
+
+    async def test_only_the_first_gate_turn_builds_the_reference(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])
+        n = await self._seguimento(g)
+        self.pontuar.responde(n, 0.05, person="conversation", vector=[0.0, 1.0])  # turn 2's vector must not join
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        n = await self._seguimento(g)
+        self.assertEqual(self.pontuar.referencias[n][0], [1.0, 0.0])
+
+    async def test_reference_is_dropped_when_turn_one_was_reset(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.10, vector=[1.0, 0.0])
+        await asyncio.sleep(0.01)
+        await g.reset_turn()                        # the Pi cut turn 1 and opened a new turn id
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(2)
+        self.assertEqual(self.pontuar.referencias[1], (None, None))
+
+    async def test_vectors_never_reach_the_turn_record(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])
+        rec = self.registros[0][1]
+        self.assertTrue(rec["windows"])
+        for w in rec["windows"]:
+            self.assertEqual(set(w), {"i", "t0", "score", "person"})
+        self.assertNotIn("1.0, 0.0", repr(rec))
+
+    async def test_malformed_vector_from_the_server_builds_no_reference(self):
+        for ruim in ([], [float("nan"), 1.0], ["a", "b"], [0.0, 0.0], "x"):
+            with self.subTest(vector=repr(ruim)):
+                g = await self.montar()
+                self.sala = self.QUIETA
+                await self._primeiro_sem_voz_conhecida(g, ruim)
+                n = await self._seguimento(g)
+                self.assertEqual(self.pontuar.referencias[n], (None, None))
+
+    async def test_no_reference_inside_the_first_pi_turn(self):
+        # a segment opened by a cut inside Pi turn 1 (the Pi has not stopped): the room report is not final yet
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60, vector=[1.0, 0.0])
+        await asyncio.sleep(0.01)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(3)
+        self.pontuar.responde(1, 0.10)
+        self.pontuar.responde(2, 0.10)
+        await asyncio.sleep(0.01)                   # trimmed with the Pi open
+        await self.quadro(g, entrada(3.0))          # a new segment of the same Pi turn
+        await self.pontuar.espera(4)
+        self.assertEqual(self.pontuar.referencias[3], (None, None))
+        self.pontuar.responde(3, 0.10)
+        await asyncio.sleep(0.01)
+        await self.para(g)                          # the Pi stops turn 1: from now on the reference may be used
+        await asyncio.sleep(0.01)
+        n = await self._seguimento(g)
+        self.assertEqual(self.pontuar.referencias[n][0], [1.0, 0.0])
+
+
+    # ---- Task 13: turns that may teach a new voice ------------------------------------------------------------------
+
+    async def test_unknown_voice_turn_is_kept_for_learning_with_its_pi_turn(self):
+        g = await self.montar(turno_da_pi=lambda: 7)
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])
+        self.assertEqual([(tid, len(p)) for tid, p in g.para_aprender], [(7, 96000)])
+
+    async def test_turn_of_an_enrolled_person_is_not_kept_for_learning(self):
+        g = await self.montar(turno_da_pi=lambda: 1)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60, best="jose")
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(g.para_aprender, [])
+
+    async def test_learned_voice_and_reference_turns_are_kept_for_learning(self):
+        for pessoa in ("voz_2", vg.REFERENCIA):
+            with self.subTest(pessoa):
+                rec = {"action": "forwarded", "windows": [{"i": 0, "t0": 0.0, "score": 0.6, "person": pessoa}]}
+                self.assertTrue(vg.turno_para_aprender(rec, 0.25))
+        self.assertFalse(vg.turno_para_aprender({"action": "fail_open", "windows": [{"score": 0.1, "person": None}]},
+                                                0.25))
+        self.assertFalse(vg.turno_para_aprender({"action": "dropped", "windows": []}, 0.25))
+
+    async def test_turn_with_loud_room_report_is_not_collected(self):
+        salas = {1: self.QUIETA, 2: {"floor_dbfs": -40.0, "offbeam_db": None, "music": False},
+                 3: {"floor_dbfs": -56.0, "offbeam_db": None, "music": True}}
+        guardados = [(1, b"q"), (2, b"tv"), (3, b"music"), (4, b"no report"), (None, b"no pi turn")]
+        self.assertEqual(vg.turnos_quietos(guardados, salas.get), [b"q"])
+
+    async def test_collect_client_sends_turns_and_room(self):
+        enviados = []
+
+        async def post(caminho, corpo):
+            enviados.append((caminho, corpo))
+            return {"ok": True, "turns": {"stored": 1}}
+        r = await vg.cliente_coletar(SAT, "voz-1", "2026-12-17", "Living Room", [b"\x01\x00" * 4], post=post)
+        self.assertEqual(r["turns"], {"stored": 1})
+        caminho, corpo = enviados[0]
+        self.assertEqual(caminho, "collect")
+        self.assertEqual((corpo["sat_id"], corpo["conversation"], corpo["day"], corpo["room"]),
+                         (SAT, "voz-1", "2026-12-17", "Living Room"))
+        self.assertEqual(len(corpo["turns"]), 1)
+
+
 class TestGuardaAudio(unittest.TestCase):
 
     def test_guarda_grava_wav_do_dia(self):
@@ -961,6 +1286,61 @@ class TestDecisorPublico(unittest.TestCase):
         self.assertEqual(d.pendentes, [0])
         d.fim_da_fala()
         self.assertTrue(d.fechado)
+
+
+class TestReferenciaPura(unittest.TestCase):
+    """Task 12: the pure pieces of the conversation reference."""
+
+    def test_room_is_quiet_needs_a_floor_at_or_under_minus_50_and_no_music(self):
+        q = vg.room_is_quiet
+        self.assertTrue(q({"floor_dbfs": -56.0, "offbeam_db": None, "music": False}))
+        self.assertTrue(q({"floor_dbfs": -50.0, "offbeam_db": None, "music": False}))
+        self.assertFalse(q({"floor_dbfs": -49.9, "offbeam_db": None, "music": False}))
+        self.assertFalse(q({"floor_dbfs": -56.0, "offbeam_db": None, "music": True}))
+        self.assertFalse(q({"floor_dbfs": None, "offbeam_db": None, "music": False}))
+        self.assertFalse(q({"offbeam_db": None, "music": False}))
+        self.assertFalse(q({"floor_dbfs": -56.0, "offbeam_db": None}))      # unproved is not quiet
+        self.assertFalse(q({"floor_dbfs": "-56", "offbeam_db": None, "music": False}))
+        self.assertFalse(q({"floor_dbfs": float("nan"), "offbeam_db": None, "music": False}))
+        self.assertFalse(q(None))
+        self.assertFalse(q("quiet"))
+
+    def test_room_is_quiet_checks_the_off_beam_level_once_it_is_set(self):
+        sala = {"floor_dbfs": -56.0, "offbeam_db": 20.0, "music": False}
+        self.assertIsNone(vg.OFFBEAM_TV_DB)            # no off-beam data exists yet: not checked, reported as open
+        self.assertTrue(vg.room_is_quiet(sala))
+        self.assertTrue(vg.room_is_quiet(sala, offbeam_tv_db=30.0))
+        self.assertFalse(vg.room_is_quiet(sala, offbeam_tv_db=20.0))                 # at the TV level: not quiet
+        self.assertFalse(vg.room_is_quiet(dict(sala, offbeam_db=None), offbeam_tv_db=30.0))  # no read: unproved
+
+    def test_reference_vector_is_the_unit_mean(self):
+        self.assertEqual(vg.reference_vector([[3.0, 4.0]]), [0.6, 0.8])
+        r = vg.reference_vector([[1.0, 0.0], [0.0, 1.0]])
+        self.assertAlmostEqual(r[0], 0.70710678, places=6)
+        self.assertIsNone(vg.reference_vector([]))
+        self.assertIsNone(vg.reference_vector([[0.0, 0.0]]))
+        self.assertIsNone(vg.reference_vector([[1.0, 0.0], [1.0]]))     # different sizes
+
+    def test_decisor_accepts_the_conversation_person_below_the_threshold(self):
+        d = DecisorTurno(False, 0.47)
+        d.audio(pcm(3.0))
+        acoes = d.nota(0, 0.05, "conversation")
+        self.assertEqual(tipos(acoes)[:2], ["iniciar", "enviar"])
+        d2 = DecisorTurno(False, 0.47)
+        d2.audio(pcm(3.0))
+        self.assertEqual(d2.nota(0, 0.05, "ana"), [])
+
+    def test_cliente_pontuar_sends_the_reference_only_when_given(self):
+        sent = []
+
+        async def post(caminho, corpo):
+            sent.append((caminho, corpo))
+            return {}
+        asyncio.run(vg.cliente_pontuar(SAT, b"\0\0", post=post))
+        asyncio.run(vg.cliente_pontuar(SAT, b"\0\0", post=post, reference=[1.0, 0.0], reference_threshold=0.42))
+        self.assertNotIn("reference", sent[0][1])
+        self.assertEqual((sent[1][1]["reference"], sent[1][1]["reference_threshold"]), ([1.0, 0.0], 0.42))
+        self.assertEqual(vg.REFERENCE_THRESHOLD, 0.25)
 
 
 if __name__ == "__main__":

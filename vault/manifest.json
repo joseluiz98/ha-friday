@@ -15,6 +15,11 @@
       "size": 790682,
       "source": "tools/satelite/modelos/sexta_feira.onnx"
     },
+    "satellite/program/vendor/silero_vad_v6.2.onnx": {
+      "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
+      "size": 2327524,
+      "source": "https://github.com/snakers4/silero-vad/raw/v6.2/src/silero_vad/data/silero_vad.onnx (tag v6.2, MIT)"
+    },
     "satellite/program/vendor/xvf_host.py": {
       "sha256": "5772c25f789288db9c4c9a1f74d98736f96b9289acea990194dcbfec220424f7",
       "size": 32161,
@@ -269,6 +274,11 @@
       "sha256": "102a9c545b9870d42b6e245fb8816964e5e1aee715e56739b4c8b02e099b7010",
       "size": 1113644,
       "source": "tools/satelite/sons/onboarding/updating.wav"
+    },
+    "server/models/ecapa_voxceleb.onnx": {
+      "sha256": "941dfb10eceec74f5b6d031b914ba43653ac29e4596598700b29f921c7664208",
+      "size": 83404704,
+      "source": "tools/speaker_gate/export_ecapa.py from huggingface.co/speechbrain/spkrec-ecapa-voxceleb embedding_model.ckpt (sha256 0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2, Apache-2.0)"
     }
   }
 }

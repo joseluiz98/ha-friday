@@ -20,6 +20,7 @@ from friday_agent_core.server import AgentCore
 
 from . import collectors as c
 from . import announce as announcemod
+from . import owner_alert
 from . import commands as cmds
 from . import cost as costmod
 from . import diagnostics as diagmod
@@ -33,6 +34,8 @@ from .ota import github as otagh
 from .ota import http as otahttp
 from .ota import tls as otatls
 from . import negatives as negmod
+from . import labels as labelsmod
+from . import wake_rates as wakerates
 from . import speaker_gate as spkgate
 from .ota import image as otaimg
 from .ota import loop as otaloop
@@ -238,6 +241,24 @@ def make_set_dispatch(orch, state: dict, push_state, ota_state_push, push_log, f
     return set_dispatch
 
 
+async def learned_loop(gate, outbox, period_s: float = 600, clock=time.time) -> None:
+    """Learned voices: one grouping pass per night (01:00-05:59), after the wake rates (same night hours)."""
+    from . import learned_voices  # noqa: PLC0415
+
+    done_night = None
+    while True:
+        now = clock()
+        lt = time.localtime(now)
+        night = time.strftime("%Y-%m-%d", lt)
+        if lt.tm_hour in wakerates.NIGHT_HOURS and done_night != night:
+            try:
+                await asyncio.to_thread(learned_voices.night_pass, gate, outbox, now)
+                done_night = night
+            except Exception as err:  # noqa: BLE001
+                LOG.warning("learned voices night pass failed: %s", type(err).__name__)
+        await asyncio.sleep(period_s)
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO)
     token = _read(os.environ.get("FRIDAY_AGENT_TOKEN_FILE", f"{SECRETS}/agent_token"))
@@ -305,7 +326,14 @@ async def main() -> None:
         ota_tls = None
     ota_kick = otaloop.Kick()
     speaker_gate = spkgate.SpeakerGate()
-    asyncio.get_running_loop().run_in_executor(None, speaker_gate.warm)  # M2: o modelo carrega na partida
+    def _gate_start() -> None:  # v0.5.0: CAM++ -> ECAPA once (verified backup first), then load the model
+        try:
+            LOG.info("speaker gate migration: %s", spkgate.migrate_from_campp(spkgate.sats_with_voices()))
+        except Exception as err:  # noqa: BLE001 - the gate keeps whatever model the marker says
+            LOG.error("speaker gate migration failed (%s)", type(err).__name__)
+        speaker_gate.warm()
+
+    asyncio.get_running_loop().run_in_executor(None, _gate_start)  # M2: o modelo carrega na partida
     notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
     kick = ota_kick.kick
 
@@ -395,11 +423,16 @@ async def main() -> None:
 
     tasks.append(idle_loop())
     tasks.append(spkgate.enroll_loop(speaker_gate, notices, lambda: spkgate.sats_with_voices(spkgate.VOICES_ROOT)))
-    tasks.append(notice_loop(core, notices))
+    tasks.append(notice_loop(core, notices, also=owner_alert.make_mirror()))  # voice notices also on Telegram
+    tasks.append(wakerates.night_loop(notices))
+    tasks.append(learned_loop(speaker_gate, notices))  # Task 13: learned voices grouped once a night  # Task 11b: room wake rates queued by the voice learning, run at night
     app = core.app()
     otahttp.add_routes(app, orch, lambda: status_token)  # satellites: their own tokens; request_install: status token
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer
+    wakerates.add_routes(app, orch.tokens.check)  # Task 11b: upload (queued for the night) and result, satellite bearer
     spkgate.add_routes(app, speaker_gate, outbox=notices, check=orch.tokens.check)  # scoring: localhost; calibration: OTA bearer
+    labelsmod.ensure_folders(labelsmod.Roots.default())
+    labelsmod.add_routes(app, lambda: token)  # Task 16a: clips and labels for the labelling page; the integration's own token
     provmod.add_routes(app, bundles)  # GET /v1/bundles/{one_time_token}: its own single-use token, no other auth
     runner = web.AppRunner(app)
     await runner.setup()

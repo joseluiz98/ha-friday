@@ -57,6 +57,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sg, "MODEL", str(tmp_path / "m.onnx"))
     monkeypatch.setattr(sg, "ENROLL_DIR", str(tmp_path / "enroll"))
     monkeypatch.setattr(sg, "THRESH_DIR", str(tmp_path / "thresholds"))
+    monkeypatch.setattr(sg, "MARKER", str(tmp_path / "model.json"))
+    (tmp_path / "model.json").write_text('{"model": "ecapa"}')  # v0.5.0: ECAPA is the model
     (tmp_path / "m.onnx").write_bytes(b"x")
     d = tmp_path / "enroll" / SAT
     d.mkdir(parents=True)
@@ -95,15 +97,75 @@ async def test_calibrate_route_stores_and_notifies(env):
     app, outbox = _app(env)
     async with TestClient(TestServer(app)) as cl:
         url = f"/v1/speaker_gate/calibrate?sat_id={SAT}"
-        ok = await cl.post(url, data=_cal_wav([0.5 + 0.005 * i for i in range(39)]),
+        ok = await cl.post(url, data=_cal_wav([0.2 + 0.005 * i for i in range(39)]),
                            headers={"Authorization": "Bearer good", "Content-Type": "audio/wav"})
         body = await ok.json()
         assert ok.status == 200 and body["result"] == "stored" and body["windows"] == 39
-        assert [i["kind"] for i in outbox.due(NOW)] == ["threshold_calibrated"]
+        [first] = outbox.due(NOW)
+        assert first["kind"] == "threshold_calibrated"
+        assert first["data"]["device"] == SAT  # no room sent (an old Pi): the notice names the satellite id
+        assert SAT in first["message"] and "satélite ajustou" not in first["message"]
         short = await cl.post(url, data=_cal_wav([0.5] * 5), headers={"Authorization": "Bearer good"})
         assert (await short.json())["reason"] == "too_few_speech_windows"
         kinds = {i["kind"] for i in outbox.due(NOW)}
         assert kinds == {"threshold_calibrated", "calibration_refused"}
+
+
+async def test_calibration_notices_name_the_room_the_pi_sent(env):
+    app, outbox = _app(env)
+    async with TestClient(TestServer(app)) as cl:
+        auth = {"Authorization": "Bearer good", "Content-Type": "audio/wav"}
+        stored = await cl.post(f"/v1/speaker_gate/calibrate?sat_id={SAT}&device=sala+de+teste",
+                               data=_cal_wav([0.2 + 0.005 * i for i in range(39)]), headers=auth)
+        assert (await stored.json())["result"] == "stored"
+        refused = await cl.post(f"/v1/speaker_gate/calibrate?sat_id={SAT}&device=sala+de+teste",
+                                data=_cal_wav([0.5] * 5), headers=auth)
+        assert (await refused.json())["result"] == "refused"
+        items = {i["kind"]: i for i in outbox.due(NOW)}
+        for kind in ("threshold_calibrated", "calibration_refused"):
+            assert items[kind]["data"]["device"] == "sala de teste"
+            assert items[kind]["message"].startswith("O sala de teste ")
+            assert SAT not in items[kind]["message"]
+
+
+async def test_calibration_without_a_room_names_the_device_the_owner_gave(env, monkeypatch):
+    cache = env / "satellites.cache.json"
+    cache.write_text(json.dumps({SAT: {"senha": "s" * 40, "ip": "192.0.2.9", "name_by_user": "Teste 1"}}))
+    monkeypatch.setenv("FRIDAY_SATELLITES_CACHE", str(cache))
+    app, outbox = _app(env)
+    async with TestClient(TestServer(app)) as cl:
+        r = await cl.post(f"/v1/speaker_gate/calibrate?sat_id={SAT}", data=_cal_wav([0.5] * 5),
+                          headers={"Authorization": "Bearer good", "Content-Type": "audio/wav"})
+        assert r.status == 200
+        [item] = outbox.due(NOW)
+        assert item["data"]["device"] == "Teste 1" and item["message"].startswith("O Teste 1 ")
+        # the room, when the Pi sends it, still comes first
+        await cl.post(f"/v1/speaker_gate/calibrate?sat_id={SAT}&device=sala+de+teste", data=_cal_wav([0.5] * 5),
+                      headers={"Authorization": "Bearer good", "Content-Type": "audio/wav"})
+        assert outbox.due(NOW)[-1]["data"]["device"] == "sala de teste"
+
+
+async def test_fail_open_notice_names_the_satellite(env, monkeypatch):
+    app, outbox = _app(env)
+    async with TestClient(TestServer(app)) as cl:
+        await cl.post("/v1/speaker_gate/fail_open", json={"sat_id": SAT, "state": "start", "since": "21:10"})
+        assert outbox.due(NOW)[-1]["data"]["device"] == SAT  # neither room nor name known: the id
+    cache = env / "satellites.cache.json"
+    cache.write_text(json.dumps({SAT: {"name_by_user": "Teste 1"}}))
+    monkeypatch.setenv("FRIDAY_SATELLITES_CACHE", str(cache))
+    async with TestClient(TestServer(app)) as cl:
+        await cl.post("/v1/speaker_gate/fail_open", json={"sat_id": SAT, "state": "end"})
+        assert outbox.due(NOW)[-1]["data"]["device"] == "Teste 1"
+
+
+async def test_calibration_room_that_is_not_text_falls_back_to_the_id(env):
+    app, outbox = _app(env)
+    async with TestClient(TestServer(app)) as cl:
+        for device in ("", "%20%20", "x" * 41, "a%0Ab"):
+            r = await cl.post(f"/v1/speaker_gate/calibrate?sat_id={SAT}&device={device}", data=_cal_wav([0.5] * 5),
+                              headers={"Authorization": "Bearer good", "Content-Type": "audio/wav"})
+            assert r.status == 200, device
+            assert outbox.due(NOW)[-1]["data"]["device"] == SAT, device
 
 
 async def test_calibrate_route_auth(env):
