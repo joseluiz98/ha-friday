@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import base64
 import binascii
+import concurrent.futures
 import hashlib
 import io
 import json
@@ -743,6 +744,17 @@ def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Ou
     from .negatives import SAT_ID  # same pattern as the OTA routes
 
     gate = gate or SpeakerGate()
+    # `refine` and `collect` are best effort and slow (an ECAPA embedding each, `refine` behind the profile lock): each has
+    # its own single thread, so a burst of them (the gateway sends one refine per accepted window when a turn ends) never
+    # takes the threads of the default pool that `score` needs to answer within the gateway's 1 s deadline (17/12).
+    refine_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gate-refine")
+    collect_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="gate-collect")
+
+    async def _close_pools(_app: web.Application) -> None:
+        refine_pool.shutdown(wait=False, cancel_futures=True)
+        collect_pool.shutdown(wait=False, cancel_futures=True)
+
+    app.on_cleanup.append(_close_pools)
 
     def _notice(kind: str, data: dict) -> None:
         if outbox is not None:
@@ -783,7 +795,7 @@ def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Ou
         except (ValueError, KeyError, TypeError, binascii.Error) as err:
             return web.json_response({"ok": False, "error": str(err) if isinstance(err, ValueError) else "bad body"}, status=400)
         try:
-            updated = await asyncio.to_thread(gate.refine, sat, person, pcm)
+            updated = await asyncio.get_running_loop().run_in_executor(refine_pool, gate.refine, sat, person, pcm)
             return web.json_response({"ok": True, "updated": updated})
         except Exception as err:  # noqa: BLE001
             _log_error(err)
@@ -883,7 +895,7 @@ def add_routes(app: web.Application, gate: SpeakerGate | None = None, outbox: Ou
             return out
 
         try:
-            return web.json_response({"ok": True, "turns": await asyncio.to_thread(run)})
+            return web.json_response({"ok": True, "turns": await asyncio.get_running_loop().run_in_executor(collect_pool, run)})
         except Exception as err:  # noqa: BLE001
             _log_error(err)
             return web.json_response({"ok": False, "error": "internal"}, status=500)

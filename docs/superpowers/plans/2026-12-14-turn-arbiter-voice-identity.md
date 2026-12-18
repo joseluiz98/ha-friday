@@ -631,7 +631,7 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
 
 ## Phase E: acceptance, notes, PR
 
-### Task 17: CPU acceptance and release notes (model: sonnet; runs by the controller) — Steps 1–3 DONE 17/12 (Step 1 FAILED its criterion, owner decides; Step 4 waits for the whole-branch review)
+### Task 17: CPU acceptance and release notes (model: sonnet; runs by the controller) — Steps 1–3 DONE 17/12 (Step 1 failed on the first run, fixed and passed on the rerun of 17/12; Step 4 waits for the whole-branch review)
 
 - [ ] **Step 1 (VM):** two concurrent replays (Task 10 `dialogues` and `guided_tv`) with ECAPA scoring live through the
   server agent and the VM's usual load. Pass = gate verdict latency p99 < 1.0 s, zero CPU fail-opens. Fail → report.
@@ -1229,5 +1229,33 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
     turn goes through unfiltered). Decision needed before the release.
 - **Task 17 Steps 2–3 (17/12).** `docs/release-notes/v0.5.0.md` rewritten (Task 15 not mentioned; DoA journal fix under
   Fixes; `direction-of-arrival.md` and `docs/evolution/` under Repository tooling; learned voices at 0.40; "Rótulos de
-  voz" with "Escute e pontue"; 8 promotion gate items; `(#N)` placeholders until the PR exists; the CPU result is a Known
-  limit line to remove if the refine starvation is fixed). `scripts/public_surface.py` OK; `test-all.sh` (`FRIDAY_TEST_DIR=ha-friday-wt-turnarb-t17`) ALL GREEN: integration, agents and tools 1773 passed, 29 skipped; voice gateway 899 tests OK (6 skipped); server tools 34, 82, 31 and 16 OK; satellite image 20 OK.
+  voz" with "Escute e pontue"; 8 promotion gate items; `(#N)` placeholders until the PR exists; the CPU Known limit line was
+  removed after the fix below). `scripts/public_surface.py` OK; `test-all.sh` (`FRIDAY_TEST_DIR=ha-friday-wt-turnarb-t17`) ALL GREEN: integration, agents and tools 1773 passed, 29 skipped; voice gateway 899 tests OK (6 skipped); server tools 34, 82, 31 and 16 OK; satellite image 20 OK.
+- **Task 17 refine fix and Step 1 rerun (17/12, owner approved option 1): PASS.** `speaker_gate.add_routes` gives `refine` and
+  `collect` each its own single-thread executor (closed on app cleanup), so neither takes threads of the default pool that
+  `score` needs; both stay best effort and behave as before. Tests first (`tests/agents/test_speaker_gate.py`): with the
+  loop's default pool pinned to 8 threads like the VM (the runner's own pool is larger and hid the problem), 20 refines
+  of 0.15 s, and 16 collects of 6 windows each, are in flight while one `score` must answer in under 0.5 s and 0.25 s: they
+  failed before the change (1.81 s and 0.49 s) and pass after; speaker-gate and learned-voices suites 114 passed.
+  Rerun exactly as the first run (same harness, sets, real-time gate feeders, looping replays, `PRAZO_S` 1.0, branch code with
+  the fix synced to the VM, 923 s, production `friday` untouched: same start time, 0 restarts, idle; scratch, image and
+  containers deleted; numbers cached as `*_fix_rerun` in `/srv/nobackup/tmp-cache/task17/`):
+
+  | | first run | rerun with the fix |
+  |---|---|---|
+  | score calls, both sets (n) | 714 | 925 |
+  | p50 / p95 / **p99** / max (ms) | 415 / 532 / **1212** / 1506 | 418 / 540 / **622** / 684 |
+  | `dialogues` p99, `guided_tv` p99 (ms) | 582, 1502 | 642, 620 |
+  | calls over 1 s | 8 | **0** |
+  | deadline expiries (CPU fail opens) | 8 | **0** |
+  | turns ended `fail_open` | 5 + 24 | **0 of 69 + 55** |
+  | client timeouts of `score` | 6 | 0 |
+  | host CPU busy mean / p95 / max | 83.6 / 95.3 / 98.9 % | 87.8 / 97.4 / 100 % |
+  | host load1 mean / max (4 cores) | 4.27 / 5.41 | 4.64 / 5.94 |
+
+  Gate verdict latency (`nota`, answers in time) p99: 643 and 594 ms (n 441, 464). The refines still run and still time
+  out at the client's 1.5 s cap (282 of 588 in the rerun): that is the same best-effort behaviour, now harmless to `score`.
+  The replays under the same full CPU: `dialogues` (28 passes) split 1–4 of 40, median delay 0.97–1.08 s, p90 1.42–1.85 s,
+  model call median 369–483 ms; `guided_tv` (79 passes) split 0–1, `grace_empty` 0 in both. A full CPU makes the turn
+  model call and the end delays slower than at idle (the Task 10 limits were measured on an idle host): that is the
+  Task 10 limits' idle assumption, not a gate problem.

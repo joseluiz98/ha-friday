@@ -1000,3 +1000,64 @@ async def test_enroll_pass_runs_the_watchdog_once_a_day(env, monkeypatch):
     for day in ("2026-12-05", "2026-12-05", "2026-12-06"):
         await sg.enroll_pass(sg.SpeakerGate(_fake), outbox, [], str(env / "voices"), state, today=day)
     assert len(calls) == 2
+
+
+# ---- refine and collect never take the threads that `score` needs (Task 17, 17/12) -------------------------------------
+import time  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+
+
+def _slow_on_marker_7(delay):
+    def factory(model):
+        fast = _fake(model)
+
+        def run(samples):
+            if round(samples[0] * 32768) == 7:  # only the windows of the flood are slow
+                time.sleep(delay)
+                return [1.0, 0.0]
+            return fast(samples)
+        return run
+    return factory
+
+
+async def _score_time_during(env, flood, n=20, delay=0.15):
+    """Seconds a score call takes while `n` `flood` requests are in flight (the slow windows take `delay` s each)."""
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    # the agent's loop has asyncio's default pool: min(32, cpus + 4) = 8 threads on the VM; the test runner's is larger
+    # (set_default_executor is blocked by the Home Assistant test loop, so the attribute is assigned)
+    asyncio.get_running_loop()._default_executor = ThreadPoolExecutor(max_workers=8)
+    app = web.Application()
+    gate = sg.SpeakerGate(_slow_on_marker_7(delay))
+    sg.add_routes(app, gate)
+    async with TestClient(TestServer(app)) as c:
+        tasks = [asyncio.ensure_future(flood(c)) for _ in range(n)]
+        await asyncio.sleep(0.3)  # the flood has taken whatever threads it can
+        t0 = time.monotonic()
+        r = await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(1)))
+        took = time.monotonic() - t0
+        assert r.status == 200 and (await r.json())["best"] == "ana"
+        await asyncio.gather(*tasks)
+    return took
+
+
+async def test_score_answers_within_its_deadline_while_refines_flood_the_agent(env):
+    body = {"sat_id": SAT, "person": "ana", "pcm16_b64": base64.b64encode(_pcm(7)).decode()}
+
+    async def refine(c):
+        return await c.post("/v1/speaker_gate/refine", json=body)
+
+    assert await _score_time_during(env, refine) < 0.5  # PRAZO_S of the gateway is 1.0 s
+
+
+async def test_score_answers_within_its_deadline_while_collects_flood_the_agent(env, monkeypatch):
+    from friday_server_agent import learned_voices  # noqa: PLC0415
+    monkeypatch.setattr(learned_voices, "collect_turn", lambda *a, **k: "stored")
+    body = {"sat_id": SAT, "conversation": "voz-20261217-101010", "day": "2026-12-17",
+            "turns": [{"pcm16_b64": base64.b64encode(
+                struct.pack("<24000h", *([7] + [3277] * 23999))).decode()}] * 6}  # voice level: each window is embedded
+
+    async def collect(c):
+        return await c.post("/v1/speaker_gate/collect", json=body)
+
+    assert await _score_time_during(env, collect, n=16, delay=0.05) < 0.25  # 16 requests x 6 slow windows
