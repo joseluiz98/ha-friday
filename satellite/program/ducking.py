@@ -2,7 +2,9 @@
 restaura ~1 s depois. Lógica pura: quem escreve no mixer é a função injetada (`MusicMixer.write`). Testes:
 test_ducking.py.
 
-Sem rede no caminho. Falha ao escrever nunca derruba o programa: só registra `music_duck_error`."""
+Sem rede no caminho. Falha ao escrever nunca derruba o programa: registra `music_duck_error` (a primeira de uma
+sequência e depois no máximo a cada LOG_EVERY_S) e tenta de novo a cada RETRY_S até o mixer ficar no nível lógico.
+`duck_percent` 0 = ducking desligado (chave "Music ducking" do HA): a música não é tocada."""
 import json
 
 # 04/11: pergunta ao Sendspin se há música tocando (a Pi roda como `jose`, com sudo sem senha; o socket é do root)
@@ -23,6 +25,9 @@ def should_duck(maestro_state: str, last_output, now: float, output_grace_s: flo
 
 
 class MusicDucker:
+    RETRY_S = 1.0       # depois de uma escrita que falhou, espera isto antes de tentar de novo (não gira amixer a 20 Hz)
+    LOG_EVERY_S = 30.0  # e registra a falha persistente só a cada tanto
+
     def __init__(self, write, duck_percent: int = 15, restore_s: float = 1.0, ramp_s: float = 0.3, log=print):
         self._write = write
         self.duck_percent = duck_percent
@@ -35,15 +40,21 @@ class MusicDucker:
         self._last_active = -1e9
         self._target = 100
         self._ramp = None  # (início, duração_s): subida de alarme crescente com música (ramp_to)
+        self._retry_at = -1e9
+        self._last_logged = -1e9
 
-    def _emit(self, percent: int):
-        if percent == self._last_written:
+    def _emit(self, percent: int, now: float):
+        if percent == self._last_written or now < self._retry_at:
             return
         try:
             self._write(percent)
             self._last_written = percent
-        except Exception as e:  # o ducking falha calado: a música fica como está
-            self._log(json.dumps({"music_duck_error": f"{type(e).__name__}: {e}"}))
+            self._retry_at = self._last_logged = -1e9
+        except Exception as e:  # o ducking falha calado: a música fica como está até a próxima tentativa
+            self._retry_at = now + self.RETRY_S
+            if now - self._last_logged >= self.LOG_EVERY_S:
+                self._last_logged = now
+                self._log(json.dumps({"music_duck_error": f"{type(e).__name__}: {e}"}))
 
     def _set_target(self, target: int, now: float):
         if target != self._target:
@@ -54,7 +65,8 @@ class MusicDucker:
         self._level, self._target, self._from, self._t0 = 100.0, 100, 100.0, now
         self._last_active = -1e9
         self._last_written = None
-        self._emit(100)
+        self._retry_at = self._last_logged = -1e9
+        self._emit(100, now)
 
     RAMP_GRACE_S = 0.7  # o fim da campainha ainda conta como saída do programa: não corta a subida
 
@@ -65,9 +77,10 @@ class MusicDucker:
         self._level = self._from = float(start_percent)
         self._target, self._t0, self._ramp = 100, now, (now, float(seconds))
         self._last_active = now - self.restore_s - 1  # nada de restauração pendente
-        self._emit(int(start_percent))
+        self._emit(int(start_percent), now)
 
     def update(self, active: bool, now: float):
+        active = active and self.duck_percent > 0  # 0 = ducking desligado: fala e saídas não mexem na música
         if self._ramp is not None:
             inicio, dur = self._ramp
             if active and now - inicio >= self.RAMP_GRACE_S:
@@ -75,7 +88,7 @@ class MusicDucker:
             else:
                 frac = 1.0 if dur <= 0 else min(1.0, (now - inicio) / dur)
                 self._level = self._from + (100 - self._from) * frac
-                self._emit(int(round(self._level)))
+                self._emit(int(round(self._level)), now)
                 if frac >= 1.0:
                     self._ramp = None
                 return
@@ -86,7 +99,8 @@ class MusicDucker:
             if now - self._last_active >= self.restore_s:  # conta do último instante ativo
                 self._set_target(100, now)
         if self._level == self._target:
+            self._emit(int(round(self._level)), now)  # no-op, salvo se a última escrita falhou: aí tenta de novo
             return
         frac = 1.0 if self.ramp_s <= 0 else min(1.0, max(0.0, (now - self._t0) / self.ramp_s))
         self._level = self._from + (self._target - self._from) * frac
-        self._emit(int(round(self._level)))
+        self._emit(int(round(self._level)), now)
