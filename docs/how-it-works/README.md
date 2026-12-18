@@ -25,7 +25,13 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 | [feature-names.md](feature-names.md) | Index of the names the owner gave to parts (WakeSense, VoiceAnchor, AutoVoice Learning), with links |
 | [voice-turns-and-identity.md](voice-turns-and-identity.md) | End of turn, wake word threshold, speaker gate, AutoVoice Learning |
 | [direction-of-arrival.md](direction-of-arrival.md) | Direction of arrival (DoA) on the MK2: wake direction, beam lock, listen direction, two-beam listening, TV direction, re-aim, logs |
+| [satellite-arbitration.md](satellite-arbitration.md) | Which satellite answers when two hear the wake word: the rule, offsets, the voice level and automatic gain, the linearity test, logs |
 | [voice-clip-labels.md](voice-clip-labels.md) | The "Rótulos de voz" page: clips, the four questions, the round of 10, where the labels go |
 | [../evolution/README.md](../evolution/README.md) | Proposed changes that are not in the code yet (for example growth of learned voices), each with its test |
+
+Two documents outside this folder are also binding:
+
+- [../satellite-settings.md](../satellite-settings.md): the one place for each satellite setting (key, meaning, default, fallback).
+- [../protocol.md](../protocol.md): the messages between Home Assistant, the agents, the satellite and the voice gateway.
 
 Design history (specs, plans, measurements) is in `docs/superpowers/`. These documents give the result, not the history.

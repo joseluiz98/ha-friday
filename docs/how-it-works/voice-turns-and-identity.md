@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 17/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
 Code: `voice_gateway/turn_session.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`.
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`.
@@ -22,8 +22,8 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 | Guided enrolment | The voice learning program. The person speaks when the satellite tells them to. |
 | AutoVoice Learning | All automatic learning of voices: profile growth and learned voices (owner name, 15/12). |
 | Learned voice | A profile that the system makes from an unknown voice, with no guided enrolment. |
-| Quiet room | The room report shows floor ≤ −50 dBFS, no music, off-beam energy below the TV level. |
-| Conversation anchor | Old name: conversation reference. The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. |
+| Quiet room | The room report of the turn shows a floor of −50 dBFS or lower, and no music. A turn with no report is not quiet. The off-beam energy is not used yet (§7, item 1). |
+| Conversation anchor | Old name: conversation reference (owner, 16/12). The code says `reference`. The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. |
 
 ## 1. End of turn
 
@@ -32,7 +32,8 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 1. The Pi detects speech with Silero VAD 6.2.
 2. After a pause of 0.5 s, the Pi sends `end_candidate` to the VM.
 3. The arbiter sends the turn audio to the end-of-turn model (LiveKit v1-mini) one time for each pause.
-4. If the probability is 0.3074 or more, the turn ends.
+4. If the probability reaches the Portuguese threshold of the model library (`livekit-local-inference` 0.3.2), the turn ends.
+   If the library gives no threshold, the code uses 0.3074.
 5. If not, the turn ends when the pause is 1.2 s (guardrail).
 
 Other rules:
@@ -42,9 +43,13 @@ Other rules:
   - If no request starts in 3.0 s, the turn ends as an empty wake.
   - During the grace, the Pi silence limit is 3.0 s. After the request starts, it is 2.0 s again.
   - Reason: a person can pause 2.4 s after "Friday" (dialogue 104). 5 s was rejected as premature (owner, 15/12).
-- **Green button (MK1):** the turn ends at once. The conversation stays open.
-- **Fallback:** if the VM does not answer in 1.0 s after the connection, the Pi uses the old 0.8 s pause.
-- **Switch:** write `off` in `/srv/friday/state/turn-model-mode` to stop the model. The turn then ends after 0.8 s of pause.
+- **Green button (MK1 only; the MK2 has no buttons):** while the caller speaks, the VM ends the turn at once (`green`). The conversation stays open.
+- **Fallback:** if the VM does not answer the turn protocol in 1.0 s after the connection, the Pi ends turns by itself.
+  It then uses the end-of-speech pause ([setting](../satellite-settings.md#end-of-speech-pause-end_of_speech_pause-pi-key-end_of_speech_pause_s)) for the rest of the conversation.
+  While it waits, it holds a pause up to 2.0 s, so a breath after "Friday" does not end the turn.
+- **Switch:** write `off` in `/srv/friday/state/turn-model-mode` on the VM to stop the model. The VM reads it at the start of each conversation.
+  With `off`, the turn ends after 0.8 s of pause. A missing file counts as `on`.
+- The messages between the Pi and the VM are in [protocol.md, Turn protocol](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages).
 
 Results (replay): "Friday" + pause in one turn 31/36 (before: 1/36). Dialogues split 5/40, p90 end delay 1.41 s.
 
@@ -84,13 +89,9 @@ Conditions:
 - No call found: the brake cannot be measured, and the threshold does not change.
 - Judge scores stay in a cache on the VM, per satellite, with the 30-day audio. The first run on a satellite is long
   (MK2: 84 min for 563 fires). The next runs judge only new fires. A run continues on the next night if the night ends first.
-- **Manual threshold:** a value set by hand in Home Assistant gets a mark. The process does not change it.
-  To release it, set the same field to 0 ("automatic"). The help text under the field tells this (owner, 15/12).
-  Only a **different** value sets the mark: a value typed in Home Assistant (engrenagem → Advanced), or
-  `friday.set_setting` from a service call or an automation. Typing the same value again, or saving the Advanced form
-  with another field changed, sends nothing and sets no mark. A value within 0.005 of the current value counts as the
-  same (owner, 16/12).
-- At the v0.5.0 migration, existing thresholds count as automatic. The MK2 0.2 is not locked.
+- **Manual threshold:** a value set by hand stops the process for that word. Set it to 0 to release it.
+  The rules (what sets the mark, 2 decimals) are in [satellite-settings.md](../satellite-settings.md#wake-word-threshold-wakeword_name_sensitivity-pi-keys-limiar_palavra-and-limiar_palavra_manual).
+- The MK2 0.2 is not locked at the v0.5.0 migration.
 - **Notices** (push and Telegram, §4.3). The brake and "not judged" notices come from the VM and go to both. The notice that a threshold changed, and the one for too little room audio, come from the satellite: push only.
   Notice list:
   - the process changed a threshold (old, new, measured rate), sent by the Pi when it applies it;
@@ -155,34 +156,34 @@ cut is small.
     The VM measures it with leave-one-file-out over the enrolment files.
     The reference is the value that the VM stores at the ECAPA migration. Reason: the guided test set is not in production.
     At the migration point this value is about 35 %, so the limit is about 40 % (ECAPA threshold about 0.30).
-  - **Done (15/12):** each calibration keeps the ECAPA vectors of its TV windows in `calibration/<satellite>/<date>.json`. It keeps no audio. The VM keeps the last 10.
+  - **Done (15/12):** each calibration keeps the ECAPA vectors of its TV windows in `calibration/<satellite>/<YYYYMMDD-HHMMSS>.json`. It keeps no audio. The VM keeps the last 10.
   - Planned: the recompute. The limit is decided (above).
 - One threshold for each satellite, not one for each person. Reason: with little data, one shared value is more stable.
 
 ### 3.1 Conversation anchor
 
-**Done** (Task 12, v0.5.0). The reference lets the caller of a conversation continue it. It is useful for a voice that has no profile, for example a visitor.
+**Done** (Task 12, v0.5.0). The conversation anchor lets the caller of a conversation continue it. It is useful for a voice that has no profile, for example a visitor.
 
 Without it, the gate drops a follow-up turn that matches no profile.
 
 1. The gateway keeps the vector of each window that the gate scored in the first turn of the conversation.
-2. At each follow-up window, the gateway makes the reference. It is the mean of these vectors, with length 1.
-3. The gateway makes the reference only if all of these conditions are true:
+2. At each follow-up window, the gateway makes the anchor. It is the mean of these vectors, with length 1.
+3. The gateway makes the anchor only if all of these conditions are true:
    - the first turn has at least one scored window (this means at least 1.5 s of speech);
    - the Pi has stopped the first turn;
-   - the room report of the first turn is quiet (see the glossary): the floor is −50 dBFS or lower, and there is no music;
+   - the first turn is in a quiet room (Names);
    - the first turn was not cut and restarted by a new turn id.
-4. The gateway sends the reference with each window of a follow-up turn. The server compares the window with the profiles first.
-5. If no profile accepts the window, the server compares it with the reference. The window passes if the score is **0.25** or more. The server uses 0.25 or the gate threshold of the satellite, the higher one.
-6. A window that passes by the reference has the person `conversation`. The turn record shows this name. The profiles do not learn from it.
-7. The gateway holds the reference in memory only. It does not write it. It deletes it when the conversation ends or is cancelled.
+4. The gateway sends the anchor with each window of a follow-up turn. The server compares the window with the profiles first.
+5. If no profile accepts the window, the server compares it with the anchor. The window passes if the score is **0.25** or more. The server uses 0.25 or the gate threshold of the satellite, the higher one.
+6. A window that passes by the anchor has the person `conversation`. The turn record shows this name. The profiles do not learn from it.
+7. The gateway holds the anchor in memory only. It does not write it. It deletes it when the conversation ends or is cancelled.
 
-Rules for the first turn: a turn with a missing room report, a floor above −50 dBFS, or music never makes a reference. A TV that starts after "Friday" shows in the report of that turn. The turn is then not a source.
+Rules for the first turn: a turn that is not in a quiet room never makes an anchor. A TV that starts after "Friday" shows in the report of that turn. The turn is then not a source.
 
 **How the value 0.25 was chosen** (VM, 16/12, ECAPA, the 04/12 guided set).
 
-- **Second test (16/12, used).** Production makes a reference only from a quiet first turn. The test made 175 quiet references from the owner's enrolment windows (2–3 windows each). At 0.25 they accept 1.0 % of the TV windows (A3 2.2 %, BC 0.4 %). The profiles accept 4.9 % at 0.25. The rule is true at 0.20 also (3.3 %). The value is the gate threshold, 0.25, so the reference is never looser than the profiles.
-- **First test (16/12, replaced).** It used TV-on requests, which production never uses as a source. It gave 0.42. The table and notes below are from this first test. The rule is: on the 123 TV-only windows, the reference must take no more TV than the profiles take at the gate threshold 0.25.
+- **Second test (16/12, used).** Production makes a anchor only from a quiet first turn. The test made 175 quiet anchors from the owner's enrolment windows (2–3 windows each). At 0.25 they accept 1.0 % of the TV windows (A3 2.2 %, BC 0.4 %). The profiles accept 4.9 % at 0.25. The rule is true at 0.20 also (3.3 %). The value is the gate threshold, 0.25, so the anchor is never looser than the profiles.
+- **First test (16/12, replaced).** It used TV-on requests, which production never uses as a source. It gave 0.42. The table and notes below are from this first test. The rule is: on the 123 TV-only windows, the anchor must take no more TV than the profiles take at the gate threshold 0.25.
 
 | | TV accepted, all 123 windows | Session A3 (43 windows) | Session BC (80 windows) |
 |---|---|---|---|
@@ -191,13 +192,11 @@ Rules for the first turn: a turn with a missing room report, a floor above −50
 | Reference at 0.36 (smallest value that passes the pooled number alone) | 4.6 % | 12.1 % | 3.2 % |
 
 - 0.42 is the smallest step of 0.01 that passes in the pooled data and in each session.
-- The test makes one reference from each of 40 requests of the owner. It tests each reference against the TV windows of its own session.
-- **No request of the guided set was quiet.** The TV was on, and the floor was −36 to −48 dBFS, so the production rule of step 3 would refuse all of them. The test uses these TV-on requests as a hard case. A reference that includes the TV sound is nearer to the TV than a quiet one. Quiet references (made from the quiet enrolment recordings) accept 0.0–0.2 % of the TV windows at 0.36 and 0.42.
-- One reference can still take much more TV than the average. At 0.425 the worst of the 40 references took 37 % of the TV windows of its session. At 0.40 it took 49 % (a short request of one window). The quiet-room rule of step 3 protects against this.
-- Cost: at 0.42 the reference accepts about 40 % of the owner's windows of other requests of the same TV-on session. The profiles accept 85 % at 0.25. The reference is a support for a caller that has no profile. It does not replace the profiles.
-- The test has no data of a visitor, so it does not measure how well the reference keeps a visitor out.
-
-**Open:** the off-beam level of the TV (`OFFBEAM_TV_DB` in `voice_gate.py`) is not set. The report with the off-beam energy exists only since this release, so no log has it. The reference now uses the floor and the music flag. Task 13 must set the level from the first logs.
+- The test makes one anchor from each of 40 requests of the owner. It tests each anchor against the TV windows of its own session.
+- **No request of the guided set was quiet.** The TV was on, and the floor was −36 to −48 dBFS, so the production rule of step 3 would refuse all of them. The test uses these TV-on requests as a hard case. A anchor that includes the TV sound is nearer to the TV than a quiet one. Quiet anchors (made from the quiet enrolment recordings) accept 0.0–0.2 % of the TV windows at 0.36 and 0.42.
+- One anchor can still take much more TV than the average. At 0.425 the worst of the 40 anchors took 37 % of the TV windows of its session. At 0.40 it took 49 % (a short request of one window). The quiet-room rule of step 3 protects against this.
+- Cost: at 0.42 the anchor accepts about 40 % of the owner's windows of other requests of the same TV-on session. The profiles accept 85 % at 0.25. The anchor is a support for a caller that has no profile. It does not replace the profiles.
+- The test has no data of a visitor, so it does not measure how well the anchor keeps a visitor out.
 
 ## 4. AutoVoice Learning
 
@@ -232,7 +231,7 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 1. After a conversation, the gateway sends the turns that can teach a new voice. Conditions:
    - the wake word or the green button opened the conversation;
    - the conversation was not cancelled, and her answer was not cut by a new wake word in 2 s;
-   - the room report of the turn is quiet (floor −50 dBFS or lower, no music);
+   - the turn is in a quiet room (Names);
    - no window of the turn was accepted by an enrolled person.
    A turn is 15 s or shorter (the gateway cuts it). The gateway sends at most 6 turns of one conversation.
 2. The VM makes the window vectors and deletes the audio. It keeps a turn only if:
@@ -246,7 +245,7 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 5. Each night the VM makes the profile again from its group. A learned voice does not learn from everyday turns.
    Growth of learned voices is deferred: see [learned-voice-growth.md](../evolution/learned-voice-growth.md).
 6. **Learned-voice threshold 0.40** (owner, 17/12). The gate accepts a window as `voz_N` only at cosine 0.40 or more.
-   The gate threshold of the enrolled profiles (0.25) and the conversation reference (0.25) do not change.
+   The gate threshold of the enrolled profiles (0.25) and the conversation anchor (0.25) do not change.
    Reason (far-field test, 17/12): at 0.40 a learned voice accepts its own speaker 89–99 % (also with TV at 5 dB SNR).
    It accepts 11 % of other speakers and 1.6 % of TV windows. At 0.25: 83 % of other speakers and 26 % of TV windows.
 7. When a person does the guided enrolment, a matching learned voice (cosine ≥ gate threshold + 0.1) joins that person.
@@ -332,8 +331,17 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 - A lower wake word threshold opens more conversations with the TV. The rules of 4.2 (quiet room, one voice, nobody
   enrolled) keep these out of the learned voices. The check after one alpha week confirms it with real turns.
 
-## 6. Open items
+## 6. Logs
 
-- Test of AutoVoice Learning with the owner's voice over all MK2 history (5 runs). After v0.5.0.
-- Reverberation (C50) is not measured. The Brouhaha model needs an access token from the owner.
-- AS-norm with a real external cohort (VoxCeleb) is not tested.
+| Log | What it holds |
+|---|---|
+| Gateway line `turn [<session>] id=<n> source=<s> prob=<p\|-> call_ms=<ms\|-> silence_s=<x\|-> delay_ms=<ms\|->` | One line for each end of turn (§1). `source` is the reason. `delay_ms` = the silence that the Pi saw at the latest candidate, plus the time since it arrived. A value with no candidate is `-`. |
+| `/srv/friday/state/voice-decisions/decisions.ndjson` | The decision log (§4.4). |
+
+## 7. Open items
+
+1. **The TV level of the off-beam energy is not set** (`OFFBEAM_TV_DB` in `voice_gate.py`). The quiet room uses only the floor and the music flag.
+   The room report has the off-beam energy only since v0.5.0, so no log has it yet. Task 13 must set the level from the first logs.
+2. **Test of AutoVoice Learning with the owner's voice over all MK2 history** (5 runs). After v0.5.0.
+3. **Reverberation (C50) is not measured.** The Brouhaha model needs an access token from the owner.
+4. **AS-norm with a real external cohort (VoxCeleb) is not tested.**

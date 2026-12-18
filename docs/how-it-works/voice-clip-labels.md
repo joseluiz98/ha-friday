@@ -31,7 +31,7 @@ Plan and all choices: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-iden
 | `gate` | The audio that VoiceAnchor dropped or cut. The gateway keeps it for 7 days. These clips have no satellite. |
 | `session` | Guided sessions and Echo comparison sessions. The folder is empty at the start. |
 
-- The list is newest first. It holds 200 clips at most.
+- The list is newest first. The page asks for the newest 200 clips.
 - A clip has an opaque id. The server never makes a path from an id. It lists the sources again and serves the file that it found.
 - The server serves the audio as it is on disk. It does not convert it.
 - The context files are not clips. The page plays them only from their own clip (§2).

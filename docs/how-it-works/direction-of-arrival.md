@@ -3,7 +3,7 @@
 This page tells every part of the satellite that uses the direction of sound (owner, 17/12). The parts are wake
 direction, beam lock, listen direction, two-beam listening, TV direction, re-aim and the direction data in the room report.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 17/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.
 Code: `satellite/program/doa.py`, `satellite/program/friday_satelite.py`, `satellite/program/xvf_link.py`.
 Specs: `docs/superpowers/specs/2026-11-17-xvf3800-support-design.md`, `2026-11-26-two-beam-listening-design.md`,
@@ -51,10 +51,10 @@ Limits:
 | Mode | Lock starts | Release |
 |---|---|---|
 | One beam (v0) | At the wake word, if §1 passes. | When her first answer ends, at conversation close, on error, or at 90 s. |
-| Two-beam (MK2 since 28/11) | At the wake word, if §1 passes. | At conversation close, or on error. Each caller turn restarts the 90 s limit. |
+| Two-beam (MK2 since 28/11) | At the wake word, if §1 passes. | At conversation close, on error, or 90 s after the last caller turn started. |
 
 - In two-beam mode a lock lasts the whole conversation. MK2 measured: median 10.4 s, 90th percentile 25.4 s, maximum 136 s.
-- In two-beam mode the "Beam lock" switch has no effect.
+- In two-beam mode the "Beam lock" switch has no effect ([settings](../satellite-settings.md#two-beam-listening-two_beam_listening-and-six-related-keys)).
 - A wrong lock in two-beam mode costs the whole conversation.
 
 ## 3. Listen direction (θL)
@@ -64,13 +64,14 @@ Limits:
 - θL comes from the wake directions of the last 7 days.
 - At idle the focused beams show θL, not the caller. Only the free beam is evidence of the caller at the wake word.
 - MK2 measured (07/12 to 17/12): locked callers were a median of 39° from θL. 56% were more than 30° from θL. θL moved from 185° to 155° in one week.
-- θL is not a lock target. A lock on θL when there are too few readings was tested and taken out of v0.5.0 (owner, 17/12). See §9.
+- θL is not a lock target. A lock on θL when there are too few readings was tested and taken out of v0.5.0 (owner, 17/12). See §9, item 1.
 
 ## 4. TV direction and TV sector
 
 **Done in the code. Not active on the MK2.**
 
-- With a TV direction, beam B points at the TV. A wake direction in the TV sector causes one more try with the TV excluded.
+- With a TV direction, beam B points at the TV. If the readings give no wake direction, the satellite tries one more time without the readings in the TV sector.
+- A wake direction inside the TV sector still locks there. There is no retry for it.
 - A re-aim into the TV sector is refused.
 - On the MK2, `tv_azimuth_deg` was empty from 18/11 to 17/12. "Learn TV direction" ran one time (29/11) and stopped: it needs 40 frames and it got 16.
 - Then no part of the TV protection works on the MK2.
@@ -81,7 +82,8 @@ Limits:
 
 **Done.** Beam A can move after her answer, before the next caller turn.
 
-- The satellite re-aims if 3 of 4 polls are within ±20° of each other and 30° or more from beam A.
+- The satellite takes the last 4 polls with speech energy in 0.6 s. It needs 3 or more.
+- It re-aims if each poll is within 20° of their circular mean, and the mean is 30° or more from beam A.
 - MK2 measured: 31 re-aims. 29 used the minimum of 3 polls (about 0.5 s). With the TV on, 9 of 19 went to the TV or door sector. Only 8 of 31 had a caller turn on the new beam after them.
 
 ## 6. Two-beam listening (MK2)
@@ -99,8 +101,8 @@ Limits:
 
 **Done.** The Pi sends a room report with each turn ([voice document §3.1](voice-turns-and-identity.md#31-conversation-anchor)). It holds the off-beam energy: the speech energy that does not come from the locked beam.
 
-- The VM uses it for "quiet room" ([voice document, Names](voice-turns-and-identity.md#names)).
-- The TV level of the off-beam energy (`OFFBEAM_TV_DB` in `voice_gate.py`) is not set. The VM uses the floor and the music flag.
+- The VM uses the room report for "quiet room" ([voice document, Names](voice-turns-and-identity.md#names)).
+- The VM does not use the off-beam energy yet: its TV level is not set ([voice document, Open items](voice-turns-and-identity.md#7-open-items)).
 
 ## 8. Logs
 
@@ -129,13 +131,8 @@ Summary of a conversation with no lock (`pi_unlocked`, 17/12):
 
 ## 9. Open items
 
-1. **Build the beam lock again from the literature** (owner, 17/12). The literature chooses the beam during each utterance and does not lock it for a full request. The analysis in the research folder compares each source with this code.
-2. **Evaluate the TV sector again** (owner, 17/12). Compare our TV direction learning (and PR #66) with the literature.
-   Amazon learns all sources from how often each beam wins. It tells media from people because media does not move.
-3. **Lock on θL when there are too few readings.** Not in v0.5.0. The work is kept on branch `feat/doa-lock-fallback` (owner, 17/12). Measured risk: it would act on about 46% of wake words with a target that is a median of 39° from the caller.
-4. **Re-aim or release during the request.** Not in the code. If it is added:
-   - release to factory auto-select (not re-aim);
-   - require 5 or more polls over 1 s or more while the Pi detects speech;
-   - use it only with a TV direction.
-5. **Why the free beam gives fewer than 3 readings on 46% of wake words.** A 2.0 s window gives 3 readings on only 25 of 159.
+1. **Beam lock, re-aim and TV sector built again from the literature.** Deferred (owner, 17/12).
+   The proposal, the lock on θL (branch `feat/doa-lock-fallback`) and the open points are in
+   [evolution/doa-beam-lock-rebuild.md](../evolution/doa-beam-lock-rebuild.md).
+2. **Why the free beam gives fewer than 3 readings on 46% of wake words.** A 2.0 s window gives 3 readings on only 25 of 159.
    The `poll_log` of §8 (since 17/12) shows where each poll fell.
