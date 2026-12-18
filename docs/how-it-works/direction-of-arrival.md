@@ -3,7 +3,7 @@
 This page tells every part of the satellite that uses the direction of sound (owner, 17/12). The parts are wake
 direction, beam lock, listen direction, two-beam listening, TV direction, re-aim and the direction data in the room report.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 17/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.
 Code: `satellite/program/doa.py`, `satellite/program/friday_satelite.py`, `satellite/program/xvf_link.py`.
 Specs: `docs/superpowers/specs/2026-11-17-xvf3800-support-design.md`, `2026-11-26-two-beam-listening-design.md`,
@@ -64,7 +64,7 @@ Limits:
 - θL comes from the wake directions of the last 7 days.
 - At idle the focused beams show θL, not the caller. Only the free beam is evidence of the caller at the wake word.
 - MK2 measured (07/12 to 17/12): locked callers were a median of 39° from θL. 56% were more than 30° from θL. θL moved from 185° to 155° in one week.
-- θL is not a lock target. A lock on θL when there are too few readings was tested and taken out of v0.5.0 (owner, 17/12). See §9.
+- θL is not a lock target. A lock on θL when there are too few readings was tested and taken out of v0.5.0 (owner, 17/12). See §9, item 1.
 
 ## 4. TV direction and TV sector
 
@@ -129,13 +129,8 @@ Summary of a conversation with no lock (`pi_unlocked`, 17/12):
 
 ## 9. Open items
 
-1. **Build the beam lock again from the literature** (owner, 17/12). The literature chooses the beam during each utterance and does not lock it for a full request. The analysis in the research folder compares each source with this code.
-2. **Evaluate the TV sector again** (owner, 17/12). Compare our TV direction learning (and PR #66) with the literature.
-   Amazon learns all sources from how often each beam wins. It tells media from people because media does not move.
-3. **Lock on θL when there are too few readings.** Not in v0.5.0. The work is kept on branch `feat/doa-lock-fallback` (owner, 17/12). Measured risk: it would act on about 46% of wake words with a target that is a median of 39° from the caller.
-4. **Re-aim or release during the request.** Not in the code. If it is added:
-   - release to factory auto-select (not re-aim);
-   - require 5 or more polls over 1 s or more while the Pi detects speech;
-   - use it only with a TV direction.
-5. **Why the free beam gives fewer than 3 readings on 46% of wake words.** A 2.0 s window gives 3 readings on only 25 of 159.
+1. **Beam lock, re-aim and TV sector built again from the literature.** Deferred (owner, 17/12).
+   The proposal, the lock on θL (branch `feat/doa-lock-fallback`) and the open points are in
+   [evolution/doa-beam-lock-rebuild.md](../evolution/doa-beam-lock-rebuild.md).
+2. **Why the free beam gives fewer than 3 readings on 46% of wake words.** A 2.0 s window gives 3 readings on only 25 of 159.
    The `poll_log` of §8 (since 17/12) shows where each poll fell.
