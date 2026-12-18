@@ -1,6 +1,8 @@
 # Voice turns and voice identity
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 16/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 17/12/2026.
+Code: `voice_gateway/turn_session.py`, `agents/server/friday_server_agent/speaker_gate.py`,
+`agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`.
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`.
 Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-identity.md` (Progress log).
 
@@ -10,7 +12,7 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 |---|---|
 | Wake word | "Friday" or "Sexta-feira". It opens a conversation. |
 | Wake word threshold | The score that the wake word model must reach on the Pi. One value for each word on each satellite. |
-| Verifier (WakeSense) | The second check of the wake word on the Pi. The voice learning program trains it. |
+| Verifier (WakeSense) | The second check of the wake word on the Pi. The voice learning program makes it. |
 | Turn | One request of a person, from its start to its end. |
 | Grace | The time after the wake word when the system waits for the request to start. |
 | Turn arbiter | The VM part that decides the end of a turn. |
@@ -59,8 +61,8 @@ The process is active in v0.5.0 (owner, 15/12).
 4. **Done. Judge** (owner, 15/12). For each fire, the local Whisper **medium** encodes −1.5 s to +0.5 s around the fire.
    The decoder gives the sum of the log-probabilities of the spoken forms of the word ("Friday", " Friday"), with no
    prompt. A fire at or above the cut of the word is a call. The VM writes no text.
-   - Cut for "Friday": **−8.41**. Chosen on the owner's labelled clips of 14/12 (75 calls, 31 TV or no-word):
-     leave-one-out 72/75 calls kept, 30/31 TV rejected; on the whole set 70/75 and 31/31.
+   - Cut for "Friday": **−8.41**. Chosen on the owner's labelled clips of 14/12 (75 calls, 31 TV or no-word).
+     Leave-one-out: 72/75 calls kept, 30/31 TV rejected. On the whole set: 70/75 and 31/31.
    - "Sexta-feira" has no labelled clips. Its score is kept, but it has no cut. The rule does not run for that word:
      the threshold stays, and the VM sends one notice (owner, 15/12).
 5. **Done.** The VM counts, for each threshold, the fires per hour that are not calls, and the calls that still wake.
@@ -68,10 +70,10 @@ The process is active in v0.5.0 (owner, 15/12).
 6. **Done. Rule** (owner, 15/12), on the VM:
    - Start from the lowest threshold of `0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7`.
    - Go up only while the fires per hour without the word are above **0.03**, and only as far as necessary.
-   - **Brake:** never go above the highest threshold that still wakes **95%** of the calls that the judge found
-     (owner, 16/12; it was 90% on 15/12).
-   - If the target is above the brake, stop at the brake and send one notice: the TV fires are above the target,
-     and a higher threshold would lose calls.
+   - **Brake:** do not go above the highest threshold that still wakes **95%** of the calls that the judge found.
+     The brake is 95% since 16/12 (owner). It was 90% on 15/12.
+   - If the target is above the brake, stop at the brake and send one notice.
+     The notice says: the TV fires are above the target, and a higher threshold would lose calls.
 7. **Done.** At the next voice learning, the Pi applies the threshold of the last result. The approval criteria of the
    voice learning are checked at that threshold. The Pi always writes the threshold with 2 decimals, the step of the
    field in Home Assistant (owner, 16/12).
@@ -93,18 +95,19 @@ Conditions:
   Notice list:
   - the process changed a threshold (old, new, measured rate), sent by the Pi when it applies it;
   - once when there is less than 34 h of ambient;
-  - `wake_threshold_braked`: once each time the rule stops at the brake, again only after a night without the brake;
-    it names the satellite (the room the Pi sends with the upload; the satellite id when the Pi has no room) (owner, 16/12);
+  - `wake_threshold_braked`: once each time the rule stops at the brake.
+    It comes again only after a night without the brake.
+    It names the satellite: the room the Pi sends with the upload, or the satellite id when the Pi has no room (owner, 16/12);
   - `wake_threshold_not_judged`: once for a word with no validated cut.
   - No notice when the value does not change (owner, 15/12).
-- **Decision log:** each night, each satellite and word writes one line (process `wake_threshold`, 4.4), with the
-  proposed value, the rate, the calls, the calls woken and the reason. "Applied" is false: the Pi applies it at the
+- **Decision log:** each night, each satellite and word writes one line (process `wake_threshold`, 4.4).
+  The line has the proposed value, the rate, the calls, the calls woken and the reason. "Applied" is false: the Pi applies it at the
   next voice learning.
 
 Measured (VM, 15/12):
 
-- Owner's labelled clips of 14/12 (75 calls, 31 TV or no-word): transcription with Whisper medium found 58/75 calls;
-  the judge keeps 72/75 (leave-one-out) and rejects 30/31 TV. The short crop alone found 54–60/75. The live
+- Owner's labelled clips of 14/12 (75 calls, 31 TV or no-word). Transcription with Whisper medium found 58/75 calls.
+  The judge keeps 72/75 (leave-one-out) and rejects 30/31 TV. The short crop alone found 54–60/75. The live
   conversation log confirms 43/75 calls, and it cannot label fires that did not open a conversation.
 - Calls that still wake, labelled calls at entry 0.2: 0.2 → 69/75, 0.3 → 50, 0.4 → 29, 0.5 → 20, 0.6 → 14.
   Second resident (7 calls): 7, 4, 2, 1, 0.
@@ -114,8 +117,8 @@ Measured (VM, 15/12):
   - Calls that still wake: 0.2 → 527 (99.8%), 0.25 → 497 (94%), 0.3 → 469 (89%), 0.4 → 403, 0.5 → 345.
   - The target (0.03 per hour) needs 0.5. With the 95% brake (16/12) the brake is 0.2. The rule gives **0.2**
     (0.108 per hour), with the brake notice. With the 90% brake of 15/12 it gave 0.25. Not applied anywhere on 16/12.
-  - The calls of the night are fires at 0.2 or more, so the brake measured here is less strict than the labelled clips
-    show (0.3 wakes 89% of these calls but 67% of the labelled calls).
+  - The calls of the night are fires at 0.2 or more. So the brake measured here is less strict than the labelled clips show.
+    0.3 wakes 89% of these calls but 67% of the labelled calls.
 
 Known limit: the judge was chosen on 106 clips of one satellite. The margin between the highest TV clip (−8.89) and the
 cut is small.
@@ -190,7 +193,7 @@ Rules for the first turn: a turn with a missing room report, a floor above −50
 - 0.42 is the smallest step of 0.01 that passes in the pooled data and in each session.
 - The test makes one reference from each of 40 requests of the owner. It tests each reference against the TV windows of its own session.
 - **No request of the guided set was quiet.** The TV was on, and the floor was −36 to −48 dBFS, so the production rule of step 3 would refuse all of them. The test uses these TV-on requests as a hard case. A reference that includes the TV sound is nearer to the TV than a quiet one. Quiet references (made from the quiet enrolment recordings) accept 0.0–0.2 % of the TV windows at 0.36 and 0.42.
-- One reference can still take much more TV than the average. At 0.425 the worst of the 40 references took 37 % of the TV windows of its session, and 49 % at 0.40 (a short request of one window). The quiet-room rule of step 3 protects against this.
+- One reference can still take much more TV than the average. At 0.425 the worst of the 40 references took 37 % of the TV windows of its session. At 0.40 it took 49 % (a short request of one window). The quiet-room rule of step 3 protects against this.
 - Cost: at 0.42 the reference accepts about 40 % of the owner's windows of other requests of the same TV-on session. The profiles accept 85 % at 0.25. The reference is a support for a caller that has no profile. It does not replace the profiles.
 - The test has no data of a visitor, so it does not measure how well the reference keeps a visitor out.
 
@@ -244,8 +247,8 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
    Growth of learned voices is deferred: see [learned-voice-growth.md](../evolution/learned-voice-growth.md).
 6. **Learned-voice threshold 0.40** (owner, 17/12). The gate accepts a window as `voz_N` only at cosine 0.40 or more.
    The gate threshold of the enrolled profiles (0.25) and the conversation reference (0.25) do not change.
-   Reason (far-field test, 17/12): at 0.40 a learned voice accepts its own speaker 89–99 % (also with TV at 5 dB SNR),
-   11 % of other speakers and 1.6 % of TV windows. At 0.25: 83 % of other speakers and 26 % of TV windows.
+   Reason (far-field test, 17/12): at 0.40 a learned voice accepts its own speaker 89–99 % (also with TV at 5 dB SNR).
+   It accepts 11 % of other speakers and 1.6 % of TV windows. At 0.25: 83 % of other speakers and 26 % of TV windows.
 7. When a person does the guided enrolment, a matching learned voice (cosine ≥ gate threshold + 0.1) joins that person.
    The VM deletes the learned profile and the windows that match the person at 0.35 or more.
 8. A learned voice with no match for 30 days is deleted. Windows older than 30 days are deleted. The system keeps no audio.
@@ -285,8 +288,12 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
   The notice is not sent again.
 - The same limits as the push apply: one notice of a kind per hour, with a count when the same kind came again.
 - Telegram goes out only while Home Assistant is connected, because it follows the push.
-- Naming order for a notice from the VM about a satellite: the room the satellite sent, then the name the owner gave the
-  device in Home Assistant (`name_by_user`), then the satellite id. The integration copies that name into
+- Naming order for a notice from the VM about a satellite:
+  1. the room the satellite sent;
+  2. the name the owner gave the device in Home Assistant (`name_by_user`);
+  3. the satellite id.
+
+  The integration copies the name of item 2 into
   `satellites.json`, and the VM reads it from the bot's copy of the file. This applies to the calibration notices, the
   wake word brake notices, the learned-voice notices and `voice_gate_fail_open`.
 - Notices that the satellites send on their own do not pass through the VM. They have push only. They name the room, or
@@ -307,8 +314,9 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
   - `gate_threshold`: each calibration, applied or refused.
   - `wake_threshold`: one line each night for each satellite and word with an uploaded verifier (§2). Proposed value,
     not applied: the Pi applies it at the next voice learning.
-  - `learned_voice`: one line each night for each satellite with collected windows (windows, voices learned, removed,
-    groups stopped because they are an enrolled person, groups almost learned), and one line for each merge at enrolment.
+  - `learned_voice`: one line each night for each satellite with collected windows. The line has the windows, voices
+    learned, voices removed, groups stopped because they are an enrolled person, and groups almost learned.
+    One more line for each merge at enrolment.
 - Planned: `gate_threshold` for the nightly recompute.
 - **Watchdog.** If a nightly process writes no line for **3 days**, the VM sends one notice `voice_process_stale`.
   It sends again only after the process writes a new line. Reason: one missed night is normal (restart, update). Three are a stopped process.
@@ -317,10 +325,12 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 
 ## 5. How the two thresholds interact
 
+**Done.** The two thresholds do not depend on each other.
+
 - The wake word threshold (Pi) and the gate threshold (VM) are independent. One does not change the other.
 - AutoVoice Learning changes profiles. It does not change the wake word threshold.
 - A lower wake word threshold opens more conversations with the TV. The rules of 4.2 (quiet room, one voice, nobody
-  enrolled) keep these out of the learned voices; the check after one alpha week confirms it with real turns.
+  enrolled) keep these out of the learned voices. The check after one alpha week confirms it with real turns.
 
 ## 6. Open items
 

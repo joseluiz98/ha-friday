@@ -5,4 +5,6 @@
   the release? The answers go into `docs/release-notes/v<manifest version>.md` (`Breaking changes`,
   `Behaviour changes`, `House side`). Check with `python3 scripts/public_surface.py`.
 - Nothing is edited in production; merge and tag only after the owner's OK.
+- **How it works:** every change to how F.R.I.D.A.Y. behaves updates its subject page in `docs/how-it-works/` in the same
+  PR, with the skill `writing-friday-how-it-works`. `scripts/test-all.sh` checks the pages (`scripts/check_how_it_works.py`).
 - Tests: `bash scripts/test-all.sh`.
