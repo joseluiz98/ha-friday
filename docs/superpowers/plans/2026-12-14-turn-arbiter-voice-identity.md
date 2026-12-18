@@ -102,11 +102,11 @@ ECAPA (ONNX), `livekit-agents` + `livekit-local-inference`, Silero VAD 6.2, Home
 - [x] **Step 2: Write failing tests** in `test_gemini_version_paths.py`, one per audited branch, with a fake websocket
   that records the setup message: for `gemini-3.8-*` and `gemini-4-live` the setup carries the 3.x-path fields
   (activity handling with VAD disabled, audio formats, context compression, session resumption) and not the 2.5 ones.
-- [x] **Step 3:** Upgrade the pin and the lock; port private attributes our code uses (list each in the audit doc,
+- [x] (replaced: no release takes the 3.x path for 4, so the pin stays on 1.12.0 and `gemini_compat.py` subclasses it) **Step 3:** Upgrade the pin and the lock; port private attributes our code uses (list each in the audit doc,
   with the new name or the replacement). Add `gemini_compat.py` only if needed.
 - [x] **Step 4:** Run the voice gateway suite in the friday image (the `voice gateway` step of `scripts/test-all.sh`).
   Expected: all pass, new tests included.
-- [x] **Step 5:** Commit `build(image): upgrade Pipecat for Gemini 4 Live`.
+- [x] **Step 5:** Commit (b770090, `build(voice): route Gemini 4 Live through Pipecat's 3.x path`).
 
 ### Task 2b: Image installs the voice gateway lock (model: sonnet) — DONE 1c13709
 
