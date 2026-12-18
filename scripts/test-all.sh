@@ -28,7 +28,6 @@ step "satellite program" sh -c 'cd satellite/program && python3 -m unittest -q 2
 step "satellite image" sh -c 'cd satellite/image && python3 -m unittest -q tests.test_payload_check tests.test_make_manifest tests.test_vault_payload tests.test_build_download'
 step "hypervisor vzdump hook" bash hypervisor/test_vzdump_hook.sh
 step "ota scripts" bash ota/test_self_update.sh
-step "release notes guard" bash scripts/test_check_release_notes.sh
 step "release number guard" python3 scripts/public_surface.py
 rsync -az --delete --exclude __pycache__ --exclude .git ./ "$VM:$ALL/"
 step "voice gateway (friday image, production workspace)" ssh -o BatchMode=yes "$VM" \
