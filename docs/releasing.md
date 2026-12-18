@@ -26,8 +26,8 @@ numbers. The release version only says what the owner can expect.
 - **A step the maintainer does in the house** outside the release (a package, a brain fact, a one-time script) does
   not bump the number and is listed under `## House side`. If the owner has to do it, it is breaking.
 
-`scripts/public_surface.py` enforces what can be read from the sources (CI `release-notes` job and
-`scripts/test-all.sh`). It does not see names built at run time, behaviour changes or house steps: those are the
+`scripts/public_surface.py` enforces what can be read from the sources (the CI `release-notes` job on each PR,
+and `scripts/test-all.sh`). It does not see names built at run time, behaviour changes or house steps: those are the
 author's and the reviewer's check on every PR.
 
 ## Which number to bump
