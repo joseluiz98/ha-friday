@@ -93,6 +93,9 @@ def check(path):
 
 
 def main(paths):
+    if not paths:
+        print("no page found: give the pages, or run it from the repo (scripts/check_how_it_works.py)")
+        return 2
     bad = 0
     for p in paths:
         fails = check(p)
