@@ -20,6 +20,7 @@ from friday_agent_core.notices import KINDS
 VERSION = _version.installed_version(_version.FILE)
 WHISPER_DEFAULT_DB = 5.5
 DUCK_DEFAULT = 15
+DUCK_MAX = 50  # 17/12: the ducking level's maximum, the same on every board; the Pi clamp (MUSIC_DUCK_MAX) is the same
 FOLLOW_UP_DEFAULT = 5
 INT_KEYS = {"ducking_level", "alarm_volume", "follow_up_window", "continuous_speech_limit", "xvf_sys_delay",
             "turn_ceiling", "tv_azimuth", "tv_elevation"}
@@ -100,7 +101,7 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
            category=c, mode="box", icon="mdi:timer-sand", hidden=True),
         # 11/11: ducking and its level stay on the device page; only the restore delay is engineering
         _d("ducking", "switch", "Music ducking", category=c, icon="mdi:music-note-minus"),
-        _d("ducking_level", "number", "Ducking level", min=1, max=25, step=1, unit="%", category=c, mode="box"),
+        _d("ducking_level", "number", "Ducking level", min=1, max=DUCK_MAX, step=1, unit="%", category=c, mode="box"),
         _d("ducking_restore", "number", "Ducking restore delay", min=0, max=10, step=0.5, unit="s",
            category=c, mode="box", hidden=True),
         _d("voice_enabled", "switch", "Voice Program", category=c, icon="mdi:account-voice"),

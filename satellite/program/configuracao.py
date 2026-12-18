@@ -3,6 +3,10 @@ import datetime, json, os, re, secrets, tempfile
 
 import escala
 
+# 17/12 (dono): teto do ducking da música, % do controle `Music` enquanto se fala. Igual em toda placa. O mesmo número
+# está em agents/satellite/.../capabilities.py (DUCK_MAX): o teste test_ducking_level_cap_is_the_programs_cap confere.
+MUSIC_DUCK_MAX = 50
+
 PADROES = {
     "espera_inicial_s": 4, "continuacao_s": 5, "cerebro_fim_s": 8, "espera_resposta_s": 8, "limiar_palavra": 0.5,
     "limiar_voz_palavra": 0.6,  # a palavra só vale com voz humana junto (VAD); 0 desliga
@@ -34,7 +38,7 @@ PADROES = {
     # como sussurro e o detector de fim de fala ouve com `quiet_gain_db` a mais (0 = sem ganho). None desliga a regra
     # do sussurro (vale como antes) e o ganho
     "quiet_floor_dbfs": -50.0, "quiet_gain_db": 12.0,
-    # spec 2026-10-21 §6.2/§11: ducking da música (% do controle `Music` enquanto se fala; 0–25) e quanto
+    # spec 2026-10-21 §6.2/§11: ducking da música (% do controle `Music` enquanto se fala; 0–MUSIC_DUCK_MAX) e quanto
     # esperar depois do fim da conversa/alerta para a música voltar a 100%
     "music_duck_percent": 15, "music_restore_s": 1.0,
     # spec 2026-10-29: agente local que recebe eventos (ativação, config, conversa); None desliga
@@ -98,7 +102,7 @@ _REGRAS = {
     "verificador": ((str, type(None)), 1, 200), "limiar_verificador": ((int, float), 0.05, 0.99),
     "whisper_min_ratio_db": ((int, float, type(None)), -10, 40),
     "quiet_floor_dbfs": ((int, float, type(None)), -90, -20), "quiet_gain_db": ((int, float), 0, 24),
-    "music_duck_percent": ((int,), 0, 25), "music_restore_s": ((int, float), 0, 10),
+    "music_duck_percent": ((int,), 0, MUSIC_DUCK_MAX), "music_restore_s": ((int, float), 0, 10),
     "agente_url": ((str, type(None)), 1, 200),
     "mudo": ((bool,), None, None), "sons_turno": ((bool,), None, None), "xvf_sys_delay": ((int,), 0, 256), "beam_lock": ((bool,), None, None),
     "xvf_conversa_canal0": ((bool,), None, None),
@@ -247,6 +251,14 @@ def exigir_endereco(cfg: dict, casa: str = CASA) -> None:
             f"endereco_friday ausente: grave-o em {casa} (a imagem o escreve no build) ou no config.json")
 
 
+def _duck_valido(valor) -> int:
+    """Valor guardado do ducking: acima do teto vira o teto (build com teto maior, arquivo editado à mão); abaixo de 0
+    vira 0 (desligado); lixo vira o padrão. `carregar` não validava nada disto e o ducker aceita qualquer número."""
+    if isinstance(valor, bool) or not isinstance(valor, int):
+        return PADROES["music_duck_percent"]
+    return max(0, min(valor, MUSIC_DUCK_MAX))
+
+
 def carregar(caminho: str, casa: str = CASA) -> dict:
     cfg = dict(PADROES)
     da_casa = _casa(casa)
@@ -259,6 +271,7 @@ def carregar(caminho: str, casa: str = CASA) -> dict:
         # sons: mescla, senão um config.json antigo (só inicio/fim/erro) apagaria os sons novos
         cfg["sons"] = dict(PADROES["sons"], **(gravado.get("sons") or {}))
     _par_volume(cfg, pct_efetivo(cfg))
+    cfg["music_duck_percent"] = _duck_valido(cfg.get("music_duck_percent"))
     if not cfg.get("senha_porta_local"):
         cfg["senha_porta_local"] = secrets.token_urlsafe(32)
         gravar(caminho, cfg)

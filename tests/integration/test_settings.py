@@ -11,7 +11,7 @@ def _caps():
     return [
         d("volume", "number", "Volume", min=0, max=100, step=1),
         d("ducking", "switch", "Ducking", hidden=True),
-        d("ducking_level", "number", "Level", min=1, max=25, step=1, hidden=True),
+        d("ducking_level", "number", "Level", min=1, max=50, step=1, hidden=True),
         d("ducking_restore", "number", "Restore", min=0, max=10, step=0.5, hidden=True),
         d("continuous_speech_limit", "number", "Cutoff", min=0, max=120, step=5, hidden=True),
         d("wakeword_friday_mode", "select", "M", options=["active", "shadow", "off"], hidden=True),
