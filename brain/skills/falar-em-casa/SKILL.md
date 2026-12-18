@@ -34,7 +34,7 @@ O resultado vem em JSON, no campo `resultado`:
 | `sem_satelite` | O satélite não respondeu (fora do ar). |
 | `erro` | Pedido inválido ou o bot da voz fora do ar; o campo `erro` diz qual. |
 
-Regra do {DONO} (12/10/2026), para avisos entregues por este script: quando o resultado não é `entregue` nem `falado`, a
+Regra do {DONO} (12/10/2026), para avisos entregues por este script: quando o resultado não é `entregue`, a
 mesma mensagem vai pelo Telegram dele (ele é o único usuário do Telegram). Lembretes agendados com o `delivery` descrito no
 `AGENTS.md` já chegam pelo Telegram em todos os casos.
 

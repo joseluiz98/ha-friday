@@ -26,8 +26,8 @@ class Entrega:
 
 def resultado_da_entrega(e: Entrega) -> str:
     """`entregue`: alguém respondeu depois da fala. 18/12: um lembrete falado fecha a conversa logo depois da fala (como
-    o toque de um timer) e ninguém tem como responder; o resultado é `falado`, para a regra do Telegram do cérebro
-    não duplicar todo lembrete falado. Aviso e aprendizagem seguem `entregue`/`nao_entregue`."""
+    o toque de um timer) e ninguém tem como responder; o resultado é `falado`, que o cérebro também copia no Telegram
+    (dono, 18/12: recebe fora de casa ou de fones). Aviso e aprendizagem seguem `entregue`/`nao_entregue`."""
     if e.atendida_:
         return "entregue"
     return "falado" if e.tipo == "lembrete" and e.falada_ else "nao_entregue"
