@@ -2,7 +2,7 @@
 
 This page tells how a person labels short voice clips, and where the labels go.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 17/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
 Code: `agents/server/friday_server_agent/labels.py`, `custom_components/friday/labels_panel.py`,
 `custom_components/friday/frontend/friday-labels.js`, `custom_components/friday/frontend/labels-format.js`.
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md` (Part 8).
@@ -83,13 +83,12 @@ Rules:
 
 - The line has the clip id, the four answers, who labelled and when. It has no audio and no text.
 - The VM never changes or deletes a line.
+- **Done** (owner, 18/12). The daily essentials copy (`server/essentials/essentials_backup.sh`) includes `labels.ndjson`. It copies only that file.
 - Only the integration token can read clips or write labels. The token stays in Home Assistant.
 
 ## 5. Open items
 
 1. **No part of the system reads the labels yet.** The spec says that the labels feed the measurement scripts (Part 8).
    The wake word judge, VoiceAnchor and "was it for her" do not use them in v0.5.0.
-2. **The labels are not in the daily essentials copy.** `server/essentials/essentials_backup.sh` does not copy
-   `/srv/friday/state/labels/`. A lost VM disk loses the labels. Found on 17/12. Owner decision open.
-3. **The page was not seen in a browser before the alpha.** The tests check the helpers and one render. The promotion
+2. **The page was not seen in a browser before the alpha.** The tests check the helpers and one render. The promotion
    gate of `docs/release-notes/v0.5.0.md` has the check by eye.

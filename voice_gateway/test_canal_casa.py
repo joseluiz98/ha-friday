@@ -38,8 +38,9 @@ class Deps:
         self.registros.append(linha)
 
 
-async def simular_satelite(deps, atender=True, conectar=True, atraso=0.05):
-    """O que o bot faz quando a Pi abre a conversa de entrega."""
+async def simular_satelite(deps, atender=True, conectar=True, atraso=0.05, falar=True):
+    """O que o bot faz quando a Pi abre a conversa de entrega: ela fala (`falar`), alguém responde (`atender`) e a
+    conversa termina."""
     for _ in range(200):  # até 2 s: se o bot não criou a entrega (ex.: "fora de casa"), não há o que simular
         if deps.entregas.ativas():
             break
@@ -51,6 +52,8 @@ async def simular_satelite(deps, atender=True, conectar=True, atraso=0.05):
     if conectar:
         e = deps.entregas.conectou(eid)
         assert e.texto
+        if falar:
+            deps.entregas.falou(eid)
         if atender:
             deps.entregas.atendida(eid)
         deps.entregas.terminou(eid)
@@ -82,6 +85,38 @@ class TestEntregar(unittest.IsolatedAsyncioTestCase):
         d = Deps()
         r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa"}, d),
                                     simular_satelite(d, atender=False))
+        self.assertEqual(r["resultado"], "nao_entregue")
+
+    async def test_a_spoken_unanswered_reminder_is_falado(self):
+        # 2026-12-18: the satellite closes a reminder right after her speech, so nobody can answer; the brain's
+        # Telegram rule must not read that as a failure
+        d = Deps()
+        r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": "lembrete"}, d),
+                                    simular_satelite(d, atender=False))
+        self.assertEqual(r, {"resultado": "falado", "satelite": "sat-0a1b2c"})
+        self.assertEqual(d.registros[-1]["resultado"], "falado")
+
+    async def test_a_spoken_unanswered_aviso_stays_nao_entregue(self):
+        for tipo in ("aviso", "aprendizagem"):
+            d = Deps()
+            r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": tipo}, d),
+                                        simular_satelite(d, atender=False))
+            self.assertEqual(r["resultado"], "nao_entregue", tipo)
+
+    async def test_a_reminder_with_the_button_is_entregue(self):
+        d = Deps()
+        r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": "lembrete"}, d),
+                                    simular_satelite(d, atender=True))
+        self.assertEqual(r["resultado"], "entregue")
+
+    async def test_a_reminder_that_was_never_spoken_stays_nao_entregue(self):
+        d = Deps()
+        r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": "lembrete"}, d),
+                                    simular_satelite(d, atender=False, falar=False))
+        self.assertEqual(r["resultado"], "nao_entregue")
+        d = Deps()
+        r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": "lembrete"}, d),
+                                    simular_satelite(d, conectar=False))
         self.assertEqual(r["resultado"], "nao_entregue")
 
     async def test_the_doorbell_carries_the_delivery_type(self):

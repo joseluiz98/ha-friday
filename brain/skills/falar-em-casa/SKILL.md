@@ -27,14 +27,15 @@ O resultado vem em JSON, no campo `resultado`:
 | Resultado | O que aconteceu |
 |---|---|
 | `entregue` | Alguém respondeu por voz ou tocou no botão depois da fala. |
+| `falado` | O lembrete foi falado; a conversa fecha depois da fala (como o toque de um timer), então ninguém responde. |
 | `nao_entregue` | A mensagem foi falada (ou a conversa nem abriu) e ninguém respondeu. |
 | `calado` | O não perturbe do satélite está ligado: nada foi falado. |
 | `fora_de_casa` | O {DONO} não está em casa: nada foi falado. |
 | `sem_satelite` | O satélite não respondeu (fora do ar). |
 | `erro` | Pedido inválido ou o bot da voz fora do ar; o campo `erro` diz qual. |
 
-Regra do {DONO} (12/10/2026), para avisos entregues por este script: quando o resultado não é `entregue`, a mesma
-mensagem vai pelo Telegram dele (ele é o único usuário do Telegram). Lembretes agendados com o `delivery` descrito no
+Regra do {DONO} (12/10/2026), para avisos entregues por este script: quando o resultado não é `entregue` nem `falado`, a
+mesma mensagem vai pelo Telegram dele (ele é o único usuário do Telegram). Lembretes agendados com o `delivery` descrito no
 `AGENTS.md` já chegam pelo Telegram em todos os casos.
 
 ## Lembretes

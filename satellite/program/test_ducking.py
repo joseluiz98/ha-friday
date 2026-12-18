@@ -211,6 +211,85 @@ class TestDuckingDesligado(unittest.TestCase):
         self.assertEqual(w.escritas[1:], sorted(w.escritas[1:]))
 
 
+class TestShutdown(unittest.TestCase):
+    """18/12 (owner): a clean exit while the music is lowered leaves the softvol `Music` at the lowered level until
+    the next boot. `shutdown` restores it to full, best effort."""
+    def test_restores_full_music_when_ducked(self):
+        w = Fake()
+        d = MusicDucker(w)
+        d.start(0)
+        tiques(d, True, 1.0, 3.0)
+        self.assertEqual(w.escritas[-1], 15)
+        d.shutdown()
+        self.assertEqual(w.escritas[-1], 100)
+
+    def test_restores_full_music_in_the_middle_of_the_alarm_ramp(self):
+        w = Fake()
+        d = MusicDucker(w)
+        d.start(0)
+        d.ramp_to(10, 20, 100.0)
+        tiques(d, False, 100.0, 105.0, 0.1)
+        self.assertLess(w.escritas[-1], 100)
+        d.shutdown()
+        self.assertEqual(w.escritas[-1], 100)
+
+    def test_ducking_off_does_not_touch_the_music(self):
+        w = Fake()
+        d = MusicDucker(w, duck_percent=0)
+        d.start(0)
+        n = len(w.escritas)
+        tiques(d, True, 1.0, 3.0)
+        d.shutdown()
+        self.assertEqual(w.escritas[n:], [])
+
+    def test_a_negative_level_counts_as_off(self):
+        w = Fake()
+        d = MusicDucker(w, duck_percent=-5)
+        d.start(0)
+        n = len(w.escritas)
+        d.shutdown()
+        self.assertEqual(w.escritas[n:], [])
+
+    def test_music_already_full_is_not_written_again(self):
+        w = Fake()
+        d = MusicDucker(w)
+        d.start(0)
+        n = len(w.escritas)
+        d.shutdown()
+        self.assertEqual(w.escritas[n:], [])
+
+    def test_a_failed_restore_is_logged_once_and_never_raises(self):
+        class Falha(Fake):
+            falhar = False
+
+            def __call__(self, p):
+                if self.falhar:
+                    raise OSError("amixer: busy")
+                super().__call__(p)
+        w, logs = Falha(), []
+        d = MusicDucker(w, log=logs.append)
+        d.start(0)
+        tiques(d, True, 1.0, 3.0)
+        w.falhar = True
+        d.shutdown()  # must not raise, must not retry in a loop
+        d.shutdown()
+        erros = [l for l in logs if "music_restore_error" in l]
+        self.assertEqual(len(erros), 1)
+        self.assertEqual(w.escritas[-1], 15)
+
+    def test_nothing_lowers_the_music_after_shutdown(self):
+        w = Fake()
+        d = MusicDucker(w)
+        d.start(0)
+        tiques(d, True, 1.0, 3.0)
+        d.shutdown()
+        n = len(w.escritas)
+        tiques(d, True, 3.1, 6.0)  # the duck thread is still ticking while the program exits
+        d.ramp_to(10, 5, 7.0)
+        self.assertEqual(w.escritas[n:], [])
+        self.assertEqual(w.escritas[-1], 100)
+
+
 class TestRampaMusica(unittest.TestCase):
     """Alarme crescente com música: o `Music` sobe de 10% a 100% em alarm_ramp_s (spec §11)."""
     def test_ramp_to_rises_monotonically_to_full(self):

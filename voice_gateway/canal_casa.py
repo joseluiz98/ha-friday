@@ -20,7 +20,17 @@ class Entrega:
         self.id, self.destino, self.texto, self.tipo = eid, destino, texto, tipo
         self.conexao = asyncio.Event()
         self.atendida_ = False
+        self.falada_ = False
         self.fim = asyncio.get_running_loop().create_future()
+
+
+def resultado_da_entrega(e: Entrega) -> str:
+    """`entregue`: alguém respondeu depois da fala. 18/12: um lembrete falado fecha a conversa logo depois da fala (como
+    o toque de um timer) e ninguém tem como responder; o resultado é `falado`, para a regra do Telegram do cérebro
+    não duplicar todo lembrete falado. Aviso e aprendizagem seguem `entregue`/`nao_entregue`."""
+    if e.atendida_:
+        return "entregue"
+    return "falado" if e.tipo == "lembrete" and e.falada_ else "nao_entregue"
 
 
 class Entregas:
@@ -48,10 +58,15 @@ class Entregas:
         if e:
             e.atendida_ = True
 
+    def falou(self, eid):
+        e = self._d.get(eid)
+        if e:
+            e.falada_ = True
+
     def terminou(self, eid):
         e = self._d.get(eid)
         if e and not e.fim.done():
-            e.fim.set_result("entregue" if e.atendida_ else "nao_entregue")
+            e.fim.set_result(resultado_da_entrega(e))
 
     def remover(self, eid):
         self._d.pop(eid, None)
@@ -315,7 +330,7 @@ async def entregar(corpo, deps) -> dict:
         try:
             resultado = await asyncio.wait_for(asyncio.shield(e.fim), deps.espera_fim_s)
         except asyncio.TimeoutError:
-            resultado = "entregue" if e.atendida_ else "nao_entregue"
+            resultado = resultado_da_entrega(e)
         return _fim(deps, linha, {"resultado": resultado, "satelite": sid})
     finally:
         deps.entregas.remover(e.id)

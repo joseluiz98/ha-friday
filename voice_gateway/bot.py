@@ -1109,6 +1109,7 @@ class EntregaObserver(BaseObserver):
             return
         if isinstance(data.frame, BotStoppedSpeakingFrame):
             self._ela_falou = True
+            ENTREGAS.falou(self._id)
         elif isinstance(data.frame, TranscriptionFrame) and data.frame.text and self._ela_falou:
             ENTREGAS.atendida(self._id)
 

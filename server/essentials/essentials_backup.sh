@@ -3,7 +3,7 @@
 # Entra: o workspace, o openclaw.json com os segredos trocados por "REDACTED" e todo *.sqlite de home/.openclaw (cópia
 # consistente pelo `.backup`, com as tabelas de credenciais esvaziadas e VACUUM, para não sobrar nada nas páginas livres).
 # Fica fora: secrets/, cache/, state/ (tokens do canal da casa; entra só state/skills/skills.json, o registro das
-# habilidades ensinadas à voz), credenciais, cache/tmp/logs/media do OpenClaw.
+# habilidades ensinadas à voz; mais o portão de voz, o registro de decisões e os rótulos de voz), credenciais, cache/tmp/logs/media do OpenClaw.
 # Os segredos só existem no backup do HDD (vzdump da VM). Guarda os FRIDAY_BACKUP_KEEP (3) mais novos.
 # Sem o /share montado sai com erro sem tocar no destino (o Samba fora não pode virar "backup vazio").
 set -eu
@@ -50,6 +50,12 @@ done
 if [ -f "$ROOT/state/voice-decisions/decisions.ndjson" ]; then
   mkdir -p "$W/tree/state/voice-decisions"
   cp -p "$ROOT/state/voice-decisions/decisions.ndjson" "$W/tree/state/voice-decisions/"
+fi
+
+# Rótulos de voz (dono, 18/12): só o labels.ndjson (clipe, respostas, quem rotulou, quando); sem áudio nem texto.
+if [ -f "$ROOT/state/labels/labels.ndjson" ]; then
+  mkdir -p "$W/tree/state/labels"
+  cp -p "$ROOT/state/labels/labels.ndjson" "$W/tree/state/labels/"
 fi
 
 jq 'def secret: test("token|secret|password|apikey|api_key"; "i");
