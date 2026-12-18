@@ -30,7 +30,7 @@ Default: 15 s. Range: 0, or 5 to 120 s. Origin: R13 of the satellite media spec 
 
 **The trade-off.**
 - The detector can miss the short pauses of a long dictation. On 10/11 the limit cut a 15 s dictation of a reminder. Thus the office satellite (MK1) uses 0 (house setting).
-- **0 = off.** No dictation is cut. But a sound that never pauses (TV) keeps the conversation open until she ends it. This is an open problem.
+- **0 = off.** No dictation is cut. But a sound that never pauses (TV) keeps the conversation open until she ends it. This is an open problem: see [continuous-sound-cutoff.md](evolution/continuous-sound-cutoff.md).
 - A higher value (for example 30 s) keeps most dictations. It still closes on TV, but later.
 
 ## Two-beam listening (`two_beam_listening` and six related keys)
