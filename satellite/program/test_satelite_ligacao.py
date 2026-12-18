@@ -153,6 +153,25 @@ class TestDucking(Base):
             self.s.duck_tique(t + i * 0.05)
         self.assertEqual(F.music[-1], 100)
 
+    async def test_shutdown_restores_music_lowered_by_a_conversation(self):
+        self.s.maestro.estado = "ouvindo"
+        t = time.monotonic()
+        for i in range(10):
+            self.s.duck_tique(t + i * 0.05)
+        self.assertEqual(F.music[-1], 15)
+        self.s.encerrar()
+        self.assertEqual(F.music[-1], 100)
+
+    async def test_shutdown_with_ducking_off_leaves_the_music_alone(self):
+        self.s.ao_mudar_config(dict(self.s.cfg, music_duck_percent=0))
+        n = len(F.music)
+        self.s.maestro.estado = "ouvindo"
+        t = time.monotonic()
+        for i in range(10):
+            self.s.duck_tique(t + i * 0.05)
+        self.s.encerrar()
+        self.assertEqual(F.music[n:], [])
+
     async def test_hot_config_changes_duck_level(self):
         self.s.ao_mudar_config(dict(self.s.cfg, music_duck_percent=5))
         self.s.maestro.estado = "ouvindo"
@@ -160,6 +179,18 @@ class TestDucking(Base):
         for i in range(10):
             self.s.duck_tique(t + i * 0.05)
         self.assertEqual(F.music[-1], 5)
+
+
+class TestSaidaLimpa(unittest.TestCase):
+    """18/12: `principal()` needs the whole board to run, so the wiring is checked in its source: SIGTERM stops the
+    loop, and the music is restored before anything that can hang (the disputa close)."""
+
+    def test_sigterm_stops_the_loop_and_restores_music_first(self):
+        import inspect
+        src = inspect.getsource(fs.principal)
+        self.assertIn("signal.SIGTERM", src)
+        self.assertIn("parar.is_set()", src)
+        self.assertLess(src.index("s.encerrar()"), src.index("s.disputa.fechar()"))
 
 
 class TestMusicTolerantWake(Base):

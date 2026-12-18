@@ -6,6 +6,7 @@ Sem rede no caminho. Falha ao escrever nunca derruba o programa: registra `music
 sequência e depois no máximo a cada LOG_EVERY_S) e tenta de novo a cada RETRY_S até o mixer ficar no nível lógico.
 `duck_percent` 0 = ducking desligado (chave "Music ducking" do HA): a música não é tocada."""
 import json
+import threading
 
 # 04/11: pergunta ao Sendspin se há música tocando (a Pi roda como `jose`, com sudo sem senha; o socket é do root)
 SENDSPIN_STATUS = ["sudo", "-n", "sendspin-cli", "status", "--control-socket", "/run/sendspin-cli/control.sock"]
@@ -42,19 +43,42 @@ class MusicDucker:
         self._ramp = None  # (início, duração_s): subida de alarme crescente com música (ramp_to)
         self._retry_at = -1e9
         self._last_logged = -1e9
+        self._closed = False
+        self._lock = threading.Lock()  # a thread do ducking escreve; o encerramento do programa também
 
     def _emit(self, percent: int, now: float):
-        if percent == self._last_written or now < self._retry_at:
-            return
+        with self._lock:
+            if self._closed or percent == self._last_written or now < self._retry_at:
+                return
+            try:
+                self._write(percent)
+                self._last_written = percent
+                self._retry_at = self._last_logged = -1e9
+            except Exception as e:  # o ducking falha calado: a música fica como está até a próxima tentativa
+                self._retry_at = now + self.RETRY_S
+                if now - self._last_logged >= self.LOG_EVERY_S:
+                    self._last_logged = now
+                    self._log(json.dumps({"music_duck_error": f"{type(e).__name__}: {e}"}))
+
+    def shutdown(self):
+        """Saída limpa do programa (18/12, dono): a música volta a 100% em vez de ficar no nível abaixado até o próximo
+        boot. Uma tentativa só, sem insistir: a falha vai ao log uma vez e nunca impede a saída. Ducking desligado
+        (<= 0): a música não é tocada. Depois disto a thread do ducking não escreve mais."""
+        acquired = self._lock.acquire(timeout=2.0)  # um amixer preso na thread do ducking não trava a saída
         try:
-            self._write(percent)
-            self._last_written = percent
-            self._retry_at = self._last_logged = -1e9
-        except Exception as e:  # o ducking falha calado: a música fica como está até a próxima tentativa
-            self._retry_at = now + self.RETRY_S
-            if now - self._last_logged >= self.LOG_EVERY_S:
-                self._last_logged = now
-                self._log(json.dumps({"music_duck_error": f"{type(e).__name__}: {e}"}))
+            if self._closed:
+                return
+            self._closed = True
+            if self.duck_percent <= 0 or self._last_written in (None, 100):
+                return  # desligado, ou a música já está em 100%
+            try:
+                self._write(100)
+                self._last_written = 100
+            except Exception as e:
+                self._log(json.dumps({"music_restore_error": f"{type(e).__name__}: {e}"}))
+        finally:
+            if acquired:
+                self._lock.release()
 
     def _set_target(self, target: int, now: float):
         if target != self._target:
@@ -62,6 +86,7 @@ class MusicDucker:
 
     def start(self, now: float):
         """Ao subir o programa a música volta a 100%: nunca fica presa em 15% depois de um crash."""
+        self._closed = False
         self._level, self._target, self._from, self._t0 = 100.0, 100, 100.0, now
         self._last_active = -1e9
         self._last_written = None
@@ -74,6 +99,8 @@ class MusicDucker:
         """Alarme crescente com música (spec §11): o `Music` sobe de `start_percent` a 100% em `seconds`. A fala
         durante a subida abaixa como sempre (e cancela a rampa); só o 'rabo' da campainha, nos primeiros
         RAMP_GRACE_S, é ignorado."""
+        if self._closed:
+            return
         self._level = self._from = float(start_percent)
         self._target, self._t0, self._ramp = 100, now, (now, float(seconds))
         self._last_active = now - self.restore_s - 1  # nada de restauração pendente

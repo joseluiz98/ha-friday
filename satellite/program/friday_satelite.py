@@ -1,6 +1,6 @@
 """friday-satelite: liga Jabra, palavra, maestro e conexão (spec 2026-10-05). Serviço systemd na Pi.
 Registro: uma linha JSON por abertura no journald (sem áudio, nunca)."""
-import asyncio, collections, datetime, json, math, os, secrets, shutil, subprocess, sys, tempfile, threading, time, urllib.request, wave
+import asyncio, collections, datetime, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request, wave
 import aiohttp
 import numpy as np
 from openwakeword.model import Model
@@ -1818,6 +1818,13 @@ class Satelite:
         agora = time.monotonic() if agora is None else agora
         self.ducker.update(should_duck(self.maestro.estado, self.alto.ultimo_envio, agora), agora)
 
+    def encerrar(self):
+        """Saída limpa (SIGTERM, parada normal, thread que morreu): a música volta a 100% antes de sair. Nunca levanta."""
+        try:
+            self.ducker.shutdown()
+        except Exception as e:  # a saída nunca espera por isto
+            print(json.dumps({"music_restore_error": f"{type(e).__name__}: {e}"}), flush=True)
+
     def duck_laco(self):
         while True:
             try:
@@ -2460,6 +2467,12 @@ async def principal():
     s.volume.iniciar()  # M5: aplica o volume gravado (o último real, da voz ou do botão)
     s.evento("nao_perturbe_inicial", s.cfg["nao_perturbe"])  # arranque: aplica o estado, sem som de confirmação
     morreu = asyncio.Event()
+    parar = asyncio.Event()  # 18/12: SIGTERM/SIGINT (systemctl stop, o update) param de forma limpa; antes matavam seco
+    for sinal in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sinal, parar.set)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
 
     def em_thread(fn):
         def corpo():
@@ -2487,16 +2500,17 @@ async def principal():
     print(json.dumps({"iniciado": s.sid}), flush=True)
     s.carregar_timers()
     s._limpar_timer_voz()
-    while not morreu.is_set():
+    while not morreu.is_set() and not parar.is_set():
         s.tique()
         try:
             await asyncio.wait_for(morreu.wait(), timeout=0.2)
         except asyncio.TimeoutError:
             pass
+    s.encerrar()  # primeiro: a música não espera pelo fechamento da disputa
     presenca.cancel()
     musica.cancel()
     await s.disputa.fechar()
-    sys.exit(2)
+    sys.exit(0 if parar.is_set() and not morreu.is_set() else 2)
 
 
 if __name__ == "__main__":
