@@ -165,17 +165,23 @@ def profiles(sat: str) -> dict[str, dict]:
 
 
 def touch(sat: str, name: str, now: float | None = None) -> None:
-    """The gate accepted a window as this learned voice: note the day (one write per day at most)."""
+    """The gate accepted a window as this learned voice: note the day (one write per day at most). Best effort: it runs
+    inside `score`, which must answer within the gateway's 1 s deadline, so when the night pass holds the lock (the
+    whole grouping) the note is skipped; a later window of the day writes it."""
     if not NAME.match(name):
         return
     now = time.time() if now is None else now
     path = os.path.join(_dir(sat), name + ".json")
-    with _lock:
+    if not _lock.acquire(blocking=False):
+        return
+    try:
         p = sg._read_profile(path)
         if p is None or p.get("last_match") == _today(now):
             return
         p["last_match"] = _today(now)
         sg._write_json(path, p)
+    finally:
+        _lock.release()
 
 
 def forget(sat: str, name: str) -> bool:

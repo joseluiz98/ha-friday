@@ -9,6 +9,7 @@ import math
 import os
 import struct
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -230,6 +231,34 @@ def test_learned_voice_judged_at_its_own_threshold(env):
         assert (r["best"] == "voz_1") is accepted
         assert (r["score"] is not None and r["score"] >= r["threshold"]) is accepted
     assert lv.profiles(SAT)["voz_1"]["last_match"] is not None   # the accepted window marked the voice as used
+
+
+def test_score_never_waits_for_the_night_pass_lock(env):
+    """The nightly grouping holds the learned-voices lock for the whole clustering (minutes with many windows). A score
+    whose best match is a learned voice must not wait for it: noting the day is best effort and is skipped."""
+    _feed_voice(A, convs=3, days=2)
+    _group(2)
+    gate = sg.SpeakerGate(lambda m: (lambda s: A))
+    held, release = threading.Event(), threading.Event()
+
+    def night_pass():  # another thread holds the lock, as the night pass does, for up to 3 s
+        with lv._lock:
+            held.set()
+            release.wait(3)
+
+    th = threading.Thread(target=night_pass)
+    th.start()
+    assert held.wait(1)
+    try:
+        t0 = time.monotonic()
+        r = gate.score(SAT, struct.pack("<24000h", *([100] * 24000)))
+        took = time.monotonic() - t0
+    finally:
+        release.set()
+        th.join()
+    assert r["best"] == "voz_1"
+    assert took < 0.5
+    assert lv.profiles(SAT)["voz_1"]["last_match"] is None   # skipped while the lock was busy
 
 
 def test_enrolled_threshold_unchanged_by_learned_voices(env):
