@@ -394,6 +394,15 @@ class TestCampainha(Base):
         self.assertIn("lembrete_elevenlabs.wav", F.sons)
         self.assertTrue(self.s.volume.em_alerta)
 
+    async def test_campainha_leva_o_tipo_ao_maestro(self):
+        # 2026-12-18: o tipo da campainha chega ao maestro (o fechamento em si está em test_maestro)
+        self.assertEqual(self.s.campainha("abcd1234", "lembrete"), "vou_abrir")
+        self.assertTrue(self.s.maestro._lembrete)
+
+    async def test_campainha_sem_tipo_segue_como_sempre(self):
+        self.assertEqual(self.s.campainha("abcd1234"), "vou_abrir")
+        self.assertFalse(self.s.maestro._lembrete)
+
     async def test_botao_na_entrega_avisa_o_bot(self):
         self.s.campainha("abcd1234")
         self.s.evento("conectou")

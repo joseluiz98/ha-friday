@@ -1149,9 +1149,9 @@ class Satelite:
         if self.conexao:
             self.conexao.enviar_mensagem("resposta", resposta)
 
-    def campainha(self, entrega_id):
+    def campainha(self, entrega_id, tipo=None):
         # com um aviso esperando o veredito a campainha entra na fila, como com a conversa aberta (a palavra vem antes)
-        resposta, acoes = self.maestro.campainha(entrega_id, time.monotonic(), ocupado=self._claim_pendente)
+        resposta, acoes = self.maestro.campainha(entrega_id, time.monotonic(), ocupado=self._claim_pendente, tipo=tipo)
         print(json.dumps({"campainha": entrega_id, "resposta": resposta, "estado": self.maestro.estado}), flush=True)
         for tipo, arg in acoes:
             self._agir(tipo, arg)

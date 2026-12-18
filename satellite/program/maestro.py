@@ -105,6 +105,9 @@ class Maestro:
         self.pendentes = 0
         self._recado = False  # v0.3.7: resposta pendente/entrega sendo falada: mic fechado, só a palavra interrompe
         self._recado_fim = None  # v0.3.7: pausa dentro do recado: o mic só abre se ela não voltar em RECADO_PAUSA_S
+        # 2026-12-18: the delivery being spoken is a reminder: at the end of her speech the conversation closes instead of
+        # reopening the mic (like a timer ring, which opens none). Cleared by anything that turns it into a conversation.
+        self._lembrete = False
         # 21/11: the recado is a normal answer closed by only_wake_word_interrupts (light stays "respondendo")
         self._resposta_normal = False
         # 21/11: the bot told us Gemini completed the turn (`resposta_completa`): the mic reopens at her stop
@@ -182,15 +185,17 @@ class Maestro:
             return True
         return e not in ABERTO  # PARADA, CORTADA e AGUARDANDO abrem/reabrem; aberta sem recado ignora
 
-    def campainha(self, entrega_id: str, agora: float, ocupado=False):
+    def campainha(self, entrega_id: str, agora: float, ocupado=False, tipo=None):
         """POST /doorbell (spec 2026-10-12 §3): ("calado" | "na_fila" | "vou_abrir", ações). `ocupado`: o programa
-        espera o veredito da disputa de uma palavra (spec 2026-11-16): a palavra vem antes, a entrega espera na fila."""
+        espera o veredito da disputa de uma palavra (spec 2026-11-16): a palavra vem antes, a entrega espera na fila.
+        `tipo`: o tipo da entrega que o bot manda (2026-12-18); só "lembrete" muda algo, os outros e a falta de tipo
+        seguem como sempre."""
         if self.nao_perturbe:
             return "calado", []
         if ocupado or self.estado != PARADA or self._alarme is not None or self.mudo is None:
-            self._fila_entregas.append((entrega_id, agora))
+            self._fila_entregas.append((entrega_id, agora, tipo))
             return "na_fila", []
-        return "vou_abrir", self._filtrar(self._abrir_entrega(agora, entrega_id))
+        return "vou_abrir", self._filtrar(self._abrir_entrega(agora, entrega_id, tipo))
 
     def anuncio(self, anuncio_id: str, agora: float, ocupado=False, idade_s: float = 0):
         """POST /announce (spec 2026-11-20): ("calado" | "na_fila" | "vou_tocar" | "expirado", ações). Mesmo contrato da
@@ -421,21 +426,24 @@ class Maestro:
         """24/11: o aviso falado do timer vem depois da rampa e de `voltas_antes_do_nome` voltas do alarme."""
         return agora + self.a.rampa_s + self.a.voltas_antes_do_nome * self.a.volta_alarme_s
 
-    def _abrir_entrega(self, agora, entrega_id):
-        return self._fechar_mic_do_recado([("volume_alerta", True), ("som", "lembrete")] + self._abrir_propria(
+    def _abrir_entrega(self, agora, entrega_id, tipo=None):
+        acoes = self._fechar_mic_do_recado([("volume_alerta", True), ("som", "lembrete")] + self._abrir_propria(
             agora, "entrega", {"entrega": entrega_id}))
+        self._lembrete = tipo == "lembrete"
+        return acoes
 
     def _proxima_da_fila(self, agora):
         if self._fila_alarmes:
             return self._iniciar_alarme(agora, self._fila_alarmes.pop(0))
         while self._fila_entregas:
-            eid, desde = self._fila_entregas.pop(0)
+            eid, desde, tipo = self._fila_entregas.pop(0)
             if agora - desde <= self.a.fila_entrega_max_s and not self.nao_perturbe and self.mudo is not None:
-                return self._abrir_entrega(agora, eid)
+                return self._abrir_entrega(agora, eid, tipo)
         return self._proximo_anuncio(agora)
 
     def _cortar(self, agora, motivo):
         self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
+        self._lembrete = False
         self.estado = CORTADA
         self._motivo_corte = motivo
         self._prazo = ("resposta", agora + self.a.resposta_max_s)
@@ -675,6 +683,7 @@ class Maestro:
         if nome == "palavra":
             if self._recado and e in ABERTO and self.mudo is False:  # só a palavra ativa corta o recado
                 self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
+                self._lembrete = False  # a person talked to her: from here it is a normal conversation
                 herdada = []
                 if self._dirige() and self._detector_falando and not self._alguem_falando:
                     # two-beam: "Friday, <request>" in one breath cuts her with the speech already running
@@ -914,7 +923,11 @@ class Maestro:
 
     def _reabrir(self, parou):
         """End of a recado (21/11): the mic opens as before v0.3.7 and the program learns the answer ended (the beam lock
-        releases). `parou` = when she really stopped: the follow-up deadlines count from there."""
+        releases). `parou` = when she really stopped: the follow-up deadlines count from there.
+        2026-12-18: the end of a reminder delivery closes the conversation: the mic never opens, the room is not heard
+        (the timer-ring rule). The wake word still opens a normal conversation."""
+        if self._lembrete and self._recado and self.estado in ABERTO:
+            return self._fechar(parou, "lembrete", som=None)
         self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
         herdada = []
         if self._detector_falando and not self._alguem_falando:  # 25/11: speech begun during the recado now counts

@@ -515,9 +515,9 @@ class DepsCanal:
                 return ip
         return None
 
-    async def campainha(self, ip, senha, eid):
+    async def campainha(self, ip, senha, eid, tipo=None):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as session:
-            async with session.post(f"http://{ip}:8700/doorbell", json={"mensagem": eid},
+            async with session.post(f"http://{ip}:8700/doorbell", json={"mensagem": eid, "tipo": tipo},
                                     headers={"Authorization": f"Bearer {senha}"}) as resp:
                 resp.raise_for_status()
                 return (await resp.json()).get("resposta")
