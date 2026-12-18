@@ -51,10 +51,10 @@ Limits:
 | Mode | Lock starts | Release |
 |---|---|---|
 | One beam (v0) | At the wake word, if §1 passes. | When her first answer ends, at conversation close, on error, or at 90 s. |
-| Two-beam (MK2 since 28/11) | At the wake word, if §1 passes. | At conversation close, or on error. Each caller turn restarts the 90 s limit. |
+| Two-beam (MK2 since 28/11) | At the wake word, if §1 passes. | At conversation close, on error, or 90 s after the last caller turn started. |
 
 - In two-beam mode a lock lasts the whole conversation. MK2 measured: median 10.4 s, 90th percentile 25.4 s, maximum 136 s.
-- In two-beam mode the "Beam lock" switch has no effect.
+- In two-beam mode the "Beam lock" switch has no effect ([settings](../satellite-settings.md)).
 - A wrong lock in two-beam mode costs the whole conversation.
 
 ## 3. Listen direction (θL)
@@ -70,7 +70,8 @@ Limits:
 
 **Done in the code. Not active on the MK2.**
 
-- With a TV direction, beam B points at the TV. A wake direction in the TV sector causes one more try with the TV excluded.
+- With a TV direction, beam B points at the TV. If the readings give no wake direction, the satellite tries one more time without the readings in the TV sector.
+- A wake direction inside the TV sector still locks there. There is no retry for it.
 - A re-aim into the TV sector is refused.
 - On the MK2, `tv_azimuth_deg` was empty from 18/11 to 17/12. "Learn TV direction" ran one time (29/11) and stopped: it needs 40 frames and it got 16.
 - Then no part of the TV protection works on the MK2.
@@ -81,7 +82,8 @@ Limits:
 
 **Done.** Beam A can move after her answer, before the next caller turn.
 
-- The satellite re-aims if 3 of 4 polls are within ±20° of each other and 30° or more from beam A.
+- The satellite takes the last 4 polls with speech energy in 0.6 s. It needs 3 or more.
+- It re-aims if each poll is within 20° of their circular mean, and the mean is 30° or more from beam A.
 - MK2 measured: 31 re-aims. 29 used the minimum of 3 polls (about 0.5 s). With the TV on, 9 of 19 went to the TV or door sector. Only 8 of 31 had a caller turn on the new beam after them.
 
 ## 6. Two-beam listening (MK2)
@@ -100,7 +102,7 @@ Limits:
 **Done.** The Pi sends a room report with each turn ([voice document §3.1](voice-turns-and-identity.md#31-conversation-anchor)). It holds the off-beam energy: the speech energy that does not come from the locked beam.
 
 - The VM uses it for "quiet room" ([voice document, Names](voice-turns-and-identity.md#names)).
-- The TV level of the off-beam energy (`OFFBEAM_TV_DB` in `voice_gate.py`) is not set. The VM uses the floor and the music flag.
+- The VM does not use the off-beam energy yet: its TV level is not set ([voice document, Open items](voice-turns-and-identity.md#6-open-items)).
 
 ## 8. Logs
 
