@@ -6,6 +6,7 @@ import configuracao as c
 
 
 _ID_MENSAGEM = re.compile(r"^[a-z0-9]{8,32}$")
+_TIPOS_ENTREGA = ("lembrete", "aviso", "aprendizagem")  # os de voice_gateway/satelite_modo.MOTIVO_DA_ENTREGA
 ANUNCIO_MAX_BYTES = 16 * 1024 * 1024  # spec 2026-11-20: 500 caracteres em ritmo lento passam de 8 MB (F5)
 ANUNCIOS_PADRAO = "/home/jose/anuncios"
 _ID_TIMER = re.compile(r"^t[0-9a-f]{6}$")
@@ -70,7 +71,8 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
         eid = corpo.get("mensagem") if isinstance(corpo, dict) else None
         if not isinstance(eid, str) or not _ID_MENSAGEM.match(eid):
             return web.json_response({"erro": "mensagem inválida"}, status=400)
-        return web.json_response({"resposta": campainha_fn(eid)})
+        tipo = corpo.get("tipo")  # 2026-12-18: o bot diz o tipo da entrega; sem ele (bot antigo) ou desconhecido, None
+        return web.json_response({"resposta": campainha_fn(eid, tipo if tipo in _TIPOS_ENTREGA else None)})
 
     async def anuncio(req):
         """Spec 2026-11-20: o add-on manda o WAV pronto (campainha e fala vêm do satélite) com o id no cabeçalho; o

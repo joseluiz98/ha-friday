@@ -15,7 +15,7 @@ class Deps:
         self.satelites = dict(SAT)
         self._presenca, self._ip_wifi = presenca, ip_wifi
         self.respostas = {"192.0.2.15": "vou_abrir"} if respostas is None else respostas
-        self.tocadas, self.registros = [], []
+        self.tocadas, self.registros, self.tipos = [], [], []
         self.espera_conexao_s, self.espera_fim_s = 0.5, 0.5
 
     async def presenca(self):
@@ -26,8 +26,9 @@ class Deps:
     async def ip_wifi(self, sid):
         return self._ip_wifi
 
-    async def campainha(self, ip, senha, eid):
+    async def campainha(self, ip, senha, eid, tipo=None):
         self.tocadas.append(ip)
+        self.tipos.append(tipo)
         r = self.respostas.get(ip)
         if r is None or isinstance(r, Exception):
             raise ConnectionError(ip)
@@ -82,6 +83,19 @@ class TestEntregar(unittest.IsolatedAsyncioTestCase):
         r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa"}, d),
                                     simular_satelite(d, atender=False))
         self.assertEqual(r["resultado"], "nao_entregue")
+
+    async def test_the_doorbell_carries_the_delivery_type(self):
+        # 2026-12-18: the satellite closes a reminder after her speech; it learns the type from the doorbell
+        for tipo in ("lembrete", "aviso", "aprendizagem"):
+            d = Deps()
+            await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": tipo}, d),
+                                 simular_satelite(d))
+            self.assertEqual(d.tipos, [tipo])
+
+    async def test_a_request_without_type_rings_as_aviso(self):
+        d = Deps()
+        await asyncio.gather(cc.entregar({"destino": "jose", "texto": "Roupa"}, d), simular_satelite(d))
+        self.assertEqual(d.tipos, ["aviso"])
 
     async def test_pi_nao_abre_a_conversa_e_nao_entregue(self):
         d = Deps()

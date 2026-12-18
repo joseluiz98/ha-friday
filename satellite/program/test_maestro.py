@@ -1801,3 +1801,138 @@ class TestBotaoVerdeProtocolo(unittest.TestCase):
         self.assertEqual(m.estado, "parada")
         m = self.conversa(protocolo=False)  # no protocol: as always
         self.assertIn("cancelar_conversa", vermelho(m, 2.0)[0])
+
+
+class TestLembreteFechaDepoisDaFala(unittest.TestCase):
+    """2026-12-18: a reminder delivery speaks with the mic closed and then closes the conversation, like a timer ring
+    (which opens no conversation at all). Room noise after the reminder is never taken as a request. The wake word
+    still opens a normal conversation. Only the `lembrete` type does this: `aviso` can ask a question."""
+
+    def abrir(self, tipo="lembrete", ajustes=None, t=0.0):
+        m = Maestro(ajustes or Ajustes())
+        m.mudo = False
+        r, acoes = m.campainha("e1abcdef", t, tipo=tipo)
+        self.assertEqual(r, "vou_abrir")
+        m.evento("conectou", t + 0.5)
+        m.evento("ela_comecou", t + 1.0)
+        return m
+
+    def mic_aberto(self, acoes):
+        return ("microfone", True) in acoes
+
+    def fim_da_fala(self, m, parou=4.5):
+        """She stops: the pause of 1.5 s runs out (a tick) and the recado ends."""
+        return m.evento("ela_parou", parou) + m.evento("tique", parou + 1.6)
+
+    def test_the_mic_never_reopens_when_the_reminder_ends(self):
+        m = self.abrir()
+        m.evento("resposta_completa", 4.0)
+        acoes = self.fim_da_fala(m)
+        self.assertFalse(self.mic_aberto(acoes))
+        self.assertIn("desconectar", [a[0] for a in acoes])
+        self.assertEqual(m.estado, "parada")
+        self.assertEqual(next(a[1] for a in acoes if a[0] == "registrar")["como_fechou"], "lembrete")
+
+    def test_the_conversation_closes_without_an_end_sound(self):
+        m = self.abrir()
+        m.evento("resposta_completa", 4.0)
+        self.assertNotIn("som", [a[0] for a in self.fim_da_fala(m)])
+
+    def test_the_pause_path_also_closes(self):  # no resposta_completa: the 1.5 s pause runs out (only_wake_word off)
+        m = self.abrir()
+        self.assertEqual(m.evento("ela_parou", 4.5), [])
+        acoes = m.evento("tique", 6.1)
+        self.assertFalse(self.mic_aberto(acoes))
+        self.assertIn("desconectar", [a[0] for a in acoes])
+
+    def test_the_pause_path_with_only_the_wake_word_interrupts(self):
+        m = self.abrir(ajustes=Ajustes(only_wake_word_interrupts=True))
+        m.evento("ela_parou", 4.5)
+        acoes = m.evento("resposta_completa", 4.6)
+        self.assertFalse(self.mic_aberto(acoes))
+        self.assertIn("desconectar", [a[0] for a in acoes])
+
+    def test_a_pause_inside_the_reminder_does_not_close(self):
+        m = self.abrir()
+        m.evento("ela_parou", 4.5)
+        m.evento("ela_comecou", 5.0)  # she speaks again within the 1.5 s pause
+        self.assertEqual(m.estado, "ouvindo")
+        self.assertEqual(m.evento("tique", 6.6), [])
+
+    def test_the_mic_stays_closed_all_through_the_delivery(self):
+        m = self.abrir()
+        for t, nome in ((2.0, "fala_comecou"), (3.0, "fala_parou")):  # room speech while she talks
+            self.assertFalse(self.mic_aberto(m.evento(nome, t)))
+
+    def test_the_wake_word_during_the_reminder_opens_a_normal_conversation(self):
+        m = self.abrir()
+        acoes = m.evento("palavra", 2.0, {"wake_word": "friday"})
+        self.assertIn(("microfone", True), acoes)
+        m.evento("ela_comecou", 8.0)  # her answer to the person
+        m.evento("resposta_completa", 9.0)
+        acoes = self.fim_da_fala(m, 9.5)
+        self.assertNotIn("desconectar", [a[0] for a in acoes])  # as any answer: the follow-up window stays open
+        self.assertEqual(m.estado, "ouvindo")
+
+    def test_the_button_during_the_reminder_cuts_it_and_the_next_answer_is_normal(self):
+        m = self.abrir()
+        acoes = m.evento("botao", 2.0, "verde")
+        self.assertIn(("avisar_bot", "atendida"), acoes)
+        self.assertEqual(m.estado, "cortada")
+        self.assertFalse(m._lembrete)
+
+    def test_other_delivery_types_keep_the_mic_open(self):
+        for tipo in ("aviso", "aprendizagem", None):
+            m = self.abrir(tipo=tipo)
+            m.evento("resposta_completa", 4.0)
+            acoes = self.fim_da_fala(m)
+            self.assertTrue(self.mic_aberto(acoes), tipo)
+            self.assertNotIn("desconectar", [a[0] for a in acoes], tipo)
+
+    def test_an_unknown_type_is_treated_as_no_type(self):
+        m = self.abrir(tipo="qualquer")
+        m.evento("resposta_completa", 4.0)
+        self.assertTrue(self.mic_aberto(self.fim_da_fala(m)))
+
+    def test_a_queued_reminder_keeps_its_type(self):
+        m = Maestro(Ajustes())
+        m.mudo = False
+        m.evento("palavra", 0.0)  # a conversation is open: the doorbell waits in the queue
+        m.evento("conectou", 0.5)
+        self.assertEqual(m.campainha("e1abcdef", 1.0, tipo="lembrete")[0], "na_fila")
+        m.evento("encerrar", 2.0)
+        acoes = m.evento("tique", 3.0)
+        self.assertIn("conectar", [a[0] for a in acoes])
+        m.evento("conectou", 3.5)
+        m.evento("ela_comecou", 4.0)
+        m.evento("resposta_completa", 6.0)
+        acoes = self.fim_da_fala(m, 6.5)
+        self.assertFalse(self.mic_aberto(acoes))
+        self.assertIn("desconectar", [a[0] for a in acoes])
+
+    def test_the_next_conversation_is_not_marked(self):
+        m = self.abrir()
+        m.evento("resposta_completa", 4.0)
+        self.fim_da_fala(m)
+        m.evento("palavra", 10.0, {"wake_word": "friday"})
+        m.evento("conectou", 10.5)
+        m.evento("ela_comecou", 11.0)
+        m.evento("resposta_completa", 12.0)
+        self.assertNotIn("desconectar", [a[0] for a in self.fim_da_fala(m, 12.5)])
+        self.assertEqual(m.estado, "ouvindo")
+
+    def test_the_timer_ring_is_unchanged(self):  # no conversation, one recorded notice, the word opens a normal one
+        m = Maestro(Ajustes(volta_alarme_s=1.65, rampa_s=3.0, voltas_antes_do_nome=3, alarme_max_s=300.0))
+        m.mudo = False
+        acoes = m.evento("timer_venceu", 0.0, {"id": "t1", "nome": "arroz", "duracao_s": 600, "termino": 0.0})
+        self.assertNotIn("conectar", [a[0] for a in acoes])
+        self.assertEqual(m.estado, "alarme")
+        acoes = m.evento("tique", 3.0 + 3 * 1.65 + 0.1)
+        self.assertEqual([a[0] for a in acoes], ["aviso_timer"])
+        acoes = m.evento("palavra", 9.0, {"wake_word": "friday"})
+        self.assertIn("conectar", [a[0] for a in acoes])
+        m.evento("conectou", 9.5)
+        m.evento("ela_comecou", 10.0)
+        m.evento("resposta_completa", 11.0)
+        self.assertNotIn("desconectar", [a[0] for a in self.fim_da_fala(m, 11.5)])
+        self.assertEqual(m.estado, "ouvindo")

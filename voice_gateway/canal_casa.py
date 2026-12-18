@@ -262,14 +262,15 @@ async def handle_wake_claim(arbiter, sats: dict, authorization, body) -> tuple[i
     return 200, await arbiter.claim(sid, body)  # the authenticated sid wins; a satellite_id in the body is ignored
 
 
-async def _tocar(deps, sid, eid):
-    """Campainha no IP do cabo; se ele não responder, no IP do Wi-Fi informado no status (spec D9)."""
+async def _tocar(deps, sid, eid, tipo):
+    """Campainha no IP do cabo; se ele não responder, no IP do Wi-Fi informado no status (spec D9). O tipo da entrega
+    vai junto (2026-12-18): o satélite fecha o microfone ao fim de um lembrete."""
     sat = deps.satelites[sid]
     for ip in (sat["ip"], await deps.ip_wifi(sid)):
         if not ip:
             continue
         try:
-            return await deps.campainha(ip, sat["senha"], eid)
+            return await deps.campainha(ip, sat["senha"], eid, tipo)
         except Exception:
             continue
     return None
@@ -298,7 +299,7 @@ async def entregar(corpo, deps) -> dict:
     e = deps.entregas.criar(destino, texto, tipo)
     linha["id"] = e.id
     try:
-        resposta = await _tocar(deps, sid, e.id)
+        resposta = await _tocar(deps, sid, e.id, tipo)
         linha["campainha_em"], linha["campainha"] = round(time.time(), 1), resposta
         if resposta is None:
             return _fim(deps, linha, {"resultado": "sem_satelite"})
