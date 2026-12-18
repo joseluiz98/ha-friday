@@ -82,8 +82,9 @@ undone without the snapshot. Before publishing it as a pre-release:
 - `binary_sensor.friday_server_snapshot_ready` (**Snapshot available**) must be on (for the first release that carries the sensor, read `hasFeature` and the token's permissions on the Proxmox host instead), and
 - the last `vzdump` of the VM must be less than 26 h old.
 
-The release's Promotion gate lists both. The server agent also holds such an update by itself when the snapshot is
-not ready, but that is the last line of defence, not the check.
+The release's Promotion gate lists both. The server agent also holds a container update by itself when the Proxmox host says the
+snapshot is not ready. It does not hold it when the host does not answer, and it does not look at the diff. It is the
+last line of defence, not the check.
 
 ## Why not CalVer
 

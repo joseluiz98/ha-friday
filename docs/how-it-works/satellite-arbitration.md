@@ -41,7 +41,7 @@ Rules:
 
 ## 2. Offsets
 
-**Done in the code. Not active:** no offsets are set.
+**Done in the code. Not active:** the VM has no offsets file (checked 18/12), so every offset is 0 dB.
 
 - The VM reads the offsets from `/srv/friday/state/arbitration/offsets.json` (`{"<satellite>": dB}`) every 60 s.
 - A missing file, or a satellite that is not in the file, gives 0 dB. The VM does not check a range.
@@ -64,34 +64,7 @@ Limits:
 - Not measured on any satellite. The MK2 verdict comes from the documentation only. The Jabra verdict is unknown.
 - The XVF3800 selects and moves its ASR beam by itself. Thus the level can change a little with the direction of the voice.
 
-## 4. Linearity test (maintainer)
-
-**Planned.** It needs the owner in the room and the owner's OK, because each play opens a paid conversation.
-
-1. Make two files from one recording of "Friday": the original, and a copy at −6.0 dB (`sox in.wav lo.wav vol -6dB`).
-2. Play them from a separate speaker, about 1 m from the satellite. Turn off all sound effects of that speaker.
-   Do not use the speaker of the satellite: the Jabra cancels its own sound.
-3. Measure the room level with the speech stopped. Use `rms_dbfs` on 5 s of capture.
-4. Play the two files in turns, at least 5 valid plays each. Let each conversation close before the next play.
-5. Read `voice_dbfs` from the arbitration log (§5). Gap = median (original) − median (−6 dB).
-
-The run is valid only if:
-
-- the median of the −6 dB file is 10 dB or more above the room level;
-- each file has 5 or more valid plays;
-- the spread (maximum − minimum) of each file is 4 dB or less.
-
-Result:
-
-| Gap | Result | Action |
-|---|---|---|
-| 4.5 dB or more | Linear | The rule of §1 stays. |
-| Below 4.5 dB | AGC | The wake word score becomes the main rule, for all satellites. |
-| One model passes, one fails | Mixed | Use the wake word score for all satellites until both pass. |
-
-Write the result (model, date, numbers) in §7 of this page.
-
-## 5. Logs
+## 4. Logs
 
 | Log | What it holds |
 |---|---|
@@ -101,7 +74,34 @@ Write the result (model, date, numbers) in §7 of this page.
 
 The simulated satellite (`tools/satellite_sim`) writes its claims to the same log. Stop it before a test.
 
-## 6. Open items
+## 5. Open items
 
-1. **The linearity test (§4) did not run.** Pending since 16/11. Until it runs, the rule of §1 is not proven on the Jabra.
+1. **The linearity test did not run.** It was a merge gate of arbitration (16/11). Arbitration shipped in v0.3.7 without it.
+   Until it runs, the rule of §1 is not proven on the Jabra. The test needs the owner in the room and the owner's OK, because each play opens a paid conversation.
+   Procedure:
+   1. Make two files from one recording of "Friday": the original, and a copy at −6.0 dB (`sox in.wav lo.wav vol -6dB`).
+   2. Unmute the satellite. A muted satellite acts on no word, so it gives no samples.
+   3. On the Jabra, read the capture volume step (`amixer -c USB sget Headset`). Do not change it during the test.
+   4. Play the files from a separate speaker, about 1 m from the satellite. Turn off all sound effects of that speaker.
+      Do not use the speaker of the satellite: the Jabra cancels its own sound.
+   5. Measure the room level with no speech. The program holds the microphone, so stop `friday-satelite` first (owner's OK).
+      Record 5 s, start the service again, and use `rms_dbfs` on the recording.
+   6. Play the two files in turns, at least 5 valid plays each. Let each conversation close before the next play.
+   7. Read `voice_dbfs` from the arbitration log (§4). Gap = median (original) − median (−6 dB).
+
+   The run is valid only if:
+
+   - the median of the −6 dB file is 10 dB or more above the room level;
+   - each file has 5 or more valid plays;
+   - the spread (maximum − minimum) of each file is 4 dB or less.
+
+   An invalid run is not a pass and not a fail. Repeat it (a quieter room, or a louder speaker).
+
+   | Gap | Result | Action |
+   |---|---|---|
+   | 4.5 dB or more | Linear | The rule of §1 stays. |
+   | Below 4.5 dB | AGC | The wake word score becomes the main rule, for all satellites. |
+   | One model passes, one fails | Mixed | Use the wake word score for all satellites until both pass. |
+
+   Write the result (model, date, numbers) in this item.
 2. **No offsets are set (§2).** The selection uses the raw voice level.
