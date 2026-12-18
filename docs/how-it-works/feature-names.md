@@ -18,7 +18,7 @@ Rules:
 | **VoiceAnchor** | During an open conversation, it lets speech reach the assistant only if the voice is a person of the house or the person who called. TV and other voices stay out. | VM | [voice-turns-and-identity.md, section 3](voice-turns-and-identity.md#3-voiceanchor-vm) |
 | VoiceAnchor: house profiles | It is the first way to pass VoiceAnchor. The speech must match a voice profile from guided enrolment at the gate threshold. | VM | [voice-turns-and-identity.md, section 3](voice-turns-and-identity.md#3-voiceanchor-vm) |
 | VoiceAnchor: conversation anchor | It is the second way to pass VoiceAnchor. It keeps the voice of the first request in memory. Later speech of that same voice passes, also if the person has no profile. It is not kept after the conversation. | VM | [voice-turns-and-identity.md, section 3.1](voice-turns-and-identity.md#31-conversation-anchor) |
-| **AutoVoice Learning** | It is all automatic learning of voices. It makes the profiles of known people better with time. Later, it will also learn voices of people with no enrolment. | VM | [voice-turns-and-identity.md, section 4](voice-turns-and-identity.md#4-autovoice-learning) |
+| **AutoVoice Learning** | It is all automatic learning of voices. It makes the profiles of known people better with time. It also learns the voices of people with no enrolment (learned voices). | VM | [voice-turns-and-identity.md, section 4](voice-turns-and-identity.md#4-autovoice-learning) |
 
 ## Old names
 

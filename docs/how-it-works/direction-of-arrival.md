@@ -54,7 +54,7 @@ Limits:
 | Two-beam (MK2 since 28/11) | At the wake word, if §1 passes. | At conversation close, on error, or 90 s after the last caller turn started. |
 
 - In two-beam mode a lock lasts the whole conversation. MK2 measured: median 10.4 s, 90th percentile 25.4 s, maximum 136 s.
-- In two-beam mode the "Beam lock" switch has no effect ([settings](../satellite-settings.md)).
+- In two-beam mode the "Beam lock" switch has no effect ([settings](../satellite-settings.md#two-beam-listening-two_beam_listening-and-six-related-keys)).
 - A wrong lock in two-beam mode costs the whole conversation.
 
 ## 3. Listen direction (θL)
@@ -101,8 +101,8 @@ Limits:
 
 **Done.** The Pi sends a room report with each turn ([voice document §3.1](voice-turns-and-identity.md#31-conversation-anchor)). It holds the off-beam energy: the speech energy that does not come from the locked beam.
 
-- The VM uses it for "quiet room" ([voice document, Names](voice-turns-and-identity.md#names)).
-- The VM does not use the off-beam energy yet: its TV level is not set ([voice document, Open items](voice-turns-and-identity.md#6-open-items)).
+- The VM uses the room report for "quiet room" ([voice document, Names](voice-turns-and-identity.md#names)).
+- The VM does not use the off-beam energy yet: its TV level is not set ([voice document, Open items](voice-turns-and-identity.md#7-open-items)).
 
 ## 8. Logs
 

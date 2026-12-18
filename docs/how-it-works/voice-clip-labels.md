@@ -2,7 +2,7 @@
 
 This page tells how a person labels short voice clips, and where the labels go.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 17/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
 Code: `agents/server/friday_server_agent/labels.py`, `custom_components/friday/labels_panel.py`,
 `custom_components/friday/frontend/friday-labels.js`, `custom_components/friday/frontend/labels-format.js`.
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md` (Part 8).
@@ -31,7 +31,7 @@ Plan and all choices: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-iden
 | `gate` | The audio that VoiceAnchor dropped or cut. The gateway keeps it for 7 days. These clips have no satellite. |
 | `session` | Guided sessions and Echo comparison sessions. The folder is empty at the start. |
 
-- The list is newest first. It holds 200 clips at most.
+- The list is newest first. The page asks for the newest 200 clips.
 - A clip has an opaque id. The server never makes a path from an id. It lists the sources again and serves the file that it found.
 - The server serves the audio as it is on disk. It does not convert it.
 - The context files are not clips. The page plays them only from their own clip (§2).
