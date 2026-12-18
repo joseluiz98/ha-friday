@@ -480,7 +480,7 @@ quiet-room enrolment recordings. Data (MK2, 13/12, 54 labelled clips, ledger
 - [x] **Step 1 (VM):** replays (Progress log). Judge on the owner's 14/12 set: calls 72/75 kept, TV 30/31 rejected
   (leave-one-out). MK2 rule, 323 h: target needs 0.5, brake (95%) 0.2; the rule gives **0.2** (0.108/h, brake notice).
 - [x] **Step 2: Failing tests:** rule, manual mark and release, fixed entry, routes, night queue, notices.
-- [x] **Step 3:** Implement; test-all ALL GREEN. Commits on `feat/t11b-fixed-entry` (not merged).
+- [x] **Step 3:** Implement; test-all ALL GREEN. Built on `feat/t11b-fixed-entry`, now on this branch (70eb356, 648b697, 0cd8193, a269952, a21e6fb).
 - Gate item for the notes: after one voice learning on the MK2, the lowest activation score per day goes back to
   0.35–0.48 and near-activations to ≤ 10/day.
 
