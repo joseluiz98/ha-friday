@@ -1259,3 +1259,11 @@ Owner rules of 15/12 (source of truth: `docs/how-it-works/voice-turns-and-identi
   model call median 369–483 ms; `guided_tv` (79 passes) split 0–1, `grace_empty` 0 in both. A full CPU makes the turn
   model call and the end delays slower than at idle (the Task 10 limits were measured on an idle host): that is the
   Task 10 limits' idle assumption, not a gate problem.
+- **Whole-branch review (18/12).** Fixed: a `score` no longer waits for the learned-voices night pass (`touch` is best
+  effort, skipped while the grouping holds the lock; the grouping costs about n³: 13 s at 300 windows, 95 s at 600 on
+  the HAOS box; production has no collected windows yet). The gateway loop test keeps every state file in its temp
+  dir (the `Permission denied` lines on the VM). A guard test keeps the satellite's delivery types equal to the
+  gateway's. Notes: brain skills come with the OTA update; gate at 8 items; `All changes` has #88–#90. Checks:
+  `public_surface.py` OK; `test-all.sh` (`FRIDAY_TEST_DIR=ha-friday-wt-turnarb-final`) ALL GREEN (agents/integration/tools
+  1780 passed, 29 skipped; voice gateway 905 OK, 6 skipped; server tools 34/82/31/16 OK); satellite program suite in a
+  `--rm` python:3.13 container on the VM with its lock: 1846 tests OK, 7 skipped. Scratch deleted.
