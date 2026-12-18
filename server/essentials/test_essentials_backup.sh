@@ -44,6 +44,8 @@ echo SEGREDO_CANALTOKENVALUE > "$R/state/canal_casa.token"
 mkdir -p "$R/state/skills"; echo '{"skills": []}' > "$R/state/skills/skills.json"
 mkdir -p "$R/state/voice-decisions"; echo '{"process":"profile_growth"}' > "$R/state/voice-decisions/decisions.ndjson"
 echo '{}' > "$R/state/voice-decisions/watchdog.json"
+# 18/12: dos rótulos de voz entra só o labels.ndjson (o resto da pasta, se houver, fica fora)
+mkdir -p "$R/state/labels"; echo '{"clip":"abc","who":"owner"}' > "$R/state/labels/labels.ndjson"; echo lixo > "$R/state/labels/outro.tmp"
 echo '{"notify_new_skill": false}' > "$R/state/skills/config.json"
 printf -- '-----BEGIN KEY-----\nSEGREDO_SSHKEYLINEVALUE\n-----END KEY-----\n' > "$R/secrets/haos_ssh"
 # segredos que vazaram por VALOR em colunas comuns (19/10, banco real): retrato da config resolvida e ferramentas lidas
@@ -111,10 +113,13 @@ done
 [ "$(sqlite3 "$XO/state/openclaw.sqlite" 'select count(*) from device_auth_tokens')" = 0 ] && ok "tabelas de segredo esvaziadas" \
   || erro "device_auth_tokens não foi esvaziada"
 [ -f "$X/state/skills/skills.json" ] && ok "registro de habilidades no backup" || erro "state/skills/skills.json ausente do backup"
-[ "$(find "$X/state" -type f ! -path '*/speaker-gate*' | wc -l)" -eq 2 ] && ok "de state/ só o registro de habilidades, o de decisões de voz e o portão de voz" || erro "state/ com mais que o registro: $(find "$X/state" -type f)"
+[ "$(find "$X/state" -type f ! -path '*/speaker-gate*' | wc -l)" -eq 3 ] && ok "de state/ só o registro de habilidades, o de decisões de voz, os rótulos e o portão de voz" || erro "state/ com mais que o registro: $(find "$X/state" -type f)"
 # test_essentials_backup_includes_voice_decisions
 [ -f "$X/state/voice-decisions/decisions.ndjson" ] && ok "registro de decisões de voz no backup" || erro "decisions.ndjson ausente do backup"
 [ ! -e "$X/state/voice-decisions/watchdog.json" ] && ok "fora: estado da vigia" || erro "watchdog.json incluído"
+# test_essentials_backup_includes_voice_labels
+[ -f "$X/state/labels/labels.ndjson" ] && ok "rótulos de voz no backup" || erro "labels.ndjson ausente do backup"
+[ ! -e "$X/state/labels/outro.tmp" ] && ok "fora: o resto da pasta de rótulos" || erro "arquivo extra da pasta de rótulos incluído"
 # test_essentials_backup_includes_speaker_gate_state
 for p in speaker-gate/enroll/sat-aaaaaa/ana.json speaker-gate/thresholds/sat-aaaaaa.json speaker-gate/model.json \
          speaker-gate/calibration/sat-aaaaaa/20261215-090000.json speaker-gate/learned/sat-aaaaaa/voices.json \
