@@ -208,7 +208,9 @@ class World(tsl.Base):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             decisions = await asyncio.to_thread(self.s._limiar_diario_passo, agora, self.s._no_loop)
-        journal = [json.loads(l) for l in out.getvalue().splitlines() if l.startswith("{") and '"limiar_diario"' in l]
+        lines = [json.loads(l) for l in out.getvalue().splitlines() if l.startswith("{")]
+        journal = [j for j in lines if "limiar_diario" in j]  # the step's own lines (the agent calls say "aprendizagem")
+        assert all(j["aprendizagem"] == "limiar_diario" for j in lines if "aprendizagem" in j)  # not a voice learning
         return decisions, journal
 
     def changed_notices(self):
