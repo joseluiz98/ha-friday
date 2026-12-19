@@ -8,8 +8,9 @@ each slot once: `wakeword-trainer:1` scores the ambient from the nightly feature
 extractor ran once per day) at the fixed verifier entry 0.2 for each word threshold; `friday-asr:1` judges each new
 fire moment with the local Whisper medium (`judge_fires.py`: the sum of the forced log-probabilities of the word's
 spoken forms over −1.5 s/+0.5 s, no prompt). A fire whose score reaches the word's CUT is a call. From the no-word
-fires per hour and the calls woken per threshold, `choose` gives the threshold for the next learning (owner rule,
-15/12); each night writes one line to the decision log (`voice_decisions`, process `wake_threshold`) and the brake or
+fires per hour and the calls woken per threshold, `choose` gives the threshold the satellite applies in the morning
+and at a voice learning (owner rule, 15/12);
+each night writes one line to the decision log (`voice_decisions`, process `wake_threshold`) and the brake or
 "not judged" notice once. Scores are cached per satellite (only new fires are judged) and follow the 30-day audio
 retention. Both containers run with no network, read-only, nice 15 inside, low CPU shares.
 """
@@ -360,7 +361,7 @@ def _log(sat: str, meta: dict, out: dict) -> None:
             "wake_threshold", sat, meta.get("previous"), p.get("threshold"),
             {"word": meta.get("word"), "hours": out.get("hours"), "rate": p.get("rate"), "calls": p.get("calls"),
              "woken": p.get("woken"), "braked": bool(p.get("braked")), "judged": out.get("judged")},
-            False, f"{p.get('reason')}; applies at the next voice learning")
+            False, f"{p.get('reason')}; the satellite applies it in the morning")
     except (OSError, ValueError) as err:
         LOG.warning("wake rates: decision not logged (%s)", type(err).__name__)
 

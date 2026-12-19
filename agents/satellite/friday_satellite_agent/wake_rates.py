@@ -1,11 +1,11 @@
 """Room wake rates for the voice learning (Task 11b, owner 15/12), computed by the VM at night.
 
 Two loopback calls from the program, both answered at once:
-- `POST /v1/local/wake_rates` after a learning approves a word: the agent uploads that verifier and the word's base
-  model to the VM (`POST /v1/training/wake_rates`, OTA bearer, pinned certificate); the VM queues the job for the night
-  and answers the hours of room audio it has.
-- `POST /v1/local/wake_rates/result {word}` at the start of the next learning: the VM's last result for the word
-  (no-word fires per hour by word threshold).
+- `POST /v1/local/wake_rates` after a learning approves a word, or in the morning step when the VM measured another
+  verifier: the agent uploads that verifier and the word's base model to the VM (`POST /v1/training/wake_rates`, OTA
+  bearer, pinned certificate); the VM queues the job for the night and answers the hours of room audio it has.
+- `POST /v1/local/wake_rates/result {word}` at the start of the next learning and in the morning step: the VM's last
+  result for the word (no-word fires per hour by word threshold).
 Files are read only from the models folder. Never raises; never logs the token.
 """
 from __future__ import annotations

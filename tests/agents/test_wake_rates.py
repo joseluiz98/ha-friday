@@ -157,7 +157,7 @@ async def test_result_waits_for_the_night_and_the_slot_runs_once_per_night(aioht
     lines = [json.loads(x) for x in (tmp_path / "decisions" / "decisions.ndjson").read_text().splitlines()]
     assert len(lines) == 2 and lines[0]["process"] == "wake_threshold" and lines[0]["sat"] == "sat-aaaaaa"
     assert (lines[0]["old"], lines[0]["new"], lines[0]["applied"]) == (0.55, 0.3, False)
-    assert lines[0]["measures"]["calls"] == 10 and "next voice learning" in lines[0]["reason"]
+    assert lines[0]["measures"]["calls"] == 10 and "the satellite applies it in the morning" in lines[0]["reason"]
 
 
 class _Box:
