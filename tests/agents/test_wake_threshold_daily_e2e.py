@@ -14,8 +14,8 @@ Why here: this folder runs on the VM under pytest (python:3.14-slim, aiohttp) wi
 bases (Pi program, satellite agent, server agent) only meet in one process here. HAOS has no aiohttp and
 `satellite/program` has no server agent, so neither of the other two test runs could host it.
 
-Hop 1 is a SYNTHETIC verifier file: the real learning (`treino_verificador`) needs numpy, scikit-learn and openWakeWord,
-which this container lacks (it is run by hand for the desk check, see desk-check.md). `test_hop1_*` says so out loud.
+Hop 1 is a verifier FILE made once by the real learning on generated sounds (the fixture): the real learning
+(`treino_verificador`) needs numpy, scikit-learn and openWakeWord, which this container lacks. `test_hop1_*` says so out loud.
 """
 import asyncio
 import contextlib
@@ -28,6 +28,7 @@ import os
 import pickle
 import sys
 from pathlib import Path
+from unittest import mock
 
 import aiohttp
 import pytest
@@ -73,15 +74,21 @@ def _decisions_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(vd, "DIR", str(tmp_path / "decisions"))
 
 
+FIXTURE = Path(__file__).parent / "fixtures" / "wake_threshold_verifier_synthetic.pkl"
+
+
 def synthetic_verifier(models_dir: Path, name: str = ".verificador-friday-e2e.pkl") -> Path:
-    """Hop 1 stand-in: the bytes of a pickled model. The pipeline only moves and hashes this file."""
+    """Hop 1's output: the learning's temp file. By default the fixture `wake_threshold_verifier_synthetic.pkl`: a verifier
+    that the REAL learning code (`treino_verificador.executar`: openWakeWord features, cross-validation table, scikit-learn
+    training, `pickle.dump`) made on 19/12/2026 in the `wakeword-trainer` image from GENERATED sounds only (noise, a hum
+    and chirp bursts; no household audio, no recording of any person). 50 KB; the pipeline only moves and hashes it (see
+    desk-check.md). If the file is absent, a small synthetic pickle stands in."""
     p = models_dir / name
-    real = os.environ.get("FRIDAY_E2E_VERIFIER")  # a verifier made by hand with the real learning (desk-check.md)
-    p.write_bytes(Path(real).read_bytes() if real else pickle.dumps({"synthetic": True, "coef": [0.5, -0.25, 1.0]}))
+    p.write_bytes(FIXTURE.read_bytes() if FIXTURE.is_file() else pickle.dumps({"synthetic": True, "coef": [0.5, -0.25, 1.0]}))
     return p
 
 
-def canned_scoring():
+def canned_scoring(tv_tops=(0.22, 0.26, 0.28)):
     """The nightly count of 40 h of ambient, the way `run_job` hands it to `rates`: TV fires that rise and stop below
     0.3 (no-word, judge score far under the cut) and 4 calls that the judge marks, firing at every threshold up to 0.4.
     By hand: no-word fires per hour 0.075 at 0.2 (3/40), 0.05 at 0.25 (2/40), 0 from 0.3; calls woken 4/4 up to 0.4,
@@ -93,16 +100,16 @@ def canned_scoring():
         scores[vm_wr.key(file, t)] = {"friday": score}
         fires.extend({"L": lp, "f": file, "t": t} for lp in vm_wr.THRESHOLDS if lp <= top)
 
-    for i, top in enumerate((0.22, 0.26, 0.28)):
+    for i, top in enumerate(tv_tops):
         event(f.format(100000 + i * 100), 10.0, top, -20.0)  # TV: far below the cut of -8.41
     for i in range(4):
         event(f.format(200000 + i * 100), 10.0, 0.4, -5.0)  # calls: above the cut
     return fires, scores
 
 
-def fake_runner(seen):
+def fake_runner(seen, tv_tops=(0.22, 0.26, 0.28)):
     """Replaces the two containers. Honours `run_job`'s contract: the real `rates`, then `ok`, `judged`, `seconds`."""
-    fires, scores = canned_scoring()
+    fires, scores = canned_scoring(tv_tops)
 
     def runner(sat, meta, model, verifier):
         seen.append({"sat": sat, "meta": meta, "model": model, "verifier": verifier})
@@ -192,9 +199,9 @@ class World(tsl.Base):
         self.avisos.clear()  # the learning's own emits are not the morning's
         return final
 
-    def hop3_night(self, runner=None):
+    def hop3_night(self, runner=None, at=NIGHT):
         return vm_wr.run_queued(runner or fake_runner(self.runner_calls), queue=str(self.queue),
-                                results=str(self.results), now=lambda: NIGHT)
+                                results=str(self.results), now=lambda: at)
 
     async def hop4_morning(self, agora=MORNING):
         """The program's daily step the way `_limiar_diario_tique` runs it: a worker thread, `_no_loop` back on the loop."""
@@ -209,7 +216,6 @@ class World(tsl.Base):
 
 
 def mock_patch(target, name, value):
-    from unittest import mock
     return mock.patch.object(target, name, value)
 
 
@@ -359,3 +365,33 @@ class TestOneLearningToTheNextMorning(World):
         self.assertEqual([(d["palavra"], d["acao"], d["motivo"]) for d in decisions if d["palavra"] == "sexta_feira"],
                          [("sexta_feira", "nada", "a palavra ainda não tem juiz validado no som da sala")])
         self.assertEqual(self.s.cfg["palavras_extras"][0]["limiar"], 0.4)
+
+    async def test_a_result_of_the_night_before_does_not_close_the_day(self):
+        """Controller ruling 19/12: the VM may finish tonight's measure after 06:15. Until then it holds last night's:
+        "same value" on it must not resolve the day, so the fresh result later the same morning still applies."""
+        tmp, _ = self.install_verifier()
+        await self.hop2_upload(tmp)
+        self.install(tmp)
+        self.s.cfg["limiar_palavra"] = 0.3  # last night's result says 0.3 too
+        slot = f"{SAT}__friday"
+        self.assertEqual(self.hop3_night(at=NIGHT - 86400), [slot])  # computed_at: the night before
+        decisions, _ = await self.hop4_morning()
+        self.assertEqual([(d["acao"], d["motivo"]) for d in decisions], [("nada", "mesmo valor")])
+        self.assertFalse(os.path.exists(fs.LIMIAR_DIARIO_ESTADO))  # the day stays open
+        self.assertEqual(self.avisos, [])
+        # the VM finishes tonight's pass (the room changed: 0.25 now) and the 06:45 retry applies it
+        self.assertEqual(self.hop3_night(fake_runner(self.runner_calls, tv_tops=(0.22, 0.22, 0.22))), [slot])
+        decisions, _ = await self.hop4_morning(MORNING.replace(minute=45))
+        self.assertEqual([(d["acao"], d["anterior"], d["novo"]) for d in decisions], [("aplicar", 0.3, 0.25)])
+        self.assertEqual(json.loads(Path(fs.CFG).read_text())["limiar_palavra"], 0.25)
+        self.assertEqual(len(self.changed_notices()), 1)
+        self.assertEqual(json.loads(Path(fs.LIMIAR_DIARIO_ESTADO).read_text()), {"friday": "2026-12-20"})
+
+    async def test_an_old_result_with_a_new_value_still_applies(self):
+        tmp, _ = self.install_verifier()
+        await self.hop2_upload(tmp)
+        self.install(tmp)
+        self.hop3_night(at=NIGHT - 86400)  # last night's, same verifier, proposes 0.3 against the 0.5 in use
+        decisions, _ = await self.hop4_morning()
+        self.assertEqual([(d["acao"], d["novo"]) for d in decisions], [("aplicar", 0.3)])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.3)
