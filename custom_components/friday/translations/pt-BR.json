@@ -185,8 +185,8 @@
             "music_tolerant_wake": "Enquanto toca música aqui (e 5 s depois), as palavras dispensam o verificador de voz e pedem menos voz. Para o Jabra, cujo cancelamento de eco picota a voz com música. Padrão: ligado no Jabra, desligado no XVF3800.",
             "pi_turns_without_lock": "Quando o feixe de escuta não consegue travar em quem fala, a Pi continua dirigindo os turnos da conversa. Desligado: essas conversas seguem o tratamento normal de turnos.",
             "listen_beam": "Aponta o feixe de escuta para quem chama, longe da TV. Desligado: a Friday ouve como antes.",
-            "wakeword_friday_sensitivity": "Posto à mão, é seu: o aprendizado de voz nunca o muda. 0 = automático: o aprendizado de voz volta a escolher (o valor em uso fica até lá).",
-            "wakeword_sexta_feira_sensitivity": "Posto à mão, é seu: o aprendizado de voz nunca o muda. 0 = automático: o aprendizado de voz volta a escolher (o valor em uso fica até lá)."
+            "wakeword_friday_sensitivity": "Posto à mão, é seu: o processo automático nunca o muda. 0 = automático: a Friday volta a seguir o ambiente a cada manhã (o valor em uso fica até lá).",
+            "wakeword_sexta_feira_sensitivity": "Posto à mão, é seu: o processo automático nunca o muda. 0 = automático: a Friday volta a seguir o ambiente a cada manhã (o valor em uso fica até lá)."
           }
         }
       },

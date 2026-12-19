@@ -2447,3 +2447,350 @@ class TestXvf3800MudoRevisao(TestXvf3800):
         self.link.escritas.clear()
         s._agir("desfazer_mudo", None)
         self.assertNotIn(("GPO_WRITE_VALUE", [30, 0]), self.link.escritas)
+
+
+class TestLimiarDiario(Base):
+    """Passo da manhã do limiar (spec 2026-12-19-wake-threshold-daily-apply): sem áudio, a VM e o disco simulados."""
+    SHA = "a" * 64
+    MANHA = __import__("datetime").datetime(2026, 12, 20, 7, 0)
+
+    DE_HOJE = __import__("datetime").datetime(2026, 12, 20, 3, 0).timestamp()   # medido na madrugada de MANHA
+    DE_ONTEM = __import__("datetime").datetime(2026, 12, 19, 3, 0).timestamp()
+
+    def _resposta(self, limiar=0.3, taxa=0.02, sha=None, computed_at=None, **extra):
+        r = {"ok": True, "hours": 40, "proposal": {"threshold": limiar, "rate": taxa},
+             "verifier_sha256": sha or self.SHA, "computed_at": computed_at or self.DE_HOJE}
+        r.update(extra)
+        return r
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.estado = os.path.join(self.d, "estado", "limiar_diario.json")
+        for p in (mock.patch.object(fs, "LIMIAR_DIARIO_ESTADO", self.estado),
+                  mock.patch.object(fs.ld, "sha256_de", return_value=self.SHA)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.chamadas, self.avisos = [], []
+        self.respostas = [self._resposta()]
+        self.rotulos = []
+        self.s._agente = lambda rota, corpo, timeout=180, rotulo="sala": (
+            self.chamadas.append((rota, corpo)), self.rotulos.append(rotulo),
+            self.respostas.pop(0) if self.respostas else {"ok": False})[2]
+        self.s.emissor.emitir = lambda tipo, dados: self.avisos.append((tipo, dados))
+        self.muda = []
+        self.s.ao_mudar_config = lambda novo, origem="porta": (self.muda.append((novo, origem)),
+                                                              setattr(self.s, "cfg", novo))
+        self.s.cfg["comodo"] = "sala"
+        self.s.cfg["palavras_extras"] = []  # só a friday; o teste da extra põe a dela
+        self.s.cfg["verificador"] = "/home/jose/modelos/friday_verificador.pkl"  # ligado, como depois de um aprendizado
+        self.s.maestro.estado = "parada"
+
+    def _estado_gravado(self):
+        with open(self.estado) as f:
+            return json.load(f)
+
+    async def test_ocupado_nao_faz_nada(self):
+        for ocupa in (lambda: setattr(self.s.maestro, "estado", "ouvindo"),
+                      lambda: setattr(self.s, "conexao", object()),
+                      lambda: setattr(self.s.vozes, "ocupado", True)):
+            self.s.maestro.estado, self.s.conexao, self.s.vozes.ocupado = "parada", None, False
+            ocupa()
+            self.assertEqual(self.s._limiar_diario_passo(self.MANHA), [])
+        self.assertEqual(self.chamadas, [])
+        self.assertEqual(self.avisos, [])
+        self.assertFalse(os.path.exists(self.estado))
+
+    async def test_fora_da_janela(self):
+        for agora in (self.MANHA.replace(hour=6, minute=14), self.MANHA.replace(hour=9, minute=31)):
+            self.assertEqual(self.s._limiar_diario_passo(agora), [])
+        self.assertEqual(self.chamadas, [])
+        self.assertEqual(self.avisos, [])
+
+    async def test_aplica_grava_e_avisa_uma_vez(self):
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([d["acao"] for d in r], ["aplicar"])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.3)
+        self.assertEqual(fs.cfgmod.carregar(fs.CFG)["limiar_palavra"], 0.3)  # gravado em disco
+        self.assertEqual(len(self.muda), 1)
+        self.assertEqual(self.muda[0][1], "config")
+        self.assertEqual(self.avisos, [("aviso", {"aviso": "wake_threshold_changed", "word": "Friday",
+                                                   "old": 0.5, "new": 0.3, "rate": 0.02})])
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+        self.respostas.append(self._resposta(0.2))  # o mesmo dia, 30 min depois: nada de novo
+        self.assertEqual(self.s._limiar_diario_passo(self.MANHA.replace(minute=30)), [])
+        self.assertEqual(len(self.muda), 1)
+        self.assertEqual(len(self.avisos), 1)
+        self.assertEqual(len(self.chamadas), 1)
+
+    async def test_reinicio_no_mesmo_dia_nao_repete(self):
+        self.s._limiar_diario_passo(self.MANHA)
+        self.chamadas.clear()
+        self.avisos.clear()
+        self.respostas.append(self._resposta(0.2))
+        novo = fs.Satelite(asyncio.get_running_loop())  # programa novo: mesmo arquivo de estado, memória zerada
+        self.addCleanup(novo._parar_alarme)
+        novo.cfg["limiar_palavra"], novo.cfg["palavras_extras"] = 0.5, []
+        novo.maestro.estado = "parada"
+        novo._agente = self.s._agente
+        novo.emissor.emitir = self.s.emissor.emitir
+        self.assertEqual(novo._limiar_diario_passo(self.MANHA.replace(minute=45)), [])
+        self.assertEqual(self.chamadas, [])
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(novo.cfg["limiar_palavra"], 0.5)
+
+    async def test_dia_seguinte_aplica_de_novo(self):
+        self.s._limiar_diario_passo(self.MANHA)
+        self.respostas.append(self._resposta(0.25))
+        r = self.s._limiar_diario_passo(self.MANHA.replace(day=21))
+        self.assertEqual([d["acao"] for d in r], ["aplicar"])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.25)
+
+    async def test_vm_fora_tenta_de_novo(self):
+        self.respostas[:] = [{"ok": False, "error": "TimeoutError"}, self._resposta()]
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual(r[0]["acao"], "nada")
+        self.assertTrue(r[0]["motivo"].startswith("vm fora"))
+        self.assertFalse(os.path.exists(self.estado))  # não marcou o dia
+        self.assertEqual(self.avisos, [])
+        r = self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual([d["acao"] for d in r], ["aplicar"])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.3)
+
+    async def test_falha_ao_gravar_sem_aviso(self):
+        with mock.patch.object(fs.cfgmod, "gravar", side_effect=OSError("disco cheio")):
+            r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual(r[0]["acao"], "aplicar")
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(self.muda, [])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+        self.assertFalse(os.path.exists(self.estado))  # tenta de novo em 30 min
+        self.respostas.append(self._resposta())
+        self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.3)
+        self.assertEqual(len(self.avisos), 1)
+
+    async def test_envia_quando_vm_sem_verificador(self):
+        self.respostas[:] = [{"ok": False, "error": "none"}, {"ok": True, "queued": True}]
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual(r[0]["acao"], "enviar")
+        rota, corpo = self.chamadas[-1]
+        self.assertEqual(rota, "/v1/local/wake_rates")
+        self.assertEqual(corpo, {"word": "friday", "verifier": "/home/jose/modelos/friday_verificador.pkl",
+                                 "model": "/home/jose/modelos/friday.onnx",
+                                 "voice_threshold": self.s.cfg["limiar_voz_palavra"], "previous": 0.5,
+                                 "words": ["friday"], "device": "sala"})
+        self.assertEqual(self.chamadas[0][0], "/v1/local/wake_rates/result")
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)  # só enviou, não mudou nada
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+
+    async def test_outro_verificador_envia_e_nao_muda(self):
+        self.respostas[:] = [self._resposta(sha="b" * 64), {"ok": True}]
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual(r[0]["acao"], "enviar")
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+
+    async def test_resultado_de_ontem_com_o_mesmo_valor_nao_resolve_o_dia(self):
+        """A VM pode terminar a medida desta madrugada depois das 06:15: até lá ela guarda a de ontem."""
+        self.s.cfg["limiar_palavra"] = 0.3
+        self.respostas[:] = [self._resposta(0.3, computed_at=self.DE_ONTEM)]
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([(d["acao"], d["motivo"]) for d in r], [("nada", "mesmo valor")])
+        self.assertFalse(os.path.exists(self.estado))  # o dia continua aberto
+        self.respostas[:] = [self._resposta(0.25)]  # 30 min depois a VM já terminou
+        r = self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual([d["acao"] for d in r], ["aplicar"])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.25)
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+
+    async def test_resultado_de_ontem_com_motivo_da_sala_tambem_espera(self):
+        r = self._resposta(computed_at=self.DE_ONTEM)
+        r["proposal"] = {"threshold": None, "reason": "room_audio"}
+        self.respostas[:] = [r]
+        self.s._limiar_diario_passo(self.MANHA)
+        self.assertFalse(os.path.exists(self.estado))
+
+    async def test_resultado_de_ontem_com_valor_novo_aplica_e_resolve(self):
+        self.respostas[:] = [self._resposta(0.3, computed_at=self.DE_ONTEM)]  # o valor vale: é do mesmo verificador
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([d["acao"] for d in r], ["aplicar"])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.3)
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+
+    async def test_verificador_ilegivel_nao_chama_a_vm(self):
+        with mock.patch.object(fs.ld, "sha256_de", return_value=None):
+            r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([(d["acao"], d["motivo"]) for d in r], [("nada", "sem verificador")])
+        self.assertEqual(self.chamadas, [])
+
+    async def test_verificador_desligado_nao_chama_a_vm_e_nao_muda(self):
+        self.s.cfg["verificador"] = None  # o arquivo fica, a configuração o desliga
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual(r[0], {"acao": "nada", "motivo": "verificador desligado", "palavra": "friday"})
+        self.assertEqual(self.chamadas, [])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+        self.assertEqual(self.avisos, [])
+
+    async def test_manual_nunca_muda_e_nao_chama_a_vm(self):
+        self.s.cfg["limiar_palavra_manual"] = True
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual(r[0], {"acao": "nada", "motivo": "manual", "palavra": "friday"})
+        self.assertEqual(self.chamadas, [])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+        self.assertEqual(self.avisos, [])
+
+    async def test_palavra_extra_aplica_so_o_limiar_dela(self):
+        self.s.cfg["palavras_extras"] = [{"nome": "sexta_feira", "arquivo": "/home/jose/modelos/sexta_feira.onnx",
+                                          "limiar": 0.5, "modo": "ativa", "paciencia": 2,
+                                          "verificador": "/home/jose/modelos/sexta_feira_verificador.pkl"}]
+        self.s.cfg["limiar_palavra_manual"] = True  # a friday é do dono: só a extra muda
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([(d["palavra"], d["acao"]) for d in r], [("friday", "nada"), ("sexta_feira", "aplicar")])
+        self.assertEqual(self.s.cfg["palavras_extras"][0]["limiar"], 0.3)
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+        self.assertEqual(self.avisos[0][1]["word"], "Sexta-feira")
+
+    async def test_sem_mudanca_real_nao_grava_nem_avisa(self):
+        # a VM propõe 0,301 (aplicar), mas o valor guardado com 2 casas já é 0,3: nada a gravar, o dia fica resolvido
+        self.s.cfg["limiar_palavra"] = 0.3
+        with mock.patch.object(fs.ld, "decidir", return_value={"acao": "aplicar", "anterior": 0.3, "novo": 0.3,
+                                                                 "taxa": 0.02}), \
+                mock.patch.object(fs.cfgmod, "gravar") as grava:
+            r = self.s._limiar_diario_passo(self.MANHA)
+        grava.assert_not_called()
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(self.muda, [])
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+        self.assertEqual(r[0]["acao"], "nada")
+
+    async def test_da_thread_a_mudanca_roda_no_laco(self):
+        import threading
+        quem = []
+        original = self.s._aplicar_limiar_diario
+        self.s._aplicar_limiar_diario = lambda p, d: (quem.append(threading.current_thread()), original(p, d))[1]
+        r = await asyncio.to_thread(self.s._limiar_diario_passo, self.MANHA, self.s._no_loop)
+        self.assertEqual([d["acao"] for d in r], ["aplicar"])
+        self.assertEqual(quem, [threading.main_thread()])  # a rede na thread, a configuração no laço
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.3)
+
+    async def test_tique_nao_roda_fora_da_janela_nem_antes_da_hora(self):
+        chamadas = []
+        self.s._limiar_diario_passo = lambda agora, no_loop=None: chamadas.append(agora)
+        with mock.patch.object(fs.ld, "na_janela", return_value=False):
+            self.s._limiar_diario_tique(1000.0)
+        self.assertEqual(chamadas, [])
+        self.s._limiar_diario_em = 0.0
+        with mock.patch.object(fs.ld, "na_janela", return_value=True):
+            self.s._limiar_diario_tique(1000.0)
+            for _ in range(50):
+                if chamadas:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertEqual(len(chamadas), 1)
+            self.s._limiar_diario_tique(1001.0)  # dentro dos 30 min: não repete
+            await asyncio.sleep(0.05)
+        self.assertEqual(len(chamadas), 1)
+
+    async def test_ocupado_depois_da_resposta_da_vm_nao_aplica_nem_marca(self):
+        antigo = self.s._agente
+
+        def agente(rota, corpo, timeout=180, rotulo="sala"):  # a conversa abre enquanto a VM responde
+            self.s.maestro.estado = "ouvindo"
+            return antigo(rota, corpo, timeout, rotulo)
+        self.s._agente = agente
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(self.muda, [])
+        self.assertFalse(os.path.exists(self.estado))
+        self.s._agente = antigo
+        self.s.maestro.estado = "parada"
+        self.respostas.append(self._resposta())
+        self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.3)
+
+    async def test_envio_que_falha_tenta_de_novo(self):
+        self.respostas[:] = [{"ok": False, "error": "none"}, {"ok": False, "error": "TimeoutError"},
+                             {"ok": False, "error": "none"}, {"ok": True, "queued": True}]
+        self.s._limiar_diario_passo(self.MANHA)
+        self.assertFalse(os.path.exists(self.estado))  # o envio falhou: não gasta o dia
+        self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+        n = len(self.chamadas)
+        self.s._limiar_diario_passo(self.MANHA.replace(minute=50))
+        self.assertEqual(len(self.chamadas), n)  # enviou com sucesso: no máximo um envio por dia
+
+    async def test_chamadas_do_passo_levam_o_rotulo_do_passo_diario(self):
+        self.respostas[:] = [{"ok": False, "error": "none"}, {"ok": True, "queued": True}]
+        self.s._limiar_diario_passo(self.MANHA)  # um resultado e um envio
+        self.assertEqual(self.rotulos, ["limiar_diario", "limiar_diario"])
+
+    async def test_agente_registra_o_rotulo_pedido_e_sala_por_padrao(self):
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b'{"ok": true}'
+        self.s.cfg["agente_url"], self.s.cfg["senha_porta_local"] = "http://127.0.0.1:1", "x"
+        with mock.patch.object(fs.urllib.request, "urlopen", return_value=Resp()), \
+                mock.patch("builtins.print") as imprime:
+            fs.Satelite._agente(self.s, "/v1/local/wake_rates/result", {"word": "friday"})
+            fs.Satelite._agente(self.s, "/v1/local/wake_rates/result", {"word": "friday"}, rotulo="limiar_diario")
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual([l["aprendizagem"] for l in linhas], ["sala", "limiar_diario"])
+
+    async def test_ocupado_registra_uma_vez_por_dia_e_fecha_na_ultima_tentativa(self):
+        self.s.maestro.estado = "ouvindo"
+        with mock.patch("builtins.print") as imprime:
+            for hora, minuto in ((7, 0), (7, 30), (8, 0)):
+                self.s._limiar_diario_passo(self.MANHA.replace(hour=hora, minute=minuto))
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual(linhas, [{"limiar_diario": "ocupado"}])  # só a primeira tentativa do dia
+        with mock.patch("builtins.print") as imprime:
+            self.s._limiar_diario_passo(self.MANHA.replace(hour=9, minute=15))  # 09:45 já é fora da janela
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual(linhas, [{"limiar_diario": "friday", "acao": "pulado", "motivo": "ocupado"}])
+        with mock.patch("builtins.print") as imprime:  # no dia seguinte volta a registrar a primeira
+            self.s._limiar_diario_passo(self.MANHA.replace(day=21))
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual(linhas, [{"limiar_diario": "ocupado"}])
+        self.assertEqual(self.chamadas, [])
+
+    async def test_ultima_tentativa_ocupada_so_cita_as_palavras_nao_resolvidas(self):
+        self.s.cfg["palavras_extras"] = [{"nome": "sexta_feira", "arquivo": "/home/jose/modelos/sexta_feira.onnx",
+                                          "limiar": 0.5, "modo": "ativa", "paciencia": 2,
+                                          "verificador": "/home/jose/modelos/sexta_feira_verificador.pkl"}]
+        self.s._marcar_limiar_diario("friday", "2026-12-20")  # a friday já foi resolvida hoje
+        self.s.maestro.estado = "ouvindo"
+        with mock.patch("builtins.print") as imprime:
+            self.s._limiar_diario_passo(self.MANHA.replace(hour=9, minute=15))
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual([l["limiar_diario"] for l in linhas if l.get("acao")], ["sexta_feira"])
+
+    async def test_falha_ao_gravar_o_estado_nao_repete_o_envio_ate_reiniciar(self):
+        self.respostas[:] = [{"ok": False, "error": "none"}, {"ok": True, "queued": True}]
+        with mock.patch.object(fs.os, "replace", side_effect=OSError("disco cheio")), \
+                mock.patch("builtins.print"):
+            self.s._limiar_diario_passo(self.MANHA)
+            n = len(self.chamadas)
+            self.respostas[:] = [{"ok": False, "error": "none"}, {"ok": True, "queued": True}]
+            self.s._limiar_diario_passo(self.MANHA.replace(minute=30))
+        self.assertEqual(n, 2)  # resultado + envio
+        self.assertEqual(len(self.chamadas), n)  # o dia ficou na memória: nenhum segundo envio
+        self.assertFalse(os.path.exists(self.estado))
+
+    async def test_falha_ao_gravar_o_estado_vai_para_o_diario(self):
+        self.s._limiar_diario_passo(self.MANHA)  # cria a pasta; depois o arquivo vira diretório e a escrita falha
+        os.remove(self.estado)
+        os.mkdir(self.estado)
+        with mock.patch("builtins.print") as imprime:
+            self.s._marcar_limiar_diario("friday", "2026-12-20")
+        linhas = [c.args[0] for c in imprime.call_args_list if c.args]
+        self.assertTrue(any("limiar_diario_estado_erro" in l for l in linhas), linhas)
+
+    async def test_tique_com_falha_ao_iniciar_a_thread_solta_a_trava(self):
+        with mock.patch.object(fs.ld, "na_janela", return_value=True), \
+                mock.patch.object(fs.threading.Thread, "start", side_effect=RuntimeError("sem threads")), \
+                mock.patch("builtins.print") as imprime:
+            self.s._limiar_diario_tique(1000.0)
+        self.assertFalse(self.s._limiar_diario_rodando)
+        self.assertTrue(any("limiar_diario_erro" in str(c.args[0]) for c in imprime.call_args_list if c.args))
