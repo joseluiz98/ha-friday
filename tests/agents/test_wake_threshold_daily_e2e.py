@@ -76,7 +76,8 @@ def _decisions_dir(tmp_path, monkeypatch):
 def synthetic_verifier(models_dir: Path, name: str = ".verificador-friday-e2e.pkl") -> Path:
     """Hop 1 stand-in: the bytes of a pickled model. The pipeline only moves and hashes this file."""
     p = models_dir / name
-    p.write_bytes(pickle.dumps({"synthetic": True, "coef": [0.5, -0.25, 1.0]}))
+    real = os.environ.get("FRIDAY_E2E_VERIFIER")  # a verifier made by hand with the real learning (desk-check.md)
+    p.write_bytes(Path(real).read_bytes() if real else pickle.dumps({"synthetic": True, "coef": [0.5, -0.25, 1.0]}))
     return p
 
 
@@ -245,6 +246,10 @@ class TestOneLearningToTheNextMorning(World):
         self.assertEqual((call["model"], call["verifier"]), (b"onnx-base-model", final.read_bytes()))
         self.assertEqual({k: call["meta"][k] for k in ("word", "words", "previous", "device")},
                          {"word": "friday", "words": ["friday"], "previous": 0.5, "device": "sala"})
+        trace = {"hop1_sha256": sha[:12], "hop1_bytes": final.stat().st_size, "hop2_answer": answer,
+                 "hop3_rates": saved["rates"], "hop3_woken": saved["woken"], "hop3_calls": saved["calls"],
+                 "hop3_proposal": saved["proposal"], "hop3_result_sha256": saved["verifier_sha256"][:12],
+                 "hop3_runner_meta": call["meta"]}
         # hop 4: the morning
         before = json.loads(Path(fs.CFG).read_text())
         self.assertEqual(before["limiar_palavra"], 0.5)
@@ -256,6 +261,10 @@ class TestOneLearningToTheNextMorning(World):
         self.assertEqual(self.changed_notices(), [{"aviso": "wake_threshold_changed", "word": "Friday", "old": 0.5,
                                                    "new": 0.3, "rate": 0.0}])
         self.assertEqual([(j["limiar_diario"], j["acao"], j["novo"]) for j in journal], [("friday", "aplicar", 0.3)])
+        trace.update(hop4_config_before=before["limiar_palavra"], hop4_config_after=self.s.cfg["limiar_palavra"],
+                     hop4_notice=self.changed_notices(), hop4_journal=journal, hop4_vm_requests=self.vm_requests)
+        if os.environ.get("FRIDAY_E2E_TRACE"):
+            print("E2E-TRACE " + json.dumps(trace, sort_keys=True), file=sys.__stdout__)
         # the VM was asked once for the result, and nothing was uploaded in the morning
         self.assertEqual(self.vm_requests[1:], [("GET", "/v1/training/wake_rates", "friday")])
         # the same day again (30 min later): nothing more
