@@ -185,3 +185,13 @@ export function formatClock(seconds) {
   const s = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
+
+// Brings the clip card of the new clip to the top of the view. `scrollIntoView` works whatever scrolls (the window, the
+// Home Assistant panel or the page's own stage), so no container is guessed. Reduced motion gets an instant jump.
+export function scrollToClip(root, win = globalThis.window) {
+  const card = root?.querySelector?.(".card");
+  if (!card || typeof card.scrollIntoView !== "function") return false;
+  const reduce = Boolean(win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  card.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+  return true;
+}

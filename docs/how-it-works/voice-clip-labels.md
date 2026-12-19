@@ -2,7 +2,7 @@
 
 This page tells how a person labels short voice clips, and where the labels go.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 19/12/2026.
 Code: `agents/server/friday_server_agent/labels.py`, `custom_components/friday/labels_panel.py`,
 `custom_components/friday/frontend/friday-labels.js`, `custom_components/friday/frontend/labels-format.js`.
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md` (Part 8).
@@ -46,6 +46,7 @@ Plan and all choices: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-iden
    The wake word is near the end of the context. The request after the word is only in the clip.
 4. Answer the four questions. Each question has "Não sei".
 5. Click "Salvar". The page then opens the next clip without a label.
+   It scrolls back to the top, so the player of the new clip is in view.
 
 The four questions:
 
@@ -72,10 +73,13 @@ Rules:
 2. The page shows one clip at a time, with its kind, date and time. It shows no file path and no satellite id.
 3. "Salvar e próxima" is off until the four questions have an answer. It saves only on the click.
 4. "Pular" saves nothing. A skipped clip can come back in the next round.
-5. After the last clip, the page shows how many clips got a label, with "Mais 10" and "Voltar".
+5. After a save, and after "Pular", the page scrolls back to the top of the next clip.
+   On a phone held upright, the four questions push "Salvar" far below the player. The scroll puts the player in view again.
+6. After the last clip, the page shows how many clips got a label, with "Mais 10" and "Voltar".
 
 - The draw is the same for all clips. A kind with more clips shows more often when the filter is "all".
-- If a save fails, the clip and its answers stay on the screen with the error.
+- If a save fails, the clip and its answers stay on the screen with the error. The page does not scroll.
+- With the setting "reduce motion" on the device, the scroll is a jump and not a slow move.
 
 ## 4. Where the labels go
 

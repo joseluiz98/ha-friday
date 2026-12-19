@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  KINDS, QUESTIONS, kindLabel, clipSubtitle, answersComplete, labelMessage, nextUnlabelled, base64ToBytes, errorText,
+  KINDS, QUESTIONS, kindLabel, clipSubtitle, answersComplete, labelMessage, nextUnlabelled, base64ToBytes, errorText, scrollToClip,
 } from "../../custom_components/friday/frontend/labels-format.js";
 
 const FULL = { who: "owner", for_her: "yes", wake_said: "unknown", whole: "whole" };
@@ -147,4 +147,16 @@ test("clock", () => {
   assert.equal(formatClock(3.9), "0:03");
   assert.equal(formatClock(75), "1:15");
   assert.equal(formatClock(NaN), "0:00");
+});
+
+test("scrollToClip asks the card to scroll to its start, instantly with reduced motion", () => {
+  const calls = [];
+  const root = { querySelector: (sel) => (sel === ".card" ? { scrollIntoView: (o) => calls.push(o) } : null) };
+  assert.equal(scrollToClip(root, { matchMedia: () => ({ matches: false }) }), true);
+  assert.equal(scrollToClip(root, { matchMedia: () => ({ matches: true }) }), true);
+  assert.equal(scrollToClip(root, undefined), true);
+  assert.deepEqual(calls, [
+    { block: "start", behavior: "smooth" }, { block: "start", behavior: "auto" }, { block: "start", behavior: "smooth" },
+  ]);
+  assert.equal(scrollToClip({ querySelector: () => null }, {}), false);
 });
