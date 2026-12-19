@@ -1,6 +1,7 @@
 """Room wake rates for the voice learning (Task 11b, owner 15/12): every night the VM scores a satellite's synced
 ambient with the verifier of its last learning, judges each fire with the local Whisper (keyword score), counts the
 fires per hour WITHOUT the wake word and the calls woken, by word threshold, and proposes the threshold (owner rule)."""
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -187,6 +188,14 @@ def test_unvalidated_word_notified_once_and_keeps_the_value(tmp_path):
         wr.run_queued(lambda *a: dict(GOOD), queue=q, results=res, now=lambda: 1797150000.0 + day * 86400, outbox=box)
     assert box.sent == [("wake_threshold_not_judged", {"device": "Sala", "word": "Sexta-feira"})]  # the Pi's name
     assert wr.result_of("sat-aaaaaa", "sexta_feira", res)["proposal"]["threshold"] is None
+
+
+def test_result_has_verifier_sha256(tmp_path):
+    q, res = str(tmp_path / "q"), str(tmp_path / "r")
+    wr.queue_job("sat-aaaaaa", {"word": "friday", "words": ["friday"]}, b"m", b"v1", 100.0, q, res)
+    run = lambda *a: {"ok": True, "hours": 40, "rates": {}, "calls": 0}
+    assert wr.run_queued(run, queue=q, results=res, now=lambda: 1797150000.0) == ["sat-aaaaaa__friday"]
+    assert wr.result_of("sat-aaaaaa", "friday", res)["verifier_sha256"] == hashlib.sha256(b"v1").hexdigest()
 
 
 def test_failed_job_stays_queued(tmp_path):

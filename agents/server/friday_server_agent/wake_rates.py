@@ -16,6 +16,7 @@ retention. Both containers run with no network, read-only, nice 15 inside, low C
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -392,7 +393,8 @@ def run_queued(runner=None, queue: str | None = None, results: str | None = None
             LOG.warning("wake rates for %s failed: %s", slot, type(err).__name__)
             continue
         word = meta.get("word")
-        out = dict(out, computed_at=now(), word=word, proposal=choose(out, word))
+        out = dict(out, computed_at=now(), word=word, proposal=choose(out, word),
+                   verifier_sha256=hashlib.sha256(verifier).hexdigest())
         _save(os.path.join(results, slot + ".json"), out)
         _log(sat, meta, out)
         _notices(outbox, sat, word, out, results, _device(sat, meta))
