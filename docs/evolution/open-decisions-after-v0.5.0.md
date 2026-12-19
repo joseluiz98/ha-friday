@@ -31,13 +31,7 @@ With ducking off, an alarm ramp that stops before its end can leave the music lo
 
 Options: set the music back to 100 % also in this case, or keep it as today.
 
-## 4. Stops of the VM host
-
-The host of the VM stopped on 06/12, 10/12 and 17/12 (about 16:15). The cause is not known.
-
-Options: start an investigation (host logs, temperature, power, memory), or wait for the next stop.
-
-## 5. A few seconds after the wake word in the clip context
+## 4. A few seconds after the wake word in the clip context
 
 The context of a clip ([voice-clip-labels.md](../how-it-works/voice-clip-labels.md)) holds the audio before the activation.
 It does not hold the request that follows the wake word. Thus "Contexto" does not show what the person asked.
