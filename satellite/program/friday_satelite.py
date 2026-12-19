@@ -1387,7 +1387,8 @@ class Satelite:
             if feitas.get(p) == dia:
                 continue
             anterior, manual = pw.limiar_em_uso(cfg, p)
-            resposta = None if manual else self._agente("/v1/local/wake_rates/result", {"word": p})  # manual: sem VM
+            ligado = pw.verificador_em_uso(cfg, p)
+            resposta = None if (manual or not ligado) else self._agente("/v1/local/wake_rates/result", {"word": p})  # manual ou sem verificador ligado: sem VM
             d = dict(ld.decidir(cfg, p, ld.sha256_de(pw.verificador_de(p)), resposta), palavra=p)
             registro = {"limiar_diario": p, "acao": d["acao"], **({"motivo": d["motivo"]} if "motivo" in d else {}),
                         **({"novo": d["novo"]} if "novo" in d else {})}

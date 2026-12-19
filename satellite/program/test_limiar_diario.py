@@ -17,68 +17,85 @@ def resposta(limiar=0.3, taxa=0.02, sha=SHA, **extra):
     return r
 
 
+ATIVO = {"limiar_palavra": 0.5, "verificador": "/v.pkl"}  # automático, com o verificador ligado
+
+
 class TestDecidir(unittest.TestCase):
     def test_manual_vence_tudo(self):
-        cfg = {"limiar_palavra": 0.5, "limiar_palavra_manual": True}
+        cfg = dict(ATIVO, limiar_palavra_manual=True)
         self.assertEqual(ld.decidir(cfg, "friday", SHA, resposta(0.3)), {"acao": "nada", "motivo": "manual"})
 
     def test_manual_vence_ate_sem_verificador(self):
-        cfg = {"limiar_palavra": 0.5, "limiar_palavra_manual": True}
+        cfg = dict(ATIVO, limiar_palavra_manual=True)
         self.assertEqual(ld.decidir(cfg, "friday", None, resposta(0.3))["motivo"], "manual")
 
     def test_sem_verificador_instalado(self):
-        self.assertEqual(ld.decidir({"limiar_palavra": 0.5}, "friday", None, resposta(0.3)),
+        self.assertEqual(ld.decidir(ATIVO, "friday", None, resposta(0.3)),
                          {"acao": "nada", "motivo": "sem verificador"})
 
     def test_vm_sem_verificador_envia(self):
-        r = ld.decidir({"limiar_palavra": 0.5}, "friday", SHA, {"ok": False, "error": "none"})
+        r = ld.decidir(ATIVO, "friday", SHA, {"ok": False, "error": "none"})
         self.assertEqual(r, {"acao": "enviar", "motivo": "vm sem verificador"})
 
     def test_vm_fora(self):
-        r = ld.decidir({"limiar_palavra": 0.5}, "friday", SHA, {"ok": False, "error": "timeout"})
+        r = ld.decidir(ATIVO, "friday", SHA, {"ok": False, "error": "timeout"})
         self.assertEqual(r, {"acao": "nada", "motivo": "vm fora: timeout"})
 
     def test_outro_verificador_envia(self):
-        r = ld.decidir({"limiar_palavra": 0.5}, "friday", SHA, resposta(0.3, sha="b" * 64))
+        r = ld.decidir(ATIVO, "friday", SHA, resposta(0.3, sha="b" * 64))
         self.assertEqual(r, {"acao": "enviar", "motivo": "outro verificador"})
 
     def test_sha_ausente_conta_como_diferente(self):
         resp = resposta(0.3)
         del resp["verifier_sha256"]
-        r = ld.decidir({"limiar_palavra": 0.5}, "friday", SHA, resp)
+        r = ld.decidir(ATIVO, "friday", SHA, resp)
         self.assertEqual(r, {"acao": "enviar", "motivo": "outro verificador"})
 
     def test_aplica_com_duas_casas(self):
-        r = ld.decidir({"limiar_palavra": 0.5}, "friday", SHA, resposta(0.30000000000000004, taxa=0.02))
+        r = ld.decidir(ATIVO, "friday", SHA, resposta(0.30000000000000004, taxa=0.02))
         self.assertEqual(r, {"acao": "aplicar", "anterior": 0.5, "novo": 0.3, "taxa": 0.02})
 
     def test_anterior_ausente_aplica(self):
-        r = ld.decidir({}, "friday", SHA, resposta(0.3))
+        r = ld.decidir({"verificador": "/v.pkl"}, "friday", SHA, resposta(0.3))
         self.assertEqual(r["acao"], "aplicar")
         self.assertIsNone(r["anterior"])
         self.assertEqual(r["novo"], 0.3)
 
     def test_mesmo_valor_nao_aplica(self):
-        r = ld.decidir({"limiar_palavra": 0.5}, "friday", SHA, resposta(0.5))
+        r = ld.decidir(ATIVO, "friday", SHA, resposta(0.5))
         self.assertEqual(r, {"acao": "nada", "motivo": "mesmo valor"})
 
     def test_mesmo_valor_depois_de_arredondar(self):
-        r = ld.decidir({"limiar_palavra": 0.3}, "friday", SHA, resposta(0.30000000000000004))
+        r = ld.decidir(dict(ATIVO, limiar_palavra=0.3), "friday", SHA, resposta(0.30000000000000004))
         self.assertEqual(r["acao"], "nada")
 
     def test_motivo_da_sala_passa(self):
         resp = resposta()
         resp["proposal"] = {"threshold": None, "reason": "room_audio"}
-        r = ld.decidir({"limiar_palavra": 0.5}, "friday", SHA, resp)
+        r = ld.decidir(ATIVO, "friday", SHA, resp)
         self.assertEqual(r, {"acao": "nada", "motivo": verificador.MOTIVOS_SALA["room_audio"]})
 
     def test_extra_usa_o_limiar_e_a_marca_da_extra(self):
-        cfg = {"limiar_palavra": 0.9, "palavras_extras": [
-            {"nome": "sexta_feira", "limiar": 0.5, "limiar_manual": False},
-            {"nome": "outra", "limiar": 0.4, "limiar_manual": True}]}
+        cfg = {"limiar_palavra": 0.9, "verificador": "/v.pkl", "palavras_extras": [
+            {"nome": "sexta_feira", "limiar": 0.5, "limiar_manual": False, "verificador": "/s.pkl"},
+            {"nome": "outra", "limiar": 0.4, "limiar_manual": True, "verificador": "/o.pkl"}]}
         self.assertEqual(ld.decidir(cfg, "sexta_feira", SHA, resposta(0.3))["anterior"], 0.5)
         self.assertEqual(ld.decidir(cfg, "outra", SHA, resposta(0.3))["motivo"], "manual")
 
+
+    def test_verificador_desligado_na_configuracao_nao_muda_nada(self):
+        """Achado da revisão de mesa (19/12): `verificador: null` com o arquivo ainda no disco. A medida da noite supõe
+        o filtro do verificador; sem ele a palavra acorda com muito mais disparos, então o limiar não a segue."""
+        for cfg in ({"limiar_palavra": 0.5, "verificador": None}, {"limiar_palavra": 0.5}):
+            self.assertEqual(ld.decidir(cfg, "friday", SHA, resposta(0.3)),
+                             {"acao": "nada", "motivo": "verificador desligado"})
+        self.assertEqual(ld.decidir(ATIVO, "friday", SHA, resposta(0.3))["acao"], "aplicar")
+
+    def test_verificador_da_extra_e_o_da_extra(self):
+        cfg = {"limiar_palavra": 0.9, "verificador": "/v.pkl", "palavras_extras": [
+            {"nome": "sexta_feira", "limiar": 0.5, "verificador": None}]}
+        self.assertEqual(ld.decidir(cfg, "sexta_feira", SHA, resposta(0.3))["motivo"], "verificador desligado")
+        self.assertEqual(ld.decidir(cfg, "friday", SHA, resposta(0.3))["acao"], "aplicar")
 
 class TestMudancaDeLimiar(unittest.TestCase):
     def test_friday(self):

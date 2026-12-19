@@ -32,10 +32,12 @@ def na_janela(agora) -> bool:
 def decidir(cfg, palavra, sha_instalado, resposta) -> dict:
     """`resposta`: o que `/v1/local/wake_rates/result` devolveu para a palavra. Devolve {"acao": "nada", "motivo"},
     {"acao": "enviar", "motivo"} (mandar o verificador instalado à VM) ou {"acao": "aplicar", "anterior", "novo",
-    "taxa"}. O limiar do dono (manual) é checado primeiro e nunca muda."""
+    "taxa"}. O limiar do dono (manual) é checado primeiro e nunca muda; depois, o verificador ligado na configuração."""
     anterior, manual = palavras.limiar_em_uso(cfg, palavra)
     if manual:
         return {"acao": "nada", "motivo": "manual"}
+    if not palavras.verificador_em_uso(cfg, palavra):  # desligado na configuração: a medida da noite supõe o filtro
+        return {"acao": "nada", "motivo": "verificador desligado"}
     if sha_instalado is None:
         return {"acao": "nada", "motivo": "sem verificador"}
     if not isinstance(resposta, dict):

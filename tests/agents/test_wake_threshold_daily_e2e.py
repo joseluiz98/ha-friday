@@ -313,6 +313,23 @@ class TestOneLearningToTheNextMorning(World):
         self.assertEqual(len(self.vm_requests), n)
         self.assertEqual([j["motivo"] for j in journal], ["manual"])
 
+    async def test_a_disabled_verifier_is_neither_measured_nor_applied(self):
+        """Desk-check bug 1: the owner switches the verifier off in the config (`verificador: null`) and the file stays.
+        The night's number assumes the verifier filters the fires; without it the word wakes on far more, so the
+        threshold must not follow it, and the VM must not be asked."""
+        tmp, _ = self.install_verifier()
+        await self.hop2_upload(tmp)
+        self.install(tmp)
+        self.hop3_night()
+        self.s.cfg["verificador"] = None
+        n = len(self.vm_requests)
+        decisions, journal = await self.hop4_morning()
+        self.assertEqual([(d["acao"], d["motivo"]) for d in decisions], [("nada", "verificador desligado")])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(len(self.vm_requests), n)
+        self.assertEqual([j["motivo"] for j in journal], ["verificador desligado"])
+
     async def test_two_words_in_one_morning_are_decided_apart(self):
         """The extra word has no judge cut on the VM (`CUTS`): its proposal is "not judged", so it never moves, while
         the main word applies in the same pass. Its verifier is uploaded when the VM has none."""

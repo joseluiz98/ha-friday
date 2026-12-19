@@ -89,6 +89,17 @@ def limiar_em_uso(cfg, palavra):
     return None, False
 
 
+def verificador_em_uso(cfg, palavra) -> bool:
+    """O verificador da palavra está ligado na configuração? `verificador: null` o desliga (o arquivo pode ficar):
+    o detector volta ao de antes, sem o filtro que a medida da noite supõe."""
+    if palavra == PRINCIPAL:
+        return bool(cfg.get("verificador"))
+    for e in cfg.get("palavras_extras") or []:
+        if isinstance(e, dict) and e.get("nome") == palavra:
+            return bool(e.get("verificador"))
+    return False
+
+
 def mudanca_de_limiar(cfg, palavra, valor) -> dict:
     """As mudanças (para `validar_mudancas`) que trocam SÓ o limiar da palavra, com 2 casas (como `mudancas_de_config`).
     Não toca no verificador nem nas marcas manuais. Friday: `limiar_palavra`; extra: `palavras_extras` com o `limiar`

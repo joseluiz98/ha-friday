@@ -2477,6 +2477,7 @@ class TestLimiarDiario(Base):
                                                               setattr(self.s, "cfg", novo))
         self.s.cfg["comodo"] = "sala"
         self.s.cfg["palavras_extras"] = []  # só a friday; o teste da extra põe a dela
+        self.s.cfg["verificador"] = "/home/jose/modelos/friday_verificador.pkl"  # ligado, como depois de um aprendizado
         self.s.maestro.estado = "parada"
 
     def _estado_gravado(self):
@@ -2584,6 +2585,14 @@ class TestLimiarDiario(Base):
         self.assertEqual(r[0]["acao"], "enviar")
         self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
 
+    async def test_verificador_desligado_nao_chama_a_vm_e_nao_muda(self):
+        self.s.cfg["verificador"] = None  # o arquivo fica, a configuração o desliga
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual(r[0], {"acao": "nada", "motivo": "verificador desligado", "palavra": "friday"})
+        self.assertEqual(self.chamadas, [])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+        self.assertEqual(self.avisos, [])
+
     async def test_manual_nunca_muda_e_nao_chama_a_vm(self):
         self.s.cfg["limiar_palavra_manual"] = True
         r = self.s._limiar_diario_passo(self.MANHA)
@@ -2594,7 +2603,8 @@ class TestLimiarDiario(Base):
 
     async def test_palavra_extra_aplica_so_o_limiar_dela(self):
         self.s.cfg["palavras_extras"] = [{"nome": "sexta_feira", "arquivo": "/home/jose/modelos/sexta_feira.onnx",
-                                          "limiar": 0.5, "modo": "ativa", "paciencia": 2}]
+                                          "limiar": 0.5, "modo": "ativa", "paciencia": 2,
+                                          "verificador": "/home/jose/modelos/sexta_feira_verificador.pkl"}]
         self.s.cfg["limiar_palavra_manual"] = True  # a friday é do dono: só a extra muda
         r = self.s._limiar_diario_passo(self.MANHA)
         self.assertEqual([(d["palavra"], d["acao"]) for d in r], [("friday", "nada"), ("sexta_feira", "aplicar")])

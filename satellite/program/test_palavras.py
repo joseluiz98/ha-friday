@@ -96,6 +96,15 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(pw.limiar_em_uso(dict(cfg, limiar_palavra_manual=True), "friday"), (0.42, True))
         self.assertEqual(pw.limiar_em_uso(cfg, "outra"), (None, False))
 
+    def test_verifier_switched_on_in_the_config(self):
+        cfg = {"verificador": "/v.pkl", "palavras_extras": [dict(EXTRA, verificador=None),
+                                                           dict(EXTRA, nome="outra", verificador="/o.pkl")]}
+        self.assertTrue(pw.verificador_em_uso(cfg, "friday"))
+        self.assertFalse(pw.verificador_em_uso(cfg, "sexta_feira"))  # `verificador: null` switches it off
+        self.assertTrue(pw.verificador_em_uso(cfg, "outra"))
+        self.assertFalse(pw.verificador_em_uso(cfg, "desconhecida"))
+        self.assertFalse(pw.verificador_em_uso({}, "friday"))
+
     def test_learning_keeps_the_manual_mark(self):
         cfg = {"limiar_palavra_manual": True, "palavras_extras": [dict(EXTRA, limiar_manual=True)]}
         m = pw.mudancas_de_config(cfg, {"sexta_feira": {"limiar_palavra": 0.5}})
