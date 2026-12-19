@@ -2521,11 +2521,16 @@ class TestLimiarDiario(Base):
         self.chamadas.clear()
         self.avisos.clear()
         self.respostas.append(self._resposta(0.2))
-        self.s.cfg["limiar_palavra"] = 0.5  # programa novo, mesma configuração e mesmo arquivo de estado
-        self.assertEqual(self.s._limiar_diario_passo(self.MANHA.replace(minute=45)), [])
+        novo = fs.Satelite(asyncio.get_running_loop())  # programa novo: mesmo arquivo de estado, memória zerada
+        self.addCleanup(novo._parar_alarme)
+        novo.cfg["limiar_palavra"], novo.cfg["palavras_extras"] = 0.5, []
+        novo.maestro.estado = "parada"
+        novo._agente = self.s._agente
+        novo.emissor.emitir = self.s.emissor.emitir
+        self.assertEqual(novo._limiar_diario_passo(self.MANHA.replace(minute=45)), [])
         self.assertEqual(self.chamadas, [])
         self.assertEqual(self.avisos, [])
-        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+        self.assertEqual(novo.cfg["limiar_palavra"], 0.5)
 
     async def test_dia_seguinte_aplica_de_novo(self):
         self.s._limiar_diario_passo(self.MANHA)
@@ -2637,3 +2642,49 @@ class TestLimiarDiario(Base):
             self.s._limiar_diario_tique(1001.0)  # dentro dos 30 min: não repete
             await asyncio.sleep(0.05)
         self.assertEqual(len(chamadas), 1)
+
+    async def test_ocupado_depois_da_resposta_da_vm_nao_aplica_nem_marca(self):
+        antigo = self.s._agente
+
+        def agente(rota, corpo, timeout=180):  # a conversa abre enquanto a VM responde
+            self.s.maestro.estado = "ouvindo"
+            return antigo(rota, corpo, timeout)
+        self.s._agente = agente
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(self.muda, [])
+        self.assertFalse(os.path.exists(self.estado))
+        self.s._agente = antigo
+        self.s.maestro.estado = "parada"
+        self.respostas.append(self._resposta())
+        self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.3)
+
+    async def test_envio_que_falha_tenta_de_novo(self):
+        self.respostas[:] = [{"ok": False, "error": "none"}, {"ok": False, "error": "TimeoutError"},
+                             {"ok": False, "error": "none"}, {"ok": True, "queued": True}]
+        self.s._limiar_diario_passo(self.MANHA)
+        self.assertFalse(os.path.exists(self.estado))  # o envio falhou: não gasta o dia
+        self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+        n = len(self.chamadas)
+        self.s._limiar_diario_passo(self.MANHA.replace(minute=50))
+        self.assertEqual(len(self.chamadas), n)  # enviou com sucesso: no máximo um envio por dia
+
+    async def test_falha_ao_gravar_o_estado_vai_para_o_diario(self):
+        self.s._limiar_diario_passo(self.MANHA)  # cria a pasta; depois o arquivo vira diretório e a escrita falha
+        os.remove(self.estado)
+        os.mkdir(self.estado)
+        with mock.patch("builtins.print") as imprime:
+            self.s._marcar_limiar_diario("friday", "2026-12-20")
+        linhas = [c.args[0] for c in imprime.call_args_list if c.args]
+        self.assertTrue(any("limiar_diario_estado_erro" in l for l in linhas), linhas)
+
+    async def test_tique_com_falha_ao_iniciar_a_thread_solta_a_trava(self):
+        with mock.patch.object(fs.ld, "na_janela", return_value=True), \
+                mock.patch.object(fs.threading.Thread, "start", side_effect=RuntimeError("sem threads")), \
+                mock.patch("builtins.print") as imprime:
+            self.s._limiar_diario_tique(1000.0)
+        self.assertFalse(self.s._limiar_diario_rodando)
+        self.assertTrue(any("limiar_diario_erro" in str(c.args[0]) for c in imprime.call_args_list if c.args))

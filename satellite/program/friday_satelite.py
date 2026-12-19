@@ -1343,8 +1343,8 @@ class Satelite:
             with open(tmp, "w") as f:
                 json.dump(d, f)
             os.replace(tmp, LIMIAR_DIARIO_ESTADO)
-        except OSError:
-            pass
+        except OSError as e:
+            print(json.dumps({"limiar_diario_estado_erro": f"{type(e).__name__}: {e}"}), flush=True)
 
     def _ocupado_para_limiar(self):
         """Conversa aberta (a conexão com o bot, ou o maestro fora de `parada`) ou aprendizado de voz em curso. Não uso
@@ -1392,13 +1392,20 @@ class Satelite:
             registro = {"limiar_diario": p, "acao": d["acao"], **({"motivo": d["motivo"]} if "motivo" in d else {}),
                         **({"novo": d["novo"]} if "novo" in d else {})}
             if d["acao"] == "enviar":
-                self._agente("/v1/local/wake_rates", {
+                envio = self._agente("/v1/local/wake_rates", {
                     "word": p, "verifier": pw.verificador_de(p), "model": modelos[p],
                     "voice_threshold": cfg["limiar_voz_palavra"], "previous": anterior,
                     "words": list(modelos), "device": cfg.get("comodo")})  # como o aprendizado manda
+                if not (envio or {}).get("ok"):  # o envio falhou: não gasta o dia, tenta de novo em 30 min
+                    d = dict(d, motivo="vm fora: envio falhou")
+                    registro["motivo"] = d["motivo"]
             elif d["acao"] == "aplicar":
                 try:
-                    if not no_loop(lambda: self._aplicar_limiar_diario(p, d)):  # valor já igual (ou virou manual)
+                    r = no_loop(lambda: self._aplicar_limiar_diario(p, d))
+                    if r == "ocupado":  # uma conversa abriu enquanto a VM respondia: nada muda, tenta em 30 min
+                        d = dict(d, acao="nada", motivo="vm fora: ocupado")
+                        registro["acao"], registro["motivo"] = "nada", "ocupado"
+                    elif not r:  # valor já igual (ou virou manual)
                         d = dict(d, acao="nada", motivo="sem mudança")
                         registro["acao"], registro["motivo"] = "nada", "sem mudança"
                 except Exception as e:  # noqa: BLE001 - nada gravado, nada avisado: tenta de novo em 30 min
@@ -1414,7 +1421,10 @@ class Satelite:
 
     def _aplicar_limiar_diario(self, palavra, d):
         """No laço: grava o limiar novo, vale já e avisa o dono. True se mudou, False se o valor guardado já era esse
-        (nada a gravar, nada a avisar). Levanta se não conseguiu gravar (sem aviso)."""
+        (nada a gravar, nada a avisar), "ocupado" se uma conversa abriu desde o começo do passo. Levanta se não
+        conseguiu gravar (sem aviso)."""
+        if self._ocupado_para_limiar():
+            return "ocupado"
         if pw.limiar_em_uso(self.cfg, palavra)[1]:  # o dono pôs à mão enquanto a VM respondia
             return False
         novo = cfgmod.validar_mudancas(self.cfg, pw.mudanca_de_limiar(self.cfg, palavra, d["novo"]))
@@ -1442,7 +1452,11 @@ class Satelite:
                 print(json.dumps({"limiar_diario_erro": f"{type(e).__name__}: {e}"}), flush=True)
             finally:
                 self._limiar_diario_rodando = False
-        threading.Thread(target=corpo, daemon=True, name="limiar-diario").start()
+        try:
+            threading.Thread(target=corpo, daemon=True, name="limiar-diario").start()
+        except Exception as e:  # noqa: BLE001 - sem thread: solta a trava, senão o passo nunca mais roda
+            self._limiar_diario_rodando = False
+            print(json.dumps({"limiar_diario_erro": f"thread: {type(e).__name__}: {e}"}), flush=True)
 
     def _comecar_aprender_tv(self):
         """Learn TV direction: a daemon thread runs doa.aprender_tv; the board is 'busy' (no lock on a word) meanwhile."""
