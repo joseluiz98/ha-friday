@@ -27,6 +27,7 @@ import palavra_modelo
 import verificador as vfmod
 import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
 from leitor_fila import LeitorFila, LimitaReset  # 01/12: leitura do microfone em thread própria (spec satellite-capture-realtime)
+import limiar_diario as ld
 import placa
 import sons
 import xvf_link
@@ -67,6 +68,7 @@ CALIBRACAO = "/home/jose/satelite/estado/calibracao.wav"  # Tarefa 13: 60 s do c
 CALIBRACAO_QUADROS = 750  # 750 quadros de 80 ms = 60 s
 CALIBRACAO_SEGUNDOS = 60
 LIMIAR_ESTADO = "/home/jose/satelite/estado/limiar_palavra.json"  # Task 11b: aviso de pouco som da sala já dado
+LIMIAR_DIARIO_ESTADO = "/home/jose/satelite/estado/limiar_diario.json"  # passo da manhã: {palavra: último dia resolvido}
 DIRECOES = "/home/jose/satelite/estado/direcoes.ndjson"  # two-beam: where the callers said the word (7 days, for the TV calibration)
 TIMER_VOZ = os.environ.get("FRIDAY_TIMER_VOICE_DIR", "/home/jose/timer_voz")  # spec 2026-11-24: <id>.wav do aviso de cada timer
 # spec 2026-11-24: o aviso genérico de timer vem junto do programa (imagem e OTA), nunca depende do que o bot mandou
@@ -151,6 +153,7 @@ class Satelite:
         # No XVF um canal USB único (xvf_link) atende anel, mudo, ajustes e DOA; os ajustes voltam a cada partida.
         self.placa = placa.ler_placa()
         self.xvf = xvf_link.XvfLink() if self.placa == "xvf3800" else None
+        self._limiar_diario_em, self._limiar_diario_rodando = 0.0, False
         self._escuta_init()  # Tarefa 12 (tv-proof): feixe de escuta só no XVF3800; a direção aprendida vale na partida
         if self.xvf is not None:
             ok = xvf_link.apply_startup(self.xvf, self.cfg, mudo=bool(self.cfg.get("mudo")), theta_deg=self._roteado)
@@ -1323,6 +1326,124 @@ class Satelite:
         except OSError:
             pass
 
+    def _estado_limiar_diario(self):
+        try:
+            with open(LIMIAR_DIARIO_ESTADO) as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _marcar_limiar_diario(self, palavra, dia):
+        """Guarda o último dia resolvido da palavra (sobrevive a reinício: no máximo uma aplicação por palavra por dia)."""
+        d = dict(self._estado_limiar_diario(), **{palavra: dia})
+        try:
+            os.makedirs(os.path.dirname(LIMIAR_DIARIO_ESTADO), exist_ok=True)
+            tmp = LIMIAR_DIARIO_ESTADO + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(d, f)
+            os.replace(tmp, LIMIAR_DIARIO_ESTADO)
+        except OSError:
+            pass
+
+    def _ocupado_para_limiar(self):
+        """Conversa aberta (a conexão com o bot, ou o maestro fora de `parada`) ou aprendizado de voz em curso. Não uso
+        `_conversa_escuta`: ela só existe com o feixe de escuta (XVF3800); o MK1 nunca a liga."""
+        return (self.conexao is not None or self.maestro.estado in ESTADOS_DE_CONVERSA
+                or bool(getattr(self.vozes, "ocupado", False)))
+
+    def _no_loop(self, fn):
+        """Roda `fn` no laço do asyncio (de uma thread) e devolve o resultado: a configuração só muda por lá."""
+        pronto, saida = threading.Event(), {}
+
+        def rodar():
+            try:
+                saida["r"] = fn()
+            except BaseException as e:  # noqa: BLE001 - volta para quem chamou
+                saida["e"] = e
+            pronto.set()
+        self.loop.call_soon_threadsafe(rodar)
+        if not pronto.wait(60):
+            raise TimeoutError("o laço não rodou a mudança")
+        if "e" in saida:
+            raise saida["e"]
+        return saida.get("r")
+
+    def _limiar_diario_passo(self, agora, no_loop=None):
+        """Passo da manhã (spec 2026-12-19-wake-threshold-daily-apply): para cada palavra ainda não resolvida hoje, lê o
+        resultado da VM e aplica o limiar da noite, ou manda o verificador instalado quando a VM mediu outro. Bloqueia
+        na rede (`_agente`): quem chama a partir do laço usa uma thread, com `no_loop` para mudar a configuração no
+        laço. Devolve as decisões tomadas (uma por palavra tratada)."""
+        if not ld.na_janela(agora):
+            return []
+        if self._ocupado_para_limiar():
+            print(json.dumps({"limiar_diario": "ocupado"}), flush=True)
+            return []
+        no_loop = no_loop or (lambda fn: fn())
+        dia, feitas, cfg = agora.date().isoformat(), self._estado_limiar_diario(), self.cfg
+        modelos = {p["nome"]: p["arquivo"] for p in pw.todas(cfg)}
+        decisoes = []
+        for p in list(modelos):
+            if feitas.get(p) == dia:
+                continue
+            anterior, manual = pw.limiar_em_uso(cfg, p)
+            resposta = None if manual else self._agente("/v1/local/wake_rates/result", {"word": p})  # manual: sem VM
+            d = dict(ld.decidir(cfg, p, ld.sha256_de(pw.verificador_de(p)), resposta), palavra=p)
+            registro = {"limiar_diario": p, "acao": d["acao"], **({"motivo": d["motivo"]} if "motivo" in d else {}),
+                        **({"novo": d["novo"]} if "novo" in d else {})}
+            if d["acao"] == "enviar":
+                self._agente("/v1/local/wake_rates", {
+                    "word": p, "verifier": pw.verificador_de(p), "model": modelos[p],
+                    "voice_threshold": cfg["limiar_voz_palavra"], "previous": anterior,
+                    "words": list(modelos), "device": cfg.get("comodo")})  # como o aprendizado manda
+            elif d["acao"] == "aplicar":
+                try:
+                    if not no_loop(lambda: self._aplicar_limiar_diario(p, d)):  # valor já igual (ou virou manual)
+                        d = dict(d, acao="nada", motivo="sem mudança")
+                        registro["acao"], registro["motivo"] = "nada", "sem mudança"
+                except Exception as e:  # noqa: BLE001 - nada gravado, nada avisado: tenta de novo em 30 min
+                    registro["erro"] = f"{type(e).__name__}: {e}"
+                    print(json.dumps(registro, ensure_ascii=False), flush=True)
+                    decisoes.append(d)
+                    continue
+            decisoes.append(d)
+            print(json.dumps(registro, ensure_ascii=False), flush=True)
+            if not str(d.get("motivo", "")).startswith("vm fora"):  # VM fora: não gasta o dia, tenta de novo
+                self._marcar_limiar_diario(p, dia)
+        return decisoes
+
+    def _aplicar_limiar_diario(self, palavra, d):
+        """No laço: grava o limiar novo, vale já e avisa o dono. True se mudou, False se o valor guardado já era esse
+        (nada a gravar, nada a avisar). Levanta se não conseguiu gravar (sem aviso)."""
+        if pw.limiar_em_uso(self.cfg, palavra)[1]:  # o dono pôs à mão enquanto a VM respondia
+            return False
+        novo = cfgmod.validar_mudancas(self.cfg, pw.mudanca_de_limiar(self.cfg, palavra, d["novo"]))
+        if pw.limiar_em_uso(novo, palavra)[0] == pw.limiar_em_uso(self.cfg, palavra)[0]:
+            return False
+        cfgmod.gravar(CFG, novo)
+        self.ao_mudar_config(novo, origem="config")
+        self.emissor.emitir("aviso", {"aviso": "wake_threshold_changed", "word": pw.nome_falado(palavra),
+                                      "old": d["anterior"], "new": d["novo"], "rate": d["taxa"]})
+        return True
+
+    def _limiar_diario_tique(self, mono):
+        """Do tique (laço): a cada REPETIR_S, dentro da janela da manhã, o passo roda numa thread (a rede bloqueia)."""
+        if mono < self._limiar_diario_em or self._limiar_diario_rodando:
+            return
+        if not ld.na_janela(datetime.datetime.now()):
+            self._limiar_diario_em = mono + 60
+            return
+        self._limiar_diario_em, self._limiar_diario_rodando = mono + ld.REPETIR_S, True
+
+        def corpo():
+            try:
+                self._limiar_diario_passo(datetime.datetime.now(), self._no_loop)
+            except Exception as e:  # noqa: BLE001 - nunca derruba o programa
+                print(json.dumps({"limiar_diario_erro": f"{type(e).__name__}: {e}"}), flush=True)
+            finally:
+                self._limiar_diario_rodando = False
+        threading.Thread(target=corpo, daemon=True, name="limiar-diario").start()
+
     def _comecar_aprender_tv(self):
         """Learn TV direction: a daemon thread runs doa.aprender_tv; the board is 'busy' (no lock on a word) meanwhile."""
         hist = doa.mediana_direcoes(DIRECOES, time.time())
@@ -1785,6 +1906,7 @@ class Satelite:
         self.emissor.emitir("calibracao", evento)
 
     def tique(self):
+        self._limiar_diario_tique(time.monotonic())  # passo da manhã do limiar da palavra (thread própria)
         self._escuta_tique()  # Tarefa 12: saúde do worker, aprendizado diário, roteamento ocioso
         self._resumo_tique(time.monotonic())  # Tarefa 13: amostra por segundo, tempo ligado e virada da hora
         if self.doa_trava is not None and self.doa_trava.travado:  # 17/11: teto de 90 s da trava de feixe
