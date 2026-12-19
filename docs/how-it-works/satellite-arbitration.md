@@ -61,7 +61,7 @@ AGC makes a near and a far satellite equal, so the selection would be random.
 
 Limits:
 
-- Not measured on any satellite. The MK2 verdict comes from the documentation only. The Jabra verdict is unknown.
+- MK1 measured with AGC (18/12). The MK2 verdict still comes from the documentation only. Results: [agc-linearity-test.md](../evolution/agc-linearity-test.md).
 - The XVF3800 selects and moves its ASR beam by itself. Thus the level can change a little with the direction of the voice.
 
 ## 4. Logs
@@ -76,8 +76,9 @@ The simulated satellite (`tools/satellite_sim`) writes its claims to the same lo
 
 ## 5. Open items
 
-1. **The linearity test did not run.** It was a merge gate of arbitration (16/11). Arbitration shipped in v0.3.7 without it.
-   Until it runs, the rule of §1 is not proven on the Jabra. The test needs the owner in the room and the owner's OK, because each play opens a paid conversation.
+1. **The linearity test is in progress.** It was a merge gate of arbitration (16/11). Arbitration shipped in v0.3.7 without it.
+   18/12: the MK1 has AGC. The MK2 must run again. Method with no paid model and results: [agc-linearity-test.md](../evolution/agc-linearity-test.md).
+   The procedure below opens conversations. The method of that document does not. The test needs the owner in the room and the owner's OK, because each play opens a paid conversation.
    Procedure:
    1. Make two files from one recording of "Friday": the original, and a copy at −6.0 dB (`sox in.wav lo.wav vol -6dB`).
    2. Unmute the satellite. A muted satellite acts on no word, so it gives no samples.
@@ -103,5 +104,5 @@ The simulated satellite (`tools/satellite_sim`) writes its claims to the same lo
    | Below 4.5 dB | AGC | The wake word score becomes the main rule, for all satellites. |
    | One model passes, one fails | Mixed | Use the wake word score for all satellites until both pass. |
 
-   Write the result (model, date, numbers) in this item.
+   Write the final result (model, date, numbers) in this item.
 2. **No offsets are set (§2).** The selection uses the raw voice level.
