@@ -154,6 +154,8 @@ class Satelite:
         self.placa = placa.ler_placa()
         self.xvf = xvf_link.XvfLink() if self.placa == "xvf3800" else None
         self._limiar_diario_em, self._limiar_diario_rodando = 0.0, False
+        self._limiar_diario_mem = {}         # {palavra: dia}: vale mesmo se o arquivo de estado não puder ser escrito
+        self._limiar_diario_ocupado_dia = None  # o dia em que "ocupado" já foi ao diário
         self._escuta_init()  # Tarefa 12 (tv-proof): feixe de escuta só no XVF3800; a direção aprendida vale na partida
         if self.xvf is not None:
             ok = xvf_link.apply_startup(self.xvf, self.cfg, mudo=bool(self.cfg.get("mudo")), theta_deg=self._roteado)
@@ -1292,8 +1294,9 @@ class Satelite:
             resultados[0]["negativos_baixados"] = baseline
         self.loop.call_soon_threadsafe(self._fim_do_treino, ident, nome, pasta, resultados)
 
-    def _agente(self, rota, corpo, timeout=180):
-        """POST na porta local do agente; falha devolve {"ok": False} (o aprendizado segue sem a medida da sala)."""
+    def _agente(self, rota, corpo, timeout=180, rotulo="sala"):
+        """POST na porta local do agente; falha devolve {"ok": False} (o aprendizado segue sem a medida da sala).
+        `rotulo` vai no diário no lugar de "aprendizagem": o passo da manhã passa "limiar_diario"."""
         try:
             req = urllib.request.Request(
                 self.cfg["agente_url"] + rota, method="POST", data=json.dumps(corpo).encode(),
@@ -1302,7 +1305,7 @@ class Satelite:
                 r = json.loads(resp.read().decode())
         except Exception as e:  # noqa: BLE001 - sem agente, sem VM ou sem credencial
             r = {"ok": False, "error": type(e).__name__}
-        print(json.dumps({"aprendizagem": "sala", "rota": rota, "palavra": corpo.get("word"),
+        print(json.dumps({"aprendizagem": rotulo, "rota": rota, "palavra": corpo.get("word"),
                           **{k: v for k, v in r.items() if k in ("ok", "error", "hours", "queued", "rates")}}), flush=True)
         return r
 
@@ -1336,6 +1339,7 @@ class Satelite:
 
     def _marcar_limiar_diario(self, palavra, dia):
         """Guarda o último dia resolvido da palavra (sobrevive a reinício: no máximo uma aplicação por palavra por dia)."""
+        self._limiar_diario_mem[palavra] = dia  # a memória segura o dia até o reinício, mesmo se a escrita falhar
         d = dict(self._estado_limiar_diario(), **{palavra: dia})
         try:
             os.makedirs(os.path.dirname(LIMIAR_DIARIO_ESTADO), exist_ok=True)
@@ -1376,11 +1380,20 @@ class Satelite:
         laço. Devolve as decisões tomadas (uma por palavra tratada)."""
         if not ld.na_janela(agora):
             return []
+        dia = agora.date().isoformat()
         if self._ocupado_para_limiar():
-            print(json.dumps({"limiar_diario": "ocupado"}), flush=True)
+            if self._limiar_diario_ocupado_dia != dia:  # uma linha por dia, não uma por tentativa de 30 min
+                self._limiar_diario_ocupado_dia = dia
+                print(json.dumps({"limiar_diario": "ocupado"}), flush=True)
+            if not ld.na_janela(agora + datetime.timedelta(seconds=ld.REPETIR_S)):  # a última tentativa da janela
+                feitas = dict(self._estado_limiar_diario(), **self._limiar_diario_mem)
+                for p in pw.todas(self.cfg):
+                    if feitas.get(p["nome"]) != dia:
+                        print(json.dumps({"limiar_diario": p["nome"], "acao": "pulado", "motivo": "ocupado"}),
+                              flush=True)
             return []
         no_loop = no_loop or (lambda fn: fn())
-        dia, feitas, cfg = agora.date().isoformat(), self._estado_limiar_diario(), self.cfg
+        feitas, cfg = dict(self._estado_limiar_diario(), **self._limiar_diario_mem), self.cfg
         modelos = {p["nome"]: p["arquivo"] for p in pw.todas(cfg)}
         decisoes = []
         for p in list(modelos):
@@ -1391,7 +1404,7 @@ class Satelite:
             sha = ld.sha256_de(pw.verificador_de(p))
             # manual, sem verificador ligado ou sem arquivo legível: sem VM (não há o que comparar)
             resposta = (None if (manual or not ligado or sha is None)
-                        else self._agente("/v1/local/wake_rates/result", {"word": p}))
+                        else self._agente("/v1/local/wake_rates/result", {"word": p}, rotulo="limiar_diario"))
             d = dict(ld.decidir(cfg, p, sha, resposta), palavra=p)
             do_resultado = (isinstance(resposta, dict) and bool(resposta.get("ok"))
                             and resposta.get("verifier_sha256") == sha)  # o resultado é deste verificador
@@ -1401,7 +1414,8 @@ class Satelite:
                 envio = self._agente("/v1/local/wake_rates", {
                     "word": p, "verifier": pw.verificador_de(p), "model": modelos[p],
                     "voice_threshold": cfg["limiar_voz_palavra"], "previous": anterior,
-                    "words": list(modelos), "device": cfg.get("comodo")})  # como o aprendizado manda
+                    "words": list(modelos), "device": cfg.get("comodo")},  # como o aprendizado manda
+                    rotulo="limiar_diario")
                 if not (envio or {}).get("ok"):  # o envio falhou: não gasta o dia, tenta de novo em 30 min
                     d = dict(d, motivo="vm fora: envio falhou")
                     registro["motivo"] = d["motivo"]

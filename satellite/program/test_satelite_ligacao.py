@@ -2472,8 +2472,10 @@ class TestLimiarDiario(Base):
             self.addCleanup(p.stop)
         self.chamadas, self.avisos = [], []
         self.respostas = [self._resposta()]
-        self.s._agente = lambda rota, corpo, timeout=180: (self.chamadas.append((rota, corpo)),
-                                                         self.respostas.pop(0) if self.respostas else {"ok": False})[1]
+        self.rotulos = []
+        self.s._agente = lambda rota, corpo, timeout=180, rotulo="sala": (
+            self.chamadas.append((rota, corpo)), self.rotulos.append(rotulo),
+            self.respostas.pop(0) if self.respostas else {"ok": False})[2]
         self.s.emissor.emitir = lambda tipo, dados: self.avisos.append((tipo, dados))
         self.muda = []
         self.s.ao_mudar_config = lambda novo, origem="porta": (self.muda.append((novo, origem)),
@@ -2692,9 +2694,9 @@ class TestLimiarDiario(Base):
     async def test_ocupado_depois_da_resposta_da_vm_nao_aplica_nem_marca(self):
         antigo = self.s._agente
 
-        def agente(rota, corpo, timeout=180):  # a conversa abre enquanto a VM responde
+        def agente(rota, corpo, timeout=180, rotulo="sala"):  # a conversa abre enquanto a VM responde
             self.s.maestro.estado = "ouvindo"
-            return antigo(rota, corpo, timeout)
+            return antigo(rota, corpo, timeout, rotulo)
         self.s._agente = agente
         r = self.s._limiar_diario_passo(self.MANHA)
         self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
@@ -2717,6 +2719,64 @@ class TestLimiarDiario(Base):
         n = len(self.chamadas)
         self.s._limiar_diario_passo(self.MANHA.replace(minute=50))
         self.assertEqual(len(self.chamadas), n)  # enviou com sucesso: no máximo um envio por dia
+
+    async def test_chamadas_do_passo_levam_o_rotulo_do_passo_diario(self):
+        self.respostas[:] = [{"ok": False, "error": "none"}, {"ok": True, "queued": True}]
+        self.s._limiar_diario_passo(self.MANHA)  # um resultado e um envio
+        self.assertEqual(self.rotulos, ["limiar_diario", "limiar_diario"])
+
+    async def test_agente_registra_o_rotulo_pedido_e_sala_por_padrao(self):
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b'{"ok": true}'
+        self.s.cfg["agente_url"], self.s.cfg["senha_porta_local"] = "http://127.0.0.1:1", "x"
+        with mock.patch.object(fs.urllib.request, "urlopen", return_value=Resp()), \
+                mock.patch("builtins.print") as imprime:
+            fs.Satelite._agente(self.s, "/v1/local/wake_rates/result", {"word": "friday"})
+            fs.Satelite._agente(self.s, "/v1/local/wake_rates/result", {"word": "friday"}, rotulo="limiar_diario")
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual([l["aprendizagem"] for l in linhas], ["sala", "limiar_diario"])
+
+    async def test_ocupado_registra_uma_vez_por_dia_e_fecha_na_ultima_tentativa(self):
+        self.s.maestro.estado = "ouvindo"
+        with mock.patch("builtins.print") as imprime:
+            for hora, minuto in ((7, 0), (7, 30), (8, 0)):
+                self.s._limiar_diario_passo(self.MANHA.replace(hour=hora, minute=minuto))
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual(linhas, [{"limiar_diario": "ocupado"}])  # só a primeira tentativa do dia
+        with mock.patch("builtins.print") as imprime:
+            self.s._limiar_diario_passo(self.MANHA.replace(hour=9, minute=15))  # 09:45 já é fora da janela
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual(linhas, [{"limiar_diario": "friday", "acao": "pulado", "motivo": "ocupado"}])
+        with mock.patch("builtins.print") as imprime:  # no dia seguinte volta a registrar a primeira
+            self.s._limiar_diario_passo(self.MANHA.replace(day=21))
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual(linhas, [{"limiar_diario": "ocupado"}])
+        self.assertEqual(self.chamadas, [])
+
+    async def test_ultima_tentativa_ocupada_so_cita_as_palavras_nao_resolvidas(self):
+        self.s.cfg["palavras_extras"] = [{"nome": "sexta_feira", "arquivo": "/home/jose/modelos/sexta_feira.onnx",
+                                          "limiar": 0.5, "modo": "ativa", "paciencia": 2,
+                                          "verificador": "/home/jose/modelos/sexta_feira_verificador.pkl"}]
+        self.s._marcar_limiar_diario("friday", "2026-12-20")  # a friday já foi resolvida hoje
+        self.s.maestro.estado = "ouvindo"
+        with mock.patch("builtins.print") as imprime:
+            self.s._limiar_diario_passo(self.MANHA.replace(hour=9, minute=15))
+        linhas = [json.loads(c.args[0]) for c in imprime.call_args_list if c.args]
+        self.assertEqual([l["limiar_diario"] for l in linhas if l.get("acao")], ["sexta_feira"])
+
+    async def test_falha_ao_gravar_o_estado_nao_repete_o_envio_ate_reiniciar(self):
+        self.respostas[:] = [{"ok": False, "error": "none"}, {"ok": True, "queued": True}]
+        with mock.patch.object(fs.os, "replace", side_effect=OSError("disco cheio")), \
+                mock.patch("builtins.print"):
+            self.s._limiar_diario_passo(self.MANHA)
+            n = len(self.chamadas)
+            self.respostas[:] = [{"ok": False, "error": "none"}, {"ok": True, "queued": True}]
+            self.s._limiar_diario_passo(self.MANHA.replace(minute=30))
+        self.assertEqual(n, 2)  # resultado + envio
+        self.assertEqual(len(self.chamadas), n)  # o dia ficou na memória: nenhum segundo envio
+        self.assertFalse(os.path.exists(self.estado))
 
     async def test_falha_ao_gravar_o_estado_vai_para_o_diario(self):
         self.s._limiar_diario_passo(self.MANHA)  # cria a pasta; depois o arquivo vira diretório e a escrita falha
