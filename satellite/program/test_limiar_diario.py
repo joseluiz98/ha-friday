@@ -121,6 +121,12 @@ class TestJanelaESha(unittest.TestCase):
         self.assertTrue(ld.na_janela(d(9, 30)))
         self.assertFalse(ld.na_janela(d(9, 31)))
 
+    def test_sha256_de_arquivo_ilegivel_conta_como_sem_verificador(self):
+        """Achado da revisão de mesa (19/12): um erro de leitura de UMA palavra abortava o passo das outras."""
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(ld.sha256_de(d))  # uma pasta no lugar do arquivo: IsADirectoryError
+            self.assertIsNone(ld.sha256_de(os.path.join(d, "nao", "existe.pkl")))
+
     def test_constantes(self):
         self.assertEqual((ld.HORA_INICIO, ld.HORA_FIM, ld.REPETIR_S), ((6, 15), (9, 30), 1800))
 

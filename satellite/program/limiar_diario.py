@@ -13,13 +13,13 @@ REPETIR_S = 1800        # com conversa ou aprendizado aberto, tenta de novo em 3
 
 
 def sha256_de(caminho):
-    """sha256 (hex) do arquivo, ou None se ele não existe."""
+    """sha256 (hex) do arquivo, ou None se ele não existe ou não pode ser lido."""
     h = hashlib.sha256()
     try:
         with open(caminho, "rb") as f:
             for bloco in iter(lambda: f.read(1 << 20), b""):
                 h.update(bloco)
-    except FileNotFoundError:
+    except OSError:  # ausente ou ilegível: não dá para provar qual é; a palavra fica como está
         return None
     return h.hexdigest()
 
