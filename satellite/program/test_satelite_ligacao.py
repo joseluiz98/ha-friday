@@ -2454,9 +2454,12 @@ class TestLimiarDiario(Base):
     SHA = "a" * 64
     MANHA = __import__("datetime").datetime(2026, 12, 20, 7, 0)
 
-    def _resposta(self, limiar=0.3, taxa=0.02, sha=None, **extra):
+    DE_HOJE = __import__("datetime").datetime(2026, 12, 20, 3, 0).timestamp()   # medido na madrugada de MANHA
+    DE_ONTEM = __import__("datetime").datetime(2026, 12, 19, 3, 0).timestamp()
+
+    def _resposta(self, limiar=0.3, taxa=0.02, sha=None, computed_at=None, **extra):
         r = {"ok": True, "hours": 40, "proposal": {"threshold": limiar, "rate": taxa},
-             "verifier_sha256": sha or self.SHA}
+             "verifier_sha256": sha or self.SHA, "computed_at": computed_at or self.DE_HOJE}
         r.update(extra)
         return r
 
@@ -2584,6 +2587,33 @@ class TestLimiarDiario(Base):
         r = self.s._limiar_diario_passo(self.MANHA)
         self.assertEqual(r[0]["acao"], "enviar")
         self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+
+    async def test_resultado_de_ontem_com_o_mesmo_valor_nao_resolve_o_dia(self):
+        """A VM pode terminar a medida desta madrugada depois das 06:15: até lá ela guarda a de ontem."""
+        self.s.cfg["limiar_palavra"] = 0.3
+        self.respostas[:] = [self._resposta(0.3, computed_at=self.DE_ONTEM)]
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([(d["acao"], d["motivo"]) for d in r], [("nada", "mesmo valor")])
+        self.assertFalse(os.path.exists(self.estado))  # o dia continua aberto
+        self.respostas[:] = [self._resposta(0.25)]  # 30 min depois a VM já terminou
+        r = self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual([d["acao"] for d in r], ["aplicar"])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.25)
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+
+    async def test_resultado_de_ontem_com_motivo_da_sala_tambem_espera(self):
+        r = self._resposta(computed_at=self.DE_ONTEM)
+        r["proposal"] = {"threshold": None, "reason": "room_audio"}
+        self.respostas[:] = [r]
+        self.s._limiar_diario_passo(self.MANHA)
+        self.assertFalse(os.path.exists(self.estado))
+
+    async def test_resultado_de_ontem_com_valor_novo_aplica_e_resolve(self):
+        self.respostas[:] = [self._resposta(0.3, computed_at=self.DE_ONTEM)]  # o valor vale: é do mesmo verificador
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([d["acao"] for d in r], ["aplicar"])
+        self.assertEqual(self.s.cfg["limiar_palavra"], 0.3)
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
 
     async def test_verificador_ilegivel_nao_chama_a_vm(self):
         with mock.patch.object(fs.ld, "sha256_de", return_value=None):

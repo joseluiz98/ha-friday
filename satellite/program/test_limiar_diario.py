@@ -121,6 +121,17 @@ class TestJanelaESha(unittest.TestCase):
         self.assertTrue(ld.na_janela(d(9, 30)))
         self.assertFalse(ld.na_janela(d(9, 31)))
 
+    def test_resultado_de_hoje(self):
+        agora = datetime(2026, 12, 20, 6, 15)
+        de = lambda d, h, m=0: datetime(2026, 12, d, h, m).timestamp()
+        self.assertTrue(ld.resultado_de_hoje({"computed_at": de(20, 0, 1)}, agora))
+        self.assertTrue(ld.resultado_de_hoje({"computed_at": de(20, 5, 59)}, agora))
+        self.assertFalse(ld.resultado_de_hoje({"computed_at": de(19, 23, 59)}, agora))
+        self.assertFalse(ld.resultado_de_hoje({"computed_at": de(19, 3)}, agora))
+        for ruim in ({}, {"computed_at": None}, {"computed_at": "x"}, {"computed_at": True}, None,
+                     {"computed_at": 1e30}):
+            self.assertFalse(ld.resultado_de_hoje(ruim, agora))
+
     def test_sha256_de_arquivo_ilegivel_conta_como_sem_verificador(self):
         """Achado da revisão de mesa (19/12): um erro de leitura de UMA palavra abortava o passo das outras."""
         with tempfile.TemporaryDirectory() as d:

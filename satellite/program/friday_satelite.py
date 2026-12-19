@@ -1393,6 +1393,8 @@ class Satelite:
             resposta = (None if (manual or not ligado or sha is None)
                         else self._agente("/v1/local/wake_rates/result", {"word": p}))
             d = dict(ld.decidir(cfg, p, sha, resposta), palavra=p)
+            do_resultado = (isinstance(resposta, dict) and bool(resposta.get("ok"))
+                            and resposta.get("verifier_sha256") == sha)  # o resultado é deste verificador
             registro = {"limiar_diario": p, "acao": d["acao"], **({"motivo": d["motivo"]} if "motivo" in d else {}),
                         **({"novo": d["novo"]} if "novo" in d else {})}
             if d["acao"] == "enviar":
@@ -1419,8 +1421,14 @@ class Satelite:
                     continue
             decisoes.append(d)
             print(json.dumps(registro, ensure_ascii=False), flush=True)
-            if not str(d.get("motivo", "")).startswith("vm fora"):  # VM fora: não gasta o dia, tenta de novo
-                self._marcar_limiar_diario(p, dia)
+            if str(d.get("motivo", "")).startswith("vm fora"):  # VM fora: não gasta o dia, tenta de novo
+                continue
+            if d["acao"] == "nada" and do_resultado and not ld.resultado_de_hoje(resposta, agora):
+                # a VM ainda guarda a medida da noite anterior (a desta madrugada pode terminar depois das 06:15):
+                # "mesmo valor"/motivo da sala nela não resolve o dia; tenta de novo em 30 min, até 09:30
+                print(json.dumps({"limiar_diario": p, "adiado": "resultado de antes de hoje"}), flush=True)
+                continue
+            self._marcar_limiar_diario(p, dia)
         return decisoes
 
     def _aplicar_limiar_diario(self, palavra, d):
