@@ -12,6 +12,7 @@ case "$*" in
   *"sudo sed -n"*) [ -n "${FAKE_VM_OFFICE:-}" ] && echo "$FAKE_VM_OFFICE" ;;  # the VM's sed prints the value
   *"python3 - "*) cat > /dev/null; printf 'ativou\t%s\tabc\n' "$FAKE_CLIP" ;;
   *"ls contexto_"*) ;;
+  *"sudo test -f"*) while read -r n p; do [ -n "${FAKE_VM_FALTA:-}" ] && echo "$n $p"; done ;;
 esac
 exit 0
 """
@@ -82,6 +83,14 @@ class TestHarvestSh(ShellCase):
         nomes = _read(os.path.join(self.work, "nomes.txt"))
         self.assertIn(OTHER + "__ativou__20261015_180746.wav " + CLIP, nomes)
 
+    def test_only_what_the_vm_lacks_comes_from_the_pi(self):
+        r = self.harvest("--sat", OTHER)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse([l for l in self.pi_calls("192.0.2.7") if "tar chf" in l])
+        r = self.harvest("--sat", OTHER, FAKE_VM_FALTA="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue([l for l in self.pi_calls("192.0.2.7") if "tar chf" in l])
+
     def test_default_is_office_on_mk1(self):
         r = self.harvest()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -142,7 +151,7 @@ class TestHarvestSh(ShellCase):
         r = self.harvest("--sat", OTHER)
         self.assertEqual(r.returncode, 0, r.stderr)
         lista = [l for l in self.pi_calls("192.0.2.7") if "python3 - " in l]
-        self.assertEqual(lista, ["jose@192.0.2.7 python3 - friday 20261031_090000.wav"])
+        self.assertEqual(lista, ["jose@192.0.2.7 FRIDAY_OWNER_VOICE_ID=voice-0000 python3 - friday 20261031_090000.wav"])
 
 
 class TestAnalysisRunSh(ShellCase):

@@ -21,7 +21,9 @@ Known problems and their fixes: the maintainer skill for wake word models (not i
 | Holdout | The clips that the model never learns from. Only the proof uses them. Old name in the code: `reserva`. |
 | Side | Learning side or holdout. A clip keeps its side in all later cycles. |
 | Harvest | The script that lists the clips of a satellite, scores them and transcribes them (`harvest.sh`). |
-| Ruling | A label that the owner gave by name, in `rulings.json`: `falsas_ativacoes`, `verdadeiras_ativacoes`, `excluidas`. |
+| Ruling | A label that the owner gave by name, in `rulings.json`: `falsas_ativacoes`, `verdadeiras_ativacoes`, `excluidas`, `sem_chamada`. |
+| Missed-call scan | `scan_missed.sh`. It transcribes the ambient audio near the events and finds calls that did not wake the satellite. |
+| Speech negative | A negative with speech, TV or a false fire. A clip refused for no voice (`sem_voz`) or a music clip is not one. |
 | Citation | Speech that contains the word but is not a call (TV, or a person who talks about the word). |
 | Cut call | A call with a part of the word missing in the audio. |
 | Upload marker | The id of one upload to Kaggle (`upload_id`, `<cycle>-<time>-<N>p<M>n`). The run must give it back. |
@@ -76,19 +78,23 @@ Candidate models gave no gain at threshold 0.2. No new model was necessary.
 **Done.** The model learns the word. The verifier judges the voice (owner, 06/11).
 
 1. Run the harvest for each satellite: `harvest.sh <word> <work> --sat <satellite>`.
-   - It gets the clips from the Pi.
+   - It reads the clips from the nightly copy on the VM. It gets from the Pi only the missing clips.
+   - It removes a file without a WAV header and names it in a warning.
+   - A satellite without a verifier gets scores without a verifier. The harvest never uses the verifier of another satellite.
    - It scores each clip in the scoring image of the VM. That image has the Pi versions and gives the same scores.
    - It transcribes each clip in `friday-asr:1` with Whisper **medium** or larger (owner, 25/11).
+     A cache on the VM keeps the text, so a clip goes to Whisper only one time. The cache has no backup.
 2. Apply the rules of `dataset_rules.py`:
-   - Word transcribed, any voice: positive for "Sexta-feira" (owner, 06/11).
+   - Word transcribed in an activation, a near miss or a shadow clip, any voice: positive (owner, 06/11 and 08/12).
+   - Word transcribed in the speech before an activation (`contexto`): positive only if the verifier knows the voice.
+     Reason: with TV, Whisper can write the word many times.
    - Negative only with certainty that the word is not there.
+   - No word in the text, but the verifier score is 0.5 or more: out, for all words. The owner's label has priority.
+     Measured (MK1, harvest of 07/12): 182 clips for "Friday" were negatives before this rule.
    - Text similar to the word, or a doubtful transcription: out.
    - Shadow clip with the word transcribed: not a negative.
-
-   **Planned** (owner, 08/12). Only in the local branch `feat/scan-missed-calls`, not committed:
-   - The same "any voice" rule for "Friday".
-   - The harvest reads the clips from the nightly copy on the VM and gets from the Pi only the missing clips.
-   - A transcription cache on the VM, so a clip goes to Whisper only one time.
+   - Satellite without a verifier: its room speech is out until the owner listens to it.
+     Write the files without a call in `rulings.json`, list `sem_chamada`. Then they are negatives.
 3. Send the doubtful clips to the owner on a listening page. Each clip gets one answer:
    call, cut call, citation, TV or conversation, no word, no answer, don't know.
 4. Use the answers:
@@ -98,7 +104,11 @@ Candidate models gave no gain at threshold 0.2. No new model was necessary.
      The owner uses "don't know" for a call that a person without context cannot understand.
    - A doubtful clip stays out until the owner listens to it.
 5. Write the owner's labels by name in `/share/wakeword-data/<word>/rulings.json`.
-6. A fire on one satellite within ±10 s of a call to another satellite is not a false fire and not a negative.
+6. Find the calls that made no activation with the missed-call scan. Run it on the VM for one satellite.
+   - It looks near each activation, near miss and refusal (verifier, no voice, patience).
+   - It gives a clip for each word found with no activation near it, and the stage that refused it.
+   - `build_ambient_calls.py` makes the positives from the clips that the owner labels as calls.
+7. A fire on one satellite within ±10 s of a call to another satellite is not a false fire and not a negative.
    Reason: the MK1 hears calls to the MK2 (owner's listening, 08/12). Rule used since the cycle of 08/12.
 
 ## 4. Cycle
@@ -108,15 +118,19 @@ Candidate models gave no gain at threshold 0.2. No new model was necessary.
 1. Make the new cycle on the VM in `/srv/nobackup/wakeword-data/<word>/cycle-YYYYMMDD/`. This folder has no backup.
 2. Run `build_dataset.py` with `--pin-from` for the manifest of every earlier cycle, `--rulings` and `--ambient`.
    A clip already seen keeps its own side. The pin is per item, not per file.
-3. Add the extra blocks when the cycle needs them, one script each:
+   `--extra-work` adds the harvest of a second satellite.
+3. Read `por_satelite` in `counts.json`. It gives the positives, negatives and speech negatives of each satellite.
+   Exit code 4 means: a satellite has positives and no speech negative. Stop. The owner must listen to clips (§3).
+   Reason: in the cycle of 08/12 the MK2 had no speech negative. This is the probable cause of the extra false fires there.
+4. Add the extra blocks when the cycle needs them, one script each:
    `add_native_positives.py`, `add_ambient_positives.py`, `add_synth_negatives.py`, `add_music_negatives.py`.
-4. Run `carry_over.py <new> <all earlier>`. It copies earlier clips that the Pi deleted (`carry__`).
+5. Run `carry_over.py <new> <all earlier>`. It copies earlier clips that the Pi deleted (`carry__`).
    Exit code 3 means a leak between the learning side and the holdout. Stop and find the cause.
-5. Set the weights in `params/<word>.json` of the model tools:
+6. Set the weights in `params/<word>.json` of the model tools:
    - `real_copies_by_tag`: copies of each clip, by filename prefix. The order of the keys is the match order.
    - `max_negative_weight`: the main control between recall and false fires.
    - `acav_train_frac`: variety of generic negatives only. The batch is fixed: 32 positives, 32 negatives, 64 ACAV.
-6. Change one control in each cycle when possible. Then the cause of a change in the results is known.
+7. Change one control in each cycle when possible. Then the cause of a change in the results is known.
 
 ## 5. Kaggle run
 
@@ -195,14 +209,13 @@ All variants woke more calls, and all made more fires without the word on the MK
 
 ## 10. Open items
 
-1. **Tools of the 07/12 cycle are not in master.** These are only in the local branch `feat/scan-missed-calls`, with no commit:
-   - the missed-call scan;
-   - the transcription cache;
-   - `build_dataset.py --extra-work` (two satellites in one cycle);
-   - the harvest from the nightly copy, and the "Friday" any-voice rule of §3.
-2. **The "Rótulos de voz" labels do not reach the cycle.** See [voice-clip-labels.md §5](voice-clip-labels.md#5-open-items).
+1. **The "Rótulos de voz" labels do not reach the cycle.** See [voice-clip-labels.md §5](voice-clip-labels.md#5-open-items).
    The cycle uses the temporary listening pages and `rulings.json`.
-3. **The next "Friday" cycle needs MK2 negatives of room speech and TV,** with the owner's labels.
-   The cycle of 08/12 had 357 MK2 positives and 119 MK2 negatives, all without voice. Not decided.
-4. **The replay does not see the second beam of the MK2.** The ambient audio has only the "auto" beam.
+2. **The next "Friday" cycle needs MK2 negatives of room speech and TV,** with the owner's labels.
+   The cycle of 08/12 had 357 MK2 positives and 119 MK2 negatives, all refused for no voice.
+   `build_dataset.py` now stops in this condition. The listening is not done.
+3. **The replay does not see the second beam of the MK2.** The ambient audio has only the "auto" beam.
    Activations from the "listen" beam are only in the event clips.
+4. **The missed-call scan scores only the model, not the verifier.** The refusal stage comes from the Pi events.
+   The ambient audio and the event file must cover the same days.
+5. **The rule for calls to another satellite (§3, item 7) is not in the code.** Apply it by hand with `excluidas`.

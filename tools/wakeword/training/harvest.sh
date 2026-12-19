@@ -33,7 +33,7 @@ print(" ".join(h.falsas_rotuladas(r, sat, office) + h.verdadeiras_rotuladas(r, s
 PY
 ) || { echo "rulings.json inválido" >&2; exit 1; }
 echo "   falsas rotuladas: $(wc -w <<< "$FALSAS")"
-ssh $PI "python3 - $MODEL $FALSAS" < "$HERE/harvest_list_pi.py" > "$W/lista.tsv" || { echo "falha na lista" >&2; exit 1; }
+ssh $PI "FRIDAY_OWNER_VOICE_ID=${FRIDAY_OWNER_VOICE_ID:-} python3 - $MODEL $FALSAS" < "$HERE/harvest_list_pi.py" > "$W/lista.tsv" || { echo "falha na lista" >&2; exit 1; }
 wc -l < "$W/lista.tsv"
 python3 -I - "$W" "$SAT" <<PY || exit 1
 import json, sys
@@ -51,14 +51,32 @@ msg = f"{len(linhas)} candidatos; {len(fontes)} arquivos únicos; {desc} duplica
 open(W + "/dedupe.txt", "w").write(msg + "\n"); print(msg)
 PY
 
-echo "== 2/6 links na Pi e cópia para a VM"
+echo "== 2/6 áudio na VM: do envio noturno; da Pi só o que ainda não foi (07/12/2026)"
 python3 -I -c "
 import json,sys
 for l in open('$W/sources.ndjson'):
     s=json.loads(l); print(s['name'], s['path'])" > "$W/nomes.txt"
-ssh $PI "rm -rf $ST; mkdir -p $ST/wav; chmod 700 $ST; while read n p; do ln -s \"\$p\" $ST/wav/\$n; done" < "$W/nomes.txt"
+IN=${FRIDAY_WAKEWORD_INCOMING:-/srv/wakeword-data/incoming}
 ssh $VM "rm -rf $W; mkdir -p $W/wav; chmod 700 $W"
-ssh $PI "tar chf - -C $ST/wav ." | ssh $VM "tar xf - -C $W/wav" || { echo "falha na cópia Pi -> VM" >&2; exit 1; }
+ssh $VM "while read -r n p; do f=$IN/$SAT/\${p#/home/*/}; if sudo test -f \"\$f\"; then sudo cat \"\$f\" > $W/wav/\$n; else echo \"\$n \$p\"; fi; done" \
+  < "$W/nomes.txt" > "$W/faltam.txt" || { echo "falha na cópia dentro da VM" >&2; exit 1; }
+echo "   da Pi: $(wc -l < "$W/faltam.txt") arquivos"
+if [ -s "$W/faltam.txt" ]; then
+  ssh $PI "rm -rf $ST; mkdir -p $ST/wav; chmod 700 $ST; while read n p; do ln -s \"\$p\" $ST/wav/\$n; done" < "$W/faltam.txt"
+  ssh $PI "tar chf - -C $ST/wav ." | ssh $VM "tar xf - -C $W/wav" || { echo "falha na cópia Pi -> VM" >&2; exit 1; }
+fi
+# arquivo sem cabeçalho WAV (gravação interrompida) sai da coleta, com aviso
+ssh $VM "cd $W/wav && for f in *.wav; do [ -e \"\$f\" ] || continue; [ \"\$(head -c4 \"\$f\" | tr -d '\\0')\" = RIFF ] || { echo \"\$f\"; rm \"\$f\"; }; done" > "$W/corrompidos.txt"
+if [ -s "$W/corrompidos.txt" ]; then
+  echo "   AVISO: fora por arquivo corrompido: $(tr '\n' ' ' < "$W/corrompidos.txt")"
+  python3 -I - "$W" <<'PY'
+import json, sys
+w = sys.argv[1]
+fora = set(open(w + "/corrompidos.txt").read().split())
+ficam = [l for l in open(w + "/sources.ndjson") if json.loads(l)["name"] not in fora]
+open(w + "/sources.ndjson", "w").writelines(ficam)
+PY
+fi
 if [ "$MODEL" = friday ]; then
   scp -q $PI:vozes/${FRIDAY_OWNER_VOICE_ID:?set FRIDAY_OWNER_VOICE_ID}/atual/marcas.json "$W/" \
     || { echo "AVISO: $SAT sem marcas.json do dono: a sessão do dono não gera itens" >&2; echo '[]' > "$W/marcas.json"; }
@@ -74,15 +92,24 @@ echo "== 3/6 transcrição e notas, as duas na VM (02/11: a Pi só grava)"
 # modelos em uso na Pi (o verificador é retreinado na Pi pela aprendizagem de voz): cópia fresca a cada coleta
 MD=/opt/friday/wakeword-trainer/models
 VERIF=friday_verificador.pkl; [ "$MODEL" = friday ] || VERIF=${MODEL}_verificador.pkl   # 06/11: cada palavra com o seu
-scp -q -p $PI:modelos/$MODEL.onnx $PI:modelos/$VERIF "$W/"
-scp -q -p "$W/$MODEL.onnx" "$W/$VERIF" $VM:$MD/
+scp -q -p $PI:modelos/$MODEL.onnx "$W/"
+scp -q -p "$W/$MODEL.onnx" $VM:$MD/
+if scp -q -p $PI:modelos/$VERIF "$W/" 2>/dev/null; then scp -q -p "$W/$VERIF" $VM:$MD/
+else echo "   $SAT sem $VERIF: notas sem verificador"; ssh $VM "rm -f $MD/$VERIF"; fi   # nunca o de outro satélite
 [ "$(ssh $PI "md5sum modelos/$MODEL.onnx" | cut -d' ' -f1)" = "$(ssh $VM "md5sum $MD/$MODEL.onnx" | cut -d' ' -f1)" ] \
   || { echo "modelo da VM difere do da Pi" >&2; exit 1; }
 ssh $VM "ls $W/wav/*.wav | sed s#^$W#/d# > $W/list.txt"
-(ssh $VM "sudo docker run --rm --name wwt-asr --cpus 2 --memory 3g -v /var/cache/friday-asr:/models -v $W:/d friday-asr:1 /d/wav /d/transcricoes.ndjson medium" > "$W/asr.log" 2>&1; echo $? > "$W/asr.rc") &
-ssh $VM "sudo docker run --rm --name wwt-score --cpus 2 --memory 2g -v $W:/d -v $MD:/m:ro -v /opt/friday/wwt/training:/code:ro wakeword-trainer:1 python /code/score.py /d/scores.ndjson $MODEL /m @/d/list.txt" > "$W/score.log" 2>&1
+# um de cada vez: o limite de CPUs vale para a coleta inteira; o Whisper medium passa de 3 GB (OOM em 07/12)
+ssh $VM "sudo docker run --rm --name wwt-score --cpus 2 --cpu-shares 256 --memory 2g -v $W:/d -v $MD:/m:ro -v /opt/friday/wwt/training:/code:ro wakeword-trainer:1 python /code/score.py /d/scores.ndjson $MODEL /m @/d/list.txt" > "$W/score.log" 2>&1
 echo $? > "$W/score.rc"
-wait
+# 08/12: transcrição já feita não se repete (cache por satélite na VM, fora de backup); notas são sempre refeitas
+ASR_CACHE=${FRIDAY_ASR_CACHE:-/srv/nobackup/wakeword-data/asr-cache}
+scp -q "$W/sources.ndjson" $VM:$W/
+ssh $VM "python3 -I - separar $W $ASR_CACHE medium" < "$HERE/asr_cache.py" || { echo "falha ao separar as transcrições" >&2; exit 1; }
+ssh $VM "[ -z \"\$(ls $W/novos 2>/dev/null)\" ] || sudo docker run --rm --name wwt-asr --cpus 2 --cpu-shares 256 --memory 5g --memory-swap 5g -v /var/cache/friday-asr:/models -v $W:/d friday-asr:1 /d/novos /d/transcricoes_novas.ndjson medium" > "$W/asr.log" 2>&1
+echo $? > "$W/asr.rc"
+# também depois de uma queda: o que já saiu do Whisper entra no cache
+ssh $VM "python3 -I - juntar $W $ASR_CACHE medium" < "$HERE/asr_cache.py" || echo 1 > "$W/asr.rc"
 echo "   score rc=$(cat "$W/score.rc")  asr rc=$(cat "$W/asr.rc")"
 
 echo "== 4/6 trazendo resultados"
