@@ -68,9 +68,11 @@ class TestLabel(unittest.TestCase):
             self.assertEqual([i["label"] for i in its], [esperado])
 
     def test_voz_reconhecida_nunca_vira_negativo(self):
-        for m in ("friday", "sexta_feira"):  # 18/12: a guarda da Sexta (06/11) vale para toda palavra
+        for m in ("friday", "sexta_feira"):  # 18/12: a guarda da Sexta (06/11) vale para toda palavra, desde o piso
             for s in ("barrada", "sem_voz", "sombra", "contexto", "fala_livre"):
-                self.assertEqual(r.label(s, False, 0.5, m), (None, "possível chamada"), (m, s))
+                self.assertEqual(r.label(s, False, 0.2, m), (None, "possível chamada"), (m, s))
+                self.assertEqual(r.label(s, False, 0.19, m), ("neg", "sem palavra"), (m, s))
+                self.assertEqual(r.label(s, False, 0.12, m, corte=0.1), (None, "possível chamada"), (m, s))
             self.assertEqual(r.label("acervo_f", False, 0.9, m)[0], "neg")  # o dono ouviu: vence
 
     def test_label_neg(self):
@@ -542,6 +544,11 @@ class TestSemVerificador(unittest.TestCase):
                          ("sat-0a1b2c__contexto__contexto_1.wav", "sat-1d2e3f__contexto__contexto_1.wav")]
         its = r.sem_verificador(itens(), {"verif": []}, ["contexto_1.wav"], office="sat-0a1b2c")
         self.assertEqual([i["label"] for i in its], ["neg", None])
+
+    def test_corte_segue_o_limiar_vivo_so_para_baixo(self):
+        self.assertEqual(r.PISO_CHAMADA, 0.2)
+        self.assertEqual([r.corte_chamada(x) for x in (None, 0.42, 0.7, 0.1, 0.05, 0, 1.5, True, "0.1")],
+                         [0.2, 0.2, 0.2, 0.1, 0.05, 0.2, 0.2, 0.2, 0.2])
 
     def test_satelite_sem_negativo_de_fala(self):
         it = lambda sat, src, label, split="train": {"sat": sat, "src": src, "label": label, "split": split}

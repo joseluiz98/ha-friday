@@ -5,7 +5,7 @@
 # /share/friday/satellites.json, senão (sem --sat) /config/.friday/mk1 (sat_target.sh). Todo clipe copiado da Pi ganha
 # o prefixo <sat_id>__ no nome e o campo "sat" em sources.ndjson; rulings.json sem prefixo são do escritório.
 # O MESMO caminho é criado no HA (NDJSON) e na VM (áudio em <work>/wav). SEM trap: a Task 4 lê o áudio da VM e apaga.
-# Saídas no HA: sources.ndjson, scores.ndjson, transcricoes.ndjson, marcas.json, rotulos.json, dedupe.txt.
+# Saídas no HA: sources.ndjson, scores.ndjson, transcricoes.ndjson, marcas.json, rotulos.json, limiar_vivo.json, dedupe.txt.
 set -uo pipefail
 MODEL=${1:?modelo}; W=${2:?work}; shift 2
 case "$MODEL" in friday|sexta_feira) ;; *) echo "modelo: friday|sexta_feira" >&2; exit 2;; esac
@@ -96,6 +96,18 @@ scp -q -p $PI:modelos/$MODEL.onnx "$W/"
 scp -q -p "$W/$MODEL.onnx" $VM:$MD/
 if scp -q -p $PI:modelos/$VERIF "$W/" 2>/dev/null; then scp -q -p "$W/$VERIF" $VM:$MD/
 else echo "   $SAT sem $VERIF: notas sem verificador"; ssh $VM "rm -f $MD/$VERIF"; fi   # nunca o de outro satélite
+# 18/12: limiar vivo da palavra, lido junto com o verificador (a nota do .pkl e o limiar são da mesma hora). O
+# build_dataset tira dos negativos tudo com nota do verificador >= min(piso 0,2, este limiar): o satélite pode ter aceitado.
+ssh $PI "FRIDAY_READ=limiar python3 - $MODEL" > "$W/limiar_vivo.json" <<'PY' \
+  && python3 -I -c "import json,sys; json.load(open(sys.argv[1]))['palavra']" "$W/limiar_vivo.json" 2>/dev/null \
+  || { echo "   AVISO: limiar vivo ilegível: o build usa o piso"; rm -f "$W/limiar_vivo.json"; }
+import json, sys
+m, c = sys.argv[1], json.load(open("/etc/friday-satelite/config.json"))
+e = {"limiar": c.get("limiar_palavra"), "manual": c.get("limiar_palavra_manual")} if m == "friday" else next(
+    ({"limiar": x.get("limiar"), "manual": x.get("limiar_manual")} for x in c.get("palavras_extras") or [] if x.get("nome") == m), {})
+print(json.dumps(dict(e, palavra=m)))
+PY
+[ -f "$W/limiar_vivo.json" ] && echo "   limiar vivo: $(cat "$W/limiar_vivo.json")"
 [ "$(ssh $PI "md5sum modelos/$MODEL.onnx" | cut -d' ' -f1)" = "$(ssh $VM "md5sum $MD/$MODEL.onnx" | cut -d' ' -f1)" ] \
   || { echo "modelo da VM difere do da Pi" >&2; exit 1; }
 ssh $VM "ls $W/wav/*.wav | sed s#^$W#/d# > $W/list.txt"

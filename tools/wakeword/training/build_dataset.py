@@ -80,7 +80,7 @@ def _main(a):
     O = a.out
     office = a.office or dr.office_id()
     rulings = json.load(open(a.rulings)) if a.rulings and os.path.exists(a.rulings) else {}
-    fontes, trans, notas, itens, sem_dados, wav = {}, {}, {}, [], [], {}
+    fontes, trans, notas, itens, sem_dados, wav, cortes = {}, {}, {}, [], [], {}, {}
     for W in [a.work, *a.extra_work]:
         aqui = {s["name"]: s for s in read_ndjson(f"{W}/sources.ndjson")}
         if set(aqui) & set(fontes):
@@ -89,13 +89,23 @@ def _main(a):
         trans.update({t["arq"]: t["palavras"] for t in read_ndjson(f"{W}/transcricoes.ndjson")})
         notas.update({s["name"]: s for s in read_ndjson(f"{W}/scores.ndjson")})
         marcas = json.load(open(f"{W}/marcas.json"))
+        try:
+            vivo = json.load(open(f"{W}/limiar_vivo.json"))
+        except (OSError, ValueError):
+            vivo = {}
+        if not vivo:
+            print(f"AVISO: {W} sem limiar_vivo.json válido (coleta antiga?): corte de negativos = piso {dr.PISO_CHAMADA}",
+                  file=sys.stderr)
+        corte = dr.corte_chamada(vivo.get("limiar"))
         for name, s in aqui.items():
             wav[name] = f"{W}/wav/{name}"
             if name not in trans or name not in notas:
                 sem_dados.append(name)
                 continue
             env = envelope(wav[name]) if "tentativas_" in name else None
-            novos = dr.items_for(s, trans[name], notas[name], a.model, marcas if name.endswith("sessao.wav") else None, env)
+            novos = dr.items_for(s, trans[name], notas[name], a.model, marcas if name.endswith("sessao.wav") else None, env,
+                                 corte)
+            cortes[s.get("sat") or dr.clip_sat(name, office)] = corte
             itens += dr.sem_verificador(novos, notas[name], rulings.get("sem_chamada", []), office=office)
     if sem_dados:
         print(f"AVISO: {len(sem_dados)} arquivos sem transcrição/nota (ignorados): {sem_dados[:5]}", file=sys.stderr)
@@ -146,6 +156,7 @@ def _main(a):
             f.write(json.dumps(it, ensure_ascii=False) + "\n")
     c = dr.counts(itens, a.duplicates)
     c["por_satelite"] = dr.por_satelite(itens)
+    c["corte_negativo"] = cortes
     json.dump(c, open(f"{O}/counts.json", "w"), ensure_ascii=False, indent=1)
 
     # confere o vazamento (Foco 4): nenhum arquivo da reserva é fonte de item de treino enviado

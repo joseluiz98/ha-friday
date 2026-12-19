@@ -23,6 +23,7 @@ Known problems and their fixes: the maintainer skill for wake word models (not i
 | Harvest | The script that lists the clips of a satellite, scores them and transcribes them (`harvest.sh`). |
 | Ruling | A label that the owner gave by name, in `rulings.json`: `falsas_ativacoes`, `verdadeiras_ativacoes`, `excluidas`, `sem_chamada`. |
 | Missed-call scan | `scan_missed.sh`. It transcribes the ambient audio near the events and finds calls that did not wake the satellite. |
+| Call floor | The lowest wake word threshold that a process can set: **0.2**. It is the verifier entry on the Pi and the lowest step of the nightly rule. |
 | Speech negative | A negative with speech, TV or a false fire. A clip refused for no voice (`sem_voz`) or a music clip is not one. |
 | Citation | Speech that contains the word but is not a call (TV, or a person who talks about the word). |
 | Cut call | A call with a part of the word missing in the audio. |
@@ -89,8 +90,13 @@ Candidate models gave no gain at threshold 0.2. No new model was necessary.
    - Word transcribed in the speech before an activation (`contexto`): positive only if the verifier knows the voice.
      Reason: with TV, Whisper can write the word many times.
    - Negative only with certainty that the word is not there.
-   - No word in the text, but the verifier score is 0.5 or more: out, for all words. The owner's label has priority.
-     Measured (MK1, harvest of 07/12, before rulings and call protection): up to 182 "Friday" clips were negatives without it.
+   - No word in the text, but a verifier score at or above the cut: out, for all words. The owner's label has priority.
+     Reason: the satellite can accept that clip as a call.
+     - The cut is the call floor, or the live threshold of that word if it is lower (owner, 18/12).
+       It was 0.5 until 18/12, and the MK2 wakes at 0.2.
+     - The harvest reads the live threshold from the Pi with the verifier. `counts.json` gives the cut of each satellite (`corte_negativo`).
+     - A harvest without the live threshold uses the call floor.
+     Measured (MK1, harvest of 07/12, before rulings and call protection): negatives 3456 → 2737 with the cut at 0.2.
    - Text similar to the word, or a doubtful transcription: out.
    - Shadow clip with the word transcribed: not a negative.
    - Satellite without a verifier (before its first voice learning): its room speech is out until the owner listens to it.
@@ -219,6 +225,3 @@ All variants woke more calls, and all made more fires without the word on the MK
 4. **The missed-call scan scores only the model, not the verifier.** The refusal stage comes from the Pi events.
    The ambient audio and the event file must cover the same days.
 5. **The rule for calls to another satellite (§3, item 7) is not in the code.** Apply it by hand with `excluidas`.
-6. **The verifier limit for negatives is 0.5, but the live word threshold of the MK2 is 0.2.** A call with a score from 0.2 to 0.5
-   and a wrong transcription can become a negative.
-   Measured (MK2, 04/12 to 13/12): 47 of the 52 fires between 0.2 and 0.42 were calls (owner's listening, 14/12). Not decided.
