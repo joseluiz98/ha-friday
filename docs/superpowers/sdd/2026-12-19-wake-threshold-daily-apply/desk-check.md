@@ -1,7 +1,7 @@
 # Desk check: one voice learning, from the samples to the next morning's threshold
 
 Date: 19/12/2026. Spec: `docs/superpowers/specs/2026-12-19-wake-threshold-daily-apply-design.md` (End-to-end desk test).
-Automated part: `tests/agents/test_wake_threshold_daily_e2e.py` (7 tests, run by `scripts/test.sh` on the VM).
+Automated part: `tests/agents/test_wake_threshold_daily_e2e.py` (9 tests, run by `scripts/test.sh` on the VM).
 
 ## Where the test lives and why
 
@@ -19,27 +19,28 @@ What is replaced: the two containers of `run_job` (a canned scoring that honours
 plus `ok`, `judged`, `seconds`), the TLS pinning (`updater.http._ssl` returns `False`, plain http), and the
 household paths (models folder, state file and decision log are temp folders).
 
-## Hop 1 is not the real learning in the automated test (said out loud)
+## Hop 1 in the automated test: a fixture made by the real learning
 
 The real learning (`treino_verificador`) needs numpy, scipy, scikit-learn, openWakeWord and threadpoolctl. The test
 container has none of them (`test_hop1_is_a_synthetic_verifier_and_says_so` fails if it ever gains them all, so the
-day it can, hop 1 gets made real). So the automated test writes a small synthetic pickle.
+day it can, hop 1 gets made real). So the test starts from a fixture, `tests/agents/fixtures/wake_threshold_verifier_synthetic.pkl`
+(50550 bytes, sha256 `e41b5949eb5c...`), made once by hand with the real learning code. A small synthetic pickle stands
+in only if the file is absent.
 
-For this desk check the real learning was run once by hand on the VM, in `wakeword-trainer:1` (it has all five
-libraries), `--network none`, `nice -n 15`, the program folder mounted read-only, the base model from the trainer image.
-Samples were SYNTHETIC only (no household audio anywhere): 8 min of generated noise plus a 120 Hz hum as the ambient
+How the fixture was made, on the VM, in `wakeword-trainer:1` (it has all five libraries), `--network none`,
+`nice -n 15`, the program folder mounted read-only, the base model from the trainer image. Samples were GENERATED
+sounds only (no household audio anywhere, none in the repo): 8 min of generated noise plus a 120 Hz hum as the ambient
 negatives (80 clips of 6 s), and one generated "person" with 12 chirp bursts as the attempts plus 12 s of noise as the
 free speech.
 
 | Attempt | What `treino_verificador.executar` did |
 |---|---|
 | 1. no negatives at all | Early exit: "faltam negativos para provar o verificador: há 0.0 min de som sem a palavra e preciso de pelo menos 5" (my script patched `negativos.RAIZ` but `escolher` binds its defaults at def time; the patch was wrong, the code is right). |
-| 2. the synthetic ambient | Early exit: "o modelo base mal ouviu o Friday de ana (nota abaixo de 0,3 em 12 de 12)". Correct: a chirp is not the word. |
-| 3. same code, `verificador.quadros_positivos` replaced to take every frame of the labelled windows | Ran to the end: real `Extrator` (openWakeWord features), real `avaliar` (16 table rows), real `treinar`, real `pickle.dump`. `modelo_tmp` = 50550 bytes, sha256 `e41b5949eb5c...`. |
+| 2. the generated ambient | Early exit: "o modelo base mal ouviu o Friday de ana (nota abaixo de 0,3 em 12 de 12)". Correct: a chirp is not the word. |
+| 3. same code, `verificador.quadros_positivos` replaced to take every frame of the labelled windows | Ran to the end: real `Extrator` (openWakeWord features), real `avaliar` (16 table rows), real `treinar`, real `pickle.dump`. `modelo_tmp` = 50550 bytes: the fixture. |
 
-Attempt 3 is the verifier used for the values below (`FRIDAY_E2E_VERIFIER=<that file>`, not committed). It is a
-verifier of synthetic data: its numbers say nothing about wake quality, only that the file made by the real code travels
-the pipeline and keeps its hash.
+It is a verifier of generated data: its numbers say nothing about wake quality, only that a file made by the real code
+travels the pipeline and keeps its hash.
 
 ## The trace, hop by hop
 
@@ -71,6 +72,7 @@ Other paths (all in the automated test):
 | (c) `limiar_palavra_manual` | `nada: manual`, and the VM is not even asked (zero requests). |
 | (d) two words in one morning | Main word applies; the extra word (no judge cut on the VM, `CUTS`) is uploaded, then measured as `not_judged` and never moves. They are decided apart. |
 | (e) verifier switched off in the config | `nada: verificador desligado`, VM not asked (bug 1). |
+| (f) result from the night before, same value | `nada: mesmo valor`, the day stays open (no state file); after the VM measures tonight, the 06:45 pass applies the new value (bug 3). |
 
 ## Bugs found
 
@@ -90,7 +92,20 @@ Other paths (all in the automated test):
    words after it were never decided. Fix: any `OSError` counts as "no verifier" (nothing changes). Commit `338277d`.
    Test: `test_limiar_diario.py::TestJanelaESha::test_sha256_de_arquivo_ilegivel_conta_como_sem_verificador`.
 
-The e2e itself found no bug on the wiring: the first full run passed before any fix, so the two bugs above came from
+3. **A result from before tonight closed the day on "same value".** The VM's night pass can finish after 06:15 (the judge
+   may take hours); until then the VM holds last night's result for the same verifier. The Pi read it, saw the same
+   value (or a room reason such as "too little room audio") and marked the day resolved, so tonight's result, ready
+   half an hour later, waited a whole day. Fix (controller ruling): a decision that would close the day after reading a
+   result closes it only if the result's `computed_at` is from today (local date); an older result is retried in 30 min
+   until 09:30. A new value from an older result of the same verifier still applies (the value is valid); the
+   `enviar` paths are unchanged. Commit `9ce9760`. Tests: `test_limiar_diario.py::test_resultado_de_hoje`,
+   `test_satelite_ligacao.py::TestLimiarDiario::test_resultado_de_ontem_*` (3), e2e
+   `test_a_result_of_the_night_before_does_not_close_the_day` and `test_an_old_result_with_a_new_value_still_applies`.
+4. **An unreadable verifier file still sent a request to the VM.** After bug 2 the sha is `None`, but the pass asked the
+   VM anyway before deciding "no verifier". Now it does not ask, as for a manual or switched-off word. Commit
+   `e8fa37a`. Test: `TestLimiarDiario::test_verificador_ilegivel_nao_chama_a_vm`.
+
+The e2e itself found no bug on the wiring: the first full run passed before any fix, so the bugs above came from
 reading each function in full while tracing, not from a failing hop.
 
 ## Looked at and left alone
@@ -98,10 +113,6 @@ reading each function in full while tracing, not from a failing hop.
 - The loopback route answers HTTP 200 with `{"ok": false, "error": "none"}` (does not raise), so path (a) really sends.
 - `ao_mudar_config(novo, origem="config")` also emits a `config` event with the changed `limiar_palavra`. It does not
   set the manual mark (only the settings path in `capabilities.py:366` does), and the learning path does the same.
-- `run_queued` and the Pi's marking of the day treat "same value" as resolved. If the night finishes after 06:15 (the
-  judge can take hours; the night loop only starts at 01:00-05:59), the Pi reads the previous night's result for the
-  same verifier, sees the same value and marks the day, so the late result waits one more day. Rare (usually minutes)
-  and harmless (one day late), so not changed; `computed_at` is in the result if the owner wants a freshness rule.
 - A satellite with no verifier file, or an extra word with no judge cut, never changes: by design.
 
 ## Not covered
@@ -112,5 +123,5 @@ reading each function in full while tracing, not from a failing hop.
   `Extrator` run on the Pi.
 - TLS pinning (`updater.http._ssl`), the OTA bearer check against the real `satellites.json`, the real systemd units.
 - A real phone notice: the program's emit is captured; `capabilities.py` -> outbox -> Home Assistant push was read, not run.
-- Real speech: hop 1 used synthetic chirps with the positives forced, so nothing here says how well a real verifier
+- Real speech: hop 1 used generated chirps with the positives forced, so nothing here says how well a real verifier
   chooses a threshold.
