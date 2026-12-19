@@ -10,5 +10,6 @@ Ideas that the owner deferred, or that need a test before they ship. A decided c
 | Linearity test of the voice level (AGC) | MK1 measured with AGC (18/12). The MK2 run was not valid and must run again. | In progress (owner, 18/12) | [agc-linearity-test.md](agc-linearity-test.md) |
 | Fixed roles for the XVF3800 channels | It needs the MK2 AGC result first. | Deferred (owner, 18/12) | [xvf3800-channel-roles.md](xvf3800-channel-roles.md) |
 | Rehearsal of learned voices with the owner's history | It needs some days of v0.5.0. | Deferred (owner, 15/12) | [learned-voice-owner-rehearsal.md](learned-voice-owner-rehearsal.md) |
+| Owner decisions open after v0.5.0 (night pass cost, labelling page pool, music after an alarm ramp, VM host stops, audio after the wake word) | Each item needs an owner decision. | Open (owner, 18/12) | [open-decisions-after-v0.5.0.md](open-decisions-after-v0.5.0.md) |
 
 Rule: a new deferred idea gets a row here and its own document in this folder, in the same PR.

@@ -39,6 +39,7 @@ Distance changes only the level above the room. Put the phone nearer if the run 
 ## Next step
 
 1. Run the MK2 again: the phone at about 50 cm, 50 % volume, a quiet street.
+   The phone plays the test signal from the VM folder below. Put a copy in the Home Assistant `www` folder for the run, and delete it after.
 2. Apply the decision table of [Open item 1](../how-it-works/satellite-arbitration.md#5-open-items). The MK1 already fails. Thus the result is AGC or mixed. In both cases the table gives the wake word score as the main rule. The owner decides the change.
 3. Write the final result in Open item 1 and in §3 of that page. Move this document to the design history.
 
