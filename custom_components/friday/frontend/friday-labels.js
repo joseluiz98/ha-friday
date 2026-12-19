@@ -1,7 +1,7 @@
 import {
   KINDS, KIND_CHIPS, QUESTIONS, ListenBatch, answersComplete, base64ToBytes, clipTitle, errorText,
   formatClock, isCompact, kindLabel, labelMessage, listenSources, nextUnlabelled, paneFor, peaks, showMenuButton,
-  sourceMessage,
+  scrollToClip, sourceMessage,
 } from "./labels-format.js";
 
 // "Rótulos de voz": admin-only page of the F.R.I.D.A.Y. integration. It lists the short clips the server holds, plays
@@ -200,6 +200,7 @@ class FridayLabels extends HTMLElement {
     this._error = "";
     this._saving = false;
     this._batch = null;
+    this._scrollPending = false; // set after a clip is reviewed: the next draw brings the new clip to the top
     this._inited = false;
     this.attachShadow({ mode: "open" });
   }
@@ -363,6 +364,7 @@ class FridayLabels extends HTMLElement {
       this._saving = false;
       const next = nextUnlabelled(this._clips, saved.id);
       this._note = "Rótulo salvo.";
+      this._scrollPending = true;
       if (next) await this._select(next, true); // draws the next clip once: a second draw would cut its audio
       else this._render();
     } catch (err) {
@@ -419,6 +421,7 @@ class FridayLabels extends HTMLElement {
       await this._hass.callWS(msg);
       this._saving = false;
       b.markSaved();
+      this._scrollPending = true;
       await this._showBatchClip();
     } catch (err) {
       this._saving = false;
@@ -429,6 +432,7 @@ class FridayLabels extends HTMLElement {
 
   async _batchSkip() {
     this._batch.skip();
+    this._scrollPending = true;
     await this._showBatchClip();
   }
 
@@ -531,6 +535,7 @@ class FridayLabels extends HTMLElement {
     const root = this.shadowRoot;
     root.innerHTML = this._batch ? this._batchView() : this._listView();
     this._wire(root);
+    if (this._scrollPending) { this._scrollPending = false; scrollToClip(root); }
   }
 
   _batchView() {

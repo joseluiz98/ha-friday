@@ -4,9 +4,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 let Page;
+const SCROLLS = [];
 globalThis.HTMLElement = class {
   attachShadow() {
-    this.shadowRoot = { innerHTML: "", getElementById: () => null, querySelectorAll: () => [], querySelector: () => null };
+    // the clip card stand-in only records how the page asked to scroll to it
+    const card = { scrollIntoView: (opts) => SCROLLS.push(opts) };
+    this.shadowRoot = {
+      innerHTML: "", getElementById: () => null, querySelectorAll: () => [],
+      querySelector: (sel) => (sel === ".card" ? card : null),
+    };
     return this.shadowRoot;
   }
   dispatchEvent() {}
@@ -24,14 +30,17 @@ const CLIPS = [
 ];
 const ANSWERS = [["who", "tv"], ["for_her", "no"], ["wake_said", "no"], ["whole", "whole"]];
 
-function page() {
+function page({ failLabel = false } = {}) {
   const sent = [];
   const hass = {
     dockedSidebar: "docked",
     callWS: async (m) => {
       sent.push(m);
       if (m.type === "friday/labels/list") return m.sample ? CLIPS : CLIPS;
-      if (m.type === "friday/labels/label") return { ok: true };
+      if (m.type === "friday/labels/label") {
+        if (failLabel) throw new Error("boom");
+        return { ok: true };
+      }
       return { content_type: "audio/wav", wav_base64: "UklGRg==" };
     },
   };
@@ -81,4 +90,37 @@ test("a round saves only on the click and ends with the summary", async () => {
   assert.deepEqual(sent.filter((m) => m.type === "friday/labels/label").map((m) => m.clip), [ID("a"), ID("b")]);
   const asked = sent.find((m) => m.sample);
   assert.equal(asked.sample, 10);
+});
+
+test("after a saved clip the page scrolls to the top of the next one; a failed save does not scroll", async () => {
+  const { el } = page();
+  await el._select(CLIPS[0]);
+  SCROLLS.length = 0;
+  ANSWERS.forEach(([k, v]) => el._answers[k] = v);
+  await el._save();
+  assert.deepEqual(SCROLLS[0], { block: "start", behavior: "smooth" });
+  const bad = page({ failLabel: true });
+  await bad.el._select(CLIPS[0]);
+  SCROLLS.length = 0;
+  ANSWERS.forEach(([k, v]) => bad.el._answers[k] = v);
+  await bad.el._save();
+  assert.equal(SCROLLS.length, 0);
+  assert.match(bad.el._error, /./);
+});
+
+test("in a round the page scrolls after a save and after Pular, not after a failed save", async () => {
+  const { el } = page();
+  await el._startBatch();
+  SCROLLS.length = 0;
+  await el._batchSkip();
+  assert.equal(SCROLLS.length, 1);
+  ANSWERS.forEach(([k, v]) => el._batch.answer(k, v));
+  await el._batchSave();
+  assert.equal(SCROLLS.length, 2);
+  const bad = page({ failLabel: true });
+  await bad.el._startBatch();
+  SCROLLS.length = 0;
+  ANSWERS.forEach(([k, v]) => bad.el._batch.answer(k, v));
+  await bad.el._batchSave();
+  assert.equal(SCROLLS.length, 0);
 });
