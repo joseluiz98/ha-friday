@@ -36,7 +36,7 @@ free speech.
 | Attempt | What `treino_verificador.executar` did |
 |---|---|
 | 1. no negatives at all | Early exit: "faltam negativos para provar o verificador: há 0.0 min de som sem a palavra e preciso de pelo menos 5" (my script patched `negativos.RAIZ` but `escolher` binds its defaults at def time; the patch was wrong, the code is right). |
-| 2. the generated ambient | Early exit: "o modelo base mal ouviu o Friday de ana (nota abaixo de 0,3 em 12 de 12)". Correct: a chirp is not the word. |
+| 2. the generated ambient | Early exit: "o modelo base mal ouviu o Friday da pessoa gerada (nota abaixo de 0,3 em 12 de 12)". Correct: a chirp is not the word. |
 | 3. same code, `verificador.quadros_positivos` replaced to take every frame of the labelled windows | Ran to the end: real `Extrator` (openWakeWord features), real `avaliar` (16 table rows), real `treinar`, real `pickle.dump`. `modelo_tmp` = 50550 bytes: the fixture. |
 
 It is a verifier of generated data: its numbers say nothing about wake quality, only that a file made by the real code

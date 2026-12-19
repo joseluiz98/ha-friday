@@ -2,7 +2,8 @@
 
 Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 19/12/2026.
 Code: `voice_gateway/turn_session.py`, `agents/server/friday_server_agent/speaker_gate.py`,
-`agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`.
+`agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
+`satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`.
 Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-identity.md` (Progress log).
 
@@ -83,7 +84,7 @@ The process is active in v0.5.0 (owner, 15/12).
      The notice says: the TV fires are above the target, and a higher threshold would lose calls.
 7. **Done.** The Pi applies the threshold of the last result each morning at 06:15, and at a voice learning.
    The Pi always writes the threshold with 2 decimals, the step of the field in Home Assistant (owner, 16/12).
-   The new value works at once. The approval criteria of the voice learning are checked at that threshold.
+   The new value works at once. At a voice learning, the approval criteria are checked at that threshold.
    - The morning step runs from 06:15 to 09:30. It looks at each word that it has not settled today.
      If a conversation or a voice learning is open, it waits and tries again every 30 min until 09:30.
      It checks again just before it applies a value.
