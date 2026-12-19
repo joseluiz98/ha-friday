@@ -2585,6 +2585,12 @@ class TestLimiarDiario(Base):
         self.assertEqual(r[0]["acao"], "enviar")
         self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
 
+    async def test_verificador_ilegivel_nao_chama_a_vm(self):
+        with mock.patch.object(fs.ld, "sha256_de", return_value=None):
+            r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([(d["acao"], d["motivo"]) for d in r], [("nada", "sem verificador")])
+        self.assertEqual(self.chamadas, [])
+
     async def test_verificador_desligado_nao_chama_a_vm_e_nao_muda(self):
         self.s.cfg["verificador"] = None  # o arquivo fica, a configuração o desliga
         r = self.s._limiar_diario_passo(self.MANHA)
