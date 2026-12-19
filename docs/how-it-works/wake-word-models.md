@@ -90,10 +90,10 @@ Candidate models gave no gain at threshold 0.2. No new model was necessary.
      Reason: with TV, Whisper can write the word many times.
    - Negative only with certainty that the word is not there.
    - No word in the text, but the verifier score is 0.5 or more: out, for all words. The owner's label has priority.
-     Measured (MK1, harvest of 07/12): 182 clips for "Friday" were negatives before this rule.
+     Measured (MK1, harvest of 07/12, before rulings and call protection): up to 182 "Friday" clips were negatives without it.
    - Text similar to the word, or a doubtful transcription: out.
    - Shadow clip with the word transcribed: not a negative.
-   - Satellite without a verifier: its room speech is out until the owner listens to it.
+   - Satellite without a verifier (before its first voice learning): its room speech is out until the owner listens to it.
      Write the files without a call in `rulings.json`, list `sem_chamada`. Then they are negatives.
 3. Send the doubtful clips to the owner on a listening page. Each clip gets one answer:
    call, cut call, citation, TV or conversation, no word, no answer, don't know.
@@ -211,11 +211,14 @@ All variants woke more calls, and all made more fires without the word on the MK
 
 1. **The "Rótulos de voz" labels do not reach the cycle.** See [voice-clip-labels.md §5](voice-clip-labels.md#5-open-items).
    The cycle uses the temporary listening pages and `rulings.json`.
-2. **The next "Friday" cycle needs MK2 negatives of room speech and TV,** with the owner's labels.
-   The cycle of 08/12 had 357 MK2 positives and 119 MK2 negatives, all refused for no voice.
-   `build_dataset.py` now stops in this condition. The listening is not done.
+2. **The next "Friday" cycle needs a new MK2 harvest.** In the cycle of 08/12 the MK2 had no verifier at the harvest.
+   It had 357 positives and 119 negatives, all refused for no voice. The MK2 has had a verifier since 08/12.
+   A new harvest gives its speech negatives. Not run yet.
 3. **The replay does not see the second beam of the MK2.** The ambient audio has only the "auto" beam.
    Activations from the "listen" beam are only in the event clips.
 4. **The missed-call scan scores only the model, not the verifier.** The refusal stage comes from the Pi events.
    The ambient audio and the event file must cover the same days.
 5. **The rule for calls to another satellite (§3, item 7) is not in the code.** Apply it by hand with `excluidas`.
+6. **The verifier limit for negatives is 0.5, but the live word threshold of the MK2 is 0.2.** A call with a score from 0.2 to 0.5
+   and a wrong transcription can become a negative.
+   Measured (MK2, 04/12 to 13/12): 47 of the 52 fires between 0.2 and 0.42 were calls (owner's listening, 14/12). Not decided.
