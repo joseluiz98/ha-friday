@@ -140,8 +140,8 @@ class ArbiterTest(unittest.IsolatedAsyncioTestCase):
         await arb.claim("B", claim("b1", -34))
         again = await arb.claim("B", claim("b2", -34))
         self.assertEqual(len(self.taken), 1)
-        self.assertEqual(again["verdict"], "go")  # same satellite twice: a new round, as before
-        self.assertNotEqual(again["round_id"], first["round_id"])
+        self.assertEqual((again["verdict"], again["reason"]), ("go", "same_activation"))  # the taker repeats: no new round
+        self.assertEqual(again["round_id"], first["round_id"])
 
     async def test_a_third_satellite_cannot_take_a_round_already_taken(self):
         arb, _ = await self.won_by_a(sids=("A", "B", "C"), window_s=0.05)
@@ -213,13 +213,70 @@ class ArbiterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((new["verdict"], new["reason"]), ("go", "only_one_heard"))
         self.assertNotEqual(new["round_id"], r["round_id"])
 
-    async def test_same_sid_after_round_is_a_new_activation(self):
+    async def test_winner_repeating_in_the_same_activation_keeps_its_win(self):
         arb = self.make()
-        r = await arb.claim("A", claim("a1", -30))
+        a, b = await asyncio.gather(arb.claim("A", claim("a1", -20)), arb.claim("B", claim("b1", -30)))
         self.clock.advance(0.5)
-        again = await arb.claim("A", claim("a2", -30))
-        self.assertEqual(again["verdict"], "go")
-        self.assertNotEqual(again["round_id"], r["round_id"])
+        again = await arb.claim("A", claim("a2", -20))
+        self.assertEqual((again["verdict"], again["reason"]), ("go", "same_activation"))
+        self.assertEqual(again["round_id"], a["round_id"])
+
+    async def test_loser_repeating_in_the_same_activation_stays_lost(self):
+        # 20/12/2026: the MK2 fired from two beams 0.24 s apart. The second claim opened a round with only the MK2
+        # in it, and the round gave it `go` while the MK1 was answering: two conversations for one word.
+        arb = self.make(window_s=0.3)
+        a, b = await asyncio.gather(arb.claim("A", claim("a1", -20)), arb.claim("B", claim("b1", -49, score=0.39)))
+        self.assertEqual(b["verdict"], "lost")
+        self.clock.advance(0.24)
+        t0 = time.monotonic()
+        again = await arb.claim("B", claim("b2", -49, score=0.5))
+        self.assertLess(time.monotonic() - t0, 0.05)  # answered at once: no round, no window to wait for
+        self.assertEqual((again["verdict"], again["reason"]), ("lost", "same_activation"))
+        self.assertEqual(again["round_id"], b["round_id"])
+        self.assertEqual([l for l in self.logs if l.get("event") == "round_opened"].__len__(), 1)
+
+    async def test_repeat_claim_is_logged_with_its_delay(self):
+        arb = self.make()
+        await asyncio.gather(arb.claim("A", claim("a1", -20)), arb.claim("B", claim("b1", -30)))
+        self.clock.advance(0.24)
+        await arb.claim("B", claim("b2", -30, score=0.5, lag_ms=69))
+        (rec,) = [l for l in self.logs if l.get("event") == "repeat_claim"]
+        self.assertEqual((rec["sid"], rec["winner"], rec["delay_ms"], rec["verdict"]), ("B", "A", 240, "lost"))
+        self.assertEqual((rec["score"], rec["lag_ms"]), (0.5, 69))
+
+    async def test_repeat_never_takes_over_even_when_much_louder(self):
+        self.taken = []
+        arb = self.make(on_takeover=lambda sid, cid: self.taken.append((sid, cid)))
+        await asyncio.gather(arb.claim("A", claim("a1", -20)), arb.claim("B", claim("b1", -30)))
+        again = await arb.claim("B", claim("b2", -10))
+        self.assertEqual((again["verdict"], again["reason"]), ("lost", "same_activation"))
+        self.assertEqual((self.taken, self.events("takeover")), ([], []))
+
+    async def test_repeat_after_a_takeover_follows_the_new_winner(self):
+        self.taken = []
+        arb = self.make(on_takeover=lambda sid, cid: self.taken.append((sid, cid)))
+        await arb.claim("A", claim("a1", -50))  # B was too late for the round: A wins it alone
+        self.clock.advance(0.6)
+        self.assertEqual((await arb.claim("B", claim("b1", -10)))["reason"], "takeover")
+        self.clock.advance(0.1)
+        again_a = await arb.claim("A", claim("a2", -50))
+        self.assertEqual((again_a["verdict"], again_a["reason"]), ("lost", "same_activation"))
+        self.assertEqual((await arb.claim("B", claim("b2", -10)))["verdict"], "go")
+
+    async def test_same_sid_after_the_activation_window_is_a_new_activation(self):
+        arb = self.make()
+        a, b = await asyncio.gather(arb.claim("A", claim("a1", -20)), arb.claim("B", claim("b1", -30)))
+        self.clock.advance(2.0)
+        arb.presence("A"); arb.presence("B")
+        again = await asyncio.gather(arb.claim("B", claim("b2", -20)), arb.claim("A", claim("a2", -30)))
+        self.assertEqual([r["verdict"] for r in again], ["go", "lost"])
+        self.assertNotEqual(again[0]["round_id"], b["round_id"])
+
+    async def test_a_repeat_with_record_only_is_not_a_repeat(self):
+        arb = self.make()
+        await asyncio.gather(arb.claim("A", claim("a1", -20)), arb.claim("B", claim("b1", -30)))
+        again = await arb.claim("B", claim("b2", -30, record_only=True))
+        self.assertEqual((again["verdict"], again["reason"]), ("go", "record_only"))
 
     async def test_stale_presence_not_counted(self):
         arb = self.make(sids=("A",))
