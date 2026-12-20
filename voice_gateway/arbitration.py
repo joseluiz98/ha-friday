@@ -2,7 +2,9 @@
 
 When several satellites hear the same wake word, each one sends a claim; the arbiter opens a short round, picks one
 winner and tells every claimant `go` or `lost`. A claim arriving after the round closed loses, unless it is much louder
-than the winner: then it takes the conversation over (spec 2026-12-08-v0415-morning-fixes, section 2). Pure logic: no
+than the winner: then it takes the conversation over (spec 2026-12-08-v0415-morning-fixes, section 2). A satellite that
+already took part in the round and claims again in the same activation (a second beam) gets the verdict it already has.
+Pure logic: no
 FastAPI, no Pipecat. The gateway wraps it in HTTP routes. It uses its own clock (arrival time), never the satellites'.
 
 The winning criterion lives in `pick` only, so it can be swapped without touching the round mechanics.
@@ -116,6 +118,9 @@ class Arbiter:
         rnd = self._round
         if rnd is None:
             last = self._last
+            if (last is not None and (sid in last.candidates or sid == last.winner)
+                    and self._clock() - last.start < self.same_activation_s):
+                return self._repeat(last, sid, claim)
             if (last is not None and sid not in last.candidates
                     and self._clock() - last.start < self.same_activation_s):
                 delay_ms = round((self._clock() - last.start) * 1000)
@@ -144,6 +149,20 @@ class Arbiter:
             return {"verdict": "go", "reason": "only_one_heard" if len(rnd.candidates) == 1 else "best",
                     "round_id": rnd.id}
         return {"verdict": "lost", "reason": "best", "round_id": rnd.id}
+
+    def _repeat(self, last: _Round, sid: str, claim: dict) -> dict:
+        """A satellite that already took part in the last round claims again inside the same activation (a second
+        beam, or the word detected twice). It is the same word, so it gets the verdict it already has: no new round.
+        A new round would hold only this satellite, which then wins alone while another one is answering (20/12/2026:
+        two conversations and two reminders for one sentence). It never takes the round over: that is for a
+        satellite that was not in the round."""
+        verdict = "go" if sid == last.winner else "lost"
+        delay_ms = round((self._clock() - last.start) * 1000)
+        self._emit({"event": "repeat_claim", "ts": time.time(), "round_id": last.id, "sid": sid,
+                    "winner": last.winner, "verdict": verdict, "delay_ms": delay_ms,
+                    "score": _num(claim.get("score"), 0.0), "voice_dbfs": _num(claim.get("voice_dbfs"), -120.0),
+                    **_lag(claim)})
+        return {"verdict": verdict, "reason": "same_activation", "round_id": last.id}
 
     def _take_over(self, rnd: _Round, sid: str, claim: dict, delay_ms: int) -> bool:
         """Give a closed round to a late claim that heard the person much better. True when it did."""
