@@ -1,0 +1,16 @@
+# Keeps the Docker build cache of the VM small. Every deploy that builds the server image leaves cache behind; it reached
+# 15.9 GB on 2026-12-19 (nothing in use), made the VM's vzdump grow from 12 to 19 GB and the Proxmox backup disk
+# stop fitting the next run (alert proxmox_backup_space_short). The cache regenerates, so the only cost of pruning is a
+# slower next build. Keeps the most recently used 4 GB; images and volumes are not touched (an unused image can be the
+# rollback target of an OTA update).
+[Unit]
+Description=F.R.I.D.A.Y. - trims the Docker build cache to 4 GB
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/bin/docker builder prune --force --keep-storage 4GB
+TimeoutStartSec=600
