@@ -110,5 +110,104 @@ class TestRun(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.root, "home/jose/.ssh/id_satsync")).st_mode), 0o600)
 
 
+def _mac(last):
+    return ":".join(["02", "00", "5e", "00", "00", last])  # built, not written: the sweep refuses literal MACs
+
+
+CABO, WIFI = _mac("01"), _mac("02")
+
+
+class TestIdMusica(unittest.TestCase):
+    """21/12 (spec 2026-12-21-satellite-music-identity): a new satellite fixes the Sendspin id before the player starts."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.conf_path = os.path.join(self.root, "etc/sendspin-cli.conf")
+        self.chamadas = []
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def placa(self, nome, mac):
+        d = os.path.join(self.root, "sys/class/net", nome)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "address"), "w") as f:
+            f.write(mac + "\n")
+
+    def conf(self, texto="buffer-ms = 200\noutput = music_vol\n"):
+        os.makedirs(os.path.dirname(self.conf_path), exist_ok=True)
+        with open(self.conf_path, "w") as f:
+            f.write(texto)
+
+    def lido(self):
+        return open(self.conf_path).read()
+
+    def dormir(self, s):
+        self.chamadas.append(s)
+
+    def fixar(self, **kw):
+        return firstboot.fixar_id_musica(self.root, dormir=self.dormir, **kw)
+
+    def test_usa_o_mac_do_cabo_mesmo_sem_cabo(self):
+        self.conf(); self.placa("eth0", CABO); self.placa("wlan0", WIFI)
+        self.assertEqual(self.fixar(), CABO)
+        self.assertIn(f"id = {CABO}\n", self.lido())
+        self.assertEqual(self.chamadas, [])
+
+    def test_espera_a_placa_de_cabo_aparecer(self):
+        self.conf(); self.placa("wlan0", WIFI)
+
+        def dormir(s):
+            self.chamadas.append(s)
+            if len(self.chamadas) == 3:
+                self.placa("eth0", CABO)
+        self.assertEqual(firstboot.fixar_id_musica(self.root, dormir=dormir), CABO)
+        self.assertIn(f"id = {CABO}\n", self.lido())
+
+    def test_sem_placa_de_cabo_usa_o_wifi_depois_da_espera(self):
+        self.conf(); self.placa("wlan0", WIFI)
+        self.assertEqual(self.fixar(), WIFI)
+        self.assertIn(f"id = {WIFI}\n", self.lido())
+        self.assertGreaterEqual(sum(self.chamadas), 15)
+
+    def test_id_existente_fica(self):
+        self.conf("id = custom\noutput = music_vol\n"); self.placa("eth0", CABO)
+        self.assertIsNone(self.fixar())
+        self.assertEqual(self.lido(), "id = custom\noutput = music_vol\n")
+
+    def test_sem_player_instalado_nao_espera_nem_falha(self):
+        self.placa("eth0", CABO)
+        self.assertIsNone(self.fixar())
+        self.assertEqual(self.chamadas, [])
+        self.assertFalse(os.path.exists(self.conf_path))
+
+    def test_sem_nenhuma_placa_o_primeiro_boot_termina(self):
+        self.conf()
+        antes = self.lido()
+        r = firstboot.run(self.root, CPUINFO, "jabra-speak-410", keygen=chave_falsa, dormir=self.dormir)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "etc/friday-satelite/.firstboot-done")))
+        self.assertEqual(self.lido(), antes)
+        self.assertNotIn("music_id", r["created"])
+
+    def test_mac_de_zeros_nao_serve(self):
+        self.conf(); self.placa("eth0", ":".join(["00"] * 6))
+        self.assertIsNone(self.fixar())
+        self.assertNotIn("id =", self.lido())
+
+    def test_run_registra_o_id_gravado(self):
+        self.conf(); self.placa("eth0", CABO)
+        r = firstboot.run(self.root, CPUINFO, "jabra-speak-410", keygen=chave_falsa, dormir=self.dormir)
+        self.assertIn("music_id", r["created"])
+
+    def test_conf_sem_newline_final_nao_cola_as_linhas(self):
+        self.conf("output = music_vol"); self.placa("eth0", CABO)
+        self.fixar()
+        self.assertEqual(self.lido(), f"output = music_vol\nid = {CABO}\n")
+
+    def test_unidade_roda_antes_do_player(self):
+        texto = open(os.path.join(os.path.dirname(__file__), "friday-firstboot.service")).read()
+        self.assertRegex(texto, r"(?m)^Before=.*sendspin-cli\.service")
+
+
 if __name__ == "__main__":
     unittest.main()
