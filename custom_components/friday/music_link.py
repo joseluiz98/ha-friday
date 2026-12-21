@@ -188,7 +188,8 @@ async def _name_player(hass: HomeAssistant, entity_id: str, area) -> None:
     """A player nobody named is named after the room in Music Assistant too (decided 21/12; names do not follow a
     later room change)."""
     entity, mass = er.async_get(hass).async_get(entity_id), _mass(hass)
-    if entity is not None and mass is not None:
+    device = dr.async_get(hass).async_get(entity.device_id) if entity and entity.device_id else None
+    if entity is not None and mass is not None and device is not None and device.model == SATELLITE_PLAYER_MODEL:
         await ms.async_name_if_unnamed(mass, entity.unique_id, f"F.R.I.D.A.Y. {area.name}")
 
 
@@ -218,6 +219,12 @@ async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
         # while Home Assistant starts, a player that has not loaded yet looks exactly like one that is gone
         if current and (hass.state is not CoreState.running or _usable(hass, current)):
             await _try_sync(hass, entry, sat_id)  # the copy follows the player a person keeps tuning
+            area = _satellite_area(hass, entry, sat_id)
+            if area is not None and (eid := current):
+                try:  # the old fixed name is gone from the Pi: a player that only had that name needs one
+                    await _name_player(hass, eid, area)
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("Satellite %s: its music player was not named", sat_id)
             return "kept"
         if not hass.config_entries.async_loaded_entries(MA_DOMAIN):
             return "no_ma"

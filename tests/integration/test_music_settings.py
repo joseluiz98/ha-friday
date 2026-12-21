@@ -163,9 +163,20 @@ async def test_a_pass_never_drops_a_value_that_looks_unset(hass, hass_storage, m
 async def test_a_person_clearing_a_value_drops_it(hass, hass_storage, mass):
     mass.add("up1", volume_control="number.x", icon="homepod-mini")
     await sync(hass, mass)
-    del mass.configs["up1"]["values"]["volume_control"]
+    del mass.configs["up1"]["values"]["icon"]
     await sync(hass, mass, person_changed=True)
-    assert stored(hass_storage)["sat-aaa"]["values"] == {"icon": "homepod-mini"}
+    assert stored(hass_storage)["sat-aaa"]["values"] == {"volume_control": "number.x"}
+
+
+async def test_an_event_never_drops_a_control(hass, hass_storage, mass):
+    """Music Assistant sends the same event when it resolves a volume or mute control again by itself."""
+    mass.add("up1", volume_control="number.x", mute_control="switch.y", icon="homepod-mini")
+    await sync(hass, mass)
+    for key in ("volume_control", "mute_control"):
+        del mass.configs["up1"]["values"][key]
+    await sync(hass, mass, person_changed=True)
+    assert stored(hass_storage)["sat-aaa"]["values"] == {
+        "volume_control": "number.x", "mute_control": "switch.y", "icon": "homepod-mini"}
 
 
 async def test_a_new_pi_in_the_same_room_takes_the_old_copy(hass, hass_storage, mass):

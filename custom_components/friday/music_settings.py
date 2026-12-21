@@ -22,6 +22,9 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 VALUE_KEYS = ("icon", "volume_control", "mute_control", "min_volume", "max_volume")
+# Music Assistant sends the same event when it resolves a control again by itself (a restart, a reload): a control that
+# looks unset then is never read as a person clearing it.
+CONTROL_KEYS = ("volume_control", "mute_control")
 ALL_KEYS = ("name",) + VALUE_KEYS  # `name` is a root field of the player config; the others are in `values`
 STORE_KEY = "friday.music_settings"
 
@@ -122,7 +125,7 @@ async def async_sync(hass: HomeAssistant, mass, sat_id: str, player_id: str, roo
                 continue  # the copy keeps it until it is written
             if key in mine:
                 record["values"][key] = mine[key]
-            elif person_changed and key not in restored:
+            elif person_changed and key not in restored and key not in CONTROL_KEYS:
                 record["values"].pop(key, None)
         if data != before:
             await store.async_save(data)

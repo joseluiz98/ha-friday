@@ -432,6 +432,13 @@ async def test_a_kept_player_is_synced_in_the_pass(hass, house, hass_storage):
     assert hass_storage["friday.music_settings"]["data"][SAT]["values"] == {"icon": "homepod-mini"}
 
 
+async def test_a_kept_player_nobody_named_is_named(hass, house):
+    eid, _ = house.add("upmine", CABLE, "friday_living_room")
+    house.record(eid)
+    assert await link(hass, house) == "kept"
+    assert house.mass.config("upmine")["name"] == "F.R.I.D.A.Y. Living Room"
+
+
 async def test_a_player_pointed_by_hand_at_the_tv_is_never_read_nor_written(hass, house):
     eid, ma_dev = house.add("uptv", OTHER, "tv")
     dr.async_get(hass).async_update_device(ma_dev, model="UAU7700")

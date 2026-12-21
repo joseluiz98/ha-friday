@@ -102,7 +102,7 @@ Keep the volume of the player itself at 100. A notification in Home Assistant te
 - It keeps a player that works. It replaces a missing or unavailable player when another player of the same satellite is available (for example after a change from cable to Wi-Fi).
 - It tries again when the satellite connects, when a player appears, 60 s after start and every 10 minutes. There is no time limit.
 - It matches the MAC as a device identifier (Music Assistant 2.11) or as the output id (older versions).
-- Each satellite has a fixed client id, so its player does not change at a reboot. See [satellite-music.md](../how-it-works/satellite-music.md#2-the-identity-of-the-player).
+- Each satellite has a fixed client id, so its player does not change at a reboot. See [satellite-music.md](how-it-works/satellite-music.md#2-the-identity-of-the-player).
 - It keeps a copy of the own values of the player (name, icon, volume control, mute control, volume limits). If the player is made again, it writes them back. A new player with no name gets `F.R.I.D.A.Y. <room>`.
 - The volume control is written back from the copy. For a satellite with no copy it stays manual, and the notification says so. The satellite volume number must be chosen in the Home Assistant provider of Music Assistant first.
 - Group membership stays manual.

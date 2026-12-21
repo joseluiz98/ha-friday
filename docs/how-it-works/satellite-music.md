@@ -66,7 +66,7 @@ The copy has these keys: `name`, `icon`, `volume_control`, `mute_control`, `min_
 
 1. The copy follows the player. It updates when the satellite is linked, every 10 minutes, and when Music Assistant says a person changed the settings.
 2. A pass never removes a value. While Music Assistant starts, a volume control can look unset.
-   Only a change that a person makes in Music Assistant removes a value from the copy.
+   Only a change that a person makes in Music Assistant removes a value from the copy. A volume control or a mute control is never removed this way, because Music Assistant sends the same event when it resolves a control again by itself.
 3. When the satellite gets a player with another Music Assistant id, every value of the copy becomes pending. The store is saved before any write.
 4. Each pending value is written alone. A value is restored only when Music Assistant returns it.
    A value that fails stays pending and the next pass tries again, also after a restart of Home Assistant.
@@ -99,7 +99,7 @@ The voice plays, moves and stops music with Home Assistant scripts. These script
 ## 6. Open items
 
 1. **Volume control of a new satellite.** Music Assistant offers only the entities that you chose in the settings of its Home Assistant provider.
-   Choose the volume number of a new satellite there once. The next pass writes the volume control of the player.
+   Choose the volume number of a new satellite there once. A satellite with no copy has nothing to write: set the volume control in the player settings by hand.
 2. **Group "Todo Lugar".** The group and its members are manual. The copy does not hold them.
 3. **Equalizer.** Equalizing per satellite is a manual procedure in the house tools. It is not in the copy.
 4. **Satellites in use.** The migration writes the MAC in use at that time. If Music Assistant knows another MAC, a new player appears.
