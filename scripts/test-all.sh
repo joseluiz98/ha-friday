@@ -25,7 +25,7 @@ step "sweep (private list)" python3 scripts/sweep.py
 step "how-it-works pages (STE, header, leads)" python3 -I scripts/check_how_it_works.py
 step "integration + agents + tools (VM, python:3.14)" bash scripts/test.sh
 step "satellite program" sh -c 'cd satellite/program && python3 -m unittest -q 2>&1 | tail -3 | grep -q "^OK"'
-step "satellite image" sh -c 'cd satellite/image && python3 -m unittest -q tests.test_payload_check tests.test_make_manifest tests.test_vault_payload tests.test_build_download'
+step "satellite image" sh -c 'cd satellite/image && python3 -m unittest -q'
 step "hypervisor vzdump hook" bash hypervisor/test_vzdump_hook.sh
 step "ota scripts" bash ota/test_self_update.sh
 step "release number guard" python3 scripts/public_surface.py
