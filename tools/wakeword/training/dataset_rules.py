@@ -8,7 +8,18 @@ WAKE = {"friday": r"^(friday|freddy|freddie|fred|fraide|fraidei)$"}
 _PONTUACAO = " \t.,!?¿¡\"'…;:"
 FONTES_NEG = {"barrada", "sem_voz", "acervo_f", "fala_livre", "contexto", "sombra"}
 COM_VERIFICADOR = ("friday", "sexta_feira")  # 06/11: a Sexta ganhou verificador de voz; a nota dele vale como rótulo
-LIMIAR_VERIF = 0.5
+LIMIAR_VERIF = 0.5  # positivo pela nota do verificador: só com folga
+# 18/12: menor limiar de palavra que um processo automático pode pôr (regra noturna da VM e entrada fixa do verificador
+# no satélite; tests/tools/test_call_floor.py confere os três). Com a nota do verificador nesse piso ou acima, o
+# satélite pode ter aceitado a fala: o clipe nunca vira negativo, só o rótulo do dono decide.
+PISO_CHAMADA = 0.2
+
+
+def corte_chamada(limiar_vivo=None):
+    """Nota do verificador a partir da qual um clipe pode ser chamada: o piso, ou o limiar vivo da palavra naquele
+    satélite se alguém o pôs abaixo do piso à mão (a config aceita desde 0,05). Valor inválido ou ausente = o piso."""
+    ok = isinstance(limiar_vivo, (int, float)) and not isinstance(limiar_vivo, bool) and 0 < limiar_vivo < 1
+    return min(PISO_CHAMADA, limiar_vivo) if ok else PISO_CHAMADA
 # 06/11: o Whisper erra a Sexta ("Sexta fira", "Se está fiel"): negativo só com a certeza de que a palavra não está lá
 PARECE_SEXTA = re.compile(r"\bsexta\b|\b(se[sx]?t\w*|s[iy]s?t\w*|sex\w*|testa|esta|desta|nesta|se est[aá])[\s-]*f\w*", re.I)
 
@@ -48,7 +59,7 @@ def window_max(arr, ini, fim) -> float:
     return float(max(trecho)) if trecho else 0.0
 
 
-def label(src, has_word, verif_max, model):
+def label(src, has_word, verif_max, model, corte=PISO_CHAMADA):
     if has_word:
         if src == "acervo_f":  # o dono rotulou como falsa; uma palavra transcrita ali não vira positivo (ruling)
             return None, "falsa rotulada com a palavra"
@@ -56,13 +67,16 @@ def label(src, has_word, verif_max, model):
             return "pos", "rotulado"
         if model in COM_VERIFICADOR and verif_max >= LIMIAR_VERIF:
             return "pos", "verificador"
-        if model == "sexta_feira":  # 06/11 (o dono): o modelo aprende a palavra; quem julga a identidade é o verificador
+        # 06/11 e 08/12 (o dono), toda palavra: o modelo aprende a palavra; quem julga a identidade é o verificador
+        # só onde o detector reagiu: no contexto com TV o Whisper entra em laço e escreve a palavra dezenas de vezes
+        if model in COM_VERIFICADOR and src in ("ativou", "quase", "sombra"):
             return "pos", "palavra transcrita"
         return None, "voz não confirmada"
     if src in FONTES_NEG or (src == "quase" and model == "sexta_feira"):
-        # 06/11: "Se está feio" da sombra de 27/10 era chamada real e virou negativo ×10. Na Sexta, o Whisper errar a
-        # palavra não basta para negativo: se o verificador reconhece a voz, fica fora. Só o rótulo do dono (acervo_f) vence.
-        if model == "sexta_feira" and src != "acervo_f" and verif_max >= LIMIAR_VERIF:
+        # 06/11: "Se está feio" da sombra de 27/10 era chamada real e virou negativo ×10. O Whisper errar a palavra não
+        # basta para negativo: se o verificador reconhece a voz, fica fora. Só o rótulo do dono (acervo_f) vence.
+        # 18/12: vale para toda palavra, e a partir do piso do limiar (corte_chamada), não de 0,5: o MK2 acorda em 0,2.
+        if model in COM_VERIFICADOR and src != "acervo_f" and verif_max >= corte:
             return None, "possível chamada"
         return "neg", "sem palavra"
     return None, "sem palavra transcrita"
@@ -160,9 +174,9 @@ def _verif_max(scores, ini, fim):
     return window_max(scores.get("verif") or [], ini, fim)
 
 
-def _item(source, ini, fim, has_word, scores, model, k=None):
+def _item(source, ini, fim, has_word, scores, model, k=None, corte=PISO_CHAMADA):
     ini, fim = round(max(ini, 0.0), 2), round(min(fim, scores["dur"]), 2)
-    lab, why = label(source["src"], has_word, _verif_max(scores, ini, fim), model)
+    lab, why = label(source["src"], has_word, _verif_max(scores, ini, fim), model, corte)
     d = {"id": f"{source['name']}@{ini:.2f}", "name": source["name"], "src": source["src"], "ini": ini, "fim": fim,
          "label": lab, "why": why}
     if k is not None:
@@ -193,9 +207,13 @@ def _pico(scores, model):
     return max(range(len(ref)), key=lambda k: ref[k]) if ref else 0
 
 
-def items_for(source, words, scores, model, marcas=None, env=None):
-    """Transforma um arquivo em itens {"id","name","src","ini","fim","label","why"[,"k"]} (ver o plano, Task 4)."""
-    itens = _itens(source, words, scores, model, marcas, env)
+def items_for(source, words, scores, model, marcas=None, env=None, corte=PISO_CHAMADA):
+    """Transforma um arquivo em itens {"id","name","src","ini","fim","label","why"[,"k"]} (ver o plano, Task 4).
+    `corte`: corte_chamada() do satélite do arquivo."""
+    itens = _itens(source, words, scores, model, marcas, env, corte)
+    for it in itens:  # 08/12: "palavra" de duração quase zero é alucinação, não serve sem outra confirmação
+        if it["why"] == "palavra transcrita" and it["fim"] - it["ini"] < 0.15:
+            it["label"], it["why"] = None, "transcrição sem duração"
     if model == "sexta_feira" and source["src"] in ("ativou", "quase", "sombra") and _parece_sexta(words):
         for it in itens:
             if it["label"] == "neg":
@@ -203,7 +221,7 @@ def items_for(source, words, scores, model, marcas=None, env=None):
     return itens
 
 
-def _itens(source, words, scores, model, marcas, env):
+def _itens(source, words, scores, model, marcas, env, corte=PISO_CHAMADA):
     src, dur = source["src"], scores["dur"]
     spans = wake_spans(words, model)
     itens = []
@@ -238,11 +256,11 @@ def _itens(source, words, scores, model, marcas, env):
                 itens.append(_item(source, a, b, True, scores, model))
         for a, b in _grupos_neg(words, spans):
             # palavra-alvo possivelmente mal transcrita (o verificador a reconhece): não vira negativo (ruling)
-            if model == "friday" and _verif_max(scores, a, b) >= 0.5:
+            if model in COM_VERIFICADOR and _verif_max(scores, a, b) >= corte:
                 itens.append({"id": f"{source['name']}@{a:.2f}", "name": source["name"], "src": src, "ini": round(a, 2),
                               "fim": round(b, 2), "label": None, "why": "possível palavra mal transcrita"})
             else:
-                itens.append(_item(source, a, b, False, scores, model))
+                itens.append(_item(source, a, b, False, scores, model, corte=corte))
         return itens
     # ativou / quase / acervo_* / barrada / sem_voz
     for a, b, _ in spans:
@@ -250,8 +268,8 @@ def _itens(source, words, scores, model, marcas, env):
     if spans:
         return itens
     k = _pico(scores, model)
-    if model == "sexta_feira" and src == "ativou" and words and not _voz_confirmada(scores):
-        it = _janela_negativa(source, scores, model)  # disparo com outra fala e sem a voz do dono: o falso que mais ensina
+    if model == "sexta_feira" and src == "ativou" and words and max(scores.get("verif") or [0.0]) < corte:
+        it = _janela_negativa(source, scores, model, corte)  # disparo com outra fala e sem a voz do dono: o falso que mais ensina
         it["label"], it["why"] = "neg", "disparo sem a palavra"
         return itens + [it]
     if src in ("ativou", "acervo_v") or (src == "quase" and model == "friday"):
@@ -260,13 +278,13 @@ def _itens(source, words, scores, model, marcas, env):
         tem = src == "acervo_v"
         if src == "quase" and model == "friday":  # decisão do controlador (24/10): verificador >= 0,5 na janela do pico basta
             tem = _verif_max(scores, max(ini, 0.0), fim) >= 0.5
-        it = _item(source, ini, fim, tem, scores, model)
+        it = _item(source, ini, fim, tem, scores, model, corte=corte)
         if src == "ativou" and model in COM_VERIFICADOR and it["label"] is None and _voz_confirmada(scores):
             # decisão do controlador (24/10): o detector (nota base) e o verificador já aceitaram: vale sem a palavra
             it["label"], it["why"] = "pos", "detector+verificador"
         itens.append(it)
     else:  # barrada / sem_voz / acervo_f sem a palavra: o arquivo inteiro (até 3 s) em torno do pico do modelo base
-        itens.append(_janela_negativa(source, scores, model))
+        itens.append(_janela_negativa(source, scores, model, corte))
     return itens
 
 
@@ -278,17 +296,55 @@ def _voz_confirmada(scores):
     return (max(scores.get("verif") or [0.0]) >= LIMIAR_VERIF and max(scores.get("base") or [0.0]) >= LIMIAR_VERIF)
 
 
-def _janela_negativa(source, scores, model):
+def _janela_negativa(source, scores, model, corte=PISO_CHAMADA):
     dur, base = scores["dur"], scores.get("base") or []
     kb = max(range(len(base)), key=lambda i: base[i]) if base else 0
     ini = max(0.0, min(kb * FRAME_S - 1.5, dur - 3.0))
-    return _item(source, ini, min(dur, ini + 3.0), False, scores, model)
+    return _item(source, ini, min(dur, ini + 3.0), False, scores, model, corte=corte)
+
+
+SEM_VERIFICADOR = "sem verificador: precisa da escuta do dono"
+
+
+def sem_verificador(itens, scores, ouvidos=(), *, office=None):
+    """08/12: num satélite sem o verificador da palavra nada separa uma chamada mal transcrita da conversa em volta, e o
+    contexto são justamente os segundos antes de uma ativação: negativo dali só entra com a escuta do dono (18/12).
+    `ouvidos`: rulings.json → "sem_chamada", os arquivos que o dono ouviu inteiros e não têm chamada além das
+    transcritas (mesmo nome de "excluidas": o arquivo original, com `<sat_id>__` se não for do escritório)."""
+    if not scores.get("verif"):
+        alvo = {clip_key(x, office) for x in ouvidos}
+        for it in itens:
+            if it["src"] in ("contexto", "fala_livre") and it["label"] == "neg" and arquivo_original(it["name"], office) not in alvo:
+                it["label"], it["why"] = None, SEM_VERIFICADOR
+    return itens
+
+
+FONTES_FALA = ("contexto", "fala_livre", "barrada", "sombra", "quase", "ativou", "acervo_f")
+
+
+def por_satelite(itens):
+    """Itens de treino de cada satélite: positivos, negativos e, destes, os de fala (conversa, TV, disparo falso).
+    `sem_voz` e a música das sessões guiadas não contam como fala."""
+    out = {}
+    for it in itens:
+        if it["split"] != "train" or it["label"] is None:
+            continue
+        c = out.setdefault(it["sat"], {"pos": 0, "neg": 0, "neg_fala": 0})
+        c[it["label"]] += 1
+        c["neg_fala"] += it["label"] == "neg" and it["src"] in FONTES_FALA
+    return out
+
+
+def sem_fala_negativa(satelites):
+    """Satélites que ensinariam a palavra sem nenhum exemplo de fala da própria sala (08/12: o MK2 entrou com 357
+    positivos e 119 negativos, todos sem voz, e os candidatos passaram a disparar com a conversa e a TV de lá)."""
+    return sorted(s for s, c in satelites.items() if c["pos"] and not c["neg_fala"])
 
 
 def protege_chamadas(items, sources, chamadas, janela=6.0, janela_ativou=15.0):
     """06/11: tira do treino o que é a mesma fala de uma chamada real, para ela não entrar duas vezes (nem cruzar
     treino e prova) nem virar negativo. `chamadas`: instantes ISO das chamadas do ambiente (manifesto de
-    raw/<data>_ambient_calls). Vale para ativou/quase/sombra a até `janela` s. Além disso, negativo de quase/sombra a até
+    raw/<data>_ambient_calls). Vale para ativou/quase/sombra/sem_voz a até `janela` s. Além disso, negativo de quase/sombra a até
     `janela_ativou` s de uma ativação verdadeira fica fora: é a tentativa anterior do dono. Devolve quantos itens mudaram."""
     def ts(nome):
         return datetime.datetime.fromisoformat(sources[nome]["ts"]).timestamp()
@@ -296,7 +352,7 @@ def protege_chamadas(items, sources, chamadas, janela=6.0, janela_ativou=15.0):
     ref = [datetime.datetime.fromisoformat(c).timestamp() for c in chamadas]
     n = 0
     for it in items:
-        if it["src"] in ("ativou", "quase", "sombra") and it["label"] is not None and sources[it["name"]].get("ts") \
+        if it["src"] in ("ativou", "quase", "sombra", "sem_voz") and it["label"] is not None and sources[it["name"]].get("ts") \
                 and any(abs(ts(it["name"]) - c) <= janela for c in ref):
             it["label"], it["why"] = None, "já nas chamadas do ambiente"
             n += 1
@@ -451,6 +507,11 @@ def pin_split(lado, items, eps, anteriores, anteriores_itens=None, *, office):
     return {it["id"]: ai.get(clip_key(it["id"], office)) or ep_lado.get(eps[it["id"]], lado[it["id"]]) for it in items}
 
 
+def arquivo_original(name, office):
+    """Identidade do arquivo original de um clipe (`<sat_id>__<arquivo>`), sem o `<src>__` da coleta."""
+    return f"{clip_sat(name, office)}__{strip_sat(name).split('__', 1)[-1]}"
+
+
 def apply_exclusions(items, nomes, *, office):
     """02/11: arquivos que o dono mandou deixar de fora (rulings.json → "excluidas", nome original do arquivo, sem o
     prefixo `<src>__`), p. ex. testes dele com a palavra em sombra que o Whisper não reconheceu (virariam negativos).
@@ -458,9 +519,7 @@ def apply_exclusions(items, nomes, *, office):
     O item fica sem rótulo (não sobe, não conta na prova). Devolve quantos itens foram afetados."""
     alvo, n = {clip_key(x, office) for x in nomes}, 0
     for it in items:
-        orig = strip_sat(it["name"]).split("__", 1)[-1]
-        sat = clip_sat(it["name"], office)
-        if f"{sat}__{orig}" in alvo and it["label"] is not None:
+        if arquivo_original(it["name"], office) in alvo and it["label"] is not None:
             it["label"], it["why"] = None, "excluída pelo dono"
             n += 1
     return n

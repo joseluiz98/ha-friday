@@ -1,5 +1,5 @@
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 markers = ["slow: long differential run, opt in with FRIDAY_SWEEP_EQUIV=1"]
-testpaths = ["tests"]
+testpaths = ["tests", "tools/wakeword/training"]
 pythonpath = [".", "agents/common", "agents/server"]
