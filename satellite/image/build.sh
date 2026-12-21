@@ -43,11 +43,14 @@ IMG=$WORK/$NAME.img
 MNT=$WORK/mnt
 LOOP=""
 
-cleanup() {
+# A subshell: `set +e` must not leak into the main script. It did until 21/12 (the call before the smoke boot turned
+# errexit off, so a failing smoke boot never stopped the build and v0.5.0 was published after "smoke boot: FAILED").
+cleanup() (
   set +e
   for m in dev/pts dev proc sys boot/firmware ""; do $SUDO umount -l "$MNT/$m" 2>/dev/null; done
   [ -n "$LOOP" ] && $SUDO losetup -d "$LOOP" 2>/dev/null
-}
+  exit 0
+)
 trap cleanup EXIT
 
 echo "== base image"
@@ -99,7 +102,7 @@ trap - EXIT
 $SUDO e2fsck -fp "$IMG" >/dev/null 2>&1 || true
 
 echo "== smoke boot (arm64 container on a copy)"
-SUDO="$SUDO" bash "$HERE/smoke_boot.sh" "$IMG"
+SUDO="$SUDO" bash "$HERE/smoke_boot.sh" "$IMG" || { echo "smoke boot failed: the image is NOT published" >&2; exit 1; }
 
 echo "== compress and manifest"
 EX_SHA=$(sha256sum "$IMG" | cut -d' ' -f1)

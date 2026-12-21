@@ -37,7 +37,7 @@ jobs:
           python-version: "3.13"
       - run: pip install aiohttp
       - run: cd satellite/program && python -m unittest -q
-      - run: cd satellite/image && python -m unittest -q tests.test_payload_check tests.test_make_manifest tests.test_vault_payload
+      - run: cd satellite/image && python -m unittest -q
 
   server-tools:
     runs-on: ubuntu-latest
