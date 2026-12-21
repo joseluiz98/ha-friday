@@ -2,7 +2,7 @@
 
 This page tells how the house selects one satellite when two or more satellites hear the same wake word.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
+Status: v0.5.0 (branch `fix/arbiter-same-satellite-reclaim`). Last change: 20/12/2026.
 Code: `voice_gateway/arbitration.py`, `voice_gateway/canal_casa.py`, `satellite/program/arbitragem.py`,
 `satellite/program/friday_satelite.py` (`_voz_dbfs`), `satellite/program/detectores.py` (`rms_dbfs`).
 Spec: house document `2026-11-16-satellite-arbitration-design.md` (not in this repository).
@@ -17,6 +17,8 @@ Spec: house document `2026-11-16-satellite-arbitration-design.md` (not in this r
 | Offset | A number of dB that the VM adds to the voice level of one satellite. Field `offset_db` in the log. |
 | Adjusted level | Voice level + offset. |
 | Takeover | A late claim that is much louder takes the conversation from the satellite that won. |
+| Same activation | The 1.5 s after a round opens. A claim in this time is for the same wake word as the round. |
+| Repeat | A second claim, in the same activation, from a satellite that is already in the round. |
 
 ## 1. Who answers
 
@@ -30,12 +32,19 @@ Spec: house document `2026-11-16-satellite-arbitration-design.md` (not in this r
 4. The winner acts on the word. The other satellites drop it. They play no sound, and the light goes back to idle.
 5. A claim that comes after the round, but within 1.5 s, gets `late` and is dropped.
    If it is **6 dB** or more louder (adjusted), it takes the conversation over (`takeover`).
+6. A repeat gets the answer that satellite already has, at once (`same_activation`).
+   The winner gets `go`. A satellite that lost gets `lost`. After a takeover, the new winner gets `go`.
+   A repeat opens no round and never takes the conversation over.
 
 Rules:
 
 - One rule for all satellites. The VM has no rule for one model.
 - The satellite waits **0.3 s** for the answer of the VM.
   If the VM does not answer, or answers with an error, the satellite acts on the word (fail open).
+- **Reason:** one satellite can send two claims for one word, for example when two beams detect it.
+  Before 20/12/2026 the second claim opened a round with only that satellite in it.
+  The round gave it `go` while the other satellite answered. Two conversations opened.
+  Measured 20/12: the MK2 repeated 0.24 s after it lost to the MK1.
 - A word that the satellite would not act on sends no claim: muted, test or voice learning state, a word in shadow mode.
 - If the state of the satellite changed during the wait (a button, a timer, mute), it drops the word (`stale`).
 
@@ -68,7 +77,7 @@ Limits:
 
 | Log | What it holds |
 |---|---|
-| `/srv/friday/state/arbitration/YYYY-MM-DD.ndjson` (VM, one file each day, house time) | One line for each round: `reason` (`alone`, `record_only`, `best`, `only_one_heard`, `error`) and `candidates`. Each candidate has `sid`, `wake_word`, `score`, `voice_dbfs`, `offset_db`, `busy`. Other lines: `round_opened`, `late_claim`, `takeover`. |
+| `/srv/friday/state/arbitration/YYYY-MM-DD.ndjson` (VM, one file each day, house time) | One line for each round: `reason` (`alone`, `record_only`, `best`, `only_one_heard`, `error`) and `candidates`. Each candidate has `sid`, `wake_word`, `score`, `voice_dbfs`, `offset_db`, `busy`. Other lines: `round_opened`, `late_claim`, `takeover`, `repeat_claim` (`sid`, `winner`, `verdict`, `delay_ms`, `score`, `voice_dbfs`). A repeat has no round line of its own. |
 | Pi journal, `"evento": "palavra"` | `voice_dbfs` in `valor`. Only for a word that the Pi acts on. |
 | Pi journal, `{"arbitration": ...}` | `pending` (a claim is open), `stale`, or the verdict (`lost` with its reason). |
 
