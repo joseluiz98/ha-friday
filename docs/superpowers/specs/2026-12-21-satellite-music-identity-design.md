@@ -49,7 +49,11 @@ Match by the MAC in the player's device identifiers; keep the output id as a sec
 - The settings are written only when the satellite is linked to a player with a **different** MA id. Values the owner
   already set on the new player are kept. Each value is written on its own: one that MA refuses (for example a volume
   control not loaded yet) is tried again in the next pass and does not block the others.
-- Until the restore ends, the copy is not updated, so defaults never overwrite it.
+- Until a value is restored, the copy keeps it, so a default never overwrites it. For the same reason the 10-minute
+  pass only adds or changes values. A value leaves the copy only when MA reports a settings change made by a person
+  (while MA starts, a volume control can look unset).
+- **New Pi:** a satellite without a copy takes the copy of a satellite that is no longer in the catalog and was in the
+  same room. The volume entity of the old satellite is replaced by the one of the new satellite.
 - Any failure is logged and stays inside the music module.
 
 ### 4. Name of a new satellite
@@ -71,9 +75,10 @@ the entity in MA's Home Assistant provider needs a permission the HA token does 
 2. MK2: reboot without the cable, then connect it and restart MA. Same player, same settings.
 3. With the owner's OK, delete the MK2 player in MA: it comes back with name, icon and volume settings.
 
-## House side (needs the owner's OK)
-Before the update, set the wanted name, icon and volume control on the **active** MK2 player (`upda90172e`), then delete
-the dead one (`up46a291bf`, `media_player.friday_living_room_2`).
+## House side (approved by the owner, 21/12)
+Before the update: copy to the **active** MK2 player (`upda90172e`) the settings that exist only on the dead one
+(`up46a291bf`, `media_player.friday_living_room_2`), then delete every dead satellite player from MA. Deleting it in MA
+also removes it from HA.
 
 ## Non-goals
 Group membership ("Todo Lugar"), EQ, selecting the entity in MA's Home Assistant provider, sendspin-cli upgrade.
