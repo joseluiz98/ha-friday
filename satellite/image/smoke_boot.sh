@@ -37,7 +37,10 @@ L=$($SUDO machinectl show "$M" -p Leader --value 2>/dev/null)
 in_c() { $SUDO nsenter -t "$L" -a "$@"; }
 [ "$($SUDO ls "$R/etc/ssh" | grep -c '^ssh_host_')" -gt 0 ] || bad "no SSH host keys (first boot not detected?)"
 in_c /usr/sbin/sshd -t >/dev/null 2>&1 || bad "sshd -t fails"
-[ "$(in_c systemctl is-active ssh 2>/dev/null)" = active ] || bad "ssh not active"
+# not `systemctl is-active`: through nsenter systemctl cannot reach the container's systemd ("Transport endpoint is not
+# connected", 60 s per call), so it said "not active" with sshd listening (v0.5.0 build, 21/12). The port is the proof.
+for _ in $(seq 1 6); do in_c ss -ltn 2>/dev/null | grep -q ':22 ' && break; sleep 10; done
+in_c ss -ltn 2>/dev/null | grep -q ':22 ' || bad "ssh not listening on 22"
 $SUDO test -e "$R/etc/friday-satelite/.firstboot-done" || bad "firstboot did not finish"
 for f in id config.json pairable; do $SUDO test -e "$R/etc/friday-satelite/$f" || bad "firstboot left no $f"; done
 for _ in $(seq 1 12); do in_c ss -ltn 2>/dev/null | grep -q ':8701 ' && break; sleep 10; done
