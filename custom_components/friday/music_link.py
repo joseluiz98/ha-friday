@@ -22,7 +22,7 @@ from homeassistant.helpers import area_registry as ar, device_registry as dr, en
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.util import slugify
 
-from . import provisioning
+from . import music_settings as ms, provisioning
 from .const import DEVICE_KIND_SATELLITE, DOMAIN
 from .entity import SETTINGS_AREA
 
@@ -150,6 +150,60 @@ def _notify(hass: HomeAssistant, sat_id: str, message: str) -> None:
         notification_id=f"friday_music_{sat_id}")
 
 
+async def _sync_locked(hass: HomeAssistant, entry, sat_id: str, *, person_changed: bool = False):
+    """Follows or restores the settings of the satellite's recorded player (spec 2026-12-21 §3). The caller holds the
+    satellite's lock. None when there is nothing safe to do: not running yet, no recorded player, a player that is not
+    a satellite's (a catalog pointed by hand at the TV is never read nor written), unavailable, or no room."""
+    if hass.state is not CoreState.running:
+        return None
+    catalog = await _catalog_entry(hass, sat_id)
+    entity_id = (catalog or {}).get("player")
+    if not entity_id or not _usable(hass, entity_id):
+        return None
+    entity = er.async_get(hass).async_get(entity_id)
+    device = dr.async_get(hass).async_get(entity.device_id) if entity and entity.device_id else None
+    if entity is None or entity.platform != MA_DOMAIN or device is None or device.model != SATELLITE_PLAYER_MODEL:
+        return None
+    area, mass = _satellite_area(hass, entry, sat_id), _mass(hass)
+    if area is None or mass is None:
+        return None
+    known = set(await hass.async_add_executor_job(_read_catalog))
+    return await ms.async_sync(hass, mass, sat_id, entity.unique_id, area.name, known, person_changed=person_changed)
+
+
+async def _try_sync(hass: HomeAssistant, entry, sat_id: str, **kw):
+    try:
+        return await _sync_locked(hass, entry, sat_id, **kw)
+    except Exception:  # noqa: BLE001 - the link never fails because of the settings
+        _LOGGER.exception("Satellite %s: music settings not synced", sat_id)
+        return None
+
+
+async def async_sync_settings(hass: HomeAssistant, entry, sat_id: str, *, person_changed: bool = False):
+    async with _lock(hass, sat_id):
+        return await _try_sync(hass, entry, sat_id, person_changed=person_changed)
+
+
+async def _name_player(hass: HomeAssistant, entity_id: str, area) -> None:
+    """A player nobody named is named after the room in Music Assistant too (decided 21/12; names do not follow a
+    later room change)."""
+    entity, mass = er.async_get(hass).async_get(entity_id), _mass(hass)
+    if entity is not None and mass is not None:
+        await ms.async_name_if_unnamed(mass, entity.unique_id, f"F.R.I.D.A.Y. {area.name}")
+
+
+def _link_notice(entity_id: str, result) -> str:
+    text = f"music now plays on {entity_id}."
+    if result.restored:
+        text += f" Settings restored: {', '.join(result.restored)}."
+    if result.pending:
+        text += f" Still to restore: {', '.join(result.pending)} (tried again every 10 minutes)."
+    if not result.has_volume_control and not result.pending:
+        text += (" One step is manual: in Music Assistant, open this player's settings and set Volume control to the "
+                 "satellite's volume number (or to the house mirror of it).")
+    return text
+
+
 def _lock(hass: HomeAssistant, sat_id: str) -> asyncio.Lock:
     return hass.data.setdefault(DOMAIN, {}).setdefault("music_locks", {}).setdefault(sat_id, asyncio.Lock())
 
@@ -163,6 +217,7 @@ async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
         current = catalog.get("player")
         # while Home Assistant starts, a player that has not loaded yet looks exactly like one that is gone
         if current and (hass.state is not CoreState.running or _usable(hass, current)):
+            await _try_sync(hass, entry, sat_id)  # the copy follows the player a person keeps tuning
             return "kept"
         if not hass.config_entries.async_loaded_entries(MA_DOMAIN):
             return "no_ma"
@@ -195,9 +250,12 @@ async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
         entity_id = _adopt(hass, found[0], area)
         await _record(hass, sat_id, entity_id)
         _LOGGER.info("Satellite %s plays music on %s", sat_id, entity_id)
-        _notify(hass, sat_id, f"music now plays on {entity_id}. One step is manual: in Music Assistant, open this "
-                              "player's settings and set Volume control to the satellite's volume number (or to the "
-                              "house mirror of it).")
+        result = await _try_sync(hass, entry, sat_id) or ms.SyncResult()
+        try:
+            await _name_player(hass, entity_id, area)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Satellite %s: its music player was not named", sat_id)
+        _notify(hass, sat_id, _link_notice(entity_id, result))
         return "linked"
 
 
@@ -245,8 +303,51 @@ def async_setup(hass: HomeAssistant, entry) -> None:
     def _task(coro, what: str) -> None:
         entry.async_create_background_task(hass, _safely(coro, what), f"friday music link {what}")
 
+    subscription: dict = {"mass": None, "unsubscribe": None}
+
+    def _unsubscribe() -> None:
+        if subscription["unsubscribe"] is not None:
+            try:
+                subscription["unsubscribe"]()
+            except Exception:  # noqa: BLE001 - the client may be gone already
+                pass
+        subscription.update(mass=None, unsubscribe=None)
+
+    async def _settings_changed(player_id: str) -> None:
+        """Music Assistant says a person changed a player's settings: the copy follows, and what was cleared is gone."""
+        for sat_id, catalog in (await hass.async_add_executor_job(_read_catalog)).items():
+            entity = er.async_get(hass).async_get((catalog or {}).get("player") or "") if isinstance(catalog, dict) else None
+            if entity is not None and entity.platform == MA_DOMAIN and entity.unique_id == player_id:
+                await async_sync_settings(hass, entry, sat_id, person_changed=True)
+
+    @callback
+    def _ensure_subscription() -> None:
+        """Listens to the settings changes of the loaded Music Assistant; follows it when the integration reloads."""
+        mass = _mass(hass)
+        if mass is subscription["mass"]:
+            return
+        _unsubscribe()
+        if mass is None:
+            return
+        try:
+            from music_assistant_models.enums import EventType
+            event = EventType.PLAYER_CONFIG_UPDATED
+        except ImportError:
+            event = "player_config_updated"
+
+        @callback
+        def _on_event(event_) -> None:
+            if getattr(event_, "object_id", None):
+                _task(_settings_changed(event_.object_id), "settings")
+
+        try:
+            subscription.update(mass=mass, unsubscribe=mass.subscribe(_on_event, (event,)))
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Music Assistant settings changes cannot be followed")
+
     @callback
     def _pass(_now=None) -> None:
+        _ensure_subscription()
         _task(async_link_all(hass, entry), "pass")
 
     def _on_connection(connection):
@@ -254,6 +355,7 @@ def async_setup(hass: HomeAssistant, entry) -> None:
         def _on_up(up: bool) -> None:
             hello = connection.hello
             if up and hello is not None and hello.device.get("kind") == DEVICE_KIND_SATELLITE:
+                _ensure_subscription()
                 _task(async_link(hass, entry, hello.device.get("id")), "connected")
         return _on_up
 
@@ -300,4 +402,6 @@ def async_setup(hass: HomeAssistant, entry) -> None:
     entry.async_on_unload(hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _on_entity))
     entry.async_on_unload(async_track_time_interval(hass, _pass, PASS_EVERY))
     entry.async_on_unload(_cancel_pending)
+    entry.async_on_unload(_unsubscribe)
+    _ensure_subscription()
     entry.async_on_unload(async_call_later(hass, FIRST_PASS_S, _pass))
