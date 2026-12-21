@@ -66,7 +66,7 @@ The copy has these keys: `name`, `icon`, `volume_control`, `mute_control`, `min_
 
 1. The copy follows the player. It updates when the satellite is linked, every 10 minutes, and when Music Assistant says a person changed the settings.
 2. A pass never removes a value. While Music Assistant starts, a volume control can look unset.
-   Only a change that a person makes in Music Assistant removes a value from the copy. A volume control or a mute control is never removed this way, because Music Assistant sends the same event when it resolves a control again by itself.
+   Only a change that a person makes in Music Assistant removes a value from the copy. This never removes a volume control or a mute control. Music Assistant sends the same event when it resolves a control again.
 3. When the satellite gets a player with another Music Assistant id, every value of the copy becomes pending. The store is saved before any write.
 4. Each pending value is written alone. A value is restored only when Music Assistant returns it.
    A value that fails stays pending and the next pass tries again, also after a restart of Home Assistant.
