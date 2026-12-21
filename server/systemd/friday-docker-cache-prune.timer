@@ -1,0 +1,9 @@
+[Unit]
+Description=F.R.I.D.A.Y. - trims the Docker build cache every night, before the Proxmox backup (03:30)
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
