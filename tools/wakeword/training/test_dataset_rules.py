@@ -57,11 +57,23 @@ class TestLabel(unittest.TestCase):
         self.assertEqual(r.label("quase", True, 0.5, "friday"), ("pos", "verificador"))
         self.assertEqual(r.label("contexto", True, 0.9, "friday"), ("pos", "verificador"))
 
-    def test_label_voz_nao_confirmada(self):
-        self.assertEqual(r.label("quase", True, 0.49, "friday"), (None, "voz não confirmada"))
-        self.assertEqual(r.label("quase", True, 0.99, "sexta_feira"), ("pos", "verificador"))
-        self.assertEqual(r.label("quase", True, 0.1, "sexta_feira"), ("pos", "palavra transcrita"))
-        self.assertEqual(r.label("barrada", True, 0.1, "friday")[0], None)
+    def test_label_palavra_transcrita_vale_para_toda_palavra(self):
+        for m in ("friday", "sexta_feira"):
+            self.assertEqual(r.label("quase", True, 0.99, m), ("pos", "verificador"))
+            self.assertEqual(r.label("ativou", True, 0.0, m), ("pos", "palavra transcrita"))
+            self.assertEqual(r.label("contexto", True, 0.0, m), (None, "voz não confirmada"))
+        for fim, esperado in ((10.4, "pos"), (10.0, None)):
+            its = r.items_for({"src": "ativou", "name": "a.wav"}, [{"w": "Friday", "i": 10.0, "f": fim, "p": 0.9}],
+                              {"dur": 30.0, "base": [0.0] * 375, "verif": []}, "friday")
+            self.assertEqual([i["label"] for i in its], [esperado])
+
+    def test_voz_reconhecida_nunca_vira_negativo(self):
+        for m in ("friday", "sexta_feira"):  # 18/12: a guarda da Sexta (06/11) vale para toda palavra, desde o piso
+            for s in ("barrada", "sem_voz", "sombra", "contexto", "fala_livre"):
+                self.assertEqual(r.label(s, False, 0.2, m), (None, "possível chamada"), (m, s))
+                self.assertEqual(r.label(s, False, 0.19, m), ("neg", "sem palavra"), (m, s))
+                self.assertEqual(r.label(s, False, 0.12, m, corte=0.1), (None, "possível chamada"), (m, s))
+            self.assertEqual(r.label("acervo_f", False, 0.9, m)[0], "neg")  # o dono ouviu: vence
 
     def test_label_neg(self):
         for s in ("barrada", "sem_voz", "acervo_f", "fala_livre", "contexto"):
@@ -82,7 +94,7 @@ class TestItens(unittest.TestCase):
         its = r.items_for(src("contexto_x.wav", "contexto"), ws, sc(30.0), "friday")
         pos = [i for i in its if i["label"] == "pos"]
         neg = [i for i in its if i["label"] == "neg"]
-        self.assertEqual(pos, [])  # sem verificador confirmando: a voz não está confirmada
+        self.assertEqual(pos, [])  # contexto sem verificador confirmando fica fora
         self.assertEqual([i["why"] for i in its if i["ini"] == 10.0], ["voz não confirmada"])
         self.assertEqual(len(neg), 2)  # "oi" e "vamos la"
         for n in neg:
@@ -417,8 +429,7 @@ class TestSextaAtiva(unittest.TestCase):  # 06/11: disparos e quase-disparos da 
     def test_falsa_do_jose_vence_o_verificador(self):
         self.assertEqual(self._um("acervo_f", [], verif=0.9)["label"], "neg")
 
-    def test_friday_nao_muda(self):
-        self.assertEqual(r.label("sombra", False, 0.9, "friday"), ("neg", "sem palavra"))
+    def test_quase_da_friday_sem_a_palavra_fica_fora(self):
         self.assertEqual(r.label("quase", False, 0.1, "friday"), (None, "sem palavra transcrita"))
 
 
@@ -518,6 +529,38 @@ class TestExclusionsPerSatellite(unittest.TestCase):
         its = self._its()
         self.assertEqual(r.apply_exclusions(its, [OTHER + "__20261015_180746.wav"], office=OFFICE), 1)
         self.assertEqual([i["label"] for i in its], ["neg", None])
+
+
+class TestSemVerificador(unittest.TestCase):
+    def test_fala_sem_verificador_nao_vira_negativo(self):
+        for src, verif, esperado in (("contexto", [], None), ("fala_livre", [], None), ("contexto", [0.0], "neg"),
+                                     ("sem_voz", [], "neg")):
+            its = [{"src": src, "label": "neg", "why": ""}]
+            its[0]["name"] = f"sat-0a1b2c__{src}__x.wav"
+            self.assertEqual(r.sem_verificador(its, {"verif": verif})[0]["label"], esperado, (src, verif))
+
+    def test_so_o_arquivo_ouvido_pelo_dono_entra(self):
+        itens = lambda: [{"src": "contexto", "label": "neg", "why": "", "name": n} for n in
+                         ("sat-0a1b2c__contexto__contexto_1.wav", "sat-1d2e3f__contexto__contexto_1.wav")]
+        its = r.sem_verificador(itens(), {"verif": []}, ["contexto_1.wav"], office="sat-0a1b2c")
+        self.assertEqual([i["label"] for i in its], ["neg", None])
+
+    def test_corte_segue_o_limiar_vivo_so_para_baixo(self):
+        self.assertEqual(r.PISO_CHAMADA, 0.2)
+        self.assertEqual([r.corte_chamada(x) for x in (None, 0.42, 0.7, 0.1, 0.05, 0, 1.5, True, "0.1")],
+                         [0.2, 0.2, 0.2, 0.1, 0.05, 0.2, 0.2, 0.2, 0.2])
+
+    def test_satelite_sem_negativo_de_fala(self):
+        it = lambda sat, src, label, split="train": {"sat": sat, "src": src, "label": label, "split": split}
+        c = r.por_satelite([it("a", "ativou", "pos"), it("a", "sem_voz", "neg"), it("a", "contexto", "neg", "holdout"),
+                            it("b", "ativou", "pos"), it("b", "barrada", "neg"), it("c", "sem_voz", "neg")])
+        self.assertEqual(c["a"], {"pos": 1, "neg": 1, "neg_fala": 0})
+        self.assertEqual(r.sem_fala_negativa(c), ["a"])
+
+    def test_sem_voz_junto_de_chamada_real_fica_fora(self):
+        its = [{"id": "a", "name": "a", "src": "sem_voz", "label": "neg", "why": ""}]
+        self.assertEqual(r.protege_chamadas(its, {"a": {"ts": "2026-12-05T10:00:03"}}, ["2026-12-05T10:00:00"]), 1)
+        self.assertIsNone(its[0]["label"])
 
 
 if __name__ == "__main__":
