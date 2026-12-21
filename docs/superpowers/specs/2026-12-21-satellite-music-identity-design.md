@@ -62,7 +62,7 @@ decided on 29/11, names do not follow a later room change. This closes the TODO 
 
 ### 5. Notices
 The HA notice says what was restored. The "set Volume control by hand" step shows only when there is no copy: choosing
-the entity in MA's Home Assistant provider needs a permission the HA token does not have.
+the entity needs that entity to be chosen in the settings of MA's Home Assistant provider first (not verified that the HA token may do this; it stays manual).
 
 ## Tests
 - Migration and first boot: cable and Wi-Fi, Wi-Fi only, `id` present, no player, no interface, run twice.
