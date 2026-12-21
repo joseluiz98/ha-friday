@@ -1,7 +1,7 @@
 [Unit]
 Description=F.R.I.D.A.Y. satellite first boot (identity only)
 ConditionPathExists=!/etc/friday-satelite/.firstboot-done
-Before=friday-satelite.service friday-satellite-agent.service
+Before=friday-satelite.service friday-satellite-agent.service sendspin-cli.service
 After=local-fs.target
 
 [Service]

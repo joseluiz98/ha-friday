@@ -29,6 +29,10 @@ for f in $PROG/friday_satelite.py $PROG/firstboot.py $PROG/netwatch.py $PROG/net
          /etc/udev/rules.d/99-respeaker.rules \
          /etc/NetworkManager/conf.d/wifi-powersave.conf /etc/systemd/journald.conf.d/50-persistente.conf \
          /etc/sudoers.d/010-jose-nopasswd /home/jose/.ssh/authorized_keys; do has "$f"; done
+if $SUDO test -e "$MNT/etc/sendspin-cli.conf"; then  # the id and the name come from the first boot and from Home Assistant
+  $SUDO grep -Eq '^[[:space:]]*(id|name)[[:space:]]*=' "$MNT/etc/sendspin-cli.conf" && bad "sendspin-cli.conf holds an id or a name (the first boot writes the id)"
+  $SUDO grep -Eq '^Before=.*sendspin-cli\.service' "$MNT/etc/systemd/system/friday-firstboot.service" || bad "firstboot must run before sendspin-cli (it fixes the player id)"
+fi
 [ "$($SUDO stat -c %a "$MNT/etc/friday-audio" 2>/dev/null)" = 755 ] || bad "/etc/friday-audio must be mode 755 (the music player reads the board files there)"
 $SUDO test -L "$MNT/etc/asound.conf" || bad "/etc/asound.conf is not a symlink to the board file"
 for c in jabra xvf3800; do

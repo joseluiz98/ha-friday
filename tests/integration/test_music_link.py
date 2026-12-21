@@ -20,6 +20,7 @@ from custom_components.friday import music_link as ml
 from custom_components.friday import provisioning as pv
 from custom_components.friday.const import DOMAIN
 
+from .test_music_settings import FakeMass
 from .test_provisioning import SAT, Conn, good_server, make, notes, reg  # noqa: F401
 
 CABLE, WIFI, OTHER = (":".join(["02", "00", "5e", "00", "00", last]) for last in ("01", "02", "99"))
@@ -42,9 +43,31 @@ class LiveConn(Conn):
             listener(True)
 
 
-def ma_player(player_id, mac):
-    return SimpleNamespace(player_id=player_id, provider="universal_player", output_protocols=[
-        SimpleNamespace(output_protocol_id=mac, protocol_domain="sendspin")])
+def ma_player(player_id, mac, native=True, domain="sendspin"):
+    """MA 2.11: the output id is the word `native` and the MAC sits in the device identifiers (native=False: before 2.11)."""
+    return SimpleNamespace(
+        player_id=player_id, provider="universal_player",
+        output_protocols=[SimpleNamespace(output_protocol_id="native" if native else mac, protocol_domain=domain)],
+        device_info=SimpleNamespace(identifiers={"mac_address": mac.upper()} if native else {}))
+
+
+class HouseMass(FakeMass):
+    """The settings client plus what the link reads: the players, and the event subscription."""
+
+    def __init__(self, players):
+        super().__init__()
+        self.players = players
+        self.calls = []
+        self.subscriptions = []
+
+    async def send_command(self, command, **kw):
+        self.calls.append((command, kw))
+        return await super().send_command(command, **kw)
+
+    def subscribe(self, callback, event_filter=None, id_filter=None):
+        entry = (callback, event_filter)
+        self.subscriptions.append(entry)
+        return lambda: self.subscriptions.remove(entry)
 
 
 @pytest.fixture
@@ -66,7 +89,8 @@ async def house(hass, reg, notes):
     players = []
     ma = MockConfigEntry(domain="music_assistant", title="Music Assistant")
     ma.add_to_hass(hass)
-    ma.runtime_data = SimpleNamespace(mass=SimpleNamespace(players=players))
+    mass = HouseMass(players)
+    ma.runtime_data = SimpleNamespace(mass=mass)
     ma.mock_state(hass, ConfigEntryState.LOADED)
 
     @callback
@@ -78,8 +102,9 @@ async def house(hass, reg, notes):
 
     hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _move_state)
 
-    def add(player_id, mac, object_id, state="idle", name="Kitchen Pi"):
-        players.append(ma_player(player_id, mac))
+    def add(player_id, mac, object_id, state="idle", name="Kitchen Pi", **shape):
+        players.append(ma_player(player_id, mac, **shape))
+        mass.configs.setdefault(player_id, {"name": None, "values": {}})
         dev = dr.async_get(hass).async_get_or_create(
             config_entry_id=ma.entry_id, identifiers={("music_assistant", player_id)}, name=name, model="sendspin-cli")
         ent = er.async_get(hass).async_get_or_create(
@@ -97,7 +122,7 @@ async def house(hass, reg, notes):
         d[SAT]["player"] = entity_id
         reg.write_text(json.dumps(d))
 
-    yield SimpleNamespace(entry=entry, sat=sat, area=area, device=device, ma=ma, add=add, recorded=recorded,
+    yield SimpleNamespace(mass=mass, entry=entry, sat=sat, area=area, device=device, ma=ma, add=add, recorded=recorded,
                           record=record, reg=reg, notes=notes)
     ma.mock_state(hass, ConfigEntryState.NOT_LOADED)  # or teardown would import the real Music Assistant client
 
@@ -124,6 +149,24 @@ async def test_new_satellite_gets_its_player_named_placed_and_exposed(hass, hous
     assert exposed_on_purpose(hass, new)
     assert "Volume control" in house.notes.create.call_args.args[1]
     assert json.loads(house.reg.read_text())["sat-0a1b2c"]["player"] == "media_player.escritorio"
+
+
+async def test_the_old_music_assistant_shape_still_links(hass, house):
+    house.add("upmine", CABLE, "pi", native=False)
+    assert await link(hass, house) == "linked"
+
+
+async def test_a_player_of_another_provider_with_the_same_mac_is_ignored(hass, house):
+    house.add("upair", CABLE, "pi", domain="airplay")
+    assert await link(hass, house) == "not_found"
+
+
+async def test_a_player_without_device_info_does_not_hide_the_others(hass, house):
+    house.ma.runtime_data.mass.players.append(SimpleNamespace(
+        player_id="upbare", provider="universal_player", device_info=None,
+        output_protocols=[SimpleNamespace(output_protocol_id="native", protocol_domain="sendspin")]))
+    house.add("upmine", CABLE, "pi")
+    assert await link(hass, house) == "linked"
 
 
 async def test_taken_entity_id_gets_a_suffix(hass, house):
@@ -337,3 +380,107 @@ async def test_a_recorded_player_is_kept_while_home_assistant_starts(hass, house
     assert house.recorded() == "media_player.loading_late"
     hass.set_state(CoreState.running)
     assert await link(hass, house) == "linked"
+
+
+async def test_a_replaced_player_gets_its_settings_back(hass, house, hass_storage):
+    house.add("upold", CABLE, "pi")
+    house.mass.add("upold", name="Sofa", icon="homepod-mini", volume_control="number.friday_sat_0a1b2c_volume")
+    assert await link(hass, house) == "linked"
+    hass.states.async_set("media_player.friday_living_room", "unavailable")  # the old player, renamed when it was linked
+    house.add("upnew", WIFI, "pi2")
+    assert await link(hass, house) == "linked"
+    new_config = house.mass.config("upnew")
+    assert new_config["name"] == "Sofa" and new_config["values"]["icon"]["value"] == "homepod-mini"
+    assert new_config["values"]["volume_control"]["value"] == "number.friday_sat_0a1b2c_volume"
+
+
+async def test_the_notice_lists_what_was_restored(hass, house):
+    house.add("upold", CABLE, "pi")
+    house.mass.add("upold", name="Sofa", volume_control="number.friday_sat_0a1b2c_volume")
+    await link(hass, house)
+    hass.states.async_set("media_player.friday_living_room", "unavailable")
+    house.add("upnew", WIFI, "pi2")
+    assert await link(hass, house) == "linked"
+    text = house.notes.create.call_args.args[1]
+    assert "Settings restored: name, volume_control" in text and "Volume control" not in text
+
+
+async def test_the_manual_step_shows_only_without_a_volume_control(hass, house):
+    house.add("upmine", CABLE, "pi")
+    await link(hass, house)
+    assert "set Volume control" in house.notes.create.call_args.args[1]
+    house.mass.configs["upmine"]["values"]["volume_control"] = "number.x"
+    house.notes.create.reset_mock()
+    await link(hass, house)
+    assert not house.notes.create.called  # a kept player is not announced again
+
+
+async def test_a_new_satellite_is_named_after_the_room_in_music_assistant(hass, house):
+    house.add("upmine", CABLE, "pi")
+    assert await link(hass, house) == "linked"
+    assert house.mass.configs["upmine"]["name"] == "F.R.I.D.A.Y. Living Room"
+    house.add("upother", OTHER, "other")
+    house.mass.configs["upother"]["name"] = "Jukebox"
+    assert house.mass.configs["upother"]["name"] == "Jukebox"
+
+
+async def test_a_kept_player_is_synced_in_the_pass(hass, house, hass_storage):
+    eid, _ = house.add("upmine", CABLE, "friday_living_room")
+    house.mass.add("upmine", icon="homepod-mini")
+    house.record(eid)
+    assert await link(hass, house) == "kept"
+    assert hass_storage["friday.music_settings"]["data"][SAT]["values"] == {"icon": "homepod-mini"}
+
+
+async def test_a_kept_player_nobody_named_is_named(hass, house):
+    eid, _ = house.add("upmine", CABLE, "friday_living_room")
+    house.record(eid)
+    assert await link(hass, house) == "kept"
+    assert house.mass.config("upmine")["name"] == "F.R.I.D.A.Y. Living Room"
+
+
+async def test_a_player_pointed_by_hand_at_the_tv_is_never_read_nor_written(hass, house):
+    eid, ma_dev = house.add("uptv", OTHER, "tv")
+    dr.async_get(hass).async_update_device(ma_dev, model="UAU7700")
+    house.record(eid)
+    assert await link(hass, house) == "kept"
+    assert house.mass.calls == []
+
+
+async def test_a_settings_change_in_music_assistant_updates_the_copy(hass, house, hass_storage):
+    house.add("upmine", CABLE, "pi")
+    await link(hass, house)
+    ml.async_setup(hass, house.entry)
+    (callback_, event_filter), = house.mass.subscriptions
+    assert event_filter and "player_config_updated" in [str(f) for f in event_filter]
+    house.mass.configs["upmine"]["values"]["icon"] = "speaker-group"
+    callback_(SimpleNamespace(object_id="upmine"))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass_storage["friday.music_settings"]["data"][SAT]["values"]["icon"] == "speaker-group"
+    await house.entry._async_process_on_unload(hass)
+
+
+async def test_the_subscription_follows_a_reloaded_music_assistant(hass, house):
+    ml.async_setup(hass, house.entry)
+    old = house.mass
+    assert len(old.subscriptions) == 1
+    new = HouseMass([])
+    house.ma.runtime_data = SimpleNamespace(mass=new)
+    async_fire_time_changed(hass, dt_util.utcnow() + ml.PASS_EVERY + timedelta(seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert old.subscriptions == [] and len(new.subscriptions) == 1
+    await house.entry._async_process_on_unload(hass)
+
+
+async def test_unload_removes_the_subscription(hass, house):
+    ml.async_setup(hass, house.entry)
+    assert len(house.mass.subscriptions) == 1
+    await house.entry._async_process_on_unload(hass)
+    assert house.mass.subscriptions == []
+
+
+async def test_a_settings_failure_does_not_stop_the_link(hass, house):
+    house.add("upmine", CABLE, "pi")
+    house.mass.down = True
+    assert await link(hass, house) == "linked"
+    assert house.recorded() == "media_player.friday_living_room"

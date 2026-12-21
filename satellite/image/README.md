@@ -62,6 +62,7 @@ devolve 200.
 
 ## O que validar depois de gravar
 - Hostname e Wi-Fi do Imager **persistiram** (`hostname`, `nmcli`), a Pi aparece em Configurações → Dispositivos (F.R.I.D.A.Y.).
+- Depois do 1º boot, `/etc/sendspin-cli.conf` tem `id = <MAC da placa de cabo>` (o player de música mantém o mesmo player no Music Assistant).
 - `systemctl status friday-firstboot` (oneshot, ok) e a ausência de `/etc/friday-satelite/.firstboot-done` antes do 1º boot.
 - Depois do 1º boot: `/etc/friday-satelite/{id,config.json,pairable,mic}` e `~/.ssh/id_satsync(.pub)` existem; o id é
   `sat-` + 6 hex do `Serial` de `/proc/cpuinfo`.
