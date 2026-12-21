@@ -1,8 +1,9 @@
 # Voice turns and voice identity
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 19/12/2026.
 Code: `voice_gateway/turn_session.py`, `agents/server/friday_server_agent/speaker_gate.py`,
-`agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`.
+`agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
+`satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`.
 Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-identity.md` (Progress log).
 
@@ -55,12 +56,14 @@ Results (replay): "Friday" + pause in one turn 31/36 (before: 1/36). Dialogues s
 
 ## 2. Wake word threshold (Pi)
 
-**Done** (Task 11b, v0.5.0; owner decisions of 14/12 and 15/12). The system selects the threshold. A person can lock it.
+**Done** (Task 11b, v0.5.0; owner decisions of 14/12 and 15/12; morning step 19/12). The system selects the threshold. A person can lock it.
 The process is active in v0.5.0 (owner, 15/12).
 
 1. **Done.** The verifier entry is fixed at 0.2. The voice learning does not write it.
-2. **Done.** After a voice learning, the Pi sends the new verifier to the VM. The Pi does not wait.
+2. **Done.** The Pi sends its verifier to the VM after a voice learning. It also sends it each morning
+   when the VM has no verifier or has the result of another verifier (step 7). The Pi does not wait.
    The upload replaces the old verifier of that satellite and word, and removes the old result.
+   The VM result carries the SHA-256 of the verifier that it measured. The Pi compares it with the installed file.
 3. **Done.** Each night (01:00–05:59), the VM scores the ambient audio of that satellite with this verifier, once.
    The nightly feature cache (`friday-wwt-featcache`, 30 days) gives the audio features.
 4. **Done. Judge** (owner, 15/12). For each fire, the local Whisper **medium** encodes −1.5 s to +0.5 s around the fire.
@@ -79,9 +82,19 @@ The process is active in v0.5.0 (owner, 15/12).
      The brake is 95% since 16/12 (owner). It was 90% on 15/12.
    - If the target is above the brake, stop at the brake and send one notice.
      The notice says: the TV fires are above the target, and a higher threshold would lose calls.
-7. **Done.** At the next voice learning, the Pi applies the threshold of the last result. The approval criteria of the
-   voice learning are checked at that threshold. The Pi always writes the threshold with 2 decimals, the step of the
-   field in Home Assistant (owner, 16/12).
+7. **Done.** The Pi applies the threshold of the last result each morning at 06:15, and at a voice learning.
+   The Pi always writes the threshold with 2 decimals, the step of the field in Home Assistant (owner, 16/12).
+   The new value works at once. At a voice learning, the approval criteria are checked at that threshold.
+   - The morning step runs from 06:15 to 09:30. It looks at each word that it has not settled today.
+     If a conversation or a voice learning is open, it waits and tries again every 30 min until 09:30.
+     It checks again just before it applies a value.
+   - Manual word: nothing changes. Verifier switched off, or file not readable: nothing changes, and the Pi does not ask the VM.
+   - The VM has no verifier for the word: the Pi sends the installed one. The day closes only if the upload works.
+   - The result is of another verifier: the Pi sends the installed one again. The next night measures it.
+   - The result is of the installed verifier: the Pi applies the value and sends the notice "threshold changed".
+   - "Same value" or a reason about the room (for example, too little ambient): the day closes only if the VM measured
+     the result tonight. An older result is tried again in 30 min, so a night pass that ends after 06:15 still applies the same morning.
+   - The morning step has no new voice. Its safety is the night brake (step 6).
 
 Conditions:
 
@@ -94,7 +107,8 @@ Conditions:
 - The MK2 0.2 is not locked at the v0.5.0 migration.
 - **Notices** (push and Telegram, §4.3). The brake and "not judged" notices come from the VM and go to both. The notice that a threshold changed, and the one for too little room audio, come from the satellite: push only.
   Notice list:
-  - the process changed a threshold (old, new, measured rate), sent by the Pi when it applies it;
+  - the process changed a threshold (old, new, measured rate). The Pi sends it when it applies a value,
+    in the morning step or at a voice learning;
   - once when there is less than 34 h of ambient;
   - `wake_threshold_braked`: once each time the rule stops at the brake.
     It comes again only after a night without the brake.
@@ -102,8 +116,8 @@ Conditions:
   - `wake_threshold_not_judged`: once for a word with no validated cut.
   - No notice when the value does not change (owner, 15/12).
 - **Decision log:** each night, each satellite and word writes one line (process `wake_threshold`, 4.4).
-  The line has the proposed value, the rate, the calls, the calls woken and the reason. "Applied" is false: the Pi applies it at the
-  next voice learning.
+  The line has the proposed value, the rate, the calls, the calls woken and the reason. "Applied" stays false on the VM:
+  the VM does not apply the value. The Pi applies it in the morning, and its notice tells the owner.
 
 Measured (VM, 15/12):
 
@@ -312,7 +326,7 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
   - `profile_growth`: one line each day for each satellite (number of windows learned, lowest cosine to the enrolment).
   - `gate_threshold`: each calibration, applied or refused.
   - `wake_threshold`: one line each night for each satellite and word with an uploaded verifier (§2). Proposed value,
-    not applied: the Pi applies it at the next voice learning.
+    "applied" false: the Pi applies it in the morning, and its notice tells the owner.
   - `learned_voice`: one line each night for each satellite with collected windows. The line has the windows, voices
     learned, voices removed, groups stopped because they are an enrolled person, and groups almost learned.
     One more line for each merge at enrolment.

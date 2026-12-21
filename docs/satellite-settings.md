@@ -4,7 +4,7 @@ The settings dialog of each satellite (gear → Advanced) keeps its help texts s
 It is the one place for the key, the meaning, the default and the fallback of these settings.
 The how-it-works pages tell what each mechanism does, and link here.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 18/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 19/12/2026.
 Code: `agents/satellite/friday_satellite_agent/capabilities.py` (keys and ranges in Home Assistant),
 `satellite/program/configuracao.py` (Pi keys, defaults and limits).
 
@@ -138,8 +138,8 @@ A crash or a power cut cannot do this. The program sets the music to 100% again 
 ## Wake word threshold (`wakeword_<name>_sensitivity`, Pi keys `limiar_palavra` and `limiar_palavra_manual`)
 
 **What it does.** The score that the wake word model must reach on the Pi. One value for each word on each satellite.
-Range in Home Assistant: 0 to 0.99, step 0.01. The VM proposes the value, and the Pi applies it at the next voice learning.
-The process is in [voice-turns-and-identity.md §2](how-it-works/voice-turns-and-identity.md#2-wake-word-threshold-pi).
+Range in Home Assistant: 0 to 0.99, step 0.01. The VM proposes the value, and the Pi applies it.
+When and how are in [voice-turns-and-identity.md §2](how-it-works/voice-turns-and-identity.md#2-wake-word-threshold-pi).
 For an extra word (for example "Sexta-feira") the Pi keys are `limiar` and `limiar_manual` in `palavras_extras`.
 
 **Automatic or manual.**
