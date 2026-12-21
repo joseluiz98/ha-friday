@@ -1,7 +1,7 @@
 """Primeiro boot do satélite: só a identidade (spec 2026-11-05 §6.2). Roda uma vez, como root, antes do programa e do
 agente (`friday-firstboot.service`). Idempotente: nunca troca id, config, chave de envio nem estado de pareamento
 que já existam. Sem rede, sem cérebro, nada pesado."""
-import json, os, re, secrets, shutil, subprocess, sys
+import json, os, re, secrets, shutil, subprocess, sys, time
 
 import configuracao
 
@@ -52,7 +52,47 @@ def _dono_jose(root, caminhos):
                     pass
 
 
-def run(root: str, cpuinfo_text: str, mic: str, keygen=None) -> dict:
+def _mac_de(root: str, placa: str) -> str | None:
+    """MAC da placa (minúsculo), ou None se ela não existe ainda ou o endereço é só zeros."""
+    try:
+        with open(os.path.join(root, "sys/class/net", placa, "address")) as f:
+            mac = f.read().strip().lower()
+    except OSError:
+        return None
+    return mac if re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) and mac.replace(":", "").strip("0") else None
+
+
+def fixar_id_musica(root: str, espera_s: float = 15, dormir=time.sleep) -> str | None:
+    """21/12 (spec 2026-12-21-satellite-music-identity): grava `id = <MAC>` no `sendspin-cli.conf`, antes de o player
+    subir. Sem `id` o player usa o MAC da placa ativa a cada conexão, e o Music Assistant cria outro player quando ela
+    muda. A placa de cabo existe em toda Pi 3, mesmo sem cabo: espera até `espera_s` por ela e só então cai no Wi-Fi.
+    Devolve o MAC gravado, ou None (sem player instalado, `id` já existente, ou nenhuma placa)."""
+    conf = os.path.join(root, "etc/sendspin-cli.conf")
+    try:
+        with open(conf, encoding="utf-8") as f:
+            texto = f.read()
+    except OSError:
+        return None
+    if re.search(r"(?m)^\s*id\s*=", texto):
+        return None
+    mac, esperado = _mac_de(root, "eth0"), 0.0
+    while mac is None and esperado < espera_s:
+        dormir(0.5)
+        esperado += 0.5
+        mac = _mac_de(root, "eth0")
+    mac = mac or _mac_de(root, "wlan0")
+    if mac is None:
+        print("firstboot: sem placa de rede com MAC; o id da música não foi gravado", flush=True)
+        return None
+    try:
+        _escrever(conf, texto + ("" if texto.endswith("\n") or not texto else "\n") + f"id = {mac}\n")
+    except OSError as err:
+        print(f"firstboot: id da música não gravado ({err})", flush=True)
+        return None
+    return mac
+
+
+def run(root: str, cpuinfo_text: str, mic: str, keygen=None, dormir=time.sleep) -> dict:
     etc = os.path.join(root, ETC)
     ssh = os.path.join(root, SSH)
     os.makedirs(etc, exist_ok=True)
@@ -91,6 +131,9 @@ def run(root: str, cpuinfo_text: str, mic: str, keygen=None) -> dict:
         os.chmod(ssh, 0o700)
         (keygen or gerar_chave)(chave, sid + "-satsync")
         created.append("id_satsync")
+
+    if fixar_id_musica(root, dormir=dormir):
+        created.append("music_id")
 
     _escrever(os.path.join(etc, DONE), "")
     _dono_jose(root, [etc, os.path.join(root, "home/jose/.ssh")])
