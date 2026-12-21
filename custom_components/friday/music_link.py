@@ -59,17 +59,37 @@ def _mac(value) -> str:
     return str(value).strip().lower().replace("-", ":")
 
 
-def _matching_player_ids(hass: HomeAssistant, macs: set[str]) -> list[str] | None:
-    """Music Assistant players whose Sendspin output is one of `macs`; None without a usable Music Assistant."""
+def _mass(hass: HomeAssistant):
+    """The Music Assistant client of the first loaded entry (not a public contract: None when its shape changed)."""
     entries = hass.config_entries.async_loaded_entries(MA_DOMAIN)
-    if not entries:
+    try:
+        return entries[0].runtime_data.mass if entries else None
+    except AttributeError:
         return None
-    try:  # the MA integration's client: not a public contract, so any change there only stops the linking
-        return sorted(
-            player.player_id
-            for entry in entries for player in entry.runtime_data.mass.players
-            if any(o.protocol_domain == "sendspin" and _mac(o.output_protocol_id) in macs
-                   for o in player.output_protocols))
+
+
+def _sendspin_macs(player) -> set[str]:
+    """The MACs a player's Sendspin side goes by. Music Assistant 2.11 reports the output id as the word `native` and
+    keeps the MAC in the device identifiers; older versions had the MAC as the output id. A player with no Sendspin
+    output has none."""
+    outputs = [o for o in player.output_protocols if o.protocol_domain == "sendspin"]
+    if not outputs:
+        return set()
+    macs = {_mac(o.output_protocol_id) for o in outputs}
+    identifiers = getattr(getattr(player, "device_info", None), "identifiers", None) or {}
+    for key, value in identifiers.items():
+        if getattr(key, "value", key) == "mac_address":
+            macs.add(_mac(value))
+    return macs
+
+
+def _matching_player_ids(hass: HomeAssistant, macs: set[str]) -> list[str] | None:
+    """Music Assistant players whose Sendspin side is one of `macs`; None without a usable Music Assistant."""
+    mass = _mass(hass)
+    if mass is None:
+        return None
+    try:  # a change in the client only stops the linking
+        return sorted(player.player_id for player in mass.players if _sendspin_macs(player) & macs)
     except (AttributeError, TypeError) as err:
         _LOGGER.warning("Music Assistant players cannot be read (%s): satellite players are not linked", err)
         return None

@@ -42,9 +42,12 @@ class LiveConn(Conn):
             listener(True)
 
 
-def ma_player(player_id, mac):
-    return SimpleNamespace(player_id=player_id, provider="universal_player", output_protocols=[
-        SimpleNamespace(output_protocol_id=mac, protocol_domain="sendspin")])
+def ma_player(player_id, mac, native=True, domain="sendspin"):
+    """MA 2.11: the output id is the word `native` and the MAC sits in the device identifiers (native=False: before 2.11)."""
+    return SimpleNamespace(
+        player_id=player_id, provider="universal_player",
+        output_protocols=[SimpleNamespace(output_protocol_id="native" if native else mac, protocol_domain=domain)],
+        device_info=SimpleNamespace(identifiers={"mac_address": mac.upper()} if native else {}))
 
 
 @pytest.fixture
@@ -78,8 +81,8 @@ async def house(hass, reg, notes):
 
     hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _move_state)
 
-    def add(player_id, mac, object_id, state="idle", name="Kitchen Pi"):
-        players.append(ma_player(player_id, mac))
+    def add(player_id, mac, object_id, state="idle", name="Kitchen Pi", **shape):
+        players.append(ma_player(player_id, mac, **shape))
         dev = dr.async_get(hass).async_get_or_create(
             config_entry_id=ma.entry_id, identifiers={("music_assistant", player_id)}, name=name, model="sendspin-cli")
         ent = er.async_get(hass).async_get_or_create(
@@ -124,6 +127,24 @@ async def test_new_satellite_gets_its_player_named_placed_and_exposed(hass, hous
     assert exposed_on_purpose(hass, new)
     assert "Volume control" in house.notes.create.call_args.args[1]
     assert json.loads(house.reg.read_text())["sat-0a1b2c"]["player"] == "media_player.escritorio"
+
+
+async def test_the_old_music_assistant_shape_still_links(hass, house):
+    house.add("upmine", CABLE, "pi", native=False)
+    assert await link(hass, house) == "linked"
+
+
+async def test_a_player_of_another_provider_with_the_same_mac_is_ignored(hass, house):
+    house.add("upair", CABLE, "pi", domain="airplay")
+    assert await link(hass, house) == "not_found"
+
+
+async def test_a_player_without_device_info_does_not_hide_the_others(hass, house):
+    house.ma.runtime_data.mass.players.append(SimpleNamespace(
+        player_id="upbare", provider="universal_player", device_info=None,
+        output_protocols=[SimpleNamespace(output_protocol_id="native", protocol_domain="sendspin")]))
+    house.add("upmine", CABLE, "pi")
+    assert await link(hass, house) == "linked"
 
 
 async def test_taken_entity_id_gets_a_suffix(hass, house):
