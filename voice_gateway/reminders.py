@@ -158,7 +158,8 @@ def schedule_for_change(args: dict, schedule: dict, now: datetime) -> dict:
         return schedule_from(args, now)
     moment = _local_moment(schedule.get("at")) if schedule.get("kind") == "at" else None
     fields = str(schedule.get("expr") or "").split()
-    plain = (schedule.get("kind") == "cron" and len(fields) == 5
+    # the fields of another zone (or of none: the scheduler's own) are not the hour said here
+    plain = (schedule.get("kind") == "cron" and schedule.get("tz") == TIMEZONE and len(fields) == 5
              and all(re.fullmatch(r"[0-9]{1,2}", item) for item in fields[:2]))
     if ways:
         if moment:
@@ -393,7 +394,9 @@ class Reminders:
         """The reminders, nearest first. A read that fails changed nothing, whatever the call was."""
         try:
             jobs = await self._scheduler.list()
-        except Exception:
+        except Exception as error:
+            if getattr(error, "kind", None) not in ("refused", "unknown"):
+                logging.warning("reminders: list failed (%s)", type(error).__name__)
             raise _Problem(_UNREADABLE) from None
         return sorted((job for job in jobs if is_reminder(job) and isinstance(job.get("id"), str)),
                       key=_nearest_first)

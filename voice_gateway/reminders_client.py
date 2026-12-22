@@ -63,8 +63,9 @@ def _job(answer) -> dict:
 
 
 class Scheduler:
-    def __init__(self, run=None, timeout_s: float = 10.0):
+    def __init__(self, run=None, timeout_s: float = 10.0, list_timeout_s: float = 15.0):
         self._run, self._timeout_s = run or run_command, timeout_s
+        self._list_timeout_s = list_timeout_s
 
     async def _call(self, method: str, params: dict):
         argv = ["openclaw", "gateway", "call", method, "--params", json.dumps(params), "--json"]
@@ -78,6 +79,12 @@ class Scheduler:
         return answer
 
     async def list(self) -> list[dict]:
+        try:
+            return await asyncio.wait_for(self._pages(), self._list_timeout_s)
+        except asyncio.TimeoutError:
+            raise SchedulerError("unknown") from None
+
+    async def _pages(self) -> list[dict]:
         jobs, offset = [], 0
         for _ in range(_MAX_PAGES):
             answer = await self._call("cron.list", {"offset": offset} if offset else {})

@@ -113,8 +113,16 @@ class Changes(unittest.TestCase):
 
     def test_time_of_a_repeating_one_keeps_the_days_and_the_zone(self):
         self.assertEqual(self.change(self.WEEKLY, time="10:30"), cron("30 10 * * 1,5"))
-        other = {"kind": "cron", "expr": "0 9 5 */2 *", "tz": "UTC"}
+        other = cron("0 9 5 */2 *")
         self.assertEqual(self.change(other, time="07:00"), {**other, "expr": "0 7 5 */2 *"})
+
+    def test_a_repeating_one_of_another_zone_needs_day_and_time(self):
+        utc = {"kind": "cron", "expr": "0 9 * * 1", "tz": "UTC"}
+        for schedule in (utc, {"kind": "cron", "expr": "0 9 * * 1"}):
+            self.refused(self.OWN, schedule, time="10:00")
+            for day in ({"date": "2026-12-30"}, {"weekdays": "sexta"}, {"month_day": 5}):
+                self.refused("falta a hora", schedule, **day)
+            self.assertEqual(self.change(schedule, weekdays="sexta", time="07:00"), cron("0 7 * * 5"))
 
     def test_time_of_an_own_pattern_needs_the_days(self):
         for schedule in (cron("*/5 * * * *"), cron("0 10,18 * * *"), cron("0 0 10 * * *"),

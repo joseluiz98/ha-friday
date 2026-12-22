@@ -107,6 +107,21 @@ class Client(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await scheduler.list()), 10)
         self.assertEqual(len(asked), 10)
 
+    async def test_list_has_a_limit_for_all_pages_together(self):
+        asked = []
+
+        async def run(argv):
+            asked.append(json.loads(argv[5]))
+            await asyncio.sleep(0.05)  # each page well inside the limit of one call
+            return 0, json.dumps({"jobs": [], "hasMore": True, "nextOffset": len(asked)})
+
+        scheduler = Scheduler(run, timeout_s=1.0, list_timeout_s=0.12)
+        self.assertEqual(await self.kind(scheduler.list()), "unknown")
+        self.assertLess(len(asked), 5)
+
+    def test_default_limit_of_a_list(self):
+        self.assertEqual(Scheduler()._list_timeout_s, 15.0)
+
     async def test_list_with_a_broken_page_is_unknown(self):
         scheduler, _ = self.pages({"jobs": [], "hasMore": True, "nextOffset": 1}, {"ok": True})
         self.assertEqual(await self.kind(scheduler.list()), "unknown")
@@ -321,7 +336,7 @@ class Operations(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(found["reminders"][0]["text"], "Comprar ração")
 
     async def test_list_cannot_be_read(self):
-        for failure in (SchedulerError("unknown"), SchedulerError("refused"), RuntimeError("x")):
+        for failure in (SchedulerError("unknown"), SchedulerError("refused")):
             for tool, args in (("list_reminders", {}), ("cancel_reminder", {"which": "x"}),
                                ("change_reminder", {"which": "x", "time": "10:00"})):
                 self.make()
@@ -329,6 +344,15 @@ class Operations(unittest.IsolatedAsyncioTestCase):
                 with self.assertNoLogs():
                     await self.refused(UNREADABLE, tool, args)
                 self.assertEqual(self.writes(), [])
+
+    async def test_list_broken_in_an_unexpected_way_logs_the_type_only(self):
+        for tool, args in (("list_reminders", {}), ("cancel_reminder", {"which": "x"})):
+            self.make()
+            self.scheduler.fail["list"] = RuntimeError("segredo")
+            with self.assertLogs(level="WARNING") as logs:
+                await self.refused(UNREADABLE, tool, args)
+            self.assertIn("RuntimeError", "".join(logs.output))
+            self.assertNotIn("segredo", "".join(logs.output))
 
     async def test_find_by_id_and_by_words(self):
         for which in ("00000002", "00000002-AAAA", "areia do gato", "Areia"):
