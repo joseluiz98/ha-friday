@@ -1,0 +1,146 @@
+# Direction of the wake word: read it where the word is, and keep the beam there
+
+Date: 22/12/2026. Status: **waiting for the owner's approval.** Nothing is built.
+Replaces the open proposal of `docs/evolution/doa-beam-lock-rebuild.md` when it ships.
+Measurements: MK2 (XVF3800, firmware 2.1.1, 48 kHz, 2 channels). Numbers only, no audio and no transcripts in this repository.
+
+## Intent
+
+Use the direction and the beams of the XVF3800 for what the house data shows that they do well: keep the TV out of the
+conversation. The satellite must point the beam at the caller in most conversations. Today it does this in 28–36 %.
+
+Goals:
+
+1. Lock the beam in 75 % or more of the wake words (today 28 % of 99, 18/12–22/12; 36 % of 343, 04/12–17/12).
+2. Less TV in the follow-up turns when the TV is on.
+3. A learned listen direction that uses most wake words, not one third of them.
+
+Non-goals: a TV direction, a TV reference in the echo canceller, a direction gate that drops speech, new settings, the
+6-channel firmware.
+
+Anti-goals: a conversation that loses a real request because of the beam; a silent trial mode (owner, 14/12).
+
+## What the data says
+
+| # | Finding | Evidence |
+|---|---|---|
+| F1 | The word is 2 polls wide. Speech energy is present in 57 % of the polls from 900 to 600 ms before the decision, and in 10–29 % outside. | 99 wakes with `poll_log` |
+| F2 | So "3 readings or more in 1.5 s" fails by design. 60 % of wakes have fewer than 3. The other readings are room sound. | Same |
+| F3 | An energy-weighted mean of the word window decides in 90 % of wakes. | Replay of the same 99 |
+| F4 | Those directions are real. In the 51 wakes where the rule of today gives no direction, the gain of the listen beam falls when the calculated angle error grows (rank correlation −0.30; −0.39 on 518 older pairs). | Clips of both channels |
+| F5 | The beam is wide. Gain of the fixed beam over auto-select: 12 dB at 0–15°, 10 dB at 30–45°, 6 dB at 45–60°, 5 dB at 60–90°, 2 dB above 90°. | 518 pairs. Part of it is the noise suppression of channel 0. The fall with the angle is the beam. |
+| F6 | With the TV on, TV speech entered follow-up turns in 4 of 25 locked conversations (16 %) and 19 of 47 with too few readings (40 %), p = 0.04. With the TV off: no difference. | VoiceAnchor actions, 06/12–22/12 |
+| F7 | On channel 1 the lock lowers voice and room together by 10 dB. Net gain: about 3 dB with the TV on, zero with the TV off. | 318 conversations, locked against unlocked, before and after |
+| F8 | The 10 dB do not make the speech detector deaf: speech starts in 5 s in 96 % of locked and 95 % of unlocked conversations. The detector hears less TV when locked (34 % of frames against 45 %). | Replay of Silero 6.2 on the same audio |
+| F9 | The re-aim after her answer works against us: 9 of 19 re-aims with the TV on went to the TV sector, and 8 of 31 had a caller turn after them. | Review of 17/12 |
+| F10 | The new rule does not favour the TV: 22 % of the directions are in the TV sector with the TV on, 21 % with the TV off. | 99 wakes |
+| F11 | The board accepts 12.5 polls/s with the satellite running: 0 failures, no overrun, a new azimuth in each poll, 33 ms for the two reads. | 30 s, read only, 22/12 |
+
+Limits of the evidence:
+
+- F6 is not a controlled test. A wake locks only with clear readings, so locked conversations can be easier.
+- Direction with a loud TV is weak. On known positions (01/12, 2 polls/s) the energy rule gave 14 right, 8 wrong, 10 with no decision.
+- Nobody has published a lock-on against lock-off measurement on this chip. The maker of the most complete community
+  project saw no difference with the sound of the device itself.
+
+## Approaches
+
+| | Approach | For | Against |
+|---|---|---|---|
+| **A (recommended)** | Read the direction in the word window, lock more often, keep the lock, stop the blind re-aim | Every part has house evidence. One PR, no new setting, less USB traffic than it looks (2 reads, not 3) | Does not improve the wake word itself |
+| B | Two fixed beams at idle, on the two places where people call | Coverage within 45° goes from 54 % to 93 % of the wakes (in-sample) | The board selects between the beams, and no one has measured how it selects with a TV. Needs a bench with the owner in the room |
+| C | Direction as a TV filter (sector, energy margin, gate) | Strong idea on paper | The TV and the door share a sector; the calibration failed 2 of 2; no published result with a near TV; the owner closed it (11/12) |
+
+A comes first because B needs the directions that A collects. C stays out.
+
+## Design
+
+### 1. Polling
+
+`doa.ler_continuo` reads two registers in each cycle: `AEC_AZIMUTH_VALUES` and `AEC_SPENERGY_VALUES`.
+The cycle has a fixed period of 80 ms. The time of the reads is part of the period.
+`AUDIO_MGR_SELECTED_AZIMUTHS` goes out of the loop. It feeds only the log field `processed_deg`, which shows the listen
+direction and not the caller since 07/12. The field goes out of the log.
+
+### 2. Direction of the word
+
+One pure function in `doa.py`, for all wake words (owner, 29/11).
+
+- Reference time: the capture time of the frame that fired, not the time of the connection. Arbitration and the
+  connection add a delay that changes.
+- Window: from 0.80 s before to 0.10 s after the reference time. The builder checks these limits against the 99 logged wakes.
+- Readings: free beam with speech energy above 0.
+- Direction: circular mean with the energy as the weight.
+- Decision: 2 readings or more, and a mean resultant length of 0.8 or more. If not, no lock, as today.
+
+Expected rate: 80–90 % (estimate from 57 % of positive polls and 4–5 polls in the word). The alpha measures it.
+
+### 3. The lock
+
+No change in the registers, in the 90 s ceiling, in the release or in the fallback to factory routing.
+
+### 4. Re-aim
+
+- The re-aim after her answer goes out (`Reaponta`, cause `follow_up`).
+- The re-aim by a new wake word in the conversation stays. It uses the function of part 2.
+- Effect for a person: the beam stays where the person said "Friday". A person who walks up to 45° keeps most of the gain.
+  Farther than that, "Friday" moves the beam.
+
+### 5. Listen direction (θL)
+
+`_direcao_livre_graus` uses the function of part 2. The learning rule does not change (7 days, `escuta.aprender`).
+It gets about three times more samples, so the first days can move θL and send the notice "listen direction moved".
+
+### 6. Log
+
+- `wake_direction` keeps `poll_log`. It adds the resultant length and the window limits.
+- One line for each caller turn gives the polls with speech energy (numbers only, at most 40). Step 2 needs them.
+
+## Why each part works in production
+
+| Part | Reason | What can fail | What happens then |
+|---|---|---|---|
+| Polling | Measured on the MK2 with the program running (F11) | USB contention | The reads are bounded (300 ms). A failed read is silence. The capture-rate watch already exists |
+| Word window | The energy is there (F1), and the direction is real where today gives nothing (F4) | A loud TV during the word | Readings that disagree give no lock. If they agree on the TV, the beam still covers 45° to each side (F5) |
+| More locks | Less TV in follow-ups (F6), no loss of speech start (F8) | F6 is selection and not cause | The alpha shows no gain. The lock costs nothing measured. The code stays or goes by the stop rule |
+| No blind re-aim | It pointed at the TV about half of the time (F9) | A person walks far in a long conversation | The gain falls to about 2 dB, not to silence. "Friday" moves the beam |
+| θL with more samples | One rule for the lock and for the learning | The fixed sound at 225–245° enters the samples | The learning counts only wakes that a caller turn follows, as today |
+
+## Proof
+
+Before the merge (free, on the desk):
+
+1. The 99 logged wakes become a test fixture with invented times and only angles and energies. The function decides in 85 of 99 or more with a minimum of 1 reading, and never uses a poll outside the window.
+2. Unit tests: one reading gives no lock; opposite readings give no lock; the window crosses 0°; NaN; a late connection gives the same direction.
+3. `scripts/test-all.sh` is green.
+
+Promotion gate (alpha on the MK2, 10 days):
+
+1. Lock in 75 % or more of the wakes. Look at `wake_direction.locked_deg`.
+2. TV speech in the follow-ups of TV-on conversations: 25 % or less (before: 40 % unlocked, 16 % locked).
+3. Real requests do not fall: 88 % or more of the conversations of a wake word (before: 91 % unlocked, 81 % locked, 04/12–17/12).
+4. `captura_taxa` 0.98 or more and no new USB error.
+5. Live, TV on: the owner calls 5 times from the left side of the sofa, 5 from the right side and 5 from the door. The ring points to the correct side in 11 of 15 or more.
+
+Stop rule: item 3 or item 4 fails → roll back. Item 2 fails alone → the lock did not help. Keep the direction for θL and tell the owner.
+
+## Out of this work, with the reason
+
+| Idea | Reason |
+|---|---|
+| Second fixed beam on the second place (B) | Next step, after 7 days of directions from part 2, with a 10 min bench. The second cluster of today (237°) is on a fixed sound that the board hears by day with the TV off (225–245°). |
+| Subtract the sound that was there before the word | Tested on known positions: 12 right against 14. No gain. |
+| Raise channel 1 by 10 dB in the lock | The detector hears more TV (30 % → 42 % of frames) and speech starts only 2 points more often. |
+| `AEC_FIXEDBEAMSGATING` | Acts only with two different beams. The community reports that it cuts speech. |
+| `PP_ATTNS_*` | The XMOS pages disagree on the range, and no one has measured the effect. |
+| Re-aim by identity (VoiceAnchor accepts the turn, then the beam follows that direction) | Good idea, no data. The new log line of part 6 gives the data. |
+| 6-channel firmware | Two beams already fit in the two channels. The 48 kHz 6-channel image is a beta. |
+
+## House side
+
+None. No setting, entity or voice tool appears or disappears.
+
+## Files
+
+`satellite/program/doa.py`, `friday_satelite.py`, their tests, `docs/how-it-works/direction-of-arrival.md` (§1, §3, §5, §8, §9),
+`docs/evolution/doa-beam-lock-rebuild.md` and its row in the README, release notes of the next version.
