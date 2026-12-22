@@ -26,20 +26,27 @@ The voice gateway sends one new message, `caller_voice`, when VoiceAnchor matche
 - Values: word window −0.70 s to 0.0 s; 2 readings; resultant 0.8; poll period 0.08 s; buffer 8.0 s; journal window 1.5 s.
 - Values of the release: last 3.0 s of the turn; 5 readings; span 1.0 s; resultant 0.8; more than 45°; 80 % of the readings.
 
-**Tests run on the VM** (this machine is weak). From the worktree:
+**Satellite tests run on this machine, as `scripts/test-all.sh` does**, with `nice` and 2 processes at most. (On the VM a subprocess of `test_satelite_ligacao` does not end and the class hangs.)
+
+```bash
+cd /config/dev/ha-friday-wt-doa/satellite/program
+nice -n 19 python3 -m unittest -q test_doa
+nice -n 19 python3 -m unittest -q test_satelite_ligacao.TestXvf3800Trava test_satelite_ligacao.TestDoisFeixesLigacao 2>&1 | grep -E '^(FAIL|ERROR|Ran|OK)'   # about 20 s
+```
+
+**"The full satellite set"** (Tasks 2, 3, 5, 6): about 3 minutes, so run it in the background and read the log at the end:
+
+```bash
+cd /config/dev/ha-friday-wt-doa/satellite/program && ls test_*.py | sed "s/.py$//" | nice -n 19 xargs -P 2 -I{} sh -c 'timeout 400 python3 -m unittest -q {} >"$TMPDIR/doa-{}.log" 2>&1 || echo "FAILED {}"'; echo end
+```
+
+Set `TMPDIR` to a new folder first (`export TMPDIR=$(mktemp -d /root/.claude/jobs/61bbeef6/tmp/t.XXXX)`) and remove it at the end.
+
+Copy to the VM (voice gateway tests only):
 
 ```bash
 VM=$(cat /config/.friday/vm)
 rsync -az --delete --exclude __pycache__ --exclude .git ./ ${VM}:ha-friday-doa/
-ssh "$VM" 'cd ha-friday-doa/satellite/program && python3 -m unittest -q test_doa'
-# wiring classes: one process each, at the same time (TestDoisFeixesLigacao takes about 90 s)
-ssh "$VM" 'cd ha-friday-doa/satellite/program && for c in TestXvf3800Trava TestDoisFeixesLigacao; do (python3 -m unittest -q test_satelite_ligacao.$c >/tmp/doa-$c.log 2>&1; echo "$c exit $?"; grep -E "^(FAIL|ERROR|Ran|OK)" /tmp/doa-$c.log) & done; wait'
-```
-
-**"The full satellite set"** (Tasks 2, 3, 5, 6) is each `test_*.py` of `satellite/program`, one process each, 3 at a time on the VM:
-
-```bash
-ssh "$VM" 'cd ha-friday-doa/satellite/program && ls test_*.py | sed "s/.py$//" | xargs -P 3 -I{} sh -c "timeout 400 python3 -m unittest -q {} >/tmp/doa-{}.log 2>&1 || echo FAILED {}"; echo end'
 ```
 
 Voice gateway tests need the production image:
