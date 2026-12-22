@@ -33,6 +33,11 @@ class PricingTest(unittest.TestCase):
     def test_reasoning_priced_as_output(self):
         self.assertAlmostEqual(pricing.list_cost_usd(r("gemini-3.8-flash", reasoning=M), P), 3.75)
 
+    def test_flex_queue_costs_half(self):
+        rec = r("gemini-3.8-flash", input_text=M)
+        self.assertAlmostEqual(pricing.list_cost_usd({**rec, "service_tier": "flex"}, P), 0.375)
+        self.assertAlmostEqual(pricing.list_cost_usd({**rec, "service_tier": "standard"}, P), 0.75)
+
     def test_unknown_model_returns_none(self):
         self.assertIsNone(pricing.list_cost_usd(r("gemini-9", input_text=5), P))
         self.assertIsNone(pricing.price_for(P, "gemini-3.8-flash", date(2025, 1, 1)))
