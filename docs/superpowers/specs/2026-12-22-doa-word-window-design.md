@@ -68,7 +68,7 @@ One pure function in `doa.py`, for all wake words (owner, 29/11).
 
 - Reference time: the capture time of the frame that fired, not the time of the connection. Arbitration and the
   connection add a delay that changes.
-- Window: from 0.80 s before to 0.10 s after the reference time. The builder checks these limits against the 99 logged wakes.
+- Window: from 0.70 s before the reference time to the reference time. On the 99 logged wakes these limits decide the same 90 as −0.80 to +0.10 s, and the sound after the word (0 s and later) is at room level.
 - Readings: free beam with speech energy above 0.
 - Direction: circular mean with the energy as the weight.
 - Decision: 2 readings or more, and a mean resultant length of 0.8 or more. If not, no lock, as today.
@@ -82,15 +82,21 @@ No change in the registers, in the 90 s ceiling, in the release or in the fallba
 ### 4. A caller who moves: release on a confirmed voice
 
 - The re-aim after her answer goes out (`Reaponta`, cause `follow_up`). It listens when the caller is quiet, so it follows the TV (F9).
-- In its place, the satellite releases the lock when the voice of the caller comes from another place. The board then follows the speech, as with no lock.
+- In its place, the satellite releases the lock when the person who opened the conversation speaks from another place. The board then follows the speech, as with no lock.
 - Release and not re-aim (owner, 22/12): a wrong release gives the state of most conversations today. A wrong re-aim locks on the TV.
-- The server confirms the voice. A new message `caller_voice` goes out only when VoiceAnchor matched the turn with a profile or with the conversation
-  anchor. The verdict `accepted` is not enough: it also goes out on a fail open and on a first turn that matched nobody.
+- The server tells who speaks. A new message `caller_voice` goes out only for a follow-up turn of the caller: the same person as the best window of the
+  first turn, or a match with the conversation anchor. The verdict `accepted` is not enough: it also goes out for a second known voice, on a fail open and on a
+  first turn that matched nobody.
+- Another known voice in the background never releases the beam (owner question, 22/12). If the first turn identified nobody, the beam does not release.
+- The message has the turn id. The satellite judges that turn and no other.
 - The satellite looks at the readings of that turn: its last 3 s, without the pause that ended it. It releases only if all are true:
   5 readings or more; 1.0 s or more between the first and the last; resultant length 0.8 or more; the mean is more than 45° from the beam;
   80 % or more of the readings are more than 45° from the beam.
 - If the turn is still open and has too few readings, the satellite looks one more time when the turn ends.
 - "Friday" said over her answer moves the beam, as today. If the beam was released in this conversation, "Friday" locks it again on the new place.
+- A new lock after a release starts the lock data of the summary again. The line `turn_direction` keeps the release.
+- This part protects the beam, not the conversation. The words of a second known voice still reach the assistant as a turn, as today. In December the best
+  match of 48 of 113 identified follow-up turns was not the person of the first turn (11 of 25 with the current model; not checked by ear).
 - Limits: the turn said during the move still uses the old beam. Turns under 1.5 s have no identity, so they never release.
   With a loud TV the direction can be the TV while the caller speaks from the beam. Then the lock is lost without need.
 - An old server sends no `caller_voice`: the lock stays. An old satellite ignores the message.
@@ -105,7 +111,7 @@ It gets about three times more samples, so the first days can move θL and send 
 - `wake_direction` keeps `poll_log`. It adds the resultant length and the window limits.
 - `processed_deg` and `n_free_2s` go out.
 - `turn_direction`: one line for each confirmed turn of a locked conversation, with the result (`moved`, `near`, `mixed`, `scattered`, `few_readings`),
-  the numbers of the rule and the polls. Numbers only.
+  the turn id, the numbers of the rule and the polls. Numbers only.
 
 ## Why each part works in production
 

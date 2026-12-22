@@ -23,7 +23,7 @@ The voice gateway sends one new message, `caller_voice`, when VoiceAnchor matche
 - Commit messages in English, ending with these two lines:
   `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`
   `Claude-Session: https://claude.ai/code/session_01Hp3zxWTm5uRXzVPNAvHWZ5`
-- Values: word window −0.80 s to +0.10 s; 2 readings; resultant 0.8; poll period 0.08 s; buffer 6.0 s; journal window 1.5 s.
+- Values: word window −0.70 s to 0.0 s; 2 readings; resultant 0.8; poll period 0.08 s; buffer 8.0 s; journal window 1.5 s.
 - Values of the release: last 3.0 s of the turn; 5 readings; span 1.0 s; resultant 0.8; more than 45°; 80 % of the readings.
 
 **Tests run on the VM** (this machine is weak). From the worktree:
@@ -32,8 +32,14 @@ The voice gateway sends one new message, `caller_voice`, when VoiceAnchor matche
 VM=$(cat /config/.friday/vm)
 rsync -az --delete --exclude __pycache__ --exclude .git ./ $VM:ha-friday-doa/
 ssh $VM 'cd ha-friday-doa/satellite/program && python3 -m unittest -q test_doa'
-# wiring classes: one process each, at the same time (each takes about 50 s)
+# wiring classes: one process each, at the same time (TestDoisFeixesLigacao takes about 90 s)
 ssh $VM 'cd ha-friday-doa/satellite/program && for c in TestXvf3800Trava TestDoisFeixesLigacao; do (python3 -m unittest -q test_satelite_ligacao.$c >/tmp/doa-$c.log 2>&1; echo "$c exit $?"; grep -E "^(FAIL|ERROR|Ran|OK)" /tmp/doa-$c.log) & done; wait'
+```
+
+**"The full satellite set"** (Tasks 2, 3, 5, 6) is each `test_*.py` of `satellite/program`, one process each, 3 at a time on the VM:
+
+```bash
+ssh $VM 'cd ha-friday-doa/satellite/program && ls test_*.py | sed "s/.py$//" | xargs -P 3 -I{} sh -c "timeout 400 python3 -m unittest -q {} >/tmp/doa-{}.log 2>&1 || echo FAILED {}"; echo end'
 ```
 
 Voice gateway tests need the production image:
@@ -44,11 +50,11 @@ ssh $VM 'sudo docker run --rm --entrypoint /opt/pc/bin/python -e FRIDAY_LOCAL_CO
 
 ## Review Focus
 
-1. The connection opens late (arbitration, up to 0.3 s) while the TV speaks: the direction is the one of the word. Task 3.
-2. The verdict arrives after the turn ended and another sound already runs: the satellite judges the turn of the verdict. Task 5.
-3. The board returns NaN, infinite energy, a short list or nothing: silence, no crash, no lock. Tasks 1 and 2.
-4. VoiceAnchor fails open: no `caller_voice`, so the beam stays. Task 4.
-5. The lock ended (90 s or release) and a verdict arrives: nothing happens, no write to the board. Task 5.
+1. A second known voice speaks in the background: the beam stays with the person who opened the conversation. Tasks 4 and 5.
+2. The connection opens late (arbitration, up to 0.3 s) while the TV speaks: the direction is the one of the word. Task 3.
+3. The verdict arrives before the satellite closed the turn, or after another sound started: the turn with that id is judged, no other. Task 5.
+4. The board returns NaN, infinity, a short list or nothing: silence, no crash, no lock. Tasks 1 and 2.
+5. VoiceAnchor fails open, or the lock already ended: nothing happens, no write to the board. Tasks 4 and 5.
 
 ---
 
@@ -59,8 +65,8 @@ ssh $VM 'sudo docker run --rm --entrypoint /opt/pc/bin/python -e FRIDAY_LOCAL_CO
 **Interfaces (produces):**
 
 ```python
-JANELA_BUFFER_S = 6.0; JANELA_DIARIO_S = 1.5
-PALAVRA_ANTES_S = 0.80; PALAVRA_DEPOIS_S = 0.10; MIN_LEITURAS = 2; RESULTANTE_MIN = 0.8
+JANELA_BUFFER_S = 8.0; JANELA_DIARIO_S = 1.5
+PALAVRA_ANTES_S = 0.70; PALAVRA_DEPOIS_S = 0.0; MIN_LEITURAS = 2; RESULTANTE_MIN = 0.8
 
 class Medida(typing.NamedTuple):
     theta: float | None      # energy-weighted circular mean, radians in (-pi, pi]; None with no reading
@@ -79,11 +85,12 @@ class Regra:
 ```
 
 Rules:
-- The weight of a reading is `bruto[1]`. Without `bruto` the weight is 1.0. If `bruto` has an energy that is not finite, or is 0 or less, the poll is silence.
+- The weight of a reading is `bruto[1]`. Without `bruto` the weight is 1.0. If `bruto` has an energy that is not finite, or is 0 or less, the poll is silence. An azimuth that is not finite (`math.isfinite`) is silence too, also in `registro_polls`.
+- Keep the attribute names `_amostras` and `_polls`: tests clear them.
 - `decidir(em)` reads the module constants at call time. It returns `None` when `n < MIN_LEITURAS` or `resultante < RESULTANTE_MIN`.
 - `excluir` keeps its meaning: `(theta_rad, half_width_deg)`; those readings do not count.
 - Remove `media`, `contar`, `contar_leituras`, `MIN_AMOSTRAS`, `FRACAO_MIN`, `TOLERANCIA_GRAUS`, `JANELA_DECISAO_S`. `direcao_da_palavra(direcao, em, tv, theta_a)` uses `decidir(em, …)`.
-- `Regra.ultima_direcao` becomes: `free_deg`, `free_mean_deg`, `resultant` (2 decimals), `n_free`, `n_polls` (these from the word window), `word_ms` (`round((em - agora) * 1000)`), `poll_log` (last 1.5 s before `agora`), `processed_deg` (unchanged here; Task 2 removes it).
+- `Regra.ultima_direcao` becomes: `free_deg`, `free_mean_deg`, `resultant` (2 decimals), `n_free`, `n_polls` (these from the word window), `word_ms` (`round((em - agora) * 1000)`), `window_ms` (`[start, end]` of the word window relative to `agora`), `poll_log` (last 1.5 s before `agora`), `processed_deg` (unchanged here; Task 2 removes it).
 - `Regra` keeps the TV retry (`excluir`) as it is.
 - Rewrite the module docstring for the new rule.
 
@@ -123,9 +130,9 @@ class TestJanelaDaPalavra(unittest.TestCase):
 
     def test_bad_values_are_silence(self):
         d = doa.Direcao()
-        for az, e in ((float("nan"), 1.0), (rad(90), float("inf")), (rad(90), float("nan")), (None, 1.0), (rad(90), -1.0)):
+        for az, e in ((float("nan"), 1.0), (rad(90), float("inf")), (rad(90), float("nan")), (None, 1.0), (rad(90), -1.0), (float("inf"), 1.0)):
             d.alimentar(9.6, az, bruto=(az, e))
-        self.assertEqual(d.medir(9.0, 10.0), doa.Medida(None, 0.0, 0, 5))
+        self.assertEqual(d.medir(9.0, 10.0), doa.Medida(None, 0.0, 0, 6))
         self.assertIsNone(d.decidir(10.0))
 
     def test_a_late_connection_gives_the_same_direction(self):
@@ -152,7 +159,7 @@ class TestJanelaDaPalavra(unittest.TestCase):
 
 - [ ] **Step 2: Run them.** Expected: FAIL (`Medida` missing).
 - [ ] **Step 3: Implement** the interface above.
-- [ ] **Step 4: Run `test_doa` and the two wiring classes.** In `test_satelite_ligacao.py` change only the assertions on the log fields (`free_deg` now exists with 2 readings; `n_free_2s` is gone) and the sample times that fall outside −0.80…+0.10 s. Expected: OK.
+- [ ] **Step 4: Run `test_doa` and the two wiring classes.** In `test_satelite_ligacao.py` change only the assertions on the log fields (`free_deg` now exists with 2 readings; `n_free_2s` is gone) and the sample times that fall outside −0.70…0.0 s. In `test_wake_direction_lists_the_polls_of_the_window_and_the_mean_of_few_readings` the two readings now decide: `free_deg` and `free_mean_deg` are 109.8 (energies 0.04321 and 2.0). Expected: OK.
 - [ ] **Step 5: Commit** `feat(satellite): read the wake direction in the window of the word`
 
 ### Task 2: Two reads for each poll, and no blind re-aim
@@ -218,95 +225,106 @@ class TestLeitor(unittest.TestCase):
   In `TestDoisFeixesLigacao`: after her answer ends (`ela_comecou`, `resposta_completa`, `ela_parou`), five polls at 120° change nothing (`theta_a` stays 45°, no `two_beam_reaim` line). Name: `test_the_beam_stays_after_her_answer`.
 - [ ] **Step 2: Run them.** Expected: FAIL (signature, wait of 0.08).
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run `test_doa` and the two wiring classes, then** `grep -rn "Reaponta\b\|reaim_ativo\|doa_dir\b\|processed_deg\|SELECTED_AZIMUTHS" satellite/program`. Expected: OK, and no hit in the program files.
+- `_satelite` in the tests feeds `s.doa_dir`: remove that line there and in each test that uses it.
+
+- [ ] **Step 4: Run the full satellite set, then** `grep -rn "Reaponta\b\|reaim_ativo\|doa_dir\b\|processed_deg\|SELECTED_AZIMUTHS" satellite/program`. Expected: OK, and no hit in the program files.
 - [ ] **Step 5: Commit** `feat(satellite): poll the free beam at 12.5 Hz and stop the blind re-aim`
 
 ### Task 3: The time of the word, for the lock and for the listen direction
 
 **Files:** Modify `satellite/program/friday_satelite.py`; Test `test_satelite_ligacao.py`.
 
-**Interfaces (produces):** `self._palavra_em: float | None`; `_instante_da_palavra(self, agora: float) -> float`.
+**Interfaces (produces):** the event value of a word has `valor["captured_at"]: float` (monotonic); `_instante_da_palavra(valor, agora: float) -> float` (static).
 
-- `_valor_palavra` sets `self._palavra_em = self._captured_at`, or `time.monotonic()` when `_captured_at` is `None`.
-- `_instante_da_palavra(agora)` returns `self._palavra_em` if it is set and `0 <= agora - self._palavra_em <= 3.0`; if not, `agora`.
-- `_travar_na_palavra` calls `self.doa_regra.palavra(agora, em=self._instante_da_palavra(agora))`.
-- The word inside a conversation (`palavra_corta` in `_despachar`) calls `doa.direcao_da_palavra(self.doa_livre, self._instante_da_palavra(agora), …)`.
+- `_valor_palavra` adds `captured_at = self._captured_at`, only when `_captured_at` is not `None`. The value travels with its own word: a second word that the arbitration drops cannot change the time of the first.
+- `_instante_da_palavra(valor, agora)` returns `valor["captured_at"]` if `valor` is a dict, the value is a finite number and `0 <= agora - it <= 3.0`; if not, `agora`.
+- `_travar_na_palavra(self, dois_feixes=False, valor=None)` calls `self.doa_regra.palavra(agora, em=self._instante_da_palavra(valor, agora))`. The `conectar` action gives it `arg`. Check that `captured_at` reaches `arg`; if the maestro copies named fields only, add this one.
+- `captured_at` must not go out of the satellite: remove it from what `cfgmod.dados_conexao` sends and from the `evento` journal line. Add a test for both.
+- The word inside a conversation (`palavra_corta` in `_despachar`) uses `self._instante_da_palavra(valor, agora)`.
 - `_campos_feixe` runs in the capture thread, before `_valor_palavra`. It gives `_direcao_livre_graus` the time `self._captured_at` (or `time.monotonic()` when `None`).
 
 - [ ] **Step 1: Write the failing tests** in `TestXvf3800Trava` (helper: feed `s.doa_livre.alimentar(t, rad, bruto=(rad, energy))`)
-  - `test_the_lock_uses_the_time_of_the_word_not_of_the_connection`: with `agora = fs.time.monotonic()`, feed 178° (energy 1.0) at `agora-0.65` and `agora-0.55`, and 100° (energy 9.0) at `agora-0.15` and `agora-0.05`; set `s._palavra_em = agora - 0.35`; `s._travar_na_palavra()`; ring at 178 ± 1.
-  - `test_an_old_word_time_is_not_used`: `s._palavra_em = agora - 5`; 178° at `agora-0.3` and `agora-0.2`; locks at 178 ± 1 and `word_ms` is 0 (delta 20).
-  - `test_the_word_value_keeps_the_capture_time`: `s._captured_at = 123.0`; `s._valor_palavra(False, "friday", 0.9)`; `s._palavra_em == 123.0`. Repeat in a `subTest` with `"sexta_feira"`.
+  - `test_the_lock_uses_the_time_of_the_word_not_of_the_connection`: with `agora = fs.time.monotonic()`, feed 178° (energy 1.0) at `agora-0.65` and `agora-0.55`, and 100° (energy 9.0) at `agora-0.15` and `agora-0.05`; `s._travar_na_palavra(valor={"captured_at": agora - 0.35})`; ring at 178 ± 1.
+  - `test_an_old_word_time_is_not_used`: `captured_at` = `agora - 5`; 178° at `agora-0.3` and `agora-0.2`; locks at 178 ± 1 and `word_ms` is 0 (delta 20).
+  - `test_the_word_value_keeps_the_capture_time`: `s._captured_at = 123.0`; `s._valor_palavra(False, "friday", 0.9)["captured_at"] == 123.0`. Repeat in a `subTest` with `"sexta_feira"`.
   - `test_the_listen_direction_uses_the_same_window`: two readings of 178° in the window of `s._captured_at = agora - 0.1`: `s._direcao_livre_graus(s._captured_at)` is 178 ± 1; with one reading it is `None`.
 - [ ] **Step 2: Run them.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run the two wiring classes and** `python3 -m unittest -q test_escuta test_feixe_escuta test_fusao` (the ones that exist). Expected: OK.
+- [ ] **Step 4: Run the full satellite set.** `test_satelite_feixe_escuta.py` has its own fake `DoaLivre`: adapt it to `decidir(em)`. Expected: OK.
 - [ ] **Step 5: Commit** `feat(satellite): take the wake direction at the time of the word`
 
-### Task 4: `caller_voice`, the confirmed voice (voice gateway and message)
+### Task 4: `caller_voice`, the voice of who opened the conversation (voice gateway and message)
 
 **Files:** Modify `voice_gateway/voice_gate.py`, `voice_gateway/satelite_modo.py`, `voice_gateway/bot.py`, `satellite/program/conexao.py`, `docs/protocol.md`; Test `voice_gateway/test_voice_gate.py`, `voice_gateway/test_satelite_modo.py`, `satellite/program/test_conexao.py`.
 
 **Interfaces (produces):**
-- `sm.msg_caller_voice(turn_ended: bool) -> dict` returns `{"evento": "caller_voice", "turn_ended": bool}`.
-- `PortaoDeVoz(..., voz_conhecida=None)`: `async voz_conhecida(turn_ended: bool)`.
-- Satellite: `traduzir_rtvi` returns `("caller_voice", bool)`; `turn_ended` is `True` only for the JSON value `true`.
+- `sm.msg_caller_voice(turn_id: int, turn_ended: bool) -> dict` returns `{"evento": "caller_voice", "turn_id": int, "turn_ended": bool}`.
+- `PortaoDeVoz(..., voz_de_quem_chamou=None)`: `async voz_de_quem_chamou(turn_id: int, turn_ended: bool)`.
+- `PortaoDeVoz._e_quem_chamou(self, t) -> bool`.
+- Satellite: `traduzir_rtvi` returns `("caller_voice", {"turn_id": int, "turn_ended": bool})`, or `None` when `turn_id` is not an int of 1 or more (a bool is not an int here). `turn_ended` is `True` only for the JSON value `true`.
 
 Rules:
-- `PortaoDeVoz` calls `voz_conhecida(t.pi_parou)` once for a turn, at the `iniciar` action, only when `t.d.registro()["action"] == "forwarded"` (a window was accepted), `sem_audio` is false and `t.sem_aviso` is false.
+- The caller is the person of the best accepted window of the first turn (`self._turno1`): the highest score among its windows with `score >= threshold` and a person that is not `REFERENCIA`. `None` if there is none.
+- `_e_quem_chamou(t)`: false for the first turn. For a follow-up, take the window that opened it (`t.d._ultima`). True if its person is `REFERENCIA` (it matched the first turn), or is the caller. False if not, also when the first turn identified nobody or was reset.
+- The message goes out once for a turn, at the `iniciar` action, only when `t.d.registro()["action"] == "forwarded"`, `sem_audio` is false, `t.sem_aviso` is false, `t.pi_turno` is an int, and `_e_quem_chamou(t)`.
 - It goes out after the verdict message and in the background, like the verdict. An exception is logged and never breaks the turn.
-- `bot.py` sends it with `avisar_pi(sm.msg_caller_voice(fim))`. The messages `voice_gate` and the call to `sessao_turnos.on_gate` do not change.
-- `docs/protocol.md`: one entry beside `voice_gate`: who sends it, when, the field, and that an old satellite ignores it.
+- `bot.py` sends it with `avisar_pi`. The messages `voice_gate`, the call to `sessao_turnos.on_gate` and what reaches Gemini do not change.
+- `docs/protocol.md`, section "Turn protocol", list "Gateway to satellite": the message, its fields, when it goes out, and that an old satellite ignores it. This file is the only place for the format.
 
 - [ ] **Step 1: Write the failing tests**
-  - `test_voice_gate.py`: `montar` gets `voz_conhecida` (default: appends to `self.conhecidas`). Cases: accepted in a follow-up → `[False]`; accepted after the Stop of the Pi → `[True]`; fail open → `[]`; first turn that matched nobody → `[]`; short follow-up → `[]`; dropped → `[]`; `reset_turn` before the verdict → `[]`; a callback that raises does not stop the audio.
-  - `test_satelite_modo.py`: `self.assertEqual(sm.msg_caller_voice(True), {"evento": "caller_voice", "turn_ended": True})`.
-  - `test_conexao.py`: the translation with `true`, with `false`, with the field absent and with `"yes"` → `True, False, False, False`.
+  - `test_voice_gate.py`: `montar` gets `voz_de_quem_chamou` (default: appends `(turn_id, turn_ended)` to `self.de_quem_chamou`) and a `turno_da_pi` that gives ids. The first turn is accepted as person `ana` unless the case says so. Cases for the follow-up: `ana` → one message with `False`; `ana`, verdict after the Stop of the Pi → `True`; **`bruno`, also enrolled → none**; the conversation reference → one message; first turn with nobody, follow-up of `ana` → none; first turn with windows of `ana` 0.40 and `bruno` 0.60 → the caller is `bruno`; the first window refused and the second accepted as `ana` → one message; the first turn itself → none; fail open → none; short → none; dropped → none; `reset_turn` before the verdict → none; no turn id → none; a callback that raises does not stop the audio.
+  - `test_satelite_modo.py`: `self.assertEqual(sm.msg_caller_voice(3, True), {"evento": "caller_voice", "turn_id": 3, "turn_ended": True})`.
+  - `test_conexao.py`: `turn_ended` `true`, `false`, absent and `"yes"` → `True, False, False, False`; `turn_id` absent, `0`, `"3"` and `true` → `None`.
 - [ ] **Step 2: Run them.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the voice gateway command above and `test_conexao`. Expected: OK.
-- [ ] **Step 5: Commit** `feat(voice): tell the satellite when the voice of a turn is known`
+- [ ] **Step 5: Commit** `feat(voice): tell the satellite when the caller of the conversation speaks again`
 
-### Task 5: Release when the known voice comes from another place
+### Task 5: Release when the caller speaks from another place
 
 **Files:** Modify `satellite/program/doa.py`, `satellite/program/friday_satelite.py`; Test `test_doa.py`, `test_satelite_ligacao.py`.
 
 **Interfaces:**
-- Consumes: `Direcao.leituras`, `Direcao.medir`, `registro_polls`, event `("caller_voice", bool)`, `_instante_da_palavra`.
+- Consumes: `Direcao.medir`, `Direcao.leituras`, `registro_polls`, event `("caller_voice", {"turn_id", "turn_ended"})`, `_instante_da_palavra`.
 - Produces, in `doa.py`:
 
 ```python
 TURNO_JANELA_S = 3.0; SOLTA_MIN_LEITURAS = 5; SOLTA_SPAN_S = 1.0; SOLTA_GRAUS = 45.0; SOLTA_FRACAO = 0.8
 
 class DirecaoDoTurno:
-    def comecou(self, t: float) -> None             # opens a turn; a second call while one is open does nothing
-    def parou(self, t: float, pausa_s: float) -> None  # closes the open turn at t - pausa_s (never before its start)
+    """The last 3 turns of the conversation, by turn id."""
+    pendente: int | None                                   # id of a turn to judge when it closes
+    def comecou(self, t: float, turn_id: int | None) -> None  # a new id opens a turn; the id that is open does nothing
+    def parou(self, t: float, pausa_s: float) -> int | None   # closes the open turn at max(start, t - pausa_s); returns its id
     def zerar(self) -> None
-    @property
-    def aberto(self) -> bool
-    def conferir(self, direcao: Direcao, agora: float, theta_a: float, turno_acabou: bool) -> dict | None
+    def conferir(self, direcao: Direcao, agora: float, theta_a: float, turn_id: int, turno_acabou: bool) -> dict | None
 ```
 
-- `conferir` picks the turn: the open one if there is one and `turno_acabou` is false; if not, the last closed one; `None` if there is none.
-- Window: `[max(start, end - 3.0), end]`, where `end` is `agora` for an open turn.
+- `conferir` uses only the turn with `turn_id`. No such turn: `None`. The turn is open and `turno_acabou` is true (the server knows of the end first): `pendente = turn_id`, `None`.
+- Window: `[max(start, end - 3.0), end]`; `end` is `agora` for an open turn.
 - Result, first match: `few_readings` (n < 5, or less than 1.0 s between the first and the last reading); `scattered` (resultant < 0.8); `near` (mean at 45° or less from `theta_a`); `mixed` (less than 80 % of the readings at more than 45°); `moved`.
-- Dict: `{"result", "to_deg", "off_deg", "resultant", "n", "span_ms", "far", "poll_log"}`. Degrees with 1 decimal in 0–360, `far` = share with 2 decimals, `None` where there is no reading, `poll_log` = the polls of the window relative to `agora` (at most the last 40).
+- `few_readings` on an open turn also sets `pendente = turn_id`. Each other call clears `pendente`.
+- Dict: `{"turn_id", "result", "to_deg", "off_deg", "resultant", "n", "span_ms", "far", "poll_log"}`. Degrees with 1 decimal in 0–360, `far` = share with 2 decimals, `None` where there is no reading, `poll_log` = the polls of the window relative to `agora` (the last 40 at most).
 
 Wiring in `friday_satelite.py`:
-- `self.fala_dir = doa.DirecaoDoTurno()`, `self._voz_pendente = False`; both reset in `_comecar_dois_feixes` and at `parada`.
-- In `_despachar`, only with `dois_feixes`: `fala_comecou` → `comecou(now)`, pending off. `fala_parou` and `fim_decidido` → `parou(now, self.cfg["end_of_speech_pause_s"])`, then, if a check is pending, `_conferir_fala(True)`.
-- `caller_voice` is handled at the top of `_despachar`, with `return`: it never reaches the maestro. It calls `_conferir_fala(valor)`.
-- `_conferir_fala(turno_acabou)`: returns if there is no board, no `dois_feixes`, no lock or no `theta_a`. It prints `{"turn_direction": {**r, "beam_a_deg": …}}`. With `moved`: `self.doa_trava.soltar("caller_moved")` and `self.anel.fixar_direcao(None)`. With `few_readings` on an open turn: pending on.
-- `_reapontar`: if the lock is off and `self.doa_regra.dois_feixes_ativo` is true (this conversation had a lock), it locks again with `self.doa_trava.travar(theta, …)` (TV pair as in `Regra._palavra_dois_feixes`) and sets the ring. A conversation that never locked stays as today.
+- `self.fala_dir = doa.DirecaoDoTurno()`; `zerar()` in `_comecar_dois_feixes` and at `parada`.
+- **Open and close where the window of the bot opens and closes**, not at `fala_comecou`/`fala_parou`: the first turn has no `fala_comecou`, and room sound during her answer has one. In `_agir("avisar_bot", …)`, after the message goes out and only with `dois_feixes`: `speech_started` → `comecou(now, turn_id of the message)`; `speech_stopped` → `_fechar_fala()`.
+- `fim_decidido` sends no message: call `_fechar_fala()` in `_despachar` for it.
+- `_fechar_fala()`: `parou(now, self._pausa_fim)`, `self._pausa_fim = 0.0`, then, if `pendente` is the id that closed, `_conferir_fala(id, True)`.
+- `self._pausa_fim` is the silence that ended the turn, in seconds. The capture thread stores it before it posts the event: a decision → `df.silencio_s` read before `df.encerrar()` in `_turnos_antes`; `fala_parou` → `0.0` if `df.parou_por_teto`, else `df.para_apos * 0.08`. A stop that the program sends by itself has 0.0. `speech_started` sets it to 0.0.
+- `caller_voice` is handled at the top of `_despachar`, with `return`: it never reaches the maestro. It calls `_conferir_fala(valor["turn_id"], valor["turn_ended"])`.
+- `_conferir_fala`: returns if there is no board, no `dois_feixes`, no lock or no `theta_a`. If `conferir` gives `None` it prints nothing and returns. If not, it prints `{"turn_direction": {**r, "beam_a_deg": …}}`. With `moved`: `self.doa_trava.soltar("caller_moved")` and `self.anel.fixar_direcao(None)`.
+- `_reapontar`: if the lock is off and `self.doa_regra.dois_feixes_ativo` is true (this conversation had a lock), it locks again with `self.doa_trava.travar(theta, …)` (TV pair as in `Regra._palavra_dois_feixes`) and sets the ring. A conversation that never locked stays as today. The summary then shows the data of the last lock only (accepted in the spec).
 
 - [ ] **Step 1: Write the failing tests**
-  - `TestDirecaoDoTurno` in `test_doa.py`, with polls each 0.1 s: 2 s at 270° with the beam at 178° → `moved`, `off_deg` 92; at 210° → `near`; 4 readings → `few_readings`; 6 readings in 0.5 s → `few_readings`; half at 270° and half at 178°, same energy → `scattered`; 70 % at 270° with energy 1 and 30 % at 178° with energy 0.1 → `mixed`; a turn of 6 s, first 3 s at 178° and last 3 s at 270° → `moved`; across 0° (beam 350°, voice 20°) → `near`; `turno_acabou=True` with a new open turn at 100° → judges the closed one; the pause of 0.8 s with TV at 100° at the end does not count; no turn → `None`; after `zerar()` → `None`.
-  - `TestDoisFeixesLigacao` (beam at 45°, `cfg["tv_azimuth_deg"]` as in the class): known voice at 150° → lock off, `motivo_soltura == "caller_moved"`, ring without direction, `AEC_FIXEDBEAMSONOFF [0]` written, conversation still open; near → no write; `caller_voice` with the lock off → no write and no line; few readings on an open turn → checked again at `fala_parou`; after a release, "Friday" over her answer locks on the new place; a `pi_unlocked` conversation does nothing; the summary says `release == "caller_moved"`; the maestro never gets `caller_voice` (`mock` on `maestro.evento`).
-  - `TestXvf3800Trava`: on the Jabra, `self.s.evento("caller_voice", False)` does nothing.
+  - `TestDirecaoDoTurno` in `test_doa.py`, with polls each 0.1 s: 2 s at 270° with the beam at 178° → `moved`, `off_deg` 92; at 210° → `near`; 4 readings → `few_readings`; 6 readings in 0.5 s → `few_readings`; half at 270° and half at 178°, same energy → `scattered`; 70 % at 270° with energy 1 and 30 % at 178° with energy 0.1 → `mixed`; a turn of 6 s, first 3 s at 178° and last 3 s at 270° → `moved`; across 0° (beam 350°, voice 20°) → `near`; turn 2 closed, turn 3 open at 100°, `conferir(turn_id=2)` → judges turn 2; turn 2 open and `turno_acabou=True` → `None` and `pendente == 2`; an unknown id → `None`; a pause of 2.0 s with the TV at 100° at the end does not count; `comecou` two times with the same id keeps the first start; after `zerar()` → `None`.
+  - `TestDoisFeixesLigacao` (beam at 45°): caller at 150° → lock off, `motivo_soltura == "caller_moved"`, ring without direction, `AEC_FIXEDBEAMSONOFF [0]` written, conversation still open; near → no write; `caller_voice` with the lock off → no write and no line; an id of no turn → no write, no line, no error; few readings on an open turn → checked again when the turn closes; the answer closes the mic while the caller still speaks, then the verdict → judged at once; the verdict with `turn_ended` before `fim_decidido` → judged when `fim_decidido` comes; sound at 100° during her answer, then a turn from the beam → `near`; after a release, "Friday" over her answer locks on the new place; a `pi_unlocked` conversation does nothing; the summary says `release == "caller_moved"`; the maestro never gets `caller_voice` (`mock` on `maestro.evento`).
+  - `TestXvf3800Trava`: on the Jabra, `self.s.evento("caller_voice", {"turn_id": 1, "turn_ended": False})` does nothing.
+  - `test_turn_protocol.py` or the class that tests `_turnos_antes`: a decision after 0.6 s of silence stores `_pausa_fim` 0.6 (delta 0.08); the 2.0 s fallback stores 2.0; a ceiling cut stores 0.0.
 - [ ] **Step 2: Run them.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run `test_doa`, `test_conexao`, `test_maestro` and the two wiring classes.** Expected: OK.
-- [ ] **Step 5: Commit** `feat(satellite): release the beam when the known voice comes from another place`
+- [ ] **Step 4: Run the full satellite set.** Expected: OK.
+- [ ] **Step 5: Commit** `feat(satellite): release the beam when the caller speaks from another place`
 
 ### Task 6: Desk bench on the finished program
 
@@ -323,8 +341,9 @@ class Relogio:
     def monotonic(self): return self.t
     def __getattr__(self, nome): return getattr(time, nome)
 
-class PlacaSimulada(LinkFalso):          # LinkFalso from test_satelite_ligacao
+class PlacaSimulada(lig.LinkFalso):      # import test_satelite_ligacao as lig (a `from` import runs its tests again)
     falhas_leitura = 0
+    # read(): the last value written to that register, None if there is none (the lock reads OP_L back)
     def __init__(self, relogio): super().__init__(); self.relogio, self.sons, self.falha = relogio, [], None
     # sons: [(start, end, degrees or f(t), energy)] in clock time; the loudest one that is active gives the reading
     def read_bounded(self, nome):
@@ -346,53 +365,66 @@ class Roteiro:                           # the `parar` of ler_continuo: moves th
         return self.relogio.t >= self.fim
 ```
 
-Patch `fs.time` with `Relogio`, set `s.doa_trava._relogio = relogio.monotonic`, and start the word with
-`s._captured_at = t_word; s.evento("palavra", {**s._valor_palavra(False, name, 0.9), "whisper": False})`, then `s.evento("conectou")`. Two sounds at once: to alternate a TV and a voice, give the TV pieces of 80 ms.
+Setup of each scenario:
+- Patch `fs.time` with `Relogio` and `fs.DIRECOES` with a temporary file. Set `s.doa_trava._relogio = relogio.monotonic`, `s.cfg["tv_azimuth_deg"] = None` and `s.maestro.mudo = False` (if not, "Friday" over her answer does nothing).
+- The word: `s._captured_at = t_word; s.evento("palavra", s._valor_palavra(False, name, 0.9))`, then `s.evento("conectou")`. Unless the table says so, the voice of the word sounds from `t_word - 0.70` to `t_word - 0.10` with energy 1.0.
+- Follow-up turn: her answer (`ela_comecou`, `resposta_completa`, `ela_parou`), then `fala_comecou`, `fala_parou` with the pause of the detector, and `caller_voice` with the `turn_id` that `speech_started` sent. `voice_gate` verdicts go in as the event of the maestro.
+- "Alternating" sounds: pieces of 80 ms, TV first, in even number, over a word of 0.72 s.
 
 - [ ] **Step 1: Write the bench with these scenarios** (beam tolerance ±10°; sofa 178°, door 120°, corridor 270°, TV 100°)
 
 | # | Scenario | Expected |
 |---|---|---|
 | 1 | Quiet room, word from the sofa | locked 178 |
-| 2 | TV on and weaker than the voice | locked 178 |
-| 3 | TV as loud as the voice, alternating | no lock |
-| 4 | TV speaks until the word starts, and is silent during it | locked 178 |
-| 5 | Connection 0.3 s late, TV loud after the word | locked 178 |
-| 6 | Word from 355°/5° | locked 0 |
+| 2 | TV on (energy 0.3) under a voice with energy 1.0, both all the time | locked 178 |
+| 3 | TV as loud as the voice, alternating during the word | no lock |
+| 4 | TV (energy 3) until `t_word - 0.72`, then only the word | locked 178 |
+| 5 | TV (energy 3) from `t_word + 0.02`; the connection opens at `t_word + 0.35` | locked 178 |
+| 6 | Word from 355°, then 5° | locked 0 |
 | 7 | One reading only | no lock |
-| 8 | Sound with no speech energy | no lock |
-| 9 | USB fails during the word | no lock, conversation opens |
+| 8 | Sound with energy 0 | no lock |
+| 9 | USB fails during the word | no lock, the conversation opens |
 | 10 | Each wake word (`friday`, `sexta_feira`) from the door | locked 120, same log fields |
-| 11 | Known voice, same place, two follow-ups | locked, no release |
-| 12 | Known voice 30° away | locked |
+| 11 | The caller stays, one follow-up of 3.5 s | locked, `near` |
+| 12 | The caller is 30° away | locked, `near` |
 | 13 | Sofa → corridor, follow-up of 3.5 s | released `caller_moved` |
 | 14 | Sofa → door, follow-up of 3.5 s | released `caller_moved` |
-| 15 | Moves while speaking (178° → 270° in 3 s), then speaks from there | first turn stays locked, second releases |
-| 16 | TV speaks in the follow-up; verdict `dropped` and no `caller_voice` | locked |
-| 17 | Known voice on the sofa, TV as loud, alternating | locked |
-| 18 | Known voice on the sofa, TV louder in all the turn | released (known limit), the conversation stays open and the next turn goes to the server |
+| 15 | A turn of 3.0 s while the caller moves (178° → 270°), verdict after the stop; then a turn of 3.5 s from 270° | locked after the first, released after the second |
+| 16 | TV turn of 2 s in the follow-up; `dropped_after_stop` less than 5 s after her answer ended; no `caller_voice` | locked |
+| 17 | The caller on the sofa and the TV as loud, alternating | locked, `scattered` |
+| 18 | The caller on the sofa, the TV louder in all the turn | released (known limit); the conversation stays open and the next turn goes to the server |
 | 19 | Move with a follow-up under 1.5 s (`short`, no `caller_voice`) | locked |
-| 20 | Move; the verdict comes 0.8 s after the turn, with the TV already speaking | released, judged on the closed turn |
-| 21 | Verdict early, with few readings; the rest of the turn shows the move | released at the end of the turn |
+| 20 | Move; the verdict comes 0.8 s after the turn, with the TV already in a new turn | released, by the id of the first turn |
+| 21 | Verdict early with few readings; the rest of the turn shows the move | released at the end of the turn |
 | 22 | After 13, "Friday" from the corridor over her answer | locked 270 |
-| 23 | No turn for more than 90 s | released `ceiling90`; a later `caller_voice` writes nothing |
-| 24 | Conversation with no lock, known voice anywhere | no lock, no write |
+| 23 | `cerebro_pendente` 1 keeps the conversation open, `s.tique()` each second for 95 s | released `ceiling90`; a later `caller_voice` writes nothing |
+| 24 | Conversation with no lock, `caller_voice` from anywhere | no lock, no write |
 | 25 | After a release, the conversation closes and a new word comes from the sofa | locked 178, clean summary |
+| 26 | Another known voice speaks a full turn from the corridor (verdict `accepted`, no `caller_voice`) | locked 178 |
+| 27 | The caller (energy 1.0) and another person in the corridor (energy 1.0) speak at once, alternating; `caller_voice` | locked, `scattered` or `mixed` |
+| 28 | After 26, the caller speaks from the sofa | locked, `near`: the turn of the other voice does not count |
+| 29 | Follow-up closed by the 2.0 s fallback with the TV in the pause; the caller moved | released |
 
-- [ ] **Step 2: Run it.** Expected: 25 scenarios OK in less than 60 s. Each scenario also checks that the last board state is coherent: locked = `ONOFF 1`, `OP_R 7 0`, `OP_L 6 0` (when read back); released = `ONOFF 0`, `OP_R 7 3`, `OP_L 8 0`.
-- [ ] **Step 3: Prove that the bench can fail.** Set `doa.SOLTA_GRAUS = 200` by hand: scenarios 13, 14, 15, 20, 21 fail. Set `PALAVRA_ANTES_S = 3.0`: scenario 4 fails. Put the values back. Report both results.
-- [ ] **Step 4: Commit** `test(satellite): desk bench of the beam lock on the real program`
+- [ ] **Step 2: Run it.** Expected: 29 scenarios OK in less than 60 s. Each scenario also checks that the last board state is coherent: locked = `ONOFF 1`, `OP_R 7 0`, `OP_L 6 0`; released = `ONOFF 0`, `OP_R 7 3`, `OP_L 8 0`.
+- [ ] **Step 3: Prove that the bench can fail.** Set `doa.SOLTA_GRAUS = 200` by hand: scenarios 13, 14, 15, 18, 20, 21, 29 fail, and 22 and 25 can fail. Set `PALAVRA_ANTES_S = 3.0`: scenarios 3 and 4 fail, and 2 can fail. Put the values back. Report both results.
+- [ ] **Step 4: Run the full satellite set.** Expected: OK.
+- [ ] **Step 5: Commit** `test(satellite): desk bench of the beam lock on the real program`
 
 **Coordinator, after the review of Task 6:** copy only `doa.py` and `xvf_link.py` of the branch to a temporary folder on the MK2 and run the real `ler_continuo` for 30 s, read only, beside the running program. Pass: 11 polls/s or more, 0 failures, no overrun in the journal. Remove the folder.
 
 ### Task 7: Documentation
 
-**Files:** Modify `docs/how-it-works/direction-of-arrival.md`, `docs/how-it-works/voice-turns-and-identity.md` (VoiceAnchor also sends `caller_voice`), `docs/evolution/doa-beam-lock-rebuild.md`, `docs/evolution/README.md`.
+**Files:** Modify `docs/how-it-works/direction-of-arrival.md`, `docs/how-it-works/voice-turns-and-identity.md`, `docs/how-it-works/README.md` (index row), `docs/evolution/doa-beam-lock-rebuild.md`, `docs/evolution/README.md`; Create `docs/research/2026-12-22-doa-word-window/` (the coordinator puts the raw files there).
 
 - [ ] **Step 1: Invoke the skill `writing-friday-how-it-works` with the Skill tool** and follow it.
-- [ ] **Step 2: Update the page.** Names (reading, wake direction, release, re-aim), §1, §2 (release `caller_moved`), §3 (samples from the word window), §5 (from re-aim to release on a confirmed voice), §8 (log fields, `turn_direction`), §9 (item 2 is answered: the word is 2 polls wide at 6 Hz). Give the numbers of the spec with their limits. In evolution: what shipped, what stays open (two fixed beams at idle; re-aim on a confirmed voice).
-- [ ] **Step 3: Run** `python3 -I scripts/check_how_it_works.py`. Expected: OK for all pages.
-- [ ] **Step 4: Commit** `docs: wake direction window and release on a confirmed voice`
+- [ ] **Step 2: Update the pages.** One fact in one place:
+  - `direction-of-arrival.md` holds the mechanism. Keep the section numbers (`satellite-settings.md` links to §6). Names (reading, wake direction, release, re-aim), §1, §2 (release `caller_moved`), §3 (samples from the word window), §5 (title "Release when the caller moves"; the re-aim after her answer is out; "Friday" over her answer still moves the beam), §8 (log fields, `turn_direction`), §9 (remove item 2: the word is 2 polls wide at 6 Hz; check each "(§9, item N)"). Give the numbers of the spec with device, period and limits.
+  - `voice-turns-and-identity.md` §3: who counts as the caller for `caller_voice`, in 2–4 lines, with links to `docs/protocol.md` (format) and to the direction page (what the satellite does). Say that a second known voice still reaches the assistant as a turn, as before.
+  - Evolution: what shipped; what stays deferred (lock on θL, TV sector); what is open (two fixed beams at idle, re-aim on a confirmed voice).
+  - The feature has no owner-given name: do not invent one.
+  - Research `README.md`: index of the files and a link to the page.
+- [ ] **Step 3: Run** `python3 -I scripts/check_how_it_works.py`. Expected: OK for all pages. Run `python3 scripts/sweep.py docs/`. Expected: clean.
+- [ ] **Step 4: Commit** `docs: wake direction window and release when the caller moves`
 
 ### Task 8: Final review and PR (coordinator)
 
