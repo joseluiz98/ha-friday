@@ -1,0 +1,89 @@
+"""Commands for another room: find the room by its name and talk to its satellite through the local port."""
+import asyncio
+import re
+
+import anuncios
+from parar_timers import falar_com, norm
+
+ARTICLES = frozenset("o a os as no na nos nas do da dos das de em".split())
+MESSAGE_RESULTS = {
+    "vou_tocar": (True, "o recado está tocando agora"),
+    "na_fila": (True, "o recado toca assim que terminar o que está em curso lá"),
+    "calado": (False, "o não perturbe está ligado lá: o recado não tocou"),
+    "reenviando": (False, "ainda sem confirmação de que o recado tocou; novas tentativas seguem por até 5 minutos"),
+}
+NOT_PLAYED = (False, "o recado não tocou")
+
+
+class RoomError(ValueError):
+    """No room matched, or more than one did (`many`). `rooms` lists all of them."""
+
+    def __init__(self, rooms: list, many: bool = False):
+        super().__init__("more than one room matches" if many else "no room matches")
+        self.rooms, self.many = sorted(rooms), many
+
+
+def _room(satellites: dict, sid: str) -> str:
+    return satellites[sid].get("comodo") or sid
+
+
+def words(text: str) -> tuple[str, ...]:
+    return tuple(w for w in re.split(r"[\W_]+", norm(text)) if w and w not in ARTICLES)
+
+
+def find_room(name: str | None, satellites: dict, own: str | None) -> str:
+    wanted = words(name or "")
+    if not wanted and own is not None:
+        return own
+    found = []
+    if wanted:
+        named = {sid: words(_room(satellites, sid)) for sid in satellites}
+        found = [sid for sid, w in named.items() if w == wanted] or [
+            sid for sid, w in named.items() if w and (set(w) <= set(wanted) or set(wanted) <= set(w))]
+    if len(found) == 1:
+        return found[0]
+    raise RoomError([_room(satellites, sid) for sid in satellites], many=len(found) > 1)
+
+
+def other_rooms(satellites: dict, own: str | None) -> list[str]:
+    return sorted({_room(satellites, sid) for sid in satellites if sid != own})
+
+
+async def _ask(deps, sid: str, request) -> dict | None:
+    try:
+        answer = await asyncio.wait_for(falar_com(deps, sid, request), getattr(deps, "comando_timeout_s", 3.0))
+    except Exception:
+        return None
+    return answer if isinstance(answer, dict) else None
+
+
+async def send_command(deps, sid: str, command: dict) -> dict | None:
+    return await _ask(deps, sid, lambda ip, senha: deps.comandar(ip, senha, command))
+
+
+async def set_do_not_disturb(deps, sids: list[str], on: bool) -> dict:
+    async def one(sid):
+        status = await _ask(deps, sid, deps.status)
+        if status is None:
+            return "sem_resposta"
+        if status.get("nao_perturbe") is on:
+            return "ja_estava"
+        written = await _ask(deps, sid, lambda ip, senha: deps.mudar_config(ip, senha, {"nao_perturbe": on}))
+        return "sem_resposta" if written is None else "mudou"
+
+    outcomes = await asyncio.gather(*[one(sid) for sid in sids])
+    result = {"ok": any(o != "sem_resposta" for o in outcomes), "nao_perturbe": on}
+    for key in ("mudou", "ja_estava", "sem_resposta"):
+        names = [_room(deps.satelites, sid) for sid, o in zip(sids, outcomes) if o == key]
+        if names:
+            result[key] = names
+    return result
+
+
+async def say_in_room(deps, sid: str, message: str) -> dict:
+    try:
+        sent = await anuncios.anunciar({"text": message, "satellites": [sid]}, deps)
+        ok, text = MESSAGE_RESULTS.get(sent["satelites"].get(sid), NOT_PLAYED)
+    except ValueError:
+        ok, text = NOT_PLAYED
+    return {"ok": ok, "comodo": _room(deps.satelites, sid), "situacao": text}

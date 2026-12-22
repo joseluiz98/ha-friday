@@ -8,7 +8,7 @@ import unicodedata
 MAX_TEXTO = 40
 
 
-def _norm(t: str) -> str:
+def norm(t: str) -> str:
     t = unicodedata.normalize("NFKD", t.strip().casefold())
     return "".join(c for c in t if not unicodedata.combining(c))
 
@@ -44,7 +44,7 @@ async def _ips(deps, sid: str) -> list:
     return ips
 
 
-async def _falar_com(deps, sid: str, pedido):
+async def falar_com(deps, sid: str, pedido):
     """`pedido(ip, senha)` no cabo e, se falhar, no Wi-Fi; None se nenhum respondeu."""
     for ip in await _ips(deps, sid):
         try:
@@ -57,7 +57,7 @@ async def _falar_com(deps, sid: str, pedido):
 async def parar_em_todos(deps, nome=None, comodo=None) -> dict:
     alvos = dict(deps.satelites)
     if comodo:
-        alvos = {sid: s for sid, s in alvos.items() if _norm(s.get("comodo") or "") == _norm(comodo)}
+        alvos = {sid: s for sid, s in alvos.items() if norm(s.get("comodo") or "") == norm(comodo)}
         if not alvos:
             return {"ok": False, "erro": "nenhum satélite nesse cômodo",
                     "comodos": sorted(s.get("comodo") or sid for sid, s in deps.satelites.items())}
@@ -66,7 +66,7 @@ async def parar_em_todos(deps, nome=None, comodo=None) -> dict:
         async def pedido(ip, senha):
             return await deps.comandar(ip, senha, {"acao": "timers_parar", "nome": nome})
         try:
-            return await asyncio.wait_for(_falar_com(deps, sid, pedido), getattr(deps, "comando_timeout_s", 3.0))
+            return await asyncio.wait_for(falar_com(deps, sid, pedido), getattr(deps, "comando_timeout_s", 3.0))
         except Exception:
             return None
 
@@ -89,7 +89,7 @@ async def alarmes_nas_casas(deps, excluir=None) -> list:
         async def pedido(ip, senha):
             return await deps.status(ip, senha)
         try:
-            return await asyncio.wait_for(_falar_com(deps, sid, pedido), getattr(deps, "status_timeout_s", 1.0))
+            return await asyncio.wait_for(falar_com(deps, sid, pedido), getattr(deps, "status_timeout_s", 1.0))
         except Exception:
             return None
 
