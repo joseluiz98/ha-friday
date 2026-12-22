@@ -478,7 +478,21 @@ class Satelite:
             valor["verifier_score"] = float(nota_verificador)
         if self._captured_at is not None:  # 08/12: capture of the triggering frame to detection, log only
             valor["lag_ms"] = round((time.monotonic() - self._captured_at) * 1000)
+            valor["captured_at"] = self._captured_at  # a hora da captura viaja com a palavra (direção, não ao servidor)
         return valor
+
+    @staticmethod
+    def _sem_instante(valor):
+        """O valor da palavra sem a hora da captura (o diário não a registra)."""
+        return {k: v for k, v in valor.items() if k != "captured_at"} if isinstance(valor, dict) else valor
+
+    @staticmethod
+    def _instante_da_palavra(valor, agora: float) -> float:
+        """Hora da captura da palavra, se válida (número finito, até 3,0 s antes de `agora`); senão `agora`."""
+        it = valor.get("captured_at") if isinstance(valor, dict) else None
+        if isinstance(it, bool) or not isinstance(it, (int, float)) or not math.isfinite(it):
+            return agora
+        return it if 0 <= agora - it <= 3.0 else agora
 
     def _whisper_threshold(self, floor):
         """08/12: a wake counts as a whisper only in a quiet room; otherwise the whisper rule is off for it."""
@@ -554,12 +568,14 @@ class Satelite:
         return (math.degrees(t.theta_a) % 360, None if t.theta_t is None or self._tv_cfg() is None
                 else math.degrees(t.theta_t) % 360)
 
-    def _travar_na_palavra(self, dois_feixes=False):
-        """Trava na palavra; `dois_feixes` pede o modo dois feixes (a conversa que abre). Devolve True se travou nele."""
+    def _travar_na_palavra(self, dois_feixes=False, valor=None):
+        """Trava na palavra; `dois_feixes` pede o modo dois feixes (a conversa que abre). Devolve True se travou nele.
+        `valor`: o `arg` do `conectar` (a hora da captura da palavra, se houver, é o centro da janela)."""
         if self.doa_regra is None:
             return False
         self._dois_feixes_pedido = dois_feixes
-        graus = self.doa_regra.palavra(time.monotonic())
+        agora = time.monotonic()
+        graus = self.doa_regra.palavra(agora, em=self._instante_da_palavra(valor, agora))
         self._dois_feixes_pedido = False
         if graus is not None:
             self.anel.fixar_direcao(graus)
@@ -634,7 +650,8 @@ class Satelite:
 
     def _despachar(self, nome, valor=None):
         if nome not in ("tique", "fala_quem_chamou", "fala_pausa"):  # 06/10: rastro no journal para entender fechamentos (sem áudio)
-            print(json.dumps({"evento": nome, "valor": valor, "estado": self.maestro.estado}), flush=True)
+            print(json.dumps({"evento": nome, "valor": self._sem_instante(valor), "estado": self.maestro.estado}),
+                  flush=True)
         palavra_corta = (nome == "palavra" and self.dois_feixes and self.maestro.estado in ESTADOS_DE_CONVERSA
                          and self.maestro.palavra_agiria(valor))
         if nome == "fala_comecou" and self.dois_feixes:  # a caller's turn begins: the lock stays, its ceiling is renewed
@@ -656,7 +673,8 @@ class Satelite:
             self._commit_historico_sem_turnos_pi()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
             agora = time.monotonic()
-            theta = doa.direcao_da_palavra(self.doa_livre, agora, self._tv_cfg(), self.doa_trava.theta_a)
+            em = self._instante_da_palavra(valor, agora)
+            theta = doa.direcao_da_palavra(self.doa_livre, em, self._tv_cfg(), self.doa_trava.theta_a)
             if theta is not None:
                 self._reapontar(theta, self.doa_livre.polls(agora))
         if nome == "ela_comecou" and self.cfg.get("no_follow_up_while_music", True):
@@ -722,7 +740,7 @@ class Satelite:
             oferece = cfgmod.turn_proposals_ok(self.cfg, arg)  # spec 2026-12-14: a conversa que uma pessoa abre
             self._turn_gain_db = None
             if arg is not None and arg.get("wake_word"):  # 17/11: DOA v0 — trava na direção de quem disse a palavra
-                pi = self._travar_na_palavra(motivo is None)
+                pi = self._travar_na_palavra(motivo is None, valor=arg)
                 if pi:  # two-beam: the Pi drives the turns of this conversation
                     arg = dict(arg, pi_turns=True, turn_mode="pi")
                     self.maestro.turnos_pi(True)
@@ -1792,7 +1810,7 @@ class Satelite:
         campos = {"beam": fus.feixe_do_disparo(palavra, limiar) if self._escuta_real() else "auto",
                   "peak_auto": _arred(picos["auto"].get(palavra)),
                   "peak_listen": _arred(picos["listen"].get(palavra)),
-                  "free_deg": self._direcao_livre_graus(agora),
+                  "free_deg": self._direcao_livre_graus(agora if self._captured_at is None else self._captured_at),
                   "theta_l_deg": None if self.feixe.theta_deg is None else round(self.feixe.theta_deg, 1),
                   "gain_db": self.cfg.get("listen_gain_db")}
         if act is not None:

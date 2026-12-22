@@ -1149,7 +1149,7 @@ class TestNotasDoModeloNoRegistro(unittest.TestCase):
             fus.fundir(0, fs.notas_simples({nome: _F32(0.912)}), 0.9)
             sat = types.SimpleNamespace(
                 _fusao_ativa=lambda: fus, _escuta_real=lambda: True, _direcao_livre_graus=lambda agora: None,
-                feixe=types.SimpleNamespace(theta_deg=185.0), cfg={"listen_gain_db": 11.0})
+                _captured_at=None, feixe=types.SimpleNamespace(theta_deg=185.0), cfg={"listen_gain_db": 11.0})
             campos = fs.Satelite._campos_feixe(sat, nome, 0.5, "abc")
             self.assertIs(type(campos["peak_auto"]), float)
             linha = fs.registro_palavra.linha("ativou", 0.9, 0.9, extra=campos)
@@ -1909,6 +1909,88 @@ class TestXvf3800Trava(TestXvf3800):
         self.assertEqual((log["n_free"], log["free_deg"], log["locked_deg"]), (0, None, None))
 
 
+    async def test_the_lock_uses_the_time_of_the_word_not_of_the_connection(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt, graus, energia in ((0.65, 178, 1.0), (0.55, 178, 1.0), (0.15, 100, 9.0), (0.05, 100, 9.0)):
+            rad = fs.math.radians(graus)
+            s.doa_livre.alimentar(agora - dt, rad, bruto=(rad, energia))
+        linhas = self._imprimindo(lambda: s._travar_na_palavra(valor={"captured_at": agora - 0.35}))
+        self.assertAlmostEqual(s.anel._dir_fixa, 178, delta=1)
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertAlmostEqual(log["word_ms"], -350, delta=5)
+
+    async def test_an_old_word_time_is_not_used(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (0.3, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))
+        linhas = self._imprimindo(lambda: s._travar_na_palavra(valor={"captured_at": agora - 5}))
+        self.assertAlmostEqual(s.anel._dir_fixa, 178, delta=1)
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertAlmostEqual(log["word_ms"], 0, delta=20)
+
+    async def test_the_word_value_keeps_the_capture_time(self):
+        s = self._novo_satelite_xvf()
+        s._captured_at = 123.0
+        for palavra in ("friday", "sexta_feira"):
+            with self.subTest(palavra=palavra):
+                self.assertEqual(s._valor_palavra(False, palavra, 0.9)["captured_at"], 123.0)
+
+    async def test_the_word_time_must_be_a_finite_number_up_to_3_seconds_old(self):
+        agora = 100.0
+        self.assertEqual(fs.Satelite._instante_da_palavra({"captured_at": 99.7}, agora), 99.7)
+        self.assertEqual(fs.Satelite._instante_da_palavra({"captured_at": 97.0}, agora), 97.0)  # 3.0 s: the edge counts
+        for valor in ({"captured_at": 96.9}, {"captured_at": 100.5}, {"captured_at": None},
+                      {"captured_at": "99.7"}, {"captured_at": True}, {"captured_at": float("nan")},
+                      {"captured_at": float("inf")}, {}, 99.7, None):
+            with self.subTest(valor=valor):
+                self.assertEqual(fs.Satelite._instante_da_palavra(valor, agora), agora)
+
+    async def test_a_second_word_cannot_change_the_time_of_the_first(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt, graus, energia in ((0.9, 178, 1.0), (0.8, 178, 1.0), (0.3, 100, 9.0), (0.1, 100, 9.0)):
+            rad = fs.math.radians(graus)
+            s.doa_livre.alimentar(agora - dt, rad, bruto=(rad, energia))
+        s._captured_at = agora - 0.35
+        primeira = s._valor_palavra(False, "friday", 0.9)
+        s._captured_at = agora - 0.02  # a second word, heard later, while the first one is still going
+        segunda = s._valor_palavra(False, "friday", 0.8)
+        self.assertEqual(primeira["captured_at"], agora - 0.35)
+        self.assertEqual(segunda["captured_at"], agora - 0.02)
+        s._travar_na_palavra(valor=primeira)
+        self.assertAlmostEqual(s.anel._dir_fixa, 178, delta=1)
+
+    async def test_the_listen_direction_uses_the_same_window(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (1.2, 1.1):  # the window of the word, from the capture time
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))
+        for dt in (0.3, 0.2):  # the connection's window: another speaker
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(40))
+        s._captured_at = agora - 1.0
+        self.assertAlmostEqual(s._direcao_livre_graus(s._captured_at), 178, delta=1)
+        s.doa_livre._amostras.clear()
+        s.doa_livre.alimentar(agora - 1.1, fs.math.radians(178))  # one reading only: no direction
+        self.assertIsNone(s._direcao_livre_graus(s._captured_at))
+
+    async def test_the_listen_log_of_a_word_uses_its_capture_time(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (1.2, 1.1):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))
+        for dt in (0.3, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(40))
+        s._captured_at = agora - 1.0
+        fake = types.SimpleNamespace(picos=lambda _a: {"auto": {}, "listen": {}}, feixe_do_disparo=lambda _p, _l: "auto")
+        with mock.patch.object(s, "_fusao_ativa", return_value=fake), \
+                mock.patch.object(s, "_escuta_real", return_value=False), \
+                mock.patch.object(s, "feixe", types.SimpleNamespace(theta_deg=None)):
+            campos = s._campos_feixe("friday", 0.5)
+        self.assertAlmostEqual(campos["free_deg"], 178, delta=1)
+
+
 class TestDoisFeixesLigacao(TestXvf3800):
     """Two-beam listening wired into the program (spec 2026-11-26): mode at connect, payloads, re-aim, traceability."""
     PALAVRA = {"whisper": False, "wake_word": "friday"}
@@ -2074,6 +2156,43 @@ class TestDoisFeixesLigacao(TestXvf3800):
         relogio[0] = 171.0  # 91 s after the renewal
         s.doa_trava.tique()
         self.assertFalse(s.doa_trava.travado)
+
+    async def test_the_word_time_reaches_the_connect_action_and_the_lock(self):
+        s = self._satelite()
+        agora = fs.time.monotonic()
+        with mock.patch.object(s, "_travar_na_palavra", wraps=s._travar_na_palavra) as travar:
+            s.evento("palavra", dict(self.PALAVRA, captured_at=agora - 0.35))
+        self.assertEqual(travar.call_args.kwargs["valor"]["captured_at"], agora - 0.35)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 45, delta=1)
+
+    async def test_the_capture_time_stays_out_of_the_server_offer_and_the_journal(self):
+        import contextlib, io
+        s = self._satelite()
+        agora = fs.time.monotonic()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s.evento("palavra", dict(self.PALAVRA, captured_at=agora - 0.35))
+            s.evento("conectou")
+        self.assertIn("pi_turns", F.conexoes[-1].dados)  # the connection went out with the two-beam payload
+        self.assertNotIn("captured_at", json.dumps(F.conexoes[-1].dados))
+        self.assertNotIn("captured_at", buf.getvalue())
+
+    async def test_the_capture_time_is_dropped_by_the_payload_builder(self):
+        import configuracao
+        dados = configuracao.dados_conexao("sat", {"comodo": "sala"}, {"wake_word": "friday", "captured_at": 12.5})
+        self.assertNotIn("captured_at", dados)
+        self.assertEqual(dados["wake_word"], "friday")
+
+    async def test_wake_word_inside_the_conversation_uses_the_time_of_the_word(self):
+        s, _ = self._conversa()
+        s.evento("ela_comecou")  # her answer: the word said over it
+        agora = fs.time.monotonic()
+        s.doa_livre._amostras.clear()
+        for dt in (0.95, 0.85):  # before the connection's window, inside the word's
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(300))
+        linhas = self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA, captured_at=agora - 0.8)))
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 300, delta=1)
+        self.assertEqual(next(l["two_beam_reaim"]["cause"] for l in linhas if "two_beam_reaim" in l), "wake_word")
 
     async def test_whisper_conversation_still_sends_empty_payloads(self):
         s = self._satelite()

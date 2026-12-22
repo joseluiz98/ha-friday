@@ -254,7 +254,7 @@ class Maestro:
         return aid
 
     # ---- transições
-    def _abrir(self, agora, como, whisper=False, wake_word=None, extras=None):
+    def _abrir(self, agora, como, whisper=False, wake_word=None, extras=None, captured_at=None):
         if self._abertura is None:
             self._abertura = {"inicio": agora, "como_abriu": como}
             if self.estado == PARADA:
@@ -278,6 +278,8 @@ class Maestro:
             self.estado = CONECTANDO
             # 28/10: a palavra que abriu vai ao bot (Jarvis Logbook); sem palavra e sem sussurro = None, como antes
             dados = {k: v for k, v in (("whisper", self.whisper), ("wake_word", wake_word)) if v}
+            if wake_word and captured_at is not None:  # hora da captura da palavra: a trava usa; o servidor não recebe
+                dados["captured_at"] = captured_at
             dados.update(extras or {})
             acoes.append(("conectar", dados or None))
         else:
@@ -485,6 +487,10 @@ class Maestro:
     def _palavra(valor):
         return valor.get("wake_word") if isinstance(valor, dict) else None
 
+    @staticmethod
+    def _captura(valor):
+        return valor.get("captured_at") if isinstance(valor, dict) else None
+
     def _dirige(self) -> bool:
         """The Pi's speech start/stop drive the bot's turns: two-beam, or the turn protocol accepted by the server."""
         return self.pi_turns or self.turn_proto
@@ -628,7 +634,7 @@ class Maestro:
             if nome == "palavra" and self.mudo is False:
                 aid = self._parar_anuncio()
                 return [("anuncio_parar", aid), ("volume_alerta", False), ("anuncio_apagar", aid)] + self._abrir(
-                    agora, "palavra", self._sussurro(valor), self._palavra(valor))
+                    agora, "palavra", self._sussurro(valor), self._palavra(valor), captured_at=self._captura(valor))
             return []
         if e == ALARME:
             if nome == "botao":
@@ -640,7 +646,8 @@ class Maestro:
                 self._alarme["music"] = False  # o pedido de música cai: ao voltar, segue como um timer normal
                 self.estado, self._prazo = PARADA, None
                 return [("alarme", "pausar"), ("volume_alerta", False)] + self._abrir(
-                    agora, "palavra", self._sussurro(valor), self._palavra(valor), extras=extras)
+                    agora, "palavra", self._sussurro(valor), self._palavra(valor), extras=extras,
+                    captured_at=self._captura(valor))
             return []
         if nome == "botao" and self._alarme is not None and e in (CONECTANDO, OUVINDO, CORTADA, AGUARDANDO):
             # 24/11 (revisão I1): o botão também para o timer cuja palavra abriu esta conversa (alarme pausado)
@@ -694,7 +701,7 @@ class Maestro:
             if self.mudo is not False or e in ABERTO:
                 return []
             return self._abrir(agora, "palavra" if e == PARADA else self._abertura["como_abriu"],
-                               self._sussurro(valor), self._palavra(valor))
+                               self._sussurro(valor), self._palavra(valor), captured_at=self._captura(valor))
         if nome == "botao":
             if e == OUVINDO and self.turn_proto:  # 2026-12-14: conversa com o protocolo de turnos: o verde não fecha
                 return self._verde_no_protocolo(agora)
