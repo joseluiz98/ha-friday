@@ -55,10 +55,16 @@ def briefing_context(text):
             "(podem não se aplicar a esta conversa):\n" + text)
 
 
-def brain_description(capabilities, reminder_tools=False):
+def brain_description(capabilities):
     """Sem capacidades: o texto de sempre. Com elas, substituem a lista escrita à mão (não somam)."""
-    text = BRAIN_PREFIX + capabilities if capabilities else BRAIN_DESCRIPTION_DEFAULT
-    return text + (REMINDERS_FACT if reminder_tools else "")
+    if not capabilities:
+        return BRAIN_DESCRIPTION_DEFAULT
+    return BRAIN_PREFIX + capabilities
+
+
+def without_reminders(description):
+    """The description of the brain when the voice has its own reminder tools: one path for each job."""
+    return description.rstrip() + REMINDERS_FACT
 
 
 def read_mode(path):

@@ -78,7 +78,7 @@ class TestTextos(unittest.TestCase):
     def test_description_leaves_reminders_to_the_voice_tools(self):
         # the nightly view can say "o cérebro consegue gerenciar lembretes": the last sentence says who makes them
         for caps in ("", "O cérebro consegue gerenciar e disparar lembretes."):
-            self.assertTrue(mv.brain_description(caps, reminder_tools=True).endswith(mv.REMINDERS_FACT))
+            self.assertTrue(mv.without_reminders(mv.brain_description(caps)).endswith(". " + mv.REMINDERS_FACT.strip()))
             self.assertNotIn("create_reminder", mv.brain_description(caps))
 
     def test_description_com_capacidades(self):

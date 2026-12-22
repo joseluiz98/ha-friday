@@ -958,6 +958,7 @@ async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, 
          APRENDIZAGEM_FUNCTION, COMECAR_APRENDIZAGEM_FUNCTION, INSTALAR_ATUALIZACAO_FUNCTION,
          SAY_IN_ROOM_FUNCTION] if eh_satelite else [])
     if TELEGRAM_JOSE:  # a reminder also goes to Telegram
+        standard[0] = _brain_function(mv.without_reminders(brain_desc or mv.BRAIN_DESCRIPTION_DEFAULT))
         standard += REMINDER_FUNCTIONS
     if apresentacao:
         standard += [DEFINIR_COMODO_FUNCTION]
@@ -1437,7 +1438,7 @@ async def bot(runner_args: RunnerArguments):
             return []
 
     (ferramentas, mcp, nomes_mcp), (inventario, erro_inventario), fato_musica, outros = await asyncio.gather(
-        build_tools(eh_satelite, mv.brain_description(caps, reminder_tools=bool(TELEGRAM_JOSE)), skill_tools=bool(habilidades), search_tool=cortou,
+        build_tools(eh_satelite, mv.brain_description(caps), skill_tools=bool(habilidades), search_tool=cortou,
                     apresentacao=bool(apresentacao), own_player=player_proprio),
         ic.buscar(HA_MCP_URL, os.environ["FRIDAY_HA_TOKEN"]),
         ms.music_fact_for(satelite_id, _cadastro, _estado_do_player, sm.music_fact) if eh_satelite else _vazio(),

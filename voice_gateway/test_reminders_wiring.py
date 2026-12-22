@@ -100,6 +100,7 @@ class TestWiring(unittest.TestCase):
         self.assertIn("REMINDER_FUNCTIONS = [FunctionSchema(**spec) for spec in reminders.tool_specs()]", source())
         build = piece("async def build_tools(", "mcp, nomes_mcp = None, set()")
         self.assertIn("\n    if TELEGRAM_JOSE:  # a reminder also goes to Telegram\n"
+                      "        standard[0] = _brain_function(mv.without_reminders(brain_desc or mv.BRAIN_DESCRIPTION_DEFAULT))\n"
                       "        standard += REMINDER_FUNCTIONS\n", build)
 
     def test_registered_outside_the_satellite_block(self):
