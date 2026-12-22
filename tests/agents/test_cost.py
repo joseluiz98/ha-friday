@@ -1,5 +1,5 @@
-"""Gemini cost sensors in BRL (server agent). Uses a copy of the VM's cost modules
-(tests/agents/fixtures/cost_vm, from /opt/friday/cost) so the sensors are checked against
+"""Gemini cost sensors in BRL (server agent). Uses the VM's cost modules
+(server/cost, installed in /opt/friday/cost) so the sensors are checked against
 cost_report's own functions."""
 
 import asyncio
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents" / "server"))
-FIX = str(Path(__file__).parent / "fixtures" / "cost_vm")
+FIX = str(Path(__file__).resolve().parents[2] / "server" / "cost")
 sys.path.insert(0, FIX)
 
 import cost_report  # noqa: E402
