@@ -66,10 +66,50 @@ class Client(unittest.IsolatedAsyncioTestCase):
         run, _ = answering(out=out)
         self.assertEqual(await Scheduler(run).list(), [{"id": "a1"}])
 
-    async def test_exit_code_is_refused(self):
-        run, _ = answering(code=1, out=b'{"id": "a1"}')
+    async def test_only_the_json_of_a_refusal_is_refused(self):
+        refusal = b'{"ok": false, "error": {"type": "gateway_request_error", "code": "INVALID_REQUEST"}}'
+        run, _ = answering(code=1, out=b"[gateway] x\n" + refusal)
         self.assertEqual(await self.kind(Scheduler(run).add({})), "refused")
         self.assertEqual(await self.kind(Scheduler(run).list()), "refused")
+        for out in (b"", b"error", b'{"id": "a1"}', b'{"ok": false}', b'{"ok": false, "error": "x"}',
+                    b'{"ok": false, "error": {"type": "transport_error"}}',
+                    b'{"error": {"type": "gateway_request_error"}}'):
+            run, _ = answering(code=1, out=out)
+            self.assertEqual(await self.kind(Scheduler(run).add({})), "unknown", out)
+
+    def pages(self, *answers):
+        asked = []
+
+        async def run(argv):
+            asked.append(json.loads(argv[5]))
+            return 0, json.dumps(answers[min(len(asked), len(answers)) - 1])
+
+        return Scheduler(run), asked
+
+    async def test_list_reads_all_pages(self):
+        scheduler, asked = self.pages({"jobs": [{"id": "a"}], "hasMore": True, "nextOffset": 1},
+                                      {"jobs": [{"id": "b"}], "hasMore": True, "nextOffset": 2},
+                                      {"jobs": [{"id": "c"}], "hasMore": False, "nextOffset": None})
+        self.assertEqual(await scheduler.list(), [{"id": "a"}, {"id": "b"}, {"id": "c"}])
+        self.assertEqual(asked, [{}, {"offset": 1}, {"offset": 2}])
+
+    async def test_list_stops_when_the_offset_does_not_advance(self):
+        for extra, calls in (({"hasMore": True, "nextOffset": 0}, 1), ({"hasMore": True, "nextOffset": None}, 1),
+                             ({"hasMore": True, "nextOffset": "1"}, 1), ({"hasMore": False, "nextOffset": 1}, 1),
+                             ({"hasMore": True, "nextOffset": 1}, 2), ({}, 1)):
+            scheduler, asked = self.pages({"jobs": [], **extra})
+            await scheduler.list()
+            self.assertEqual(len(asked), calls, extra)
+
+    async def test_list_reads_at_most_10_pages(self):
+        scheduler, asked = self.pages(*[{"jobs": [{"id": str(n)}], "hasMore": True, "nextOffset": n + 1}
+                                        for n in range(20)])
+        self.assertEqual(len(await scheduler.list()), 10)
+        self.assertEqual(len(asked), 10)
+
+    async def test_list_with_a_broken_page_is_unknown(self):
+        scheduler, _ = self.pages({"jobs": [], "hasMore": True, "nextOffset": 1}, {"ok": True})
+        self.assertEqual(await self.kind(scheduler.list()), "unknown")
 
     async def test_broken_or_unexpected_answer_is_unknown(self):
         for out in (b"", b"ok", b'{"jobs": [', b'{\n  "id": "a1",\n', b"\xff\xfe", b"[]", b"{}", b'{"id": 5}',
@@ -336,9 +376,24 @@ class Operations(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["reminder"]["when"], "quarta-feira, 23 de dezembro, às 09:30")
         self.assertEqual(self.writes()[0][2], {
             "schedule": {"kind": "cron", "expr": "0 10 * * 5", "tz": "America/Sao_Paulo"}, "deleteAfterRun": False})
-        await self.reminders.run("change_reminder", {"which": "ração", "time": "10:00"})
+        await self.reminders.run("change_reminder", {"which": "ração", "time": "11:00"})
         self.assertEqual(self.writes()[1][2], {
+            "schedule": {"kind": "cron", "expr": "0 11 * * 5", "tz": "America/Sao_Paulo"}, "deleteAfterRun": False})
+        await self.reminders.run("change_reminder", {"which": "ração", "date": "2026-12-22", "time": "10:00"})
+        self.assertEqual(self.writes()[2][2], {
             "schedule": {"kind": "at", "at": "2026-12-22T13:00:00Z"}, "deleteAfterRun": True})
+
+    async def test_change_day_only_keeps_the_hour(self):
+        self.make(job(1, "ração", schedule={"kind": "at", "at": "2026-12-23T12:00:00.000Z"}))
+        result = await self.reminders.run("change_reminder", {"which": "ração", "date": "2026-12-30"})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.writes()[0][2]["schedule"], {"kind": "at", "at": "2026-12-30T12:00:00Z"})
+
+    async def test_change_with_an_odd_at_writes_nothing(self):
+        self.make(job(1, "ração", schedule={"kind": "at", "at": "soon"}))
+        await self.refused("data ou hora inválida", "change_reminder", {"which": "ração", "time": "10:00"})
+        await self.refused("falta a hora", "change_reminder", {"which": "ração", "weekdays": "sexta"})
+        self.assertEqual(self.writes(), [])
 
     async def test_change_room_only(self):
         self.make(job(1, "ração"))

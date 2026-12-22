@@ -6,6 +6,7 @@ import os
 import signal
 
 _DECODER = json.JSONDecoder()
+_MAX_PAGES = 10
 
 
 class SchedulerError(Exception):
@@ -44,6 +45,14 @@ def _last_json(text: str):
     return found
 
 
+def _is_refusal(answer) -> bool:
+    """The gateway got the request and said no. Any other failure may have been received."""
+    if not isinstance(answer, dict) or answer.get("ok") is not False:
+        return False
+    error = answer.get("error")
+    return isinstance(error, dict) and error.get("type") == "gateway_request_error"
+
+
 def _job(answer) -> dict:
     """An answer that names a job, at the top or under "job"."""
     if isinstance(answer, dict):
@@ -63,15 +72,23 @@ class Scheduler:
             code, out = await asyncio.wait_for(self._run(argv), self._timeout_s)
         except (OSError, asyncio.TimeoutError):
             raise SchedulerError("unknown") from None
+        answer = _last_json(out.decode(errors="replace") if isinstance(out, bytes) else out)
         if code != 0:
-            raise SchedulerError("refused")
-        return _last_json(out.decode(errors="replace") if isinstance(out, bytes) else out)
+            raise SchedulerError("refused" if _is_refusal(answer) else "unknown")
+        return answer
 
     async def list(self) -> list[dict]:
-        answer = await self._call("cron.list", {})
-        jobs = answer.get("jobs") if isinstance(answer, dict) else None
-        if not isinstance(jobs, list) or not all(isinstance(job, dict) for job in jobs):
-            raise SchedulerError("unknown")
+        jobs, offset = [], 0
+        for _ in range(_MAX_PAGES):
+            answer = await self._call("cron.list", {"offset": offset} if offset else {})
+            page = answer.get("jobs") if isinstance(answer, dict) else None
+            if not isinstance(page, list) or not all(isinstance(job, dict) for job in page):
+                raise SchedulerError("unknown")
+            jobs += page
+            next_offset = answer.get("nextOffset")
+            if answer.get("hasMore") is not True or type(next_offset) is not int or next_offset <= offset:
+                break
+            offset = next_offset
         return jobs
 
     async def add(self, job: dict) -> dict:

@@ -142,6 +142,45 @@ def _str(value) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _local_moment(value) -> datetime | None:
+    """The `at` of a stored schedule, in local time; None when it cannot be read."""
+    try:
+        moment = datetime.fromisoformat(value)
+        return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).astimezone(_LOCAL)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def schedule_for_change(args: dict, schedule: dict, now: datetime) -> dict:
+    """The new schedule of a reminder: what was not said stays as in `schedule`."""
+    ways = [key for key in _DAY_KEYS if _given(args, key)]
+    if ways == ["in_minutes"] or len(ways) > 1 or (ways and _given(args, "time")):
+        return schedule_from(args, now)
+    moment = _local_moment(schedule.get("at")) if schedule.get("kind") == "at" else None
+    fields = str(schedule.get("expr") or "").split()
+    plain = (schedule.get("kind") == "cron" and len(fields) == 5
+             and all(re.fullmatch(r"[0-9]{1,2}", item) for item in fields[:2]))
+    if ways:
+        if moment:
+            said = f"{moment:%H:%M}"
+        elif plain:
+            said = f"{int(fields[1])}:{int(fields[0]):02d}"
+        else:
+            raise ValueError("falta a hora")
+        return schedule_from({**args, "time": said}, now)
+    clock = _clock(args.get("time"))
+    if schedule.get("kind") == "at":
+        if not moment:
+            raise ValueError(_INVALID)
+        new = datetime.combine(moment.date(), clock, _LOCAL)
+        if new <= now:
+            raise ValueError("esse horário já passou")
+        return _at(new)
+    if not plain:
+        raise ValueError("esse lembrete tem um padrão próprio: a hora nova precisa dos dias")
+    return {**schedule, "expr": " ".join([str(clock.minute), str(clock.hour), *fields[2:]])}
+
+
 def _one_line(text: str) -> str:
     line = _CONTROLS.sub(" ", _str(text)).strip()
     if not 1 <= len(line) <= _MAX_TEXT:
@@ -329,7 +368,6 @@ class Reminders:
         if not (new_text or new_time or new_room):
             raise _Problem("nada para mudar foi informado")
         text = _checked(_one_line, args.get("text")) if new_text else None
-        schedule = _checked(schedule_from, args, self._now()) if new_time else None
         sid = self._room_of(args)
         job = await self._find(args.get("which"))
         patch = {}
@@ -337,6 +375,7 @@ class Reminders:
             patch["payload"] = _checked(with_text, job, text)
             patch["name"] = text[:60]
         if new_time:
+            schedule = _checked(schedule_for_change, args, _dict(job.get("schedule")), self._now())
             patch["schedule"] = schedule
             patch["deleteAfterRun"] = schedule["kind"] == "at"
         if new_room:

@@ -98,6 +98,66 @@ class Times(unittest.TestCase):
         self.assertFalse(reminders.has_time({"text": "x", "time": "", "weekdays": [], "date": None}))
 
 
+class Changes(unittest.TestCase):
+    ONCE = at("2026-12-31T13:00:00Z")  # 10:00 here
+    WEEKLY = {"kind": "cron", "expr": "5 8 * * 1,5", "tz": "America/Sao_Paulo"}
+    OWN = "esse lembrete tem um padrão próprio: a hora nova precisa dos dias"
+
+    def change(self, schedule, **args):
+        return reminders.schedule_for_change(args, schedule, NOW)
+
+    def refused(self, reason, schedule, **args):
+        with self.assertRaises(ValueError) as raised:
+            self.change(schedule, **args)
+        self.assertEqual(str(raised.exception), reason, (schedule, args))
+
+    def test_time_of_a_repeating_one_keeps_the_days_and_the_zone(self):
+        self.assertEqual(self.change(self.WEEKLY, time="10:30"), cron("30 10 * * 1,5"))
+        other = {"kind": "cron", "expr": "0 9 5 */2 *", "tz": "UTC"}
+        self.assertEqual(self.change(other, time="07:00"), {**other, "expr": "0 7 5 */2 *"})
+
+    def test_time_of_an_own_pattern_needs_the_days(self):
+        for schedule in (cron("*/5 * * * *"), cron("0 10,18 * * *"), cron("0 0 10 * * *"),
+                         {"kind": "every", "everyMs": 60000}, {}):
+            self.refused(self.OWN, schedule, time="10:00")
+
+    def test_time_of_a_one_time_one_keeps_the_local_date(self):
+        self.assertEqual(self.change(self.ONCE, time="08:00"), at("2026-12-31T11:00:00Z"))
+        late = at("2027-01-01T01:00:00Z")  # still the 31st here
+        self.assertEqual(self.change(late, time="20:00"), at("2026-12-31T23:00:00Z"))
+        self.refused("esse horário já passou", at("2026-12-22T15:00:00Z"), time="09:00")
+
+    def test_day_alone_keeps_the_hour(self):
+        for schedule, hour in ((self.ONCE, (10, 0)), (self.WEEKLY, (8, 5))):
+            clock = "%02d:%02d" % hour
+            for args in ({"date": "2026-12-30"}, {"weekdays": "sexta"}, {"month_day": 5}):
+                self.assertEqual(self.change(schedule, **args),
+                                 reminders.schedule_from({**args, "time": clock}, NOW), (schedule, args))
+        self.assertEqual(self.change(self.ONCE, weekdays="sexta"), cron("0 10 * * 5"))
+        self.assertEqual(self.change(self.WEEKLY, date="2026-12-30"), at("2026-12-30T11:05:00Z"))
+        self.refused("esse horário já passou", self.WEEKLY, date="2026-12-22")
+        self.refused("falta a hora", cron("*/5 * * * *"), weekdays="sexta")
+
+    def test_in_minutes_as_in_create(self):
+        self.assertEqual(self.change(self.WEEKLY, in_minutes=120), at("2026-12-22T14:30:00Z"))
+        self.refused("mais de um jeito de dizer o dia", self.ONCE, in_minutes=5, time="10:00")
+        self.refused("mais de um jeito de dizer o dia", self.ONCE, date="2026-12-30", weekdays="sexta")
+
+    def test_day_and_time_change_the_kind(self):
+        self.assertEqual(self.change(self.WEEKLY, date="2026-12-30", time="10:00"), at("2026-12-30T13:00:00Z"))
+        self.assertEqual(self.change(self.ONCE, weekdays="sexta", time="07:00"), cron("0 7 * * 5"))
+        self.assertEqual(self.change(self.ONCE, month_day=5, time="07:00"), cron("0 7 5 * *"))
+
+    def test_other_iso_forms_of_at(self):
+        for moment in ("2026-12-31T13:00:00.000Z", "2026-12-31T10:00:00-03:00", "2026-12-31T13:00:00+00:00"):
+            self.assertEqual(self.change(at(moment), time="08:00"), at("2026-12-31T11:00:00Z"), moment)
+
+    def test_odd_at(self):
+        for moment in ("soon", "", 5, None, ["x"], "0001-01-01T00:00:00+12:00"):
+            self.refused("data ou hora inválida", at(moment), time="08:00")
+            self.refused("falta a hora", at(moment), weekdays="sexta")
+
+
 class Jobs(unittest.TestCase):
     def test_job_shape(self):
         for schedule, sid, url in (
