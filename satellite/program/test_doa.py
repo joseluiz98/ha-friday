@@ -372,6 +372,12 @@ class TestLeitor(unittest.TestCase):
         self.assertAlmostEqual(parar.esperas[1], 0.048, places=3)
         self.assertEqual(d.medir(0, fim).n, 10)
 
+    def test_the_first_wait_is_the_period_and_the_first_sample_is_between_the_reads(self):
+        _, parar, d, _ = self._rodar()
+        self.assertAlmostEqual(parar.esperas[0], doa.PERIODO_LEITURA_S, places=9)
+        primeira = min(t for t, _, _ in d.leituras(0, 1.0))
+        self.assertAlmostEqual(primeira, doa.PERIODO_LEITURA_S + 0.016, places=6)  # after the energy read, before azimuth
+
     def test_a_slow_board_never_makes_a_busy_loop(self):
         _, parar, _, _ = self._rodar(custo=0.3)
         self.assertTrue(all(abs(s - doa.PAUSA_MINIMA_S) < 1e-9 for s in parar.esperas[1:]))

@@ -2061,6 +2061,20 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertAlmostEqual(dados["beam_t_deg"], 200, delta=1)
         self.assertEqual(s.ouvido.det.estatisticas()["frames"]["caller"], 0)  # reset after each stop
 
+    async def test_a_caller_turn_renews_the_ceiling_of_a_locked_conversation(self):
+        s, _ = self._conversa()
+        relogio = [0.0]
+        s.doa_trava._relogio = lambda: relogio[0]
+        s.doa_trava.renovar()  # the ceiling starts at 0 s on the fake clock
+        relogio[0] = 80.0
+        s.evento("fala_comecou")  # a turn of the caller at 80 s renews the 90 s ceiling
+        relogio[0] = 150.0  # 70 s after the renewal, 150 s after the start
+        s.doa_trava.tique()
+        self.assertTrue(s.doa_trava.travado)
+        relogio[0] = 171.0  # 91 s after the renewal
+        s.doa_trava.tique()
+        self.assertFalse(s.doa_trava.travado)
+
     async def test_whisper_conversation_still_sends_empty_payloads(self):
         s = self._satelite()
         s.evento("palavra", {"whisper": True, "wake_word": "friday"})
@@ -2127,6 +2141,13 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_t), 200, delta=1)  # the TV beam stays
         self.assertFalse([l for l in linhas if "two_beam_reaim" in l])
         self.assertFalse([e for e in self.link.escritas if e[0] == "AEC_FIXEDBEAMSAZIMUTH_VALUES"])
+        import contextlib, io
+        s._agir("fim_da_resposta", None)  # the first answer ends: the two-beam lock is kept
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.tique()  # the program's tick, with the free beam at 120 degrees in its buffer
+        self.assertTrue(s.doa_trava.travado)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 45, delta=1)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_t), 200, delta=1)
 
     async def test_wake_word_inside_the_conversation_reaims_beam_a_without_reconnecting(self):
         s, _ = self._conversa()
