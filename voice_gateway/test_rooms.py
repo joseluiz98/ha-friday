@@ -68,6 +68,12 @@ class TestFindRoom(unittest.TestCase):
             rooms.find_room("quarto", sats("Quarto azul", "Quarto verde"), None)
         self.assertTrue(e.exception.many)
 
+    def test_the_own_room_wins_a_shared_name(self):
+        two = sats("Sala", "Sala")
+        for own in two:
+            for name in ("sala", "sala de estar"):
+                self.assertEqual(rooms.find_room(name, two, own), own, name)
+
     def test_no_own_room_and_no_name_raises(self):
         for name in (None, "  ", "na"):
             with self.assertRaises(rooms.RoomError) as e:
@@ -132,6 +138,13 @@ class TestDoNotDisturb(unittest.IsolatedAsyncioTestCase):
         r = await rooms.set_do_not_disturb(self.deps, list(SATS), True)
         self.assertEqual(r, {"ok": True, "nao_perturbe": True, "mudou": ["Sala", "Escritório"],
                              "sem_resposta": ["Quarto"]})
+
+    async def test_dnd_a_failed_write_is_no_answer(self):
+        async def refuse(*a):
+            raise ConnectionError("x")
+        self.deps.mudar_config = refuse
+        r = await rooms.set_do_not_disturb(self.deps, ["sat-000002"], True)
+        self.assertEqual(r, {"ok": False, "nao_perturbe": True, "sem_resposta": ["Escritório"]})
 
     async def test_dnd_nobody_answers(self):
         self.deps.down = {f"192.0.2.{n}" for n in (15, 16, 17, 5, 6, 7)}

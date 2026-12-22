@@ -42,6 +42,8 @@ def find_room(name: str | None, satellites: dict, own: str | None) -> str:
             sid for sid, w in named.items() if w and (set(w) <= set(wanted) or set(wanted) <= set(w))]
     if len(found) == 1:
         return found[0]
+    if own in found:
+        return own
     raise RoomError([_room(satellites, sid) for sid in satellites], many=len(found) > 1)
 
 
