@@ -55,6 +55,14 @@ def _message_text(message: str) -> str:
     return parts[1] if len(parts) == 2 else message
 
 
+def _job_text(payload: dict) -> str:
+    """A `command` job (made by the voice) prints its last argument; the others carry a message."""
+    if payload.get("kind") == "command":
+        argv = payload.get("argv")
+        return str(argv[-1]) if isinstance(argv, list) and argv else ""
+    return _message_text(payload.get("message") or "")
+
+
 def _fresh(entry) -> bool:
     """A cache entry counts only if it is a dict with a numeric (not bool) `seen` inside the TTL."""
     if not isinstance(entry, dict):
@@ -79,9 +87,8 @@ def remember(job_rows, cache: dict) -> dict:
         dest = ((job.get("delivery") or {}).get("completionDestination") or {}).get("to") or ""
         if not _rings_at_home(dest):
             continue
-        message = (job.get("payload") or {}).get("message") or ""
         cache[job_id] = {"name": job.get("name") or job.get("displayName"),
-                         "message": _message_text(message), "seen": now}
+                         "message": _job_text(job.get("payload") or {}), "seen": now}
     for job_id in [k for k, v in cache.items() if not _fresh(v)]:
         del cache[job_id]
     return cache

@@ -64,6 +64,8 @@ import lists_client as lc
 import anuncios as an
 import timer_voz as tvz
 import parar_timers as pt
+import reminders
+import reminders_client
 import rooms
 from arbitration import Arbiter, load_offsets
 import takeover as to
@@ -195,8 +197,8 @@ Para qualquer outra coisa que precise de conhecimento sobre o homelab, memória 
 anteriores, raciocínio mais longo, pesquisa ou execução de tarefas, use a ferramenta
 perguntar_ao_cerebro. O cérebro só recebe o pedido pela chamada dessa ferramenta: uma fala que
 anuncia a consulta sem a chamada no mesmo turno não pede nada a ele, e nenhuma resposta chega
-depois. Quando a resposta vier, conte o resultado com as suas palavras, resumido. Se o {DONO} pedir
-para você lembrar de algo, passe o pedido ao cérebro.
+depois. Quando a resposta vier, conte o resultado com as suas palavras, resumido. Guardar uma informação na memória também
+é com o cérebro; um lembrete com hora é com create_reminder.
 
 Se perguntar_ao_cerebro devolver status "em andamento", o cérebro ainda está trabalhando: diga numa
 frase curta que vai avisar assim que tiver a resposta e siga a conversa normalmente. A resposta
@@ -945,6 +947,10 @@ class GuardedMCPClient(MCPClient):
         return await super()._call_tool_text(function_name, arguments)
 
 
+# Spec 2026-12-22: reminders in the scheduler of OpenClaw, with no turn of the brain.
+REMINDER_FUNCTIONS = [FunctionSchema(**spec) for spec in reminders.tool_specs()]
+
+
 async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, skill_tools: bool = False,
                       search_tool: bool = False, apresentacao: bool = False, own_player: str | None = None,
                       house_lists: ls.HouseLists | None = None) -> tuple:
@@ -956,6 +962,9 @@ async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, 
         [ENCERRAR_FUNCTION, RESPOSTA_TELEGRAM_FUNCTION, NAO_PERTURBE_FUNCTION, VOLUME_FUNCTION, *TIMER_FUNCTIONS,
          APRENDIZAGEM_FUNCTION, COMECAR_APRENDIZAGEM_FUNCTION, INSTALAR_ATUALIZACAO_FUNCTION,
          SAY_IN_ROOM_FUNCTION] if eh_satelite else [])
+    if TELEGRAM_JOSE:  # a reminder also goes to Telegram
+        standard[0] = _brain_function(mv.without_reminders(brain_desc or mv.BRAIN_DESCRIPTION_DEFAULT))
+        standard += REMINDER_FUNCTIONS
     if apresentacao:
         standard += [DEFINIR_COMODO_FUNCTION]
     if skill_tools:
@@ -1382,6 +1391,8 @@ async def bot(runner_args: RunnerArguments):
     # lidas no arquivo inteiro (spec 2026-10-23 §4); sem a vista, todas as ativas como antes.
     diretrizes = vd.load()
     preferencias = diretrizes.context
+    if entrega and entrega.tipo == "lembrete":
+        preferencias = vd.with_reminder_rule(preferencias)
     if diretrizes.overflow:
         logger.warning(f"diretrizes fora da voz por teto do dia: {len(diretrizes.overflow)}")
     if diretrizes.missing:
@@ -2034,6 +2045,20 @@ async def bot(runner_args: RunnerArguments):
 
     if apresentacao:  # só a conversa de apresentação tem a ferramenta
         llm.register_function("definir_comodo", takeover_session.tool(definir_comodo))
+
+    if TELEGRAM_JOSE:
+        lembretes = reminders.Reminders(reminders_client.Scheduler(), TELEGRAM_JOSE, REGISTRO_SATELITES.current,
+                                        satelite_id if eh_satelite else None)
+
+        async def reminder_tool(params: FunctionCallParams):
+            r = await lembretes.run(params.function_name, params.arguments)
+            job = r.get("reminder") or r.get("cancelled") or {}  # the log has the id, never the text
+            logger.info(f"[{sessao}] {params.function_name} ok={r.get('ok')} id={job.get('id')}")
+            await params.result_callback(r)
+
+        for name in reminders.TOOLS:  # a word over the call must not stop a write that may be at the scheduler
+            llm.register_function(name, takeover_session.tool(reminder_tool),
+                                  cancel_on_interruption=name == "list_reminders", timeout_secs=30)
 
     async def instalar_atualizacao(params: FunctionCallParams):
         r = sm.resultado_instalar_atualizacao(await pedir_instalacao(satelite_id))

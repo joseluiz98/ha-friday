@@ -18,6 +18,19 @@ DELTA_MAX_CHARS = 600
 _BRT = timezone(timedelta(hours=-3))
 
 
+# Taught by the owner, in the words of the USER.md. The nightly view kept this line on some nights and dropped it on
+# others: with it, 7 of 7 reminders were said twice (20 and 21/12/2026); without it, once. Now each reminder carries it.
+REMINDER_RULE = ("Always repeat the reminder phrase once when a reminder triggers (speak the reminder phrase and "
+                 "immediately repeat it one more time).")
+
+
+def with_reminder_rule(context: str) -> str:
+    """The rules for a conversation that delivers a reminder. The rule is there one time, whatever the view holds."""
+    if REMINDER_RULE in context:
+        return context
+    return f"{context.rstrip()}\n- {REMINDER_RULE}" if context else pv.contexto([REMINDER_RULE])
+
+
 @dataclass
 class Result:
     context: str = ""

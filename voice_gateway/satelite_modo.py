@@ -97,7 +97,7 @@ DESCRICAO_NAO_PERTURBE = (
 MOTIVO_NAO_PERTURBE = "calada pelo não perturbe"
 
 
-# D27: "aprende a minha voz" compete com "lembrar de algo → cérebro" na instrução de sistema; o fato diz onde mora.
+# D27: "aprende a minha voz" compete com "guardar na memória → cérebro" na instrução de sistema; o fato diz onde mora.
 FATO_APRENDIZAGEM = ("Existe um programa de aprendizagem de voz, local, que ensina a casa a reconhecer as palavras de "
                      "ativação de cada pessoa da casa (ferramentas aprendizagem_de_voz e comecar_aprendizagem_de_voz).")
 
@@ -337,7 +337,7 @@ _TIMERS_BASE = ("Timers deste satélite. A contagem é feita no próprio satéli
                 "internet. Cada timer tem um id, devolvido ao criar e ao consultar, mesmo quando não tem nome. ")
 DESCRICAO_CRIAR_TIMER = (
     _TIMERS_BASE + "Cria um timer de duracao_s segundos, até 24 horas; nome é opcional, como 'arroz'. Hora marcada "
-    "('às 15h', 'amanhã') ou mais de 24 horas é lembrete, e lembrete é com o cérebro. music é opcional, até 80 "
+    "('às 15h', 'amanhã') ou mais de 24 horas é lembrete, e lembrete é com create_reminder. music é opcional, até 80 "
     "caracteres: o que tocar quando o timer vencer (título, artista, álbum ou playlist), para acordar com música. "
     "O satélite toca a campainha, pede a música e, se ela não começar em cerca de 10 segundos, o alarme segue como o "
     "de qualquer timer.")

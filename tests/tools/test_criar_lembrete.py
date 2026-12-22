@@ -191,6 +191,22 @@ def test_main_list_filters_reminder_jobs(capsys):
     assert len(lines) == 1 and lines[0].split("\t")[0] == "r1" and lines[0].endswith("\tMamão")
 
 
+def test_main_list_and_cancel_a_reminder_made_by_the_voice(capsys):
+    job = {"id": "v1", "name": "comprar ração", "payload": {"kind": "command", "argv": ["printf", "%s", "comprar ração"]},
+           "delivery": {"completionDestination": {"mode": "webhook", "to": WEBHOOK + "?satellite=sat-0a1b2c"}},
+           "state": {"nextRunAtMs": 1765368000000}}
+    calls = []
+
+    def fake(method, params):
+        calls.append((method, params))
+        return {"jobs": [job]}
+
+    assert criar.main(["list"], call=fake) == 0
+    assert capsys.readouterr().out.strip() == "v1\t2025-12-10T12:00:00Z\tcomprar ração"
+    assert criar.main(["cancel", "v1"], call=fake) == 0
+    assert calls[-1] == ("cron.remove", {"id": "v1"})
+
+
 def test_main_cancel_calls_cron_remove():
     calls = []
 
