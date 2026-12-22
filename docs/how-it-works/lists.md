@@ -56,7 +56,8 @@ A list name matches without case, accents, plural endings, articles, "lista", "m
 5. If none fits, the result says that the item was not found.
 
 - Each item of a request has its own result. The clear ones are done, and the others are reported.
-- A text that the person says twice in one request counts once.
+- A text that the person says twice in one request counts once, also in an add and in a new list.
+- A new item gets a capital first letter only if its whole first word is in lower case. Reason: "iPhone" stays.
 
 ## 4. What each change does
 
@@ -72,9 +73,15 @@ A list name matches without case, accents, plural endings, articles, "lista", "m
 
 - An item has 200 characters at most. A list name has 40 characters at most.
 - To delete a whole list, use the Home Assistant app.
-- If the delete of a move fails, the item stays in both lists. The result says so.
+- If Home Assistant refuses the delete of a move, the item stays in both lists. The result says so.
+- If the delete of a move gets no answer, the item is "not known". Home Assistant can have deleted it.
+- A move carries only the text of the item. It does not carry a due date or a description.
 - Each result comes from the answer of Home Assistant. A refusal gives "not changed". No answer gives "not known".
 - After the first write with no answer, she writes nothing more in that request. The other items stay "not changed".
+- One request has 20 s. After that time she starts no change and no new list. The rest is "not changed".
+  Reason: the voice tool stops after 30 s, and then the person gets no true result.
+  The wait for an earlier request counts in the 20 s.
+- A read that waits more than 20 s for an earlier request says that she cannot read the lists.
 - When a result is "not known", it gives no count of open items.
 - A result names 5 failed items at most, and gives their total.
 - An interruption of her speech does not cancel a change. It can cancel a read.

@@ -11,6 +11,13 @@ _spec.loader.exec_module(ps)
 OK = "## Behaviour changes\nNone.\n\n## House side\nNone.\n"
 
 
+class Names(unittest.TestCase):
+    def test_the_list_tools_are_public_names(self):
+        tools = {f"tool:{n}" for n in ("read_list", "add_to_list", "check_off_list_items", "move_list_items",
+                                       "create_list")}
+        self.assertEqual(tools - ps.names(), set())
+
+
 class Problems(unittest.TestCase):
     def test_patch_with_both_sections_passes(self):
         self.assertEqual(ps.problems(set(), (0, 4, 14), (0, 4, 15), OK), [])
