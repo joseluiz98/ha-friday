@@ -12,9 +12,9 @@ Spec: house document `2026-10-23-gemini-cost-instrumentation-design.md` (not in 
 |---|---|
 | Invoice | The billing data that Google exports to BigQuery: cost in BRL for each day and each item. |
 | Usage records | Our own list of model calls, with tokens and no cost. Each call has a source: `voice`, `brain` or `lucid`. |
-| Closed day | A day that ended 3 or more days ago. Google can still correct a newer day. |
-| Open day | Today and the two days before it. |
-| Others (`outros`) | The part of the invoice with no usage record: embeddings, generated speech and other models. |
+| Closed day | A day 3 or more days before today, with its invoice. Google can still correct a newer day. |
+| Open day | Today, the two days before it, and any day with no invoice. |
+| Others (`outros`) | The part of the invoice with no usage record: embeddings, generated speech and other models. Before 24/10/2026 it also holds the voice. |
 
 ## 1. Where a cost comes from
 
@@ -28,9 +28,9 @@ Spec: house document `2026-10-23-gemini-cost-instrumentation-design.md` (not in 
 
 - Reason for the ratio: Google reports more voice text to us than it bills.
   Measured (December 2026): about 27% more until 16/12, and about two to three times the billed text from 17/12.
-- A model with no closed day uses the BRL paid for each USD of list price in that month. Only the invoice sets this value.
-  December 2026: R$ 6.52. With no invoice at all, the value is 7.4.
-- The invoice finds a new Live model by the text of the item. A new model of another type goes to Others until the code knows it.
+- A model with no closed day uses the BRL paid for each USD of list price. Only the invoice sets this value.
+  It comes from that month, or from the last of the 6 months before it. December 2026: R$ 6.52. With no such month, it is 7.4.
+- If the code does not know the text of an invoice item, its cost goes to Others. The total stays right.
 
 ## 2. What you can see
 
@@ -39,7 +39,7 @@ Spec: house document `2026-10-23-gemini-cost-instrumentation-design.md` (not in 
 | Place | What it shows |
 |---|---|
 | Report `month`, `day` | The total, and the parts by source, by request type and by model. The parts add up to the total. |
-| Report `projection` | Next month at the prices of next month, from the last 30 days |
+| Report `projection` | Next month, from the last 30 days, at the prices of next month. Others stays at its past cost. |
 | Home Assistant | Cost of today with its parts, cost of the month, projection for this month, and the budget alert |
 
 - The projection counts days for each source, not for each model. A model that replaces another is not extra use.

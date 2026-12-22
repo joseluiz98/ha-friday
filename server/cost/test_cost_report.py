@@ -77,6 +77,19 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(value, {"voice": "180,00", "brain": "108,00", "lucid": "36,00", "outros": "1,50"})
         self.assertIn("Total do mês: R$ 325,50", out)
 
+    def test_parts_never_pass_the_invoice_of_a_closed_day(self):
+        ledger.append([rec(date(2026, 10, n), f"b{n}", input_text=M) for n in (9, 10, 11)], self.state)
+        self.official("2026-10", {
+            "2026-10-09": [{"sku_id": "F", "cost": 10.0, "credits": 0.0}],
+            "2026-10-10": [{"sku_id": "new", "sku": "gemini 9 surprise", "cost": 10.0, "credits": 0.0}],
+            "2026-10-11": [{"sku_id": "F", "cost": 10.0, "credits": 0.0}, {"sku_id": "Z", "cost": 0.0, "credits": -4.0}]})
+        out = self.go(["month", "2026-10"], date(2026, 10, 24))
+        self.assertIn("Total do mês: R$ 26,00", out)
+        for title in ("Por fonte", "Por origem", "Por modelo"):
+            part = out[out.index(title):].split("\n\n")[0]
+            self.assertIn("R$ 20,00", part)
+            self.assertRegex(part, r"outros +R\$ 6,00")
+
     def test_a_model_uses_its_own_last_closed_days(self):
         self.split_month()
         ctx = cr.Ctx(self.state, date(2026, 10, 24), SKU)

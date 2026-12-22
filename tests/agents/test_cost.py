@@ -112,6 +112,14 @@ def test_refresh_diffing_mtime_and_rollover(tmp_path):
     assert ch["cost_today_brl"] == 0.0
 
 
+def test_new_invoice_recomputes_without_new_usage(tmp_path):
+    seed(tmp_path, DATA)
+    t = tracker(tmp_path)
+    before = t.refresh()["cost_month_brl"]
+    seed(tmp_path, [], {"2026-10-20": [{"sku_id": FLASH_SKU, "cost": 99.0, "credits": 0}]})
+    assert t.refresh()["cost_month_brl"] != before
+
+
 def test_failure_nulls_all_then_recovery_repushes_equal_value(tmp_path):
     seed(tmp_path, [make(1, TODAY, "voice")])
     t = tracker(tmp_path)

@@ -48,7 +48,7 @@ class Ctx:
         first = today - timedelta(days=HISTORY_DAYS)
         self.records, self.skipped = ledger.read(first, today, self.state)
         self.official = off.official_by_day(first, today, self.state, sku_map=sku_map, today=today)
-        self._f = {}
+        self._sku_map, self._f = sku_map, {}
         self._usd = defaultdict(float)  # (day, model) -> list price of the usage records
         for r in self.records:
             self._usd[rec_day(r), model_of(r)] += pricing.list_cost_usd(r, self.prices) or 0.0
@@ -59,7 +59,7 @@ class Ctx:
     def factor(self, month):
         key = (month.year, month.month)
         if key not in self._f:
-            self._f[key] = off.month_factor(month, self.prices, self.official)
+            self._f[key] = off.month_factor(month, self.prices, self.official, self._sku_map)
         return self._f[key]
 
     def _billed(self, day, model):
@@ -70,11 +70,16 @@ class Ctx:
         return o["by_model"].get(model)
 
     def ratio(self, day, model):
-        """BRL billed per USD of our usage records. A closed day: its own invoice, so the parts add up to it.
+        """BRL billed per USD of our usage records. A closed day: its own invoice, so the parts add up to it
+        (a model that the invoice does not name got nothing: its cost, if any, is in `others`).
         An open day: the last closed days with that model (Google reports more voice tokens than it bills)."""
         key = (day, model)
         if key not in self._ratio:
-            days = [day] if self._billed(day, model) is not None else sorted(
+            o = self.official.get(day)
+            if o and o["closed"] and self._billed(day, model) is None:
+                self._ratio[key] = 0.0
+                return 0.0
+            days = [day] if o and o["closed"] else sorted(
                 (d for d in self.official if d < day and self._billed(d, model) is not None), reverse=True)[:RATIO_DAYS]
             self._ratio[key] = (sum(self._billed(d, model) for d in days) / sum(self._usd[d, model] for d in days)
                                 if days else self.factor(day)[0])
@@ -123,8 +128,8 @@ def section(ctx, title, recs, field, others=0.0):
     lines = [f"{title} (fatura nos dias fechados, estimado nos outros):"]
     for k, v, n in breakdown(ctx, recs, field):
         lines.append(f"  {str(k):<18} {brl(v):>14}   {n} chamada{'s' if n != 1 else ''}")
-    if others >= 0.005:
-        lines.append(f"  {'outros':<18} {brl(others):>14}   só na fatura: embeddings, fala gerada e outros modelos")
+    if abs(others) >= 0.005:
+        lines.append(f"  {'outros':<18} {brl(others):>14}   só na fatura, sem registro nosso")
     if len(lines) == 1:
         lines.append("  (nada medido)")
     return lines
@@ -139,8 +144,8 @@ def sections(ctx, recs, others=0.0):
     tally(ctx, recs)
     out = []
     out += section(ctx, "Por fonte", recs, "source", others) + [""]
-    out += section(ctx, "Por origem", recs, "origin") + [""]
-    out += section(ctx, "Por modelo", recs, "model")
+    out += section(ctx, "Por origem", recs, "origin", others) + [""]
+    out += section(ctx, "Por modelo", recs, "model", others)
     return out
 
 
@@ -278,7 +283,7 @@ def cmd_projection(ctx, args):
         usd = pricing.list_cost_usd(r, ctx.prices, day=nxt)
         if usd is not None:
             per_model[model_of(r)] += usd * ctx.ratio(rec_day(r), model_of(r)) / covered[r["source"]]
-            model_days[model_of(r)] = min(covered[r["source"]], model_days.get(model_of(r), 30))
+            model_days[model_of(r)] = max(covered[r["source"]], model_days.get(model_of(r), 0))
     ctx.total(recs)  # registers the unpriced models
     measured, lines = 0.0, []
     for model, day_brl in sorted(per_model.items()):

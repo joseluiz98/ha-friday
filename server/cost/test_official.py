@@ -131,6 +131,10 @@ class OfficialTest(unittest.TestCase):
                 ("Bidi_generate_content audio output token count for gemini-3.8-live", "gemini-3.8-live"),
                 ("Generate content cached input token count gemini 3.8 flash text", "gemini-3.8-flash"),
                 ("Generate content input token count gemini 3.8 flash text flex", "gemini-3.8-flash"),
+                ("Generate content input token count gemini 3.8 flash flex text", "gemini-3.8-flash"),
+                ("Generate_content text input token count gemini 3.8 flash", "gemini-3.8-flash"),
+                ("Generate_content text input token count for gemini 3 flash", "unmapped"),
+                ("Generate content input token count gemini 3.8 flash image", "unmapped"),
                 ("Generate content output token count gemini 3.8 flash tts audio", "unmapped"),
                 ("Generate content output token count gemini 3.6 flash text", "unmapped"),
                 ("EmbedContent input token count for gemini-embedding-2 text", "unmapped"), (None, "unmapped")):

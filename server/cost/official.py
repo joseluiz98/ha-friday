@@ -182,7 +182,8 @@ def load_sku_map(path=SKU_MAP_PATH):
 
 
 # "gemini 3.8 flash text", "gemini 4 live audio", "for gemini-3.8-live"; not "flash tts" or "flash image"
-_SKU_MODEL = re.compile(r"gemini[ -](\d+(?:\.\d+)?)[ -](?:(live)\b|(flash)(?= text\b))")
+_SKU_MODEL = re.compile(r"gemini[ -](\d+(?:\.\d+)?)[ -](?:(live)\b|(flash)(?= text\b|$))")
+_TIER = re.compile(r"\b(?:flex|batch|priority)\b ?")  # the queue, not the model
 MEASURED = ("gemini-3.8-flash",)  # flash models that the usage records cover; every Live model is covered
 
 
@@ -190,7 +191,7 @@ def sku_model(line, sku_map):
     """Model of an invoice line: the map first, then the description, so a new Live model needs no edit."""
     if line.get("sku_id") in sku_map:
         return sku_map[line["sku_id"]]
-    found = _SKU_MODEL.search((line.get("sku") or "").lower())
+    found = _SKU_MODEL.search(_TIER.sub("", (line.get("sku") or "").lower()).strip())
     if found:
         model = f"gemini-{found[1]}-{found[2] or found[3]}"
         if found[2] or model in MEASURED:
@@ -231,12 +232,12 @@ def _prev_month(m):
     return (m.replace(day=1) - timedelta(days=1)).replace(day=1)
 
 
-def _list_usd(line, prices, day):
+def _list_usd(line, prices, day, sku_map):
     """List price of an invoice line, from Google's own token count; None when it has no list price here."""
     text = (line.get("sku") or "").lower()
-    if any(word in text for word in ("flex", "batch", "priority")):  # another price
+    if _TIER.search(text):  # another price
         return None
-    price = pricing.price_for(prices, sku_model({"sku": text}, {}), day)
+    price = pricing.price_for(prices, sku_model(line, sku_map), day)
     kind = next((k for k in ("input", "output") if f"{k} token" in text), None)
     if price is None or kind is None:
         return None
@@ -244,29 +245,30 @@ def _list_usd(line, prices, day):
     return None if unit is None else float(line.get("usage_amount") or 0) * unit / 1_000_000
 
 
-def _factor_for(month, prices, official):
+def _factor_for(month, prices, official, sku_map):
     """BRL paid per USD of list price, from the invoice alone: the usage records can count more than Google bills."""
     brl = usd = 0.0
     for day, o in official.items():
         if (day.year, day.month) != (month.year, month.month) or not o["closed"]:
             continue
         for line in o["lines"]:
-            v = _list_usd(line, prices, day)
+            v = _list_usd(line, prices, day, sku_map)
             if v:
                 brl += net(line)
                 usd += v
     return brl / usd if usd > 0 and brl > 0 else None
 
 
-def month_factor(month, prices, official):
+def month_factor(month, prices, official, sku_map=None):
+    sku_map = load_sku_map() if sku_map is None else sku_map
     month = month.replace(day=1)
-    f = _factor_for(month, prices, official)
+    f = _factor_for(month, prices, official, sku_map)
     if f:
         return f, "oficial do mês"
     m = month
     for _ in range(6):
         m = _prev_month(m)
-        f = _factor_for(m, prices, official)
+        f = _factor_for(m, prices, official, sku_map)
         if f:
             return f, "mês anterior"
     return DEFAULT_FACTOR, "padrão 7,4"
