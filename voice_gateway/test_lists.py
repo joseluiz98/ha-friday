@@ -1,5 +1,7 @@
 """Lists by voice (spec 2026-12-22): matching of list and item names. cd voice_gateway && python3 -m unittest -q test_lists"""
+import asyncio
 import unittest
+from unittest import mock
 
 import lists as ls
 
@@ -71,6 +73,370 @@ class TestLists(unittest.TestCase):
         self.assertEqual(ls.as_items("leite"), ["leite"])
         self.assertEqual(ls.as_items([" leite ", "", None, 3, "pão"]), ["leite", "pão"])
         self.assertEqual(ls.as_items(None), [])
+
+
+class Failure(Exception):
+    def __init__(self, kind):
+        super().__init__(kind)
+        self.kind = kind
+
+
+REFUSED, UNKNOWN = Failure("refused"), Failure("unknown")
+
+
+class FakeClient:
+    """In memory, same methods as ListsClient. fail: {(method, list name or item text): exception}."""
+
+    def __init__(self, **stock):
+        self.stock = {n: [ls.Item(f"{n}{i}", t.lstrip("~"), t.startswith("~")) for i, t in enumerate(v)]
+                      for n, v in stock.items()} or {"Mercado": []}
+        self.fail, self.calls, self.serial = {}, [], 0
+
+    def _check(self, method, key=None):
+        if (method, key) in self.fail:
+            raise self.fail[method, key]
+
+    def _write(self, method, key, *call):
+        self.calls.append((method, *call))
+        self._check(method, key)
+
+    def _find(self, list_id, uid):
+        return next(n for n, i in enumerate(self.stock[list_id]) if i.uid == uid)
+
+    async def lists(self):
+        await asyncio.sleep(0)
+        self._check("lists")
+        return [ls.HouseList(n, n, n == "Mercado") for n in self.stock]
+
+    async def items(self, list_id):
+        await asyncio.sleep(0)
+        self._check("items", list_id)
+        return list(self.stock[list_id])
+
+    async def add(self, list_id, text):
+        self._write("add", text, list_id, text)
+        self.serial += 1
+        self.stock[list_id].append(ls.Item(f"new{self.serial}", text))
+
+    async def set_done(self, list_id, uid, done):
+        n = self._find(list_id, uid)
+        text = self.stock[list_id][n].text
+        self._write("set_done", text, list_id, uid, done)
+        self.stock[list_id][n] = ls.Item(uid, text, done)
+
+    async def remove(self, list_id, uid):
+        n = self._find(list_id, uid)
+        self._write("remove", self.stock[list_id][n].text, list_id, uid)
+        del self.stock[list_id][n]
+
+    async def create(self, name):
+        self._write("create", name, name)
+        self.stock[name] = []
+        return ls.HouseList(name, name)
+
+    def open(self, name):
+        return [i.text for i in self.stock[name] if not i.done]
+
+
+class OpsCase(unittest.IsolatedAsyncioTestCase):
+    def house(self, **stock):
+        self.client = FakeClient(**stock)
+        self.lists = ls.HouseLists(self.client)
+        return self.lists
+
+    async def run_tool(self, tool, **args):
+        return await self.lists.run(tool, args)
+
+    def methods(self):
+        return [c[0] for c in self.client.calls]
+
+
+THINGS = [f"coisa{n:02}" for n in range(21)]
+
+
+class TestRead(OpsCase):
+    async def test_read_parts(self):
+        for count in (0, 1, 5, 6, 10, 11, 21):
+            self.house(Mercado=THINGS[:count])
+            out = await self.run_tool("read_list")
+            self.assertEqual((out["ok"], out["total"], out["remaining"]), (True, count, max(count - 5, 0)))
+            if not count:
+                self.assertNotIn("items", out)
+            heard = out.get("items", [])
+            while out["remaining"]:
+                out = await self.run_tool("read_list", more=True)
+                self.assertLessEqual(len(out["items"]), 5)
+                heard += out["items"]
+            self.assertEqual(heard, THINGS[:count])
+
+    async def test_read_without_more_starts_again(self):
+        self.house(Mercado=THINGS[:7])
+        first = await self.run_tool("read_list")
+        await self.run_tool("read_list", more=True)
+        self.assertEqual(await self.run_tool("read_list", more="true"), first)
+        self.assertEqual((await self.run_tool("read_list", more=True))["items"], THINGS[5:7])
+
+    async def test_item_checked_off_between_parts_skips_nothing(self):
+        self.house(Mercado=THINGS[:7])
+        await self.run_tool("read_list")
+        await self.run_tool("check_off_list_items", items=[THINGS[1]])
+        self.assertEqual((await self.run_tool("read_list", more=True))["items"], THINGS[5:7])
+
+    async def test_done_items_are_not_read(self):
+        self.house(Mercado=["~sal", "arroz"])
+        self.assertEqual(await self.run_tool("read_list"),
+                         {"ok": True, "list": "Mercado", "total": 1, "items": ["arroz"], "remaining": 0})
+
+    async def test_no_list_name_uses_the_default(self):
+        self.house(Jardim=["pá"], Mercado=["sal"])
+        self.assertEqual((await self.run_tool("read_list"))["list"], "Mercado")
+
+
+class TestListProblems(OpsCase):
+    async def test_unknown_list_returns_the_names(self):
+        self.house(Mercado=[], Jardim=[])
+        for tool in ("read_list", "add_to_list", "check_off_list_items"):
+            self.assertEqual(await self.run_tool(tool, list="viagem", items=["sal"]),
+                             {"ok": False, "reason": ls.R_NO_LIST, "lists": ["Mercado", "Jardim"]})
+        self.assertEqual((await self.run_tool("read_list", list=5))["reason"], ls.R_NO_LIST)
+        self.assertEqual(self.client.calls, [])
+
+    async def test_ambiguous_list_returns_the_candidates(self):
+        self.house(**{"Mercado": [], "Ideias de jardim": [], "Ideias de luz": []})
+        self.assertEqual(await self.run_tool("add_to_list", list="ideias", items=["sal"]),
+                         {"ok": False, "reason": ls.R_MANY_LISTS, "lists": ["Ideias de jardim", "Ideias de luz"]})
+        self.assertEqual(self.client.calls, [])
+
+    async def test_no_name_and_no_default(self):
+        self.house(Jardim=[])
+        self.assertEqual(await self.run_tool("read_list"),
+                         {"ok": False, "reason": ls.R_NO_LIST, "lists": ["Jardim"]})
+
+
+class TestAdd(OpsCase):
+    async def test_add(self):
+        self.house()
+        self.assertEqual(await self.run_tool("add_to_list", items=["leite", " pão de LÓ "]),
+                         {"ok": True, "list": "Mercado", "added": ["Leite", "Pão de LÓ"], "total": 2})
+        self.assertEqual(self.client.open("Mercado"), ["Leite", "Pão de LÓ"])
+
+    async def test_add_open_item_is_not_repeated(self):
+        self.house(Mercado=["Pães"])
+        self.assertEqual(await self.run_tool("add_to_list", items=["pão"]),
+                         {"ok": False, "list": "Mercado", "already_there": ["Pães"], "total": 1})
+        out = await self.run_tool("add_to_list", items=["leite", "Leite"])
+        self.assertEqual((out["added"], out["already_there"], out["total"]), (["Leite"], ["Leite"], 2))
+        self.assertEqual(self.methods(), ["add"])
+
+    async def test_items_without_words_are_not_all_the_same(self):
+        self.house(Mercado=["🍞"])
+        out = await self.run_tool("add_to_list", items=["🥛"])
+        self.assertEqual(out["added"], ["🥛"])
+
+    async def test_add_done_item_is_opened_again(self):
+        self.house(Mercado=["~Leite"])
+        out = await self.run_tool("add_to_list", items=["leite"])
+        self.assertEqual((out["ok"], out["added"], out["total"]), (True, ["Leite"], 1))
+        self.assertEqual(self.client.calls, [("set_done", "Mercado", "Mercado0", False)])
+
+    async def test_text_length(self):
+        self.house()
+        out = await self.run_tool("add_to_list", items=["x" * 200, "y" * 201])
+        self.assertEqual((out["ok"], out["added"], out["not_changed"]),
+                         (False, ["X" + "x" * 199], ["y" * 201]))
+        self.assertEqual(self.methods(), ["add"])
+
+    async def test_failed_add_is_not_tried_twice(self):
+        self.house()
+        self.client.fail["add", "Sal"] = UNKNOWN
+        out = await self.run_tool("add_to_list", items=["sal", "sal", "arroz"])
+        self.assertEqual((out["not_known"], out["added"]), (["Sal", "Sal"], ["Arroz"]))
+        self.assertNotIn("reason", out)
+        self.assertEqual(self.methods(), ["add", "add"])
+
+    async def test_add_without_items(self):
+        self.house()
+        for items in (None, [], ["  "], 5):
+            self.assertEqual(await self.run_tool("add_to_list", items=items),
+                             {"ok": False, "reason": ls.R_NO_ITEMS})
+
+
+class TestCheckOff(OpsCase):
+    async def test_check_off_several(self):
+        self.house(Mercado=["Café", "Saco de lixo", "Saco de pão", "~Arroz"])
+        out = await self.run_tool("check_off_list_items", items=["café", "saco", "arroz"])
+        self.assertEqual(out, {"ok": False, "list": "Mercado", "checked_off": ["Café"], "not_found": ["arroz"],
+                               "ambiguous": [{"said": "saco", "candidates": ["Saco de lixo", "Saco de pão"],
+                                              "total": 2}], "remaining": 2})
+
+    async def test_at_most_5_candidates(self):
+        self.house(Mercado=[f"saco {n}" for n in range(7)])
+        entry = (await self.run_tool("check_off_list_items", items="saco"))["ambiguous"][0]
+        self.assertEqual((len(entry["candidates"]), entry["total"]), (5, 7))
+
+    async def test_each_item_is_matched_after_the_ones_before(self):
+        self.house(Mercado=["Saco de lixo", "Saco de pão"])
+        out = await self.run_tool("check_off_list_items", items=["saco de lixo", "saco"])
+        self.assertEqual((out["ok"], out["checked_off"], out["remaining"]),
+                         (True, ["Saco de lixo", "Saco de pão"], 0))
+
+    async def test_check_off_all(self):
+        self.house(Mercado=["a1", "b2", "c3", "~d4"])
+        out = await self.run_tool("check_off_list_items", all=True)
+        self.assertEqual((out["ok"], out["checked_off_count"], out.get("remaining", 0)), (True, 3, 0))
+        self.assertNotIn("checked_off", out)
+        self.assertEqual(self.methods(), ["set_done"] * 3)
+
+    async def test_check_off_without_items(self):
+        self.house(Mercado=["sal"])
+        for args in ({}, {"all": "true"}, {"all": 1}, {"items": []}):
+            self.assertEqual(await self.run_tool("check_off_list_items", **args),
+                             {"ok": False, "reason": ls.R_NO_ITEMS})
+        self.assertEqual(self.client.calls, [])
+
+    async def test_failure_in_the_middle(self):
+        self.house(Mercado=["sal", "arroz", "feijão"])
+        self.client.fail["set_done", "arroz"] = REFUSED
+        self.client.fail["set_done", "feijão"] = UNKNOWN
+        out = await self.run_tool("check_off_list_items", items=["sal", "arroz", "feijão"])
+        self.assertEqual((out["ok"], out["checked_off"], out["not_changed"], out["not_known"]),
+                         (False, ["sal"], ["arroz"], ["feijão"]))
+        self.assertNotIn("reason", out)
+
+
+class TestMove(OpsCase):
+    async def move(self, **args):
+        return await self.run_tool("move_list_items", from_list="mercado", to_list="jardim", **args)
+
+    async def test_move_adds_before_removing(self):
+        self.house(Mercado=["terra", "sal"], Jardim=[])
+        self.assertEqual(await self.move(items=["terra"]),
+                         {"ok": True, "from_list": "Mercado", "to_list": "Jardim", "moved": ["terra"]})
+        self.assertEqual(self.methods(), ["add", "remove"])
+        self.assertEqual((self.client.open("Mercado"), self.client.open("Jardim")), (["sal"], ["terra"]))
+
+    async def test_move_all(self):
+        self.house(Mercado=["terra", "vaso", "~sal"], Jardim=["Vaso"])
+        out = await self.move(all=True)
+        self.assertEqual((out["ok"], out["moved_count"]), (True, 2))
+        self.assertNotIn("moved", out)
+        self.assertEqual((self.client.open("Mercado"), self.client.open("Jardim")), ([], ["Vaso", "terra"]))
+
+    async def test_move_of_an_item_open_there_only_removes(self):
+        self.house(Mercado=["vaso"], Jardim=["Vaso"])
+        self.assertEqual((await self.move(items="vaso"))["moved"], ["vaso"])
+        self.assertEqual(self.methods(), ["remove"])
+
+    async def test_move_opens_a_done_item_there(self):
+        self.house(Mercado=["vaso"], Jardim=["~Vaso"])
+        await self.move(items="vaso")
+        self.assertEqual(self.methods(), ["set_done", "remove"])
+
+    async def test_move_whose_remove_fails(self):
+        for failure in (REFUSED, UNKNOWN):
+            self.house(Mercado=["terra"], Jardim=[])
+            self.client.fail["remove", "terra"] = failure
+            out = await self.move(items=["terra"])
+            self.assertEqual((out["ok"], out["in_both"]), (False, ["terra"]))
+            self.assertNotIn("moved", out)
+            self.assertEqual(self.client.open("Mercado"), ["terra"])
+
+    async def test_move_whose_add_fails_removes_nothing(self):
+        for failure, key in ((REFUSED, "not_changed"), (UNKNOWN, "not_known")):
+            self.house(Mercado=["terra", "Terra"], Jardim=[])
+            self.client.fail["add", "terra"] = failure
+            out = await self.move(all=True)
+            self.assertEqual((out["ok"], out[key], out["moved_count"]), (False, ["terra", "Terra"], 0))
+            self.assertEqual(self.methods(), ["add"])
+
+    async def test_move_to_the_same_list(self):
+        self.house(Mercado=["sal"])
+        out = await self.run_tool("move_list_items", to_list="mercado", items=["sal"])
+        self.assertEqual(out, {"ok": False, "reason": ls.R_SAME_LIST})
+        self.assertEqual(self.client.calls, [])
+
+
+class TestCreate(OpsCase):
+    async def test_create_with_items(self):
+        self.house()
+        self.assertEqual(await self.run_tool("create_list", name=" Viagem ", items=["mala", "mala"]),
+                         {"ok": True, "created": True, "list": "Viagem", "added": ["Mala"],
+                          "already_there": ["Mala"], "total": 1})
+        self.assertEqual(await self.run_tool("create_list", name="Praia"),
+                         {"ok": True, "created": True, "list": "Praia"})
+
+    async def test_create_existing_adds_to_it(self):
+        self.house(**{"Mercado": [], "Lista de viagem": ["Mala"]})
+        out = await self.run_tool("create_list", name="VIAGEM", items=["sunga"])
+        self.assertEqual(out, {"ok": True, "created": False, "list": "Lista de viagem",
+                               "added": ["Sunga"], "total": 2})
+        self.assertEqual(await self.run_tool("create_list", name="viagem"),
+                         {"ok": False, "created": False, "list": "Lista de viagem"})
+        self.assertNotIn("create", self.methods())
+
+    async def test_create_bad_name(self):
+        self.house()
+        for name in ("", "   ", "x" * 41, 5, None):
+            self.assertEqual(await self.run_tool("create_list", name=name),
+                             {"ok": False, "reason": ls.R_BAD_NAME}, name)
+        self.assertEqual(self.client.calls, [])
+        self.assertTrue((await self.run_tool("create_list", name="x" * 40))["created"])
+
+    async def test_create_that_fails(self):
+        for failure, reason in ((REFUSED, ls.R_NOT_CHANGED), (UNKNOWN, ls.R_NOT_KNOWN)):
+            self.house()
+            self.client.fail["create", "Praia"] = failure
+            self.assertEqual(await self.run_tool("create_list", name="Praia", items=["mala"]),
+                             {"ok": False, "reason": reason})
+            self.assertEqual(self.methods(), ["create"])
+
+
+class TestRun(OpsCase):
+    async def test_unreadable_lists(self):
+        self.house()
+        self.client.fail["lists", None] = REFUSED
+        for tool in ls.TOOLS:
+            out = await self.run_tool(tool, name="Praia", to_list="x", items=["sal"])
+            self.assertEqual(out, {"ok": False, "reason": ls.R_UNREADABLE}, tool)
+        self.assertEqual(await self.lists.names(), [])
+
+    async def test_unreadable_items(self):
+        self.house(Mercado=[], Jardim=[])
+        self.client.fail["items", "Jardim"] = UNKNOWN
+        for tool, args in (("read_list", {"list": "jardim"}),
+                           ("move_list_items", {"to_list": "jardim", "items": ["sal"]})):
+            self.assertEqual(await self.run_tool(tool, **args), {"ok": False, "reason": ls.R_UNREADABLE})
+
+    async def test_names(self):
+        self.assertEqual(await self.house(Mercado=[], Jardim=[]).names(), ["Mercado", "Jardim"])
+
+        async def hang():
+            await asyncio.sleep(60)
+
+        self.client.lists = hang
+        with mock.patch.object(ls, "NAMES_TIMEOUT_S", 0.01):
+            self.assertEqual(await self.lists.names(), [])
+
+    async def test_run_never_raises(self):
+        self.house(Mercado=["sal"])
+        for tool in ls.TOOLS:
+            for args in (None, [], {"items": 5}, {"all": "true"}):
+                self.assertIn("ok", await self.lists.run(tool, args))
+        self.assertEqual(self.client.calls, [])
+        self.assertEqual(await self.run_tool("delete_list"), {"ok": False, "reason": ls.R_NOT_KNOWN})
+        self.assertEqual(await self.run_tool("_read_list"), {"ok": False, "reason": ls.R_NOT_KNOWN})
+
+    async def test_cancel_passes_through(self):
+        self.house()
+        self.client.fail["add", "Sal"] = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_tool("add_to_list", items=["sal"])
+
+    async def test_one_operation_at_a_time(self):
+        self.house()
+        a, b = await asyncio.gather(self.run_tool("add_to_list", items=["sal"]),
+                                    self.run_tool("add_to_list", items=["sal"]))
+        self.assertEqual((a["added"], b["already_there"]), (["Sal"], ["Sal"]))
 
 
 if __name__ == "__main__":

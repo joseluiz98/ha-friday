@@ -1,10 +1,27 @@
 """Lists by voice (spec 2026-12-22): match what a person says to a list or item name.
-Text matching only; the Home Assistant client and the operations come in later parts."""
+Text matching and the operations; the Home Assistant calls are in lists_client.py."""
+import asyncio
 import unicodedata
 from dataclasses import dataclass
 from typing import Callable
 
 PART = 5
+CANDIDATES = 5
+ITEM_CHARS = 200
+NAME_CHARS = 40
+NAMES_TIMEOUT_S = 1
+TOOLS = ("read_list", "add_to_list", "check_off_list_items", "move_list_items", "create_list")
+# Any of these in a result means that not all of the request was done.
+PROBLEMS = ("not_found", "ambiguous", "in_both", "not_changed", "not_known")
+
+R_NO_LIST = "nenhuma lista com esse nome"
+R_MANY_LISTS = "mais de uma lista combina com esse nome"
+R_NO_ITEMS = "nenhum item foi informado"
+R_SAME_LIST = "as duas listas são a mesma"
+R_BAD_NAME = "o nome da lista tem de 1 a 40 caracteres"
+R_NOT_CHANGED = "nada mudou: as listas recusaram o pedido"
+R_NOT_KNOWN = "sem resposta das listas: não se sabe se mudou"
+R_UNREADABLE = "não foi possível ler as listas agora"
 
 ARTICLES = {"o", "a", "os", "as", "um", "uma", "de", "da", "do", "das", "dos", "na", "no", "nas", "nos"}
 LIST_WORDS = {"lista", "minha", "nossa", "meu"}
@@ -86,3 +103,228 @@ def as_items(value) -> list[str]:
         return []
     values = value if isinstance(value, (list, tuple)) else [value]
     return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+
+def _key(text: str) -> tuple[str, ...]:
+    """Two texts with the same key are the same item or list."""
+    return _name_words(text) or words(text) or (text.casefold(),)
+
+
+def _item_key(text: str) -> tuple[str, ...]:
+    return words(text) or (text.casefold(),)
+
+
+def _open(items: list[Item]) -> list[Item]:
+    return [i for i in items if not i.done]
+
+
+def _match(said: list[str], there: list[Item]) -> tuple[list[Item], list[str], list[dict]]:
+    """Each text is matched against what the ones before it left: (found, not found, ambiguous)."""
+    left = list(there)
+    found, missing, ambiguous = [], [], []
+    for text in said:
+        item, candidates = pick(text, left, lambda i: i.text)
+        if item:
+            found.append(item)
+            left.remove(item)
+        elif candidates:
+            ambiguous.append({"said": text, "candidates": [c.text for c in candidates[:CANDIDATES]],
+                              "total": len(candidates)})
+        else:
+            missing.append(text)
+    return found, missing, ambiguous
+
+
+def _result(done: bool, **keys) -> dict:
+    ok = done and not any(keys.get(k) for k in PROBLEMS)
+    return {"ok": ok, **{k: v for k, v in keys.items() if v != []}}
+
+
+class _Problem(Exception):
+    """The whole request cannot be done."""
+
+    def __init__(self, reason: str, lists: list[HouseList] | None = None):
+        super().__init__(reason)
+        self.answer = {"ok": False, "reason": reason}
+        if lists is not None:
+            self.answer["lists"] = [x.name for x in lists]
+
+
+class HouseLists:
+    """The list tools of one conversation."""
+
+    def __init__(self, client):
+        self._client = client
+        self._lock = asyncio.Lock()
+        self._read: dict[str, set[str]] = {}  # list id -> uids already read aloud
+
+    async def names(self) -> list[str]:
+        try:
+            return [x.name for x in await asyncio.wait_for(self._client.lists(), NAMES_TIMEOUT_S)]
+        except Exception:
+            return []
+
+    async def run(self, tool: str, args: dict) -> dict:
+        args = args if isinstance(args, dict) else {}
+        async with self._lock:
+            try:
+                if tool not in TOOLS:
+                    raise _Problem(R_NOT_KNOWN)
+                return await getattr(self, f"_{tool}")(args)
+            except _Problem as p:
+                return p.answer
+            except Exception:
+                return {"ok": False, "reason": R_NOT_KNOWN}
+
+    async def _lists(self) -> list[HouseList]:
+        try:
+            return await self._client.lists()
+        except Exception:
+            raise _Problem(R_UNREADABLE) from None
+
+    async def _items(self, house_list: HouseList) -> list[Item]:
+        try:
+            return await self._client.items(house_list.id)
+        except Exception:
+            raise _Problem(R_UNREADABLE) from None
+
+    def _resolve(self, name, lists: list[HouseList]) -> HouseList:
+        if name is not None and not isinstance(name, str):
+            raise _Problem(R_NO_LIST, lists)  # never the default list in place of a bad name
+        found, candidates = find_list(name, lists)
+        if found:
+            return found
+        if candidates:
+            raise _Problem(R_MANY_LISTS, candidates)
+        raise _Problem(R_NO_LIST, lists)
+
+    async def _write(self, call) -> str | None:
+        """None when done, else the result key for what was not."""
+        try:
+            await call
+        except Exception as e:
+            return "not_changed" if getattr(e, "kind", "unknown") == "refused" else "not_known"
+        return None
+
+    async def _put(self, list_id: str, text: str, there: list[Item], failed: dict) -> tuple[str, str]:
+        """Make text an open item of the list: (result key, text). Keeps there and failed up to date."""
+        key = _item_key(text)
+        if key in failed:
+            return failed[key], text
+        same = [i for i in there if _item_key(i.text) == key]
+        for item in same:
+            if not item.done:
+                return "already_there", item.text
+        if same:
+            text = same[0].text
+            problem = await self._write(self._client.set_done(list_id, same[0].uid, False))
+        else:
+            problem = await self._write(self._client.add(list_id, text))
+        if problem:
+            failed[key] = problem
+            return problem, text
+        if same:
+            there[there.index(same[0])] = Item(same[0].uid, text)
+        else:
+            there.append(Item("", text))
+        return "added", text
+
+    async def _put_all(self, list_id: str, said: list[str], there: list[Item]) -> dict:
+        out = {"added": [], "already_there": [], "not_changed": [], "not_known": []}
+        failed = {}
+        for text in said:
+            if len(text) > ITEM_CHARS:
+                out["not_changed"].append(text)
+                continue
+            key, text = await self._put(list_id, text[0].upper() + text[1:], there, failed)
+            out[key].append(text)
+        return out
+
+    async def _read_list(self, args: dict) -> dict:
+        target = self._resolve(args.get("list"), await self._lists())
+        there = _open(await self._items(target))
+        read = self._read.get(target.id, set()) if args.get("more") is True else set()
+        unread = [i for i in there if i.uid not in read]
+        part = unread[:PART]
+        self._read[target.id] = read | {i.uid for i in part}
+        return _result(True, list=target.name, total=len(there), items=[i.text for i in part],
+                       remaining=len(unread) - len(part))
+
+    async def _add_to_list(self, args: dict) -> dict:
+        said = as_items(args.get("items"))
+        if not said:
+            raise _Problem(R_NO_ITEMS)
+        target = self._resolve(args.get("list"), await self._lists())
+        there = await self._items(target)
+        out = await self._put_all(target.id, said, there)
+        return _result(bool(out["added"]), list=target.name, **out, total=len(_open(there)))
+
+    async def _check_off_list_items(self, args: dict) -> dict:
+        every = args.get("all") is True
+        said = as_items(args.get("items"))
+        if not (every or said):
+            raise _Problem(R_NO_ITEMS)
+        target = self._resolve(args.get("list"), await self._lists())
+        there = _open(await self._items(target))
+        found, missing, ambiguous = (there, [], []) if every else _match(said, there)
+        out = {"checked_off": [], "not_changed": [], "not_known": []}
+        for item in found:
+            problem = await self._write(self._client.set_done(target.id, item.uid, True))
+            out[problem or "checked_off"].append(item.text)
+        count = len(out["checked_off"])
+        if every:
+            del out["checked_off"]
+            out["checked_off_count"] = count
+        return _result(count > 0, list=target.name, **out, not_found=missing, ambiguous=ambiguous,
+                       remaining=len(there) - count)
+
+    async def _move_list_items(self, args: dict) -> dict:
+        every = args.get("all") is True
+        said = as_items(args.get("items"))
+        if not (every or said):
+            raise _Problem(R_NO_ITEMS)
+        lists = await self._lists()
+        origin = self._resolve(args.get("from_list"), lists)
+        target = self._resolve(args.get("to_list"), lists)
+        if origin.id == target.id:
+            raise _Problem(R_SAME_LIST)
+        here = _open(await self._items(origin))
+        there = await self._items(target)
+        found, missing, ambiguous = (here, [], []) if every else _match(said, here)
+        out = {"moved": [], "in_both": [], "not_changed": [], "not_known": []}
+        failed = {}
+        # The destination is written first: a failure leaves the item in both lists, never in none.
+        for item in found:
+            key, _ = await self._put(target.id, item.text, there, failed)
+            if key in ("added", "already_there"):
+                problem = await self._write(self._client.remove(origin.id, item.uid))
+                key = "in_both" if problem else "moved"
+            out[key].append(item.text)
+        count = len(out["moved"])
+        if every:
+            del out["moved"]
+            out["moved_count"] = count
+        return _result(count > 0, from_list=origin.name, to_list=target.name, **out,
+                       not_found=missing, ambiguous=ambiguous)
+
+    async def _create_list(self, args: dict) -> dict:
+        name = args.get("name")
+        name = name.strip() if isinstance(name, str) else ""
+        if not 0 < len(name) <= NAME_CHARS:
+            raise _Problem(R_BAD_NAME)
+        said = as_items(args.get("items"))
+        lists = await self._lists()
+        target = next((x for x in lists if _key(x.name) == _key(name)), None)
+        created = target is None
+        there = [] if created or not said else await self._items(target)
+        if created:
+            try:
+                target = await self._client.create(name)
+            except Exception as e:
+                refused = getattr(e, "kind", "unknown") == "refused"
+                raise _Problem(R_NOT_CHANGED if refused else R_NOT_KNOWN) from None
+        if not said:
+            return _result(created, created=created, list=target.name)
+        out = await self._put_all(target.id, said, there)
+        return _result(created or bool(out["added"]), created=created, list=target.name, **out,
+                       total=len(_open(there)))
