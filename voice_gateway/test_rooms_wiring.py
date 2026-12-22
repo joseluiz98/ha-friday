@@ -1,6 +1,6 @@
 """The room commands in the voice tools: static checks on bot.py (it cannot be imported in tests) and the pure glue.
 cd voice_gateway && python3 -m unittest -q test_rooms_wiring"""
-import ast, os, unittest
+import ast, asyncio, os, types, unittest
 
 import rooms
 import satelite_modo as sm
@@ -96,6 +96,83 @@ class TestHandlers(unittest.TestCase):
                      "takeover_session.tool(by_room(timer_do_satelite, timer_in_room, remembered=timer_rooms))",
                      "takeover_session.tool(nao_perturbe_tool)", "other_rooms=other_rooms)"):
             self.assertIn(part, text)
+
+
+def handler(name, **env):
+    """One nested handler of bot.py, compiled alone with fakes for what it closes over."""
+    node = next(n for n in ast.walk(ast.parse(source())) if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "bot.py", "exec"), env)
+    return env[name]
+
+
+def call(function, arguments, *more, tool="x"):
+    results = []
+
+    async def result_callback(r):
+        results.append(r)
+
+    params = types.SimpleNamespace(arguments=arguments, function_name=tool, result_callback=result_callback)
+    asyncio.run(function(params, *more))
+    return results
+
+
+class TestHandlerBehaviour(unittest.TestCase):
+    def setUp(self):
+        self.done = []
+        self.deps = types.SimpleNamespace(satelites=SATS)
+
+    def dnd(self, arguments):
+        async def alternar(params):
+            self.done.append("here")
+
+        async def in_rooms(params, deps, sids, ligado):
+            self.done.append((sids, ligado))
+
+        async def set_own(ligado):
+            self.done.append(("own", ligado))
+            return {"mudou": True}
+
+        async def set_others(deps, sids, ligado):
+            self.done.append(("others", sids, ligado))
+            return {"ok": True, "nao_perturbe": ligado}
+
+        fake = types.SimpleNamespace(**{n: getattr(rooms, n) for n in dir(rooms) if not n.startswith("__")})
+        fake.set_do_not_disturb = set_others
+        log = types.SimpleNamespace(info=lambda *a: None)
+        function = handler("nao_perturbe_tool", rooms=fake,
+                           rooms_deps=lambda: self.deps, satelite_id="sat-000001",
+                           comodo="Sala", set_own_dnd=set_own, alternar_nao_perturbe=alternar, dnd_in_rooms=in_rooms,
+                           logger=log, sessao="s")
+        return call(function, arguments)
+
+    def test_whole_house_with_a_wrong_room_changes_nothing(self):
+        for room in ("cozinha", "varanda"):
+            self.done.clear()
+            results = self.dnd({"ligado": True, "casa_toda": True, "comodo": room})
+            self.assertEqual(results, [{"ok": False, "erro": "nenhum cômodo com esse nome",
+                                        "comodos": ["Escritório", "Sala"]}], room)
+            self.assertEqual(self.done, [])
+
+    def test_whole_house_wins_over_a_valid_room(self):
+        results = self.dnd({"ligado": True, "casa_toda": True, "comodo": "escritório"})
+        self.assertEqual(self.done, [("own", True), ("others", ["sat-000002"], True)])
+        self.assertEqual(results, [{"ok": True, "nao_perturbe": True, "mudou": ["Sala"]}])
+
+    def test_do_not_disturb_goes_where_it_is_asked(self):
+        self.dnd({"ligado": True})
+        self.dnd({"ligado": False, "comodo": "escritório"})
+        self.assertEqual(self.done, ["here", (["sat-000002"], False)])
+
+    def test_invalid_arguments_in_another_room_name_the_room(self):
+        def refuse(*a):
+            raise ValueError("inválido")
+
+        log = types.SimpleNamespace(info=lambda *a: None)
+        fake_sm = types.SimpleNamespace(args_volume=refuse, args_do_timer=refuse)
+        for name, key in (("volume_in_room", "aplicado"), ("timer_in_room", "ok")):
+            function = handler(name, rooms=rooms, sm=fake_sm, logger=log, sessao="s")
+            self.assertEqual(call(function, {}, self.deps, "sat-000002"),
+                             [{key: False, "erro": "inválido", "comodo": "Escritório"}], name)
 
 
 class TestGlue(unittest.TestCase):

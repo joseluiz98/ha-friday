@@ -95,6 +95,52 @@ class TestFindRoom(unittest.TestCase):
         self.assertEqual(rooms.other_rooms(SATS, None), ["Escritório", "Quarto", "Sala"])
 
 
+class TestRoute(unittest.TestCase):
+    """The satellite a call goes to; None is the own room."""
+
+    def setUp(self):
+        self.built = 0
+        self.memory = rooms.TimerRooms()
+        self.memory.remember({"timer": {"id": "t000001"}}, "sat-000002")
+        self.memory.remember({"timer": {"id": "t000009"}}, "sat-000009")  # left the registry
+
+    def make_deps(self):
+        self.built += 1
+        return Deps()
+
+    def route(self, args, remembered=None):
+        return rooms.route(args, "sat-000001", self.make_deps, remembered)
+
+    def test_a_named_room_is_the_other_one(self):
+        deps, sid = self.route({"comodo": "no escritório"})
+        self.assertEqual(sid, "sat-000002")
+        self.assertIs(deps.satelites, SATS)
+
+    def test_the_own_room_by_name(self):
+        self.assertIsNone(self.route({"comodo": "na sala"})[1])
+
+    def test_a_room_that_does_not_match(self):
+        with self.assertRaises(rooms.RoomError):
+            self.route({"comodo": "cozinha"}, self.memory)
+
+    def test_the_name_wins_over_the_remembered_timer(self):
+        self.assertIsNone(self.route({"comodo": "sala", "id": "t000001"}, self.memory)[1])
+        self.assertEqual(self.route({"comodo": "quarto", "id": "t000001"}, self.memory)[1], "sat-000003")
+
+    def test_a_remembered_timer_keeps_its_room(self):
+        for args in ({"id": "t000001"}, {"id": "t000001", "comodo": ""}):
+            self.assertEqual(self.route(args, self.memory)[1], "sat-000002", args)
+
+    def test_a_remembered_satellite_that_left_is_the_own_room(self):
+        self.assertIsNone(self.route({"id": "t000009"}, self.memory)[1])
+
+    def test_no_room_and_no_remembered_id_reads_nothing(self):
+        for args, remembered in (({}, None), ({"comodo": ""}, None), ({"id": "t000001"}, None),
+                                 ({"id": "t999999"}, self.memory), ({"numero": 5}, self.memory)):
+            self.assertEqual(self.route(args, remembered), (None, None), args)
+        self.assertEqual(self.built, 0)
+
+
 class TestSendCommand(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.deps = Deps()

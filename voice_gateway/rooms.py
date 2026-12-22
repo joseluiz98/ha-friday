@@ -59,6 +59,19 @@ def other_room(name, satellites: dict, own: str | None, required: bool = False) 
     return None if sid == own else sid
 
 
+def route(args: dict, own: str | None, make_deps, remembered=None):
+    """(deps, satellite) for a call; satellite None is the own room. A call with neither a room nor a remembered
+    timer id does not call make_deps. Raises RoomError."""
+    name, timer_id = args.get("comodo"), args.get("id")
+    if name:
+        deps = make_deps()
+        return deps, other_room(name, deps.satelites, own)
+    if remembered and remembered.knows(timer_id):
+        deps = make_deps()
+        return deps, remembered.sid_for(timer_id, deps.satelites)
+    return None, None
+
+
 def without_room(args: dict) -> dict:
     return {k: v for k, v in args.items() if k != "comodo"}
 

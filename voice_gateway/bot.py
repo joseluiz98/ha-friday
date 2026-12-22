@@ -1859,7 +1859,7 @@ async def bot(runner_args: RunnerArguments):
             try:
                 command = dict(sm.args_volume(rooms.without_room(params.arguments)), acao="volume")
             except ValueError as e:
-                r = {"aplicado": False, "erro": str(e)}
+                r = rooms.in_room({"aplicado": False, "erro": str(e)}, deps.satelites, sid)
             else:
                 answer = await rooms.send_command(deps, sid, command)
                 r = rooms.in_room(sm.resultado_volume(answer), deps.satelites, sid)
@@ -1884,7 +1884,7 @@ async def bot(runner_args: RunnerArguments):
             try:
                 command = sm.args_do_timer(params.function_name, rooms.without_room(params.arguments))
             except ValueError as e:
-                r = {"ok": False, "erro": str(e)}
+                r = rooms.in_room({"ok": False, "erro": str(e)}, deps.satelites, sid)
             else:
                 r = rooms.in_room(sm.resultado_timer(await rooms.send_command(deps, sid, command)), deps.satelites, sid)
                 timer_rooms.remember(r, sid)
@@ -1918,23 +1918,19 @@ async def bot(runner_args: RunnerArguments):
         logger.info(f"[{sessao}] parar_timers {a} -> {r}")
         await params.result_callback(r)
 
+    def rooms_deps():
+        return DepsAnuncio(REGISTRO_SATELITES.current())
+
     def by_room(here, there, error_key="ok", remembered=None):
         """`comodo` de outro satélite vai a `there`; sem ele, ou o daqui, segue `here`."""
         async def handler(params: FunctionCallParams):
-            name, tid = params.arguments.get("comodo"), params.arguments.get("id")
-            deps = sid = None
-            if name:
-                deps = DepsAnuncio(REGISTRO_SATELITES.current())
-                try:
-                    sid = rooms.other_room(name, deps.satelites, satelite_id)
-                except rooms.RoomError as e:
-                    r = rooms.room_error(e, error_key)
-                    logger.info(f"[{sessao}] {params.function_name} sat=None -> {r}")
-                    await params.result_callback(r)
-                    return
-            elif remembered and remembered.knows(tid):
-                deps = DepsAnuncio(REGISTRO_SATELITES.current())
-                sid = remembered.sid_for(tid, deps.satelites)
+            try:
+                deps, sid = rooms.route(params.arguments, satelite_id, rooms_deps, remembered)
+            except rooms.RoomError as e:
+                r = rooms.room_error(e, error_key)
+                logger.info(f"[{sessao}] {params.function_name} sat=None -> {r}")
+                await params.result_callback(r)
+                return
             if sid:
                 await there(params, deps, sid)
             else:
@@ -1951,12 +1947,20 @@ async def bot(runner_args: RunnerArguments):
 
     async def nao_perturbe_tool(params: FunctionCallParams):
         ligado = bool(params.arguments.get("ligado"))
-        if params.arguments.get("casa_toda") is not True:
-            async def there(p, deps, sid):
-                await dnd_in_rooms(p, deps, [sid], ligado)
-            await by_room(alternar_nao_perturbe, there)(params)
+        try:  # a wrong room changes nothing, whole house included
+            deps, sid = rooms.route(params.arguments, satelite_id, rooms_deps)
+        except rooms.RoomError as e:
+            r = rooms.room_error(e)
+            logger.info(f"[{sessao}] {params.function_name} sat=None -> {r}")
+            await params.result_callback(r)
             return
-        deps = DepsAnuncio(REGISTRO_SATELITES.current())
+        if params.arguments.get("casa_toda") is not True:
+            if sid:
+                await dnd_in_rooms(params, deps, [sid], ligado)
+            else:
+                await alternar_nao_perturbe(params)
+            return
+        deps = deps or rooms_deps()
 
         async def work():
             own = await set_own_dnd(ligado)
