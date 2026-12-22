@@ -136,7 +136,7 @@ def music_fact(player, estado) -> str:
 
 
 def contexto_satelite(sid: str, comodo_: str = None, nao_perturbe_: bool = False, music_fact: str = "",
-                      alarmes_fact: str = "") -> str:
+                      alarmes_fact: str = "", other_rooms=()) -> str:
     # Informação, não ordem (regra de autonomia da Friday): ela decide como lidar.
     onde = f"Este satélite fica no cômodo {comodo_} da casa. " if comodo_ else ""
     return (f"Esta conversa vem do satélite de voz {sid}, um alto-falante com microfone num cômodo da casa. "
@@ -151,7 +151,18 @@ def contexto_satelite(sid: str, comodo_: str = None, nao_perturbe_: bool = False
             + f"O não perturbe deste satélite está {'ligado' if nao_perturbe_ else 'desligado'}. "
             + FATO_APRENDIZAGEM
             + (" " + music_fact if music_fact else "")
-            + (" " + alarmes_fact if alarmes_fact else ""))
+            + (" " + alarmes_fact if alarmes_fact else "")
+            + (f" Você também está em outros cômodos: {', '.join(other_rooms)}. "
+               "Volume, timers, não perturbe e recados podem valer para eles." if other_rooms else ""))
+
+
+# Commands for another room (spec 2026-12-22).
+P_COMODO = "Cômodo, quando o pedido cita outro; sem ele, vale aqui."
+P_CASA_TODA = "true vale para a casa toda."
+D_SAY_IN_ROOM = ("Fala um recado em voz alta em outro cômodo da casa, uma vez, agora. O resultado diz se tocou; com o não "
+                 "perturbe ligado lá, o recado não toca.")
+P_ROOM = "Cômodo onde o recado toca."
+P_MESSAGE = "O recado, como a pessoa de lá vai ouvir."
 
 
 def pedido_com_origem(pedido: str, sid: str) -> str:
