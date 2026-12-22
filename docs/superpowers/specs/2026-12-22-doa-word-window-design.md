@@ -84,10 +84,12 @@ No change in the registers, in the 90 s ceiling, in the release or in the fallba
 - The re-aim after her answer goes out (`Reaponta`, cause `follow_up`). It listens when the caller is quiet, so it follows the TV (F9).
 - In its place, the satellite releases the lock when the person who opened the conversation speaks from another place. The board then follows the speech, as with no lock.
 - Release and not re-aim (owner, 22/12): a wrong release gives the state of most conversations today. A wrong re-aim locks on the TV.
-- The server tells who speaks. A new message `caller_voice` goes out only for a follow-up turn of the caller: the same person as the best window of the
-  first turn, or a match with the conversation anchor. The verdict `accepted` is not enough: it also goes out for a second known voice, on a fail open and on a
-  first turn that matched nobody.
-- Another known voice in the background never releases the beam (owner question, 22/12). If the first turn identified nobody, the beam does not release.
+- The server tells who speaks. A new message `caller_voice` goes out only for a follow-up turn when all are true (owner, 22/12): the first turn identified an
+  enrolled person; a window of this turn is the same person; its score is 0.05 or more over the gate threshold.
+- Two enrolments of one satellite with cosine 0.70 or more are one person for this rule. The living room has two of the owner (0.84), kept on purpose for a
+  second chance to match. Different people reached 0.57 at most (58 people of a corpus). The scores and what VoiceAnchor accepts do not change.
+- On the records of the current model this rule releases for 13 of 16 turns of the caller and for 1 of 9 turns of the TV (small, in sample).
+- No release for another known voice, for a match with the conversation anchor only, for a learned voice, or when the first turn identified nobody.
 - The message has the turn id. The satellite judges that turn and no other.
 - The satellite looks at the readings of that turn: its last 3 s, without the pause that ended it. It releases only if all are true:
   5 readings or more; 1.0 s or more between the first and the last; resultant length 0.8 or more; the mean is more than 45° from the beam;
@@ -95,8 +97,8 @@ No change in the registers, in the 90 s ceiling, in the release or in the fallba
 - If the turn is still open and has too few readings, the satellite looks one more time when the turn ends.
 - "Friday" said over her answer moves the beam, as today. If the beam was released in this conversation, "Friday" locks it again on the new place.
 - A new lock after a release starts the lock data of the summary again. The line `turn_direction` keeps the release.
-- This part protects the beam, not the conversation. The words of a second known voice still reach the assistant as a turn, as today. In December the best
-  match of 48 of 113 identified follow-up turns was not the person of the first turn (11 of 25 with the current model; not checked by ear).
+- This part protects the beam, not the conversation. The words of a second known voice still reach the assistant as a turn, as today. In December almost half of
+  the follow-up turns changed the person name. The cause was the two enrolments of the same person, not a second person.
 - Limits: the turn said during the move still uses the old beam. Turns under 1.5 s have no identity, so they never release.
   With a loud TV the direction can be the TV while the caller speaks from the beam. Then the lock is lost without need.
 - An old server sends no `caller_voice`: the lock stays. An old satellite ignores the message.

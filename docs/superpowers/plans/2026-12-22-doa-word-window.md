@@ -262,29 +262,35 @@ class TestLeitor(unittest.TestCase):
 
 ### Task 4: `caller_voice`, the voice of who opened the conversation (voice gateway and message)
 
+Runs after Task 10 (identity).
+
 **Files:** Modify `voice_gateway/voice_gate.py`, `voice_gateway/satelite_modo.py`, `voice_gateway/bot.py`, `satellite/program/conexao.py`, `docs/protocol.md`; Test `voice_gateway/test_voice_gate.py`, `voice_gateway/test_satelite_modo.py`, `satellite/program/test_conexao.py`.
 
-**Interfaces (produces):**
-- `sm.msg_caller_voice(turn_id: int, turn_ended: bool) -> dict` returns `{"evento": "caller_voice", "turn_id": int, "turn_ended": bool}`.
+**Interfaces:**
+- Consumes: the answer of `score` has `identity: str | None` (Task 10). An old agent does not send it: `None`.
+- Produces: `sm.msg_caller_voice(turn_id: int, turn_ended: bool) -> dict` returns `{"evento": "caller_voice", "turn_id": int, "turn_ended": bool}`.
 - `PortaoDeVoz(..., voz_de_quem_chamou=None)`: `async voz_de_quem_chamou(turn_id: int, turn_ended: bool)`.
-- `PortaoDeVoz._e_quem_chamou(self, t) -> bool`.
+- `_Turno.identidades: dict[int, str]` (window index → identity, only when it is a non-empty str) and `_Turno.avisou_quem_chamou: bool`.
+- `PortaoDeVoz._quem_abriu(self) -> str | None` and `PortaoDeVoz._e_quem_abriu(self, t, i: int) -> bool`.
 - Satellite: `traduzir_rtvi` returns `("caller_voice", {"turn_id": int, "turn_ended": bool})`, or `None` when `turn_id` is not an int of 1 or more (a bool is not an int here). `turn_ended` is `True` only for the JSON value `true`.
 
-Rules:
-- The caller is the person of the best accepted window of the first turn (`self._turno1`): the highest score among its windows with `score >= threshold` and a person that is not `REFERENCIA`. `None` if there is none.
-- `_e_quem_chamou(t)`: false for the first turn. For a follow-up, take the window that opened it (`t.d._ultima`). True if its person is `REFERENCIA` (it matched the first turn), or is the caller. False if not, also when the first turn identified nobody or was reset.
-- The message goes out once for a turn, at the `iniciar` action, only when `t.d.registro()["action"] == "forwarded"`, `sem_audio` is false, `t.sem_aviso` is false, `t.pi_turno` is an int, and `_e_quem_chamou(t)`.
-- It goes out after the verdict message and in the background, like the verdict. An exception is logged and never breaks the turn.
-- `bot.py` sends it with `avisar_pi`. The messages `voice_gate`, the call to `sessao_turnos.on_gate` and what reaches Gemini do not change.
+Rules (owner, 22/12):
+- `_quem_abriu()`: the identity of the best window of the first turn (`self._turno1`): the highest score among its windows with `score >= threshold` and an identity. `None` if there is none.
+- `_e_quem_abriu(t, i)`: true only if `t` is not the first turn, `_quem_abriu()` is not `None`, window `i` is in the record of the turn, its identity is the same, and its score is `>= t.limiar + MARGEM_REFINO` (0.05).
+- A match with the conversation anchor (`REFERENCIA`) or with a learned voice has no identity: it never sends the message. The turn itself goes on as today.
+- The check runs in `_pontuar_depois`, after `_executar` of the verdict, under the same lock. The message goes out one time for a turn, for the first window that passes, only when `t.sem_aviso` is false and `t.pi_turno` is an int of 1 or more. `turn_ended` is `t.pi_parou`.
+- It goes out in the background, like the verdict. An exception is logged and never breaks the turn.
+- `bot.py` sends it with `avisar_pi`. The message `voice_gate`, the call to `sessao_turnos.on_gate`, the turn record, the profile growth and what reaches Gemini do not change.
 - `docs/protocol.md`, section "Turn protocol", list "Gateway to satellite": the message, its fields, when it goes out, and that an old satellite ignores it. This file is the only place for the format.
 
 - [ ] **Step 1: Write the failing tests**
-  - `test_voice_gate.py`: `montar` gets `voz_de_quem_chamou` (default: appends `(turn_id, turn_ended)` to `self.de_quem_chamou`) and a `turno_da_pi` that gives ids. The first turn is accepted as person `ana` unless the case says so. Cases for the follow-up: `ana` → one message with `False`; `ana`, verdict after the Stop of the Pi → `True`; **`bruno`, also enrolled → none**; the conversation reference → one message; first turn with nobody, follow-up of `ana` → none; first turn with windows of `ana` 0.40 and `bruno` 0.60 → the caller is `bruno`; the first window refused and the second accepted as `ana` → one message; the first turn itself → none; fail open → none; short → none; dropped → none; `reset_turn` before the verdict → none; no turn id → none; a callback that raises does not stop the audio.
+  - `test_voice_gate.py`: `montar` gets `voz_de_quem_chamou` (default: appends `(turn_id, turn_ended)` to `self.de_quem_abriu`) and a `turno_da_pi` that gives ids. The fake score answer can carry `identity`. Threshold 0.25; the first turn is `ana` (identity `ana`, 0.60) unless the case says so. Cases for the follow-up: `ana` 0.40 → one message with `False`; the verdict after the Stop of the Pi → `True`; person `ana_2` with identity `ana` → one message; `ana` 0.29 → none, and the turn is still accepted; `ana` 0.30 → one message; window 0 at 0.27 and window 1 at 0.40 → one message; two windows at 0.40 → one message; `bruno` 0.60 → none; the conversation anchor → none, and the turn is still accepted; first turn with nobody → none; first turn with windows `ana` 0.40 and `bruno` 0.60 → the caller is `bruno`; the first turn itself → none; no `identity` in the answer → none; fail open → none; short → none; dropped → none; `reset_turn` before the verdict → none; no turn id → none; a callback that raises does not stop the audio.
+  - The records of the turns (`self.registros`) are equal with and without `identity` in the answer.
   - `test_satelite_modo.py`: `self.assertEqual(sm.msg_caller_voice(3, True), {"evento": "caller_voice", "turn_id": 3, "turn_ended": True})`.
   - `test_conexao.py`: `turn_ended` `true`, `false`, absent and `"yes"` → `True, False, False, False`; `turn_id` absent, `0`, `"3"` and `true` → `None`.
 - [ ] **Step 2: Run them.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the voice gateway command above and `test_conexao`. Expected: OK.
+- [ ] **Step 4: Run** the voice gateway command above. `test_conexao` needs `aiohttp` and `av`: run it in the same container, with `-v $HOME/ha-friday-doa/satellite/program:/p -w /p`. Expected: OK, and not skipped.
 - [ ] **Step 5: Commit** `feat(voice): tell the satellite when the caller of the conversation speaks again`
 
 ### Task 5: Release when the caller speaks from another place
@@ -409,10 +415,11 @@ Setup of each scenario:
 | 25 | After a release, the conversation closes and a new word comes from the sofa | locked 178, clean summary |
 | 26 | Another known voice speaks a full turn from the corridor (verdict `accepted`, no `caller_voice`) | locked 178 |
 | 27 | The caller (energy 1.0) and another person in the corridor (energy 1.0) speak at once, alternating; `caller_voice` | locked, `scattered` or `mixed` |
+| 30 | A caller with no enrolment, accepted by the conversation anchor, moves (no `caller_voice`) | locked |
 | 28 | After 26, the caller speaks from the sofa | locked, `near`: the turn of the other voice does not count |
 | 29 | Follow-up closed by the 2.0 s fallback with the TV in the pause; the caller moved | released |
 
-- [ ] **Step 2: Run it.** Expected: 29 scenarios OK in less than 60 s. Each scenario also checks that the last board state is coherent: locked = `ONOFF 1`, `OP_R 7 0`, `OP_L 6 0`; released = `ONOFF 0`, `OP_R 7 3`, `OP_L 8 0`.
+- [ ] **Step 2: Run it.** Expected: 30 scenarios OK in less than 60 s. Each scenario also checks that the last board state is coherent: locked = `ONOFF 1`, `OP_R 7 0`, `OP_L 6 0`; released = `ONOFF 0`, `OP_R 7 3`, `OP_L 8 0`.
 - [ ] **Step 3: Prove that the bench can fail.** Set `doa.SOLTA_GRAUS = 200` by hand: scenarios 13, 14, 15, 18, 20, 21, 29 fail, and 22 and 25 can fail. Set `PALAVRA_ANTES_S = 3.0`: scenarios 3 and 4 fail, and 2 can fail. Put the values back. Report both results.
 - [ ] **Step 4: Run the full satellite set.** Expected: OK.
 - [ ] **Step 5: Commit** `test(satellite): desk bench of the beam lock on the real program`
@@ -426,7 +433,7 @@ Setup of each scenario:
 - [ ] **Step 1: Invoke the skill `writing-friday-how-it-works` with the Skill tool** and follow it.
 - [ ] **Step 2: Update the pages.** One fact in one place:
   - `direction-of-arrival.md` holds the mechanism. Keep the section numbers (`satellite-settings.md` links to §6). Names (reading, wake direction, release, re-aim), §1, §2 (release `caller_moved`), §3 (samples from the word window), §5 (title "Release when the caller moves"; the re-aim after her answer is out; "Friday" over her answer still moves the beam), §8 (log fields, `turn_direction`), §9 (remove item 2: the word is 2 polls wide at 6 Hz; check each "(§9, item N)"). Give the numbers of the spec with device, period and limits.
-  - `voice-turns-and-identity.md` §3: who counts as the caller for `caller_voice`, in 2–4 lines, with links to `docs/protocol.md` (format) and to the direction page (what the satellite does). Say that a second known voice still reaches the assistant as a turn, as before.
+  - `voice-turns-and-identity.md` §3: the identity (two enrolments of one person stay on purpose; 0.70; what it does not change) and who counts as the caller for `caller_voice`, with links to `docs/protocol.md` (format) and to the direction page (what the satellite does). §3.1: the conversation anchor comes from the first turn, not from the wake word alone, and a caller with only the anchor goes on with the conversation but does not release the beam. Say that a second known voice still reaches the assistant as a turn, as before.
   - Evolution: what shipped; what stays deferred (lock on θL, TV sector); what is open (two fixed beams at idle, re-aim on a confirmed voice).
   - The feature has no owner-given name: do not invent one.
   - Research `README.md`: index of the files and a link to the page.
@@ -453,3 +460,26 @@ A desk check here is the classic one: a reader follows the real code by hand, wi
   **Pass: 4 or more of the 6 defects, and 1 false alarm or less in the 8 inputs on the correct code.** If Haiku fails, do it one time with Sonnet. If Sonnet fails too, there is no rule: say so.
   These limits are our choice. No paper gives them.
 - [ ] **Step 7: Report to the owner** with the count, the cost in tokens and what the check found that tests and reviews did not. Only after his decision, write the synthesis in the process of the repo.
+
+### Task 10: One identity for the enrolments of the same person (server agent; runs before Task 4)
+
+Owner, 22/12: two enrolments of the same person stay as they are, on purpose: each one gives its own score, and the best one wins. Only the answer to "who is it?" is joined.
+
+**Files:** Modify `agents/server/friday_server_agent/speaker_gate.py`; Test the test file of this module in `tests/agents/`.
+
+**Interfaces (produces):**
+
+```python
+SAME_PERSON_COS = 0.70   # two guided enrolments of one satellite at or over this are one person (owner, 22/12)
+def identities(profiles: dict[str, dict]) -> dict[str, str]   # profile name -> identity
+```
+
+- `identities`: profiles whose `vector` has cosine `>= SAME_PERSON_COS` are in one group; groups join through a common member; the identity is the first name of the group in alphabetical order. A profile alone has its own name. Vectors of different length never join. It compares the enrolment (`vector`), not the growth (`online`).
+- `score` adds `"identity"` to its answer: the identity of `best` when `best` is an enrolled profile and `person` is not `REFERENCE_PERSON`; if not, `None`. Without the model the answer stays `{"available": False}`.
+- `scores`, `best`, `score`, `person`, `threshold`, `vector`, `refine`, the growth, the learned voices, the files and the notices do not change. Nothing is written to disk.
+
+- [ ] **Step 1: Write the failing tests:** two profiles at cosine 0.84 → one identity, the first name in order; at 0.69 → two; exactly 0.70 → one; A–B 0.8 and B–C 0.8 with A–C 0.5 → one group; different lengths → two; one profile → its name; none → `{}`. `score`: `best` is the second enrolment → `person` is that name and `identity` is the group; a learned voice wins → `identity` is `None`; accepted by the reference → `None`; the other fields are equal to the answer before the change.
+- [ ] **Step 2: Run them.** Expected: FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** `FRIDAY_TEST_DIR=ha-friday-doa-agents bash scripts/test.sh tests/agents`. Expected: OK.
+- [ ] **Step 5: Commit** `feat(agent): one identity for the enrolments of the same person`
