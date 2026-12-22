@@ -5,6 +5,7 @@ import pathlib
 import subprocess
 import sys
 from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -21,7 +22,7 @@ WEBHOOK = "http://127.0.0.1:7860/reminder"
 
 def _job(**kw):
     args = dict(name="Mamão", message="comprar mamão", at="2026-12-10T09:00:00", cron=None,
-                telegram_chat="123", now=NOW)
+                telegram_chat="123", now=NOW, origin="telegram")
     args.update(kw)
     return criar.build_job(**args)
 
@@ -36,6 +37,44 @@ def test_one_shot_shape():
     assert job["payload"]["toolsAllow"] == criar.REMINDER_TOOLS
     assert job["payload"]["message"].endswith("comprar mamão")
     assert job["payload"]["message"].startswith(criar.PREAMBLE)
+
+
+def test_reminder_carries_the_satellite_that_was_asked():
+    hook = _job(origin="sat-0a1b2c")["delivery"]["completionDestination"]
+    assert hook == {"mode": "webhook", "to": "http://127.0.0.1:7860/reminder?satellite=sat-0a1b2c"}
+
+
+def test_reminder_with_a_satellite_is_still_listed_as_a_reminder():
+    assert criar._is_reminder(_job(origin="sat-0a1b2c"))
+
+
+def test_the_bot_reads_the_parameter_the_job_carries():
+    """The skill and the bot ship as two components: the name of the parameter must be the same in both."""
+    url = urlsplit(_job(origin="sat-0a1b2c")["delivery"]["completionDestination"]["to"])
+    (param,) = parse_qs(url.query)
+    bot = (ROOT / "voice_gateway/bot.py").read_text(encoding="utf-8")
+    route = bot.split(f'@app.post("{url.path}")', 1)[1].split("@app.", 1)[0]
+    assert f'asked_on=request.query_params.get("{param}")' in route
+
+
+def test_reminder_from_telegram_carries_no_satellite():
+    assert _job(origin="telegram")["delivery"]["completionDestination"]["to"] == WEBHOOK
+
+
+@pytest.mark.parametrize("origin", ["", "sala", "sat-", "sat-0a1b2c\n", "sat-0a1b2c&x=1", "SAT-0A1B2C", None])
+def test_unknown_origin_refused(origin):
+    with pytest.raises(ValueError, match="--from"):
+        _job(origin=origin)
+
+
+def test_main_create_without_origin_makes_no_job(capsys):
+    def fake(method, params):
+        raise AssertionError("must not call the gateway")
+
+    argv = ["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "m"]
+    assert criar.main(argv, call=fake, telegram_chat="123") == 2
+    err = capsys.readouterr().err
+    assert "error:" in err and "--from" in err and "telegram" in err and "satélite de voz sat-" in err
 
 
 def test_cron_shape():
@@ -91,17 +130,19 @@ def test_main_create_calls_cron_add_once(capsys):
         calls.append((method, params))
         return {"id": "abc"}
 
-    rc = criar.main(["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "m"],
-                    call=fake, telegram_chat="123")
+    rc = criar.main(["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "m",
+                     "--from", "sat-0a1b2c"], call=fake, telegram_chat="123")
     assert rc == 0
     assert len(calls) == 1 and calls[0][0] == "cron.add"
     assert calls[0][1]["delivery"]["to"] == "123"
+    assert calls[0][1]["delivery"]["completionDestination"]["to"].endswith("/reminder?satellite=sat-0a1b2c")
     assert capsys.readouterr().out.strip() == "created abc"
 
 
 @pytest.mark.parametrize("argv", [
-    ["create", "--name", "x", "--at", "2020-01-01T10:00:00", "--message", "m"],
-    ["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "m", "--tools-extra", "message"],
+    ["create", "--name", "x", "--at", "2020-01-01T10:00:00", "--message", "m", "--from", "telegram"],
+    ["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "m", "--from", "telegram",
+     "--tools-extra", "message"],
 ])
 def test_main_refusal_makes_no_gateway_call(argv, capsys):
     calls = []
@@ -165,7 +206,7 @@ def test_main_returns_2_on_refusal(capsys):
     def fake(method, params):
         raise AssertionError("must not call the gateway")
 
-    rc = criar.main(["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "   "],
+    rc = criar.main(["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "   ", "--from", "telegram"],
                     call=fake, telegram_chat="123")
     assert rc == 2
     assert "error:" in capsys.readouterr().err

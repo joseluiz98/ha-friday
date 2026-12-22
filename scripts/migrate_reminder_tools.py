@@ -7,7 +7,7 @@ Runs inside the friday container, once, at deploy:
 Dry-run by default: prints the plan and changes nothing. With --apply, runs `openclaw cron edit <id> --tools ...`
 for each job that changes and prints `ok <id>` or `FAIL <id>`. Exit 1 if any edit failed.
 
-Rules: a job is a reminder iff its completionDestination.to ends with `/reminder`. A `["*"]` wildcard becomes the
+Rules: a job is a reminder iff its completionDestination.to goes to `/reminder`. A `["*"]` wildcard becomes the
 curated REMINDER_TOOLS list; an explicit list containing `message` loses only `message` (order kept); anything else
 is left alone.
 """
@@ -27,12 +27,7 @@ _criar = importlib.util.module_from_spec(_spec)
 sys.dont_write_bytecode = True  # no __pycache__ inside the skill folder
 _spec.loader.exec_module(_criar)
 REMINDER_TOOLS: list[str] = _criar.REMINDER_TOOLS
-
-
-def _is_reminder(job: dict) -> bool:
-    delivery = job.get("delivery") or {}
-    destination = delivery.get("completionDestination") or {}
-    return str(destination.get("to") or "").endswith("/reminder")
+_is_reminder = _criar._is_reminder
 
 
 def _target(tools: list[str]) -> list[str] | None:

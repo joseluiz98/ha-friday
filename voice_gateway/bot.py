@@ -837,7 +837,8 @@ def registrar_rotas(app):
     async def rota_reminder(request: Request):
         """Conclusão de um lembrete do agendador do OpenClaw (delivery.completionDestination webhook). O OpenClaw
         espera no máximo 10 s: responde já e toca no satélite em segundo plano. Sem Telegram aqui: o `announce` do
-        próprio agendamento já mandou o mesmo texto. Não passa pelo caminho dos timers."""
+        próprio agendamento já mandou o mesmo texto. Não passa pelo caminho dos timers. `?satellite=<id>` é o satélite
+        onde o lembrete foi pedido (skill criar-lembrete)."""
         if not cc.token_confere(_ler_token_reminder(), request.headers.get("authorization")):
             return JSONResponse({"erro": "não autorizado"}, status_code=401)
         evento = await corpo_json(request)
@@ -849,7 +850,7 @@ def registrar_rotas(app):
 
         async def tocar():
             try:
-                r = await cc.entregar(pedido, await deps_canal())
+                r = await cc.entregar(pedido, await deps_canal(), asked_on=request.query_params.get("satellite"))
             except Exception as e:
                 r = {"resultado": "erro", "erro": repr(e)}
             logger.info(f"lembrete do agendador (job {job}): " + json.dumps(r, ensure_ascii=False))

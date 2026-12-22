@@ -82,6 +82,11 @@ def test_remember_caches_only_reminder_jobs_and_strips_the_preamble():
     assert cache["a"]["seen"] >= now - 5
 
 
+def test_lost_reminder_that_names_its_satellite_is_reported():
+    cache = r.remember([job("j1", "Remedio", to=HOOK + "?satellite=sat-0a1b2c")], {})
+    assert r.lost([run("j1", NOW - 1000)], cache, NOW)[0]["name"] == "Remedio"
+
+
 def test_cache_roundtrip_and_bad_file(tmp_path):
     path = tmp_path / "c.json"
     cache = {"a": {"name": "n", "message": "m", "seen": 1}}
