@@ -178,6 +178,12 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
   sent after the turn was already closed towards Gemini. `source` is one of `model`, `guardrail`, `grace_empty`,
   `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`. (`pi_fallback` is only a gateway log value: the
   Pi already closed that turn.)
+- **Caller voice** (gateway to satellite, from 22/12): `{"evento": "caller_voice", "turn_id": n, "turn_ended": b}`.
+  `turn_id` is the Pi's turn id. It means the person who opened the conversation speaks again in that turn. The
+  gateway sends it at most once per turn, when a window of the turn has the identity of the best window of the first
+  turn and a score of at least the turn's gate threshold plus 0.05. A match with the conversation reference or with a
+  learned voice never sends it, and neither does the first turn. `turn_ended` is `true` when the Pi had already stopped that turn.
+  The satellite reads it and does nothing with it yet. An old satellite ignores it.
 - **Pi side (satellite program).**
   - *Offer.* The offer carries `turn_proposals: 1` when a person opened the conversation (wake word or green button;
     not a delivery, timer or presentation), it is not whispered and `only_wake_word_interrupts` is on. Nothing else

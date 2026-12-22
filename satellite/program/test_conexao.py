@@ -30,6 +30,17 @@ class TestRtvi(unittest.TestCase):
         self.assertEqual(traduzir_rtvi(srv({"evento": "turn_decision", "turn_id": 3, "decision": "end", "source": "model"})),
                          ("turn_decision", {"turn_id": 3, "source": "model"}))
 
+    def test_caller_voice_is_translated(self):  # 22/12
+        def srv(d):
+            return {"type": "server-message", "data": d}
+        for extra, fim in (({"turn_ended": True}, True), ({"turn_ended": False}, False), ({}, False),
+                           ({"turn_ended": "yes"}, False)):
+            self.assertEqual(traduzir_rtvi(srv({"evento": "caller_voice", "turn_id": 3, **extra})),
+                             ("caller_voice", {"turn_id": 3, "turn_ended": fim}), extra)
+        for extra in ({}, {"turn_id": 0}, {"turn_id": "3"}, {"turn_id": True}):
+            d = {"evento": "caller_voice", "turn_ended": True, **extra}
+            self.assertIsNone(traduzir_rtvi(srv(d)), d)
+
     def test_bad_turn_decisions_are_ignored(self):
         def srv(d):
             return {"type": "server-message", "data": d}

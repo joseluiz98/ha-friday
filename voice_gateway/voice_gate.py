@@ -530,6 +530,8 @@ class _Turno:
         self.resolvido = asyncio.Event()  # 21/12: the turn is over for the gate (a reopen waits for this)
         self.pi_turno = None          # Task 13: the Pi's turn id when this gate turn opened (for its room report)
         self.vetores = {}             # Task 12: i -> unit vector of each scored window (only kept for gate turn 1; memory only)
+        self.identidades = {}         # 22/12: i -> identity of the window's enrolment (never a reference or a learned voice)
+        self.avisou_quem_chamou = False  # 22/12: the caller_voice message went out for this turn
 
 
 class PortaoDeVoz(FrameProcessor):
@@ -539,7 +541,7 @@ class PortaoDeVoz(FrameProcessor):
 
     def __init__(self, sat_id, pontuar, refinar, ao_registrar, guarda, reportar, sessao="", prazo_s=PRAZO_S,
                  indisponivel_ttl_s=INDISPONIVEL_TTL_S, relogio=time.monotonic, avisar=None, sala_do_primeiro=None,
-                 turno_da_pi=None):
+                 turno_da_pi=None, voz_de_quem_chamou=None):
         super().__init__()
         self._sat_id, self._pontuar, self._refinar = sat_id, pontuar, refinar
         self._ao_registrar, self._guarda, self._reportar = ao_registrar, guarda, reportar
@@ -567,6 +569,8 @@ class PortaoDeVoz(FrameProcessor):
         # Task 13: the turns that may teach a new voice, (Pi turn id, pcm), in memory until the conversation ends
         self._turno_da_pi = turno_da_pi or (lambda: None)
         self.para_aprender = []
+        # 22/12: the satellite is told when the person who opened the conversation speaks again (turn id, turn_ended)
+        self._voz_de_quem_chamou = voz_de_quem_chamou
 
     @property
     def referencia_pronta(self) -> bool:
@@ -767,6 +771,57 @@ class PortaoDeVoz(FrameProcessor):
         except Exception:  # noqa: BLE001 - o aviso é melhor esforço; o áudio segue
             logger.warning(f"voice-gate [{self._sessao}] aviso ao satélite falhou ({veredito})")
 
+    # ---- quem abriu a conversa fala de novo (22/12) ---------------------------------
+
+    def _quem_abriu(self):
+        """The identity of the best window of the first turn: the highest score at or over its threshold that has an
+        identity. None when there is none (no first turn, nobody matched, a reference or a learned voice)."""
+        t = self._turno1
+        if t is None:
+            return None
+        melhor = None
+        for w in t.d.registro()["windows"]:
+            ident = t.identidades.get(w["i"])
+            if ident is None or w["score"] < t.limiar:
+                continue
+            if melhor is None or w["score"] > melhor[0]:
+                melhor = (w["score"], ident)
+        return melhor[1] if melhor else None
+
+    def _e_quem_abriu(self, t, i):
+        """True when window `i` of turn `t` is the same identity as the one that opened the conversation, scored at
+        the threshold plus the refinement margin. The first turn never counts."""
+        if t is self._turno1:
+            return False
+        quem = self._quem_abriu()
+        if quem is None:
+            return False
+        w = next((w for w in t.d.registro()["windows"] if w["i"] == i), None)
+        if w is None:
+            return False
+        return t.identidades.get(i) == quem and w["score"] >= t.limiar + MARGEM_REFINO
+
+    def _avisar_quem_chamou(self, t):
+        """One message per turn, for the first window that passes `_e_quem_abriu`. Only for a turn the Pi opened with
+        a turn id, and never for a turn that was cut or reset. Background, like the verdict: it never breaks the turn."""
+        if self._voz_de_quem_chamou is None or t.sem_aviso or t.avisou_quem_chamou:
+            return
+        if not isinstance(t.pi_turno, int) or isinstance(t.pi_turno, bool) or t.pi_turno < 1:
+            return
+        for w in t.d.registro()["windows"]:
+            if self._e_quem_abriu(t, w["i"]):
+                t.avisou_quem_chamou = True
+                self._segundo_plano(self._voz_depois(t.pi_turno, t.pi_parou))
+                return
+
+    async def _voz_depois(self, turn_id, turno_acabou):
+        try:
+            await self._voz_de_quem_chamou(turn_id, turno_acabou)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - o aviso é melhor esforço; o áudio segue
+            logger.warning(f"voice-gate [{self._sessao}] aviso de quem chamou falhou (turno {turn_id})")
+
     # ---- janelas: pontuar, prazo e veredito ---------------------------------
 
     def _segundo_plano(self, coro):
@@ -806,9 +861,10 @@ class PortaoDeVoz(FrameProcessor):
             logger.warning(f"voice-gate [{self._sessao}] pontuar falhou (sat={self._sat_id})")
             r = None
         disponivel = isinstance(r, dict) and bool(r.get("available"))
-        score = person = None
+        score = person = identidade = None
         if disponivel:
             score, person = r.get("score"), r.get("best")
+            identidade = r.get("identity")  # 22/12: an agent from before Task 10 sends none: None
             razao = "sem_nota"
             if referencia is not None and r.get("person") == REFERENCIA:
                 person = REFERENCIA  # only believed when a reference was sent: it took a window the profiles refused
@@ -834,7 +890,10 @@ class PortaoDeVoz(FrameProcessor):
                 return
             if score is None:
                 person = None
+            if score is not None and person != REFERENCIA and isinstance(identidade, str) and identidade:
+                t.identidades[i] = identidade
             await self._executar(t, t.d.nota(i, score, person), razao)
+            self._avisar_quem_chamou(t)
             self._checar_fim(t)
 
     async def _prazo_depois(self, t, i):
