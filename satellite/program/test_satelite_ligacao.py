@@ -2087,6 +2087,24 @@ class TestDoisFeixesLigacao(TestXvf3800):
             self.assertFalse(s.janela_pi.aberta)
             self.assertIsNone(s._fim_payload)
 
+    async def test_a_word_that_waited_for_a_go_verdict_locks_with_the_time_of_the_word(self):
+        import contextlib, io
+        rel = self._relogio(100.0)
+        s = self._satelite(graus=None)
+        self._leituras(s, 45, 99.4, 99.6)  # before the word: the direction of the word
+        self._leituras(s, 250, 99.7, 99.8)  # after the word (the time of the word is 99.65)
+        s.disputa = DisputaFalsa(outros=1, veredito="go")
+        valor = dict(self.PALAVRA, score=0.83, voice_dbfs=-31.5, captured_at=99.65)
+        with mock.patch.object(s.doa_regra, "palavra", wraps=s.doa_regra.palavra) as palavra, \
+                contextlib.redirect_stdout(io.StringIO()):
+            s.evento("palavra", valor)
+            await asyncio.sleep(0)
+            s.disputa.liberar.set()
+            await asyncio.sleep(0.01)
+        self.assertEqual(palavra.call_args.kwargs["em"], 99.65)
+        self.assertTrue(s.doa_trava.travado)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 45, delta=1)
+
     def _history_of(self, steps):
         """Runs `steps(s)` on a two-beam satellite with a wake direction waiting for the history; the commits made."""
         import contextlib, io
