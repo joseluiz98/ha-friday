@@ -702,6 +702,36 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio", "stop"])
         self.assertEqual(g.turnos_abertos, 3)
 
+    async def test_reset_turn_just_before_the_reopen_waits_releases_the_wait(self):
+        g = await self.montar()
+        await self._segundo_turno_parado_sem_nota(g)
+        async with g._lock:                     # a verdict is going out: the reset queues behind it
+            zera = asyncio.create_task(g.reset_turn())
+            await asyncio.sleep(0)
+            reabre = asyncio.create_task(self.fala(g))
+            await asyncio.sleep(0.01)
+        await asyncio.wait_for(reabre, 0.5)     # the stopped turn is gone: nothing to wait for
+        await zera
+        self.assertEqual(g.turnos_abertos, 3)
+
+    async def test_reopen_keeps_the_pi_turn_that_started_it(self):
+        # the Pi turn picks the room report that decides what is learned: a later one may be of another room state
+        pi = [2]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._segundo_turno_parado_sem_nota(g)
+        pi[0] = 3
+        reabre = asyncio.create_task(self.fala(g))
+        await asyncio.sleep(0.01)
+        pi[0] = 4                               # the Pi opens one more while turn 3 waits
+        self.pontuar.responde(1, 0.60)
+        await reabre
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(3)
+        self.pontuar.responde(2, 0.05)          # a voice nobody knows
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual([tid for tid, _ in g.para_aprender], [3])
+
     async def test_end_of_conversation_while_the_reopen_waits_opens_nothing(self):
         g = await self.montar()
         antes = await self._segundo_turno_parado_sem_nota(g)

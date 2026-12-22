@@ -622,6 +622,7 @@ class PortaoDeVoz(FrameProcessor):
             self._esperando = False
 
     async def _abrir(self):
+        pi_turno = self._turno_da_pi()  # read before the wait: the Pi may open one more meanwhile
         await self._esperar_anterior()
         if self._terminou:
             return
@@ -637,7 +638,7 @@ class PortaoDeVoz(FrameProcessor):
                 self._checar_fim(anterior)
             self._n += 1
             t = _Turno(DecisorTurno(self._n == 1, self._limiar, rate=RATE), self._n, self._limiar)
-            t.pi_turno = self._turno_da_pi()
+            t.pi_turno = pi_turno
             self._turno = t
             if self._n == 1:
                 self._turno1 = t
@@ -729,6 +730,7 @@ class PortaoDeVoz(FrameProcessor):
                 await self.push_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
             t.d._fechado = True
             self._turno = None
+            t.resolvido.set()
             self._segmento = True
             logger.info(f"voice-gate [{self._sessao}] turn {t.n} reset by a new turn id (held audio dropped)")
 
