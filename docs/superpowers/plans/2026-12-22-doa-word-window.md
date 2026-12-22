@@ -22,7 +22,6 @@ The voice gateway sends one new message, `caller_voice`, when VoiceAnchor matche
 - Code comments: short, in the language of the file around them. Docs: Simplified Technical English.
 - Commit messages in English, ending with these two lines:
   `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`
-  `Claude-Session: https://claude.ai/code/session_01Hp3zxWTm5uRXzVPNAvHWZ5`
 - Values: word window −0.70 s to 0.0 s; 2 readings; resultant 0.8; poll period 0.08 s; buffer 8.0 s; journal window 1.5 s.
 - Values of the release: last 3.0 s of the turn; 5 readings; span 1.0 s; resultant 0.8; more than 45°; 80 % of the readings.
 
