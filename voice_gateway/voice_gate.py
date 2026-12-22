@@ -571,6 +571,7 @@ class PortaoDeVoz(FrameProcessor):
         self.para_aprender = []
         # 22/12: the satellite is told when the person who opened the conversation speaks again (turn id, turn_ended)
         self._voz_de_quem_chamou = voz_de_quem_chamou
+        self._quem_chamou_avisado = set()  # 22/12: the Pi turn ids that already sent it in this conversation
 
     @property
     def referencia_pronta(self) -> bool:
@@ -595,6 +596,7 @@ class PortaoDeVoz(FrameProcessor):
             return
         if isinstance(frame, (EndFrame, CancelFrame)):
             self._turno1 = None   # the reference is dropped with the conversation
+            self._quem_chamou_avisado = set()  # and the caller message's ids with it
             self._terminou = True
             for tarefa in list(self._tarefas):
                 tarefa.cancel()
@@ -802,16 +804,21 @@ class PortaoDeVoz(FrameProcessor):
         return t.identidades.get(i) == quem and w["score"] >= t.limiar + MARGEM_REFINO
 
     def _avisar_quem_chamou(self, t):
-        """One message per turn, for the first window that passes `_e_quem_abriu`. Only for a turn the Pi opened with
-        a turn id, and never for a turn that was cut or reset. Background, like the verdict: it never breaks the turn."""
+        """One message per Pi turn id in the conversation (`turn_id`), for the first window that passes `_e_quem_abriu`.
+        A cut turn can open a second gate segment with the same id: that is the same turn, so no second message. The
+        first turn's id never gets one. Background, like the verdict: it never breaks the turn."""
         if self._voz_de_quem_chamou is None or t.sem_aviso or t.avisou_quem_chamou:
             return
-        if not isinstance(t.pi_turno, int) or isinstance(t.pi_turno, bool) or t.pi_turno < 1:
+        pi = t.pi_turno
+        if not isinstance(pi, int) or isinstance(pi, bool) or pi < 1 or pi in self._quem_chamou_avisado:
+            return
+        if self._turno1 is not None and pi == self._turno1.pi_turno:
             return
         for w in t.d.registro()["windows"]:
             if self._e_quem_abriu(t, w["i"]):
                 t.avisou_quem_chamou = True
-                self._segundo_plano(self._voz_depois(t.pi_turno, t.pi_parou))
+                self._quem_chamou_avisado.add(pi)
+                self._segundo_plano(self._voz_depois(pi, t.pi_parou))
                 return
 
     async def _voz_depois(self, turn_id, turno_acabou):

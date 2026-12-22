@@ -180,8 +180,9 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
   Pi already closed that turn.)
 - **Caller voice** (gateway to satellite, from 22/12): `{"evento": "caller_voice", "turn_id": n, "turn_ended": b}`.
   `turn_id` is the Pi's turn id. It means the person who opened the conversation speaks again in that turn. The
-  gateway sends it at most once per turn, when a window of the turn has the identity of the best window of the first
-  turn and a score of at least the turn's gate threshold plus 0.05. A match with the conversation reference or with a
+  gateway sends it at most once for each `turn_id` in a conversation (a cut turn can open a second segment with the same
+  id; it counts as the same turn), when a window of the turn has the identity of the best window of the first turn and
+  a score of at least the turn's gate threshold plus 0.05. It never sends it for the `turn_id` of the first turn. A match with the conversation reference or with a
   learned voice never sends it, and neither does the first turn. `turn_ended` is `true` when the Pi had already stopped that turn.
   The satellite reads it and does nothing with it yet. An old satellite ignores it.
 - **Pi side (satellite program).**

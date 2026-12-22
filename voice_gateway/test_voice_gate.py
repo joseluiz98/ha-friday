@@ -1612,15 +1612,145 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         async def quebrado(turn_id, turn_ended):
             raise RuntimeError("data channel gone")
 
+        from loguru import logger
+        avisos = []
+        sink = logger.add(lambda m: avisos.append(str(m)), level="WARNING")
+        try:
+            pi = [1]
+            g = await self.montar(turno_da_pi=lambda: pi[0], voz_de_quem_chamou=quebrado)
+            await self._primeiro_de(g)
+            pi[0] = 2
+            antes = len(self.saida)
+            n = await self._seguimento_de(g)
+            self.pontuar.responde(n, 0.40, threshold=0.25)
+            await asyncio.sleep(0.01)
+        finally:
+            logger.remove(sink)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+        self.assertTrue(any("aviso de quem chamou falhou (turno 2)" in m for m in avisos), avisos)
+
+    # ---- fix round 1: one message per Pi turn id, across gate segments ------------------------------------------
+
+    async def _audio_do_segmento(self, g, segundos=3.0):
+        """Audio of a segment the Pi opened again with the same turn id (no speech_started in between)."""
+        n = len(self.pontuar.pedidos)
+        await self.quadro(g, entrada(segundos))
+        await self.pontuar.espera(n + 1)
+        return n
+
+    async def _corta_o_turno(self, g):
+        """The open turn holds window 0 (3.0 s). 3.0 s more score windows 1 and 2 under the threshold: cut at 6.0 s."""
+        n = len(self.pontuar.pedidos)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(n + 2)
+        self.pontuar.responde(n, 0.10, threshold=0.25)
+        self.pontuar.responde(n + 1, 0.10, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.registros[-1][1]["action"], "trimmed")
+
+    async def test_caller_voice_once_per_turn_id_when_a_trimmed_turn_gets_a_segment(self):  # (a) and (c)
         pi = [1]
-        g = await self.montar(turno_da_pi=lambda: pi[0], voz_de_quem_chamou=quebrado)
+        g = await self.montar(turno_da_pi=lambda: pi[0])
         await self._primeiro_de(g)
         pi[0] = 2
-        antes = len(self.saida)
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.27, threshold=0.25)  # accepted, under the margin: no message
+        await asyncio.sleep(0.01)
+        await self._corta_o_turno(g)            # the Pi still holds turn 2
+        self.assertEqual(self.de_quem_abriu, [])
+        m = await self._audio_do_segmento(g)    # a second segment of turn 2
+        self.pontuar.responde(m, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        pi[0] = 3                               # (c) the next turn id: one more message
         n = await self._seguimento_de(g)
         self.pontuar.responde(n, 0.40, threshold=0.25)
         await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False), (3, False)])
+
+    async def test_caller_voice_not_again_for_the_same_turn_id_after_its_message(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)   # the message of turn 2
+        await asyncio.sleep(0.01)
+        await self._corta_o_turno(g)
+        m = await self._audio_do_segmento(g)    # a segment of turn 2 again, ana 0.40
+        self.pontuar.responde(m, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+
+    async def test_caller_voice_never_for_the_turn_id_of_the_first_turn(self):  # (b) and (c)
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.27, threshold=0.25, identity="ana")  # the caller, under the margin
+        await asyncio.sleep(0.01)
+        await self._corta_o_turno(g)            # the first turn is cut while the Pi still holds turn 1
+        m = await self._audio_do_segmento(g)    # a segment of turn 1 with ana 0.40
+        self.pontuar.responde(m, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        pi[0] = 2                               # (c) the next turn id: one message
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+
+    async def test_caller_voice_again_in_a_new_conversation_with_the_same_turn_id(self):  # (d)
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        primeira = list(self.de_quem_abriu)
+        pi[0] = 1                               # a new conversation: its own gate, the Pi numbers from 1 again
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(primeira, [(2, False)])
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+
+    # ---- fix round 1: the anchor with an identity, and malformed identities -----------------------------------
+
+    async def test_caller_voice_none_for_the_conversation_anchor_even_with_an_identity(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self._primeiro_de(g, vector=[1.0, 0.0])
+        n = await self._seguimento_de(g)
+        self.assertNotEqual(self.pontuar.referencias[n], (None, None))
+        antes = len(self.saida)
+        self.pontuar.responde(n, 0.40, threshold=0.25, person="conversation", identity="ana")
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
         self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+
+    async def test_caller_voice_none_for_a_malformed_identity(self):
+        for identidade in (7, ["ana"], ""):
+            with self.subTest(identidade=identidade):
+                pi = [1]
+                g = await self.montar(turno_da_pi=lambda: pi[0])
+                await self._primeiro_de(g)
+                pi[0] = 2
+                antes = len(self.saida)
+                n = await self._seguimento_de(g)
+                self.pontuar.responde(n, 0.40, threshold=0.25, identity=identidade)
+                await asyncio.sleep(0.01)
+                self.assertEqual(self.de_quem_abriu, [])
+                self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
 
     async def _registros_do_cenario(self, identidade):
         pi = [1]
