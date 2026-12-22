@@ -1,19 +1,23 @@
 """Creates, lists and cancels reminder jobs of the brain with one fixed delivery shape.
 
-Every reminder goes to Telegram and to the satellite webhook; the job's final reply is the text delivered.
-Usage: criar.sh create --name NAME (--at ISO | --cron EXPR) --message TEXTO [--tools-extra T ...] [--thinking N]
+Every reminder goes to Telegram and to the satellite webhook; the job's final reply is the text delivered. The
+webhook names the satellite where the reminder was asked, and the bot rings that one.
+Usage: criar.sh create --name NAME (--at ISO | --cron EXPR) --message TEXTO --from (SATELLITE_ID | telegram)
+                       [--tools-extra T ...] [--thinking N]
        criar.sh list
        criar.sh cancel ID
 """
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 WEBHOOK_URL = "http://127.0.0.1:7860/reminder"
+_SATELLITE_ID = re.compile(r"sat-[0-9a-f]{6}")
 TIMEZONE = "America/Sao_Paulo"
 REMINDER_TOOLS: list[str] = ["read", "web_search", "web_fetch", "memory_search", "memory_get"]
 FORBIDDEN_TOOLS: frozenset[str] = frozenset(
@@ -42,7 +46,18 @@ def _schedule(at, cron, now):
     return {"kind": "cron", "expr": cron, "tz": TIMEZONE}
 
 
-def build_job(name: str, message: str, *, at: str | None, cron: str | None, telegram_chat: str,
+def _webhook(origin: str | None) -> str:
+    """A bot from before 22/12/2026 ignores the query and rings the first satellite; a new path would get a 404 there."""
+    if origin == "telegram":
+        return WEBHOOK_URL
+    if origin and _SATELLITE_ID.fullmatch(origin):
+        return f"{WEBHOOK_URL}?satellite={origin}"
+    raise ValueError("--from diz onde o lembrete foi pedido, e é lá que ele toca: o id do satélite que está no "
+                     "prefixo do pedido ([pedido vindo do satélite de voz sat-xxxxxx]), ou telegram quando o pedido "
+                     "não veio de um satélite. Nada foi criado")
+
+
+def build_job(name: str, message: str, *, at: str | None, cron: str | None, telegram_chat: str, origin: str | None,
               tools_extra: list[str] | None = None, thinking: str | None = None,
               now: datetime | None = None) -> dict:
     if not message.strip():
@@ -65,7 +80,7 @@ def build_job(name: str, message: str, *, at: str | None, cron: str | None, tele
     job = {"name": name, "enabled": True, "agentId": "friday", "sessionTarget": "isolated", "wakeMode": "now",
            "schedule": schedule, "payload": payload,
            "delivery": {"mode": "announce", "channel": "telegram", "to": telegram_chat,
-                        "completionDestination": {"mode": "webhook", "to": WEBHOOK_URL}}}
+                        "completionDestination": {"mode": "webhook", "to": _webhook(origin)}}}
     if schedule["kind"] == "at":
         job["deleteAfterRun"] = True
     return job
@@ -73,7 +88,7 @@ def build_job(name: str, message: str, *, at: str | None, cron: str | None, tele
 
 def _is_reminder(job: dict) -> bool:
     dest = (job.get("delivery") or {}).get("completionDestination") or {}
-    return str(dest.get("to", "")).endswith("/reminder")
+    return str(dest.get("to") or "").partition("?")[0].endswith("/reminder")
 
 
 def _next_run(job: dict) -> str:
@@ -92,6 +107,7 @@ def main(argv: list[str], call=run_gateway, telegram_chat: str | None = None) ->
     when.add_argument("--at")
     when.add_argument("--cron")
     create.add_argument("--message", required=True)
+    create.add_argument("--from", dest="origin", default=None)  # refused in _webhook, with the reason
     create.add_argument("--tools-extra", nargs="+", default=None)
     create.add_argument("--thinking", default=None)
     sub.add_parser("list")
@@ -104,7 +120,7 @@ def main(argv: list[str], call=run_gateway, telegram_chat: str | None = None) ->
             if not chat:
                 raise ValueError("FRIDAY_TELEGRAM_CHAT não configurado")
             job = build_job(args.name, args.message, at=args.at, cron=args.cron, telegram_chat=chat,
-                            tools_extra=args.tools_extra, thinking=args.thinking)
+                            origin=args.origin, tools_extra=args.tools_extra, thinking=args.thinking)
             result = call("cron.add", job)
             print(f"created {result['id']}")
         elif args.cmd == "list":

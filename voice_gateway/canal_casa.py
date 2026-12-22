@@ -291,7 +291,9 @@ async def _tocar(deps, sid, eid, tipo):
     return None
 
 
-async def entregar(corpo, deps) -> dict:
+async def entregar(corpo, deps, asked_on: str | None = None) -> dict:
+    """`asked_on` (22/12): satélite onde o lembrete foi pedido; é ele que toca. Sem ele, ou com um id fora do cadastro,
+    o destino "jose" vai para o primeiro satélite do cadastro, como antes."""
     t0 = time.time()
     linha = {"pedido_em": round(t0, 1)}
     try:
@@ -299,6 +301,8 @@ async def entregar(corpo, deps) -> dict:
     except ValueError as e:
         return {"resultado": "erro", "erro": str(e)}
     linha.update(destino=destino, tipo=tipo)
+    if asked_on:
+        linha["pedido_no"] = asked_on
     if destino == "jose":
         try:
             presenca = await deps.presenca()
@@ -306,7 +310,7 @@ async def entregar(corpo, deps) -> dict:
             presenca = None  # HA fora do ar: tenta o satélite; o Telegram cobre a falha (spec §3)
         if presenca not in (None, "home", "unknown", "unavailable"):  # desconhecida: tenta o satélite
             return _fim(deps, linha, {"resultado": "fora_de_casa"})
-        sid = sorted(deps.satelites)[0] if deps.satelites else None
+        sid = asked_on if asked_on in deps.satelites else min(deps.satelites, default=None)
     else:
         sid = destino.split(":", 1)[1]
     if sid not in deps.satelites:

@@ -1,0 +1,22 @@
+{
+ "opening.lembrete": {
+  "sha256": "7019ae3781edf577f7bcaf604edb62802a3422878ca55f15ec3d489f2915e497",
+  "evidence": "15/10/2026: 20 of 20 tries spoke."
+ },
+ "opening.aviso": {
+  "sha256": "09542d8d3e3e30d237102fba535ac68169e2f7fdb9bd2195ddf65e1e4bdc383c",
+  "evidence": "15/10/2026: 20 of 20 tries spoke."
+ },
+ "opening.aprendizagem": {
+  "sha256": "05ae85fb7a46b630dacb3c5a4193d42af5984e656f4ca7d90634280c4b0b191d",
+  "evidence": "15/10/2026: 12 of 12 tries spoke. Without the last sentence, 2 of 3 were silent."
+ },
+ "opening.timer": {
+  "sha256": "60ba2c17bf4da47ed9525f5032767f281797c0e83634fb315b1c7f668d8da11a",
+  "evidence": "Not measured. In use before 22/12/2026."
+ },
+ "opening.timer_no_name": {
+  "sha256": "ddd1663d15dc0393eb2e5565b9da70b8c82b66ea9173cea3be45dcd445182fa1",
+  "evidence": "Not measured. In use before 22/12/2026."
+ }
+}
