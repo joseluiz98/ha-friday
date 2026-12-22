@@ -41,6 +41,7 @@
 ```python
 class RoomError(ValueError):            # .rooms: list[str], sorted
 def find_room(name: str | None, satellites: dict, own: str | None) -> str    # sid; None or blank gives own; raises RoomError
+def words(text: str) -> tuple[str, ...]                                      # norm, split, articles out; the reminders use it too
 def other_rooms(satellites: dict, own: str | None) -> list[str]              # sorted room names, without own
 async def send_command(deps, sid: str, command: dict) -> dict | None         # 3 s limit; None = no answer
 async def set_do_not_disturb(deps, sids: list[str], on: bool) -> dict
