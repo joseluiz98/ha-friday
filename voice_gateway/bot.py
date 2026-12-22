@@ -62,6 +62,7 @@ import canal_casa as cc
 import anuncios as an
 import timer_voz as tvz
 import parar_timers as pt
+import rooms
 from arbitration import Arbiter, load_offsets
 import takeover as to
 import voice_gate as vg
@@ -353,12 +354,25 @@ RESPOSTA_TELEGRAM_FUNCTION = FunctionSchema(
 )
 
 
+_ROOM_PROP = {"type": "string", "description": sm.P_COMODO}
+
 # 08/10 (Task 12, D11): só no satélite. O estado fica gravado na Pi; a Friday só o informa.
 NAO_PERTURBE_FUNCTION = FunctionSchema(
     name="nao_perturbe",
     description=sm.DESCRICAO_NAO_PERTURBE,
-    properties={"ligado": {"type": "boolean", "description": "true liga o não perturbe, false desliga."}},
+    properties={"ligado": {"type": "boolean", "description": "true liga o não perturbe, false desliga."},
+                "comodo": _ROOM_PROP,
+                "casa_toda": {"type": "boolean", "description": sm.P_CASA_TODA}},
     required=["ligado"],
+)
+
+# Spec 2026-12-22: a message spoken in another room.
+SAY_IN_ROOM_FUNCTION = FunctionSchema(
+    name="say_in_room",
+    description=sm.D_SAY_IN_ROOM,
+    properties={"room": {"type": "string", "description": sm.P_ROOM},
+                "message": {"type": "string", "description": sm.P_MESSAGE}},
+    required=["room", "message"],
 )
 
 
@@ -370,6 +384,7 @@ VOLUME_FUNCTION = FunctionSchema(
         "numero": {"type": "integer", "description": "Escala de 1 a 10; 10 é o máximo."},
         "percentual": {"type": "integer", "description": "De 0 a 100."},
         "ajuste": {"type": "string", "enum": ["mais", "menos"], "description": "Um degrau a partir do atual."},
+        "comodo": _ROOM_PROP,
     },
     required=[],
 )
@@ -385,13 +400,14 @@ CRIAR_TIMER_FUNCTION = FunctionSchema(
         "nome": {"type": "string", "description": "Nome opcional, como 'arroz'."},
         "music": {"type": "string", "description": "Opcional: o que tocar quando vencer (título, artista, álbum ou "
                                                     "playlist), até 80 caracteres."},
+        "comodo": _ROOM_PROP,
     },
     required=["duracao_s"],
 )
 CONSULTAR_TIMERS_FUNCTION = FunctionSchema(
     name="consultar_timers",
     description=sm.DESCRICAO_CONSULTAR_TIMERS,
-    properties={"nome": _NOME_TIMER_PROP, "id": _ID_TIMER_PROP},
+    properties={"nome": _NOME_TIMER_PROP, "id": _ID_TIMER_PROP, "comodo": _ROOM_PROP},
     required=[],
 )
 CANCELAR_TIMER_FUNCTION = FunctionSchema(
@@ -401,6 +417,7 @@ CANCELAR_TIMER_FUNCTION = FunctionSchema(
         "id": _ID_TIMER_PROP,
         "nome": _NOME_TIMER_PROP,
         "todos": {"type": "boolean", "description": "Cancelar todos os timers."},
+        "comodo": _ROOM_PROP,
     },
     required=[],
 )
@@ -579,6 +596,15 @@ class DepsAnuncio:
                     return (await resp.json(content_type=None)).get("resposta")
                 except Exception:
                     return "erro"
+
+    async def mudar_config(self, ip, senha, changes):
+        """PUT /config of the satellite; a status other than 200 raises."""
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(sock_connect=1.5, total=3.0)) as session:
+            async with session.put(f"http://{ip}:8700/config", json=changes,
+                                   headers={"Authorization": f"Bearer {senha}"}) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"HTTP {resp.status}")
+                return await resp.json(content_type=None)
 
     async def comandar(self, ip, senha, comando):
         """POST /command (spec 2026-11-24): um comando ao programa do satélite (timers_parar); só falha de conexão
@@ -922,7 +948,8 @@ async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, 
     brain = BRAIN_FUNCTION if brain_desc is None else _brain_function(brain_desc)
     standard = [brain] + (
         [ENCERRAR_FUNCTION, RESPOSTA_TELEGRAM_FUNCTION, NAO_PERTURBE_FUNCTION, VOLUME_FUNCTION, *TIMER_FUNCTIONS,
-         APRENDIZAGEM_FUNCTION, COMECAR_APRENDIZAGEM_FUNCTION, INSTALAR_ATUALIZACAO_FUNCTION] if eh_satelite else [])
+         APRENDIZAGEM_FUNCTION, COMECAR_APRENDIZAGEM_FUNCTION, INSTALAR_ATUALIZACAO_FUNCTION,
+         SAY_IN_ROOM_FUNCTION] if eh_satelite else [])
     if apresentacao:
         standard += [DEFINIR_COMODO_FUNCTION]
     if skill_tools:
@@ -1418,12 +1445,14 @@ async def bot(runner_args: RunnerArguments):
                 f"{time.monotonic() - t_inventario:.2f} s" + (f"; falhou: {erro_inventario}" if erro_inventario else ""))
     cfg_voz = vs_cfg.ler()  # Task 15: escolhas do Home Assistant, lidas a cada conversa (arquivo > ambiente)
     fatos_voz = vs_cfg.fatos(cfg_voz)
+    other_rooms = rooms.other_rooms(REGISTRO_SATELITES.current(), satelite_id) if eh_satelite else []
     settings_kwargs = {
         "model": vs_cfg.modelo(cfg_voz),
         "voice": vs_cfg.voz(cfg_voz),
         "language": Language.PT_BR,
         "system_instruction": SYSTEM_INSTRUCTION
-        + ("\n\n" + sm.contexto_satelite(satelite_id, comodo, nao_perturbe[0], fato_musica, alarmes_fato) if eh_satelite else "")
+        + ("\n\n" + sm.contexto_satelite(satelite_id, comodo, nao_perturbe[0], fato_musica, alarmes_fato,
+                                          other_rooms=other_rooms) if eh_satelite else "")
         + "\n\n" + sm.fato_data_hora(datetime.now(timezone.utc))  # 08/12: a voz não tem relógio; toda conversa leva o início
         + ("\n\n" + preferencias if preferencias else "")
         + ("\n\n" + catalogo if catalogo else "")
@@ -1755,13 +1784,15 @@ async def bot(runner_args: RunnerArguments):
         await avisar_pendentes()
         await params.result_callback(sm.resultado_resposta_pelo_telegram(n))
 
-    async def alternar_nao_perturbe(params: FunctionCallParams):
-        ligado = bool(params.arguments.get("ligado"))
+    async def set_own_dnd(ligado: bool) -> dict:
         antes = nao_perturbe[0]
         nao_perturbe[0] = ligado
         logger.info(f"[{sessao}] não perturbe {'ligado' if ligado else 'desligado'}")
         await avisar_pi(sm.msg_nao_perturbe(ligado))
-        await params.result_callback(sm.resultado_nao_perturbe(ligado, antes))
+        return sm.resultado_nao_perturbe(ligado, antes)
+
+    async def alternar_nao_perturbe(params: FunctionCallParams):
+        await params.result_callback(await set_own_dnd(bool(params.arguments.get("ligado"))))
 
     # Canal de comandos com a Pi (spec 2026-10-12 §4): a Pi responde pelo RTVI (client-message "resposta").
     respostas_pi = {}
@@ -1801,7 +1832,7 @@ async def bot(runner_args: RunnerArguments):
         volume_set[0] = True  # já no começo: as chamadas podem correr junto com um run_skill
         deferred_volume.clear()
         try:
-            comando = dict(sm.args_volume(params.arguments), acao="volume")
+            comando = dict(sm.args_volume(rooms.without_room(params.arguments)), acao="volume")
         except ValueError as e:
             await params.result_callback({"aplicado": False, "erro": str(e)})
             return
@@ -1823,20 +1854,51 @@ async def bot(runner_args: RunnerArguments):
                 logger.warning(f"[{sessao}] volume: resposta direta ao Gemini falhou ({e}); segue pelo contexto")
         await params.result_callback(r, properties=FunctionCallResultProperties(run_llm=not r["aplicado"]))
 
+    async def volume_in_room(params: FunctionCallParams, deps, sid: str):
+        try:
+            command = dict(sm.args_volume(rooms.without_room(params.arguments)), acao="volume")
+        except ValueError as e:
+            r = {"aplicado": False, "erro": str(e)}
+        else:
+            r = rooms.in_room(sm.resultado_volume(await rooms.send_command(deps, sid, command)), deps.satelites, sid)
+        logger.info(f"[{sessao}] {params.function_name} sat={sid} -> {r}")
+        await params.result_callback(r)
+
+    def record_timer_voice(r: dict, sid: str):
+        """Spec 2026-11-24: o aviso falado do timer com nome é feito já, em segundo plano."""
+        criado = tvz.timer_criado(r)
+        if criado and criado[1]:
+            tarefa = asyncio.create_task(tvz.avisar_voz_do_timer(
+                DepsAnuncio(REGISTRO_SATELITES.current()), sid, criado[0], criado[1]))
+            _tarefas_timer_voz.add(tarefa)
+            tarefa.add_done_callback(_tarefas_timer_voz.discard)
+
+    timer_rooms = rooms.TimerRooms()
+
+    async def timer_in_room(params: FunctionCallParams, deps, sid: str):
+        try:
+            command = sm.args_do_timer(params.function_name, rooms.without_room(params.arguments))
+        except ValueError as e:
+            r = {"ok": False, "erro": str(e)}
+        else:
+            r = rooms.in_room(sm.resultado_timer(await rooms.send_command(deps, sid, command)), deps.satelites, sid)
+            timer_rooms.remember(r, sid)
+            if params.function_name == "criar_timer":
+                record_timer_voice(r, sid)
+        logger.info(f"[{sessao}] {params.function_name} sat={sid} -> {r}")
+        await params.result_callback(r)
+
     async def timer_do_satelite(params: FunctionCallParams):
         try:
-            comando = sm.args_do_timer(params.function_name, params.arguments)  # a ação é o nome da ferramenta
+            # a ação é o nome da ferramenta
+            comando = sm.args_do_timer(params.function_name, rooms.without_room(params.arguments))
         except ValueError as e:
             await params.result_callback({"ok": False, "erro": str(e)})
             return
         r = sm.resultado_timer(await comandar_pi(comando))
         logger.info(f"[{sessao}] {params.function_name} {comando} -> {r}")
-        criado = tvz.timer_criado(r) if params.function_name == "criar_timer" and eh_satelite else None
-        if criado and criado[1]:  # spec 2026-11-24: o aviso falado do timer com nome é feito já, em segundo plano
-            tarefa = asyncio.create_task(tvz.avisar_voz_do_timer(
-                DepsAnuncio(REGISTRO_SATELITES.current()), satelite_id, criado[0], criado[1]))
-            _tarefas_timer_voz.add(tarefa)
-            tarefa.add_done_callback(_tarefas_timer_voz.discard)
+        if params.function_name == "criar_timer" and eh_satelite:
+            record_timer_voice(r, satelite_id)
         await params.result_callback(r)
 
     async def parar_timers(params: FunctionCallParams):
@@ -1847,6 +1909,61 @@ async def bot(runner_args: RunnerArguments):
             return
         r = await pt.parar_em_todos(DepsAnuncio(REGISTRO_SATELITES.current()), **a)
         logger.info(f"[{sessao}] parar_timers {a} -> {r}")
+        await params.result_callback(r)
+
+    def by_room(here, there, error_key="ok", remembered=None):
+        """`comodo` de outro satélite vai a `there`; sem ele, ou o daqui, segue `here`."""
+        async def handler(params: FunctionCallParams):
+            name, tid = params.arguments.get("comodo"), params.arguments.get("id")
+            deps = sid = None
+            if name:
+                deps = DepsAnuncio(REGISTRO_SATELITES.current())
+                try:
+                    sid = rooms.other_room(name, deps.satelites, satelite_id)
+                except rooms.RoomError as e:
+                    r = rooms.room_error(e, error_key)
+                    logger.info(f"[{sessao}] {params.function_name} sat=None -> {r}")
+                    await params.result_callback(r)
+                    return
+            elif remembered and remembered.knows(tid):
+                deps = DepsAnuncio(REGISTRO_SATELITES.current())
+                sid = remembered.sid_for(tid, deps.satelites)
+            if sid:
+                await there(params, deps, sid)
+            else:
+                await here(params)
+        return handler
+
+    async def dnd_in_rooms(params: FunctionCallParams, deps, sids: list, ligado: bool):
+        r = await rooms.set_do_not_disturb(deps, sids, ligado)
+        logger.info(f"[{sessao}] {params.function_name} sat={sids} -> {r}")
+        await params.result_callback(r)
+
+    async def nao_perturbe_tool(params: FunctionCallParams):
+        ligado = bool(params.arguments.get("ligado"))
+        if params.arguments.get("casa_toda") is not True:
+            async def there(p, deps, sid):
+                await dnd_in_rooms(p, deps, [sid], ligado)
+            await by_room(alternar_nao_perturbe, there)(params)
+            return
+        deps = DepsAnuncio(REGISTRO_SATELITES.current())
+        own = await set_own_dnd(ligado)
+        others = [sid for sid in deps.satelites if sid != satelite_id]
+        name = (deps.satelites.get(satelite_id) or {}).get("comodo") or comodo or satelite_id
+        r = rooms.with_own_room(await rooms.set_do_not_disturb(deps, others, ligado), name, own["mudou"])
+        logger.info(f"[{sessao}] {params.function_name} sat={[satelite_id, *others]} -> {r}")
+        await params.result_callback(r)
+
+    async def say_in_room(params: FunctionCallParams):
+        deps, sid = DepsAnuncio(REGISTRO_SATELITES.current()), None
+        try:
+            sid = rooms.other_room(params.arguments.get("room"), deps.satelites, satelite_id, required=True)
+        except rooms.RoomError as e:
+            r = rooms.room_error(e)
+        else:
+            r = (await rooms.say_in_room(deps, sid, params.arguments.get("message")) if sid
+                 else {"ok": False, "erro": "a pessoa já está nesse cômodo"})
+        logger.info(f"[{sessao}] say_in_room sat={sid} -> {r}")
         await params.result_callback(r)
 
     trava_aprendizagem = sm.TravaAprendizagem()
@@ -1887,10 +2004,15 @@ async def bot(runner_args: RunnerArguments):
         llm.register_function("instalar_atualizacao", takeover_session.tool(instalar_atualizacao))
         llm.register_function("mandar_resposta_pelo_telegram", takeover_session.tool(mandar_resposta_pelo_telegram),
                               cancel_on_interruption=False)
-        llm.register_function("nao_perturbe", takeover_session.tool(alternar_nao_perturbe))
-        llm.register_function("volume_do_satelite", takeover_session.tool(volume_do_satelite), cancel_on_interruption=False)
+        llm.register_function("nao_perturbe", takeover_session.tool(nao_perturbe_tool))
+        llm.register_function("volume_do_satelite",
+                              takeover_session.tool(by_room(volume_do_satelite, volume_in_room, "aplicado")),
+                              cancel_on_interruption=False)
         for nome_da_ferramenta in sm.ACAO_DA_FERRAMENTA:
-            llm.register_function(nome_da_ferramenta, takeover_session.tool(timer_do_satelite))
+            llm.register_function(nome_da_ferramenta,
+                                  takeover_session.tool(by_room(timer_do_satelite, timer_in_room, remembered=timer_rooms)))
+        llm.register_function("say_in_room", takeover_session.tool(say_in_room),
+                              cancel_on_interruption=False, timeout_secs=30)
         # um "ok" dito por cima não pode cancelar o comando depois de ele já ter ido aos satélites
         llm.register_function("parar_timers", takeover_session.tool(parar_timers), cancel_on_interruption=False)
         llm.register_function("aprendizagem_de_voz", takeover_session.tool(aprendizagem_de_voz))

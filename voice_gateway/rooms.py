@@ -47,6 +47,53 @@ def find_room(name: str | None, satellites: dict, own: str | None) -> str:
     raise RoomError([_room(satellites, sid) for sid in satellites], many=len(found) > 1)
 
 
+def other_room(name, satellites: dict, own: str | None, required: bool = False) -> str | None:
+    """The satellite of another room that `name` points to; None for the own room."""
+    name = "" if name is None else str(name)
+    if required and not words(name):
+        raise RoomError([_room(satellites, sid) for sid in satellites])
+    sid = find_room(name, satellites, own)
+    return None if sid == own else sid
+
+
+def without_room(args: dict) -> dict:
+    return {k: v for k, v in args.items() if k != "comodo"}
+
+
+def room_error(error: RoomError, key: str = "ok") -> dict:
+    text = "mais de um cômodo combina" if error.many else "nenhum cômodo com esse nome"
+    return {key: False, "erro": text, "comodos": error.rooms}
+
+
+def in_room(result: dict, satellites: dict, sid: str) -> dict:
+    """A result from another room: it names the room, and nobody here heard a confirmation."""
+    return {**{k: v for k, v in result.items() if k != "confirmacao"}, "comodo": _room(satellites, sid)}
+
+
+def with_own_room(result: dict, room: str, changed: bool) -> dict:
+    key = "mudou" if changed else "ja_estava"
+    return {**result, "ok": True, key: [*result.get(key, []), room]}
+
+
+class TimerRooms:
+    """The satellite of each timer this conversation made or listed in another room."""
+
+    def __init__(self):
+        self._sids = {}
+
+    def remember(self, result: dict, sid: str) -> None:
+        for timer in [result.get("timer"), *(result.get("timers") or []), *(result.get("cancelados") or [])]:
+            if isinstance(timer, dict) and isinstance(timer.get("id"), str):
+                self._sids[timer["id"]] = sid
+
+    def knows(self, timer_id) -> bool:
+        return isinstance(timer_id, str) and timer_id in self._sids
+
+    def sid_for(self, timer_id, satellites: dict) -> str | None:
+        sid = self._sids.get(timer_id) if self.knows(timer_id) else None
+        return sid if sid in satellites else None
+
+
 def other_rooms(satellites: dict, own: str | None) -> list[str]:
     return sorted({_room(satellites, sid) for sid in satellites if sid != own})
 
