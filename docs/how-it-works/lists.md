@@ -2,7 +2,7 @@
 
 This page tells which lists the voice sees, how it reads them, finds items and changes them, and what it logs.
 
-Status: branch `feat/voice-lists` (not released). Last change: 22/12/2026.
+Status: after v0.5.1 (branch `feat/voice-lists`). Last change: 22/12/2026.
 Code: `voice_gateway/lists.py`, `voice_gateway/lists_client.py`, `voice_gateway/bot.py`.
 Spec: `docs/superpowers/specs/2026-12-22-voice-lists-design.md`.
 

@@ -52,6 +52,12 @@ def test_explicit_list_loses_only_message_and_keeps_order():
     assert rows[0]["before"] == ["read", "message", "web_search"]
 
 
+def test_job_that_names_its_satellite_is_a_reminder():
+    job = _reminder("s", ["read", "message"])
+    job["delivery"]["completionDestination"]["to"] += "?satellite=sat-0a1b2c"
+    assert [row["id"] for row in migrate.plan([job])] == ["s"]
+
+
 def test_job_without_reminder_webhook_is_untouched():
     assert migrate.plan([_dreaming()]) == []
 

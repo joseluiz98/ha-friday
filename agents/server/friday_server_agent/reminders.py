@@ -24,6 +24,11 @@ _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 PREAMBLE_OPENING = "This is a scheduled reminder for "
 
 
+def _rings_at_home(dest: str) -> bool:
+    """The webhook of a reminder may name the satellite to ring: `/reminder?satellite=<id>`."""
+    return dest.partition("?")[0].endswith("/reminder")
+
+
 def pending(rows, now_ms: int) -> list[dict]:
     """rows = (job_json, state_json); upcoming home reminders sorted by time."""
     out = []
@@ -34,7 +39,7 @@ def pending(rows, now_ms: int) -> list[dict]:
             continue
         dest = ((job.get("delivery") or {}).get("completionDestination") or {}).get("to") or ""
         nxt = st.get("nextRunAtMs")
-        if not job.get("enabled") or not dest.endswith("/reminder") or not isinstance(nxt, (int, float)) or nxt < now_ms:
+        if not job.get("enabled") or not _rings_at_home(dest) or not isinstance(nxt, (int, float)) or nxt < now_ms:
             continue
         out.append({"at": datetime.fromtimestamp(nxt / 1000, timezone.utc).isoformat(),
                     "name": job.get("name") or job.get("displayName")})
@@ -72,7 +77,7 @@ def remember(job_rows, cache: dict) -> dict:
         except (TypeError, ValueError):
             continue
         dest = ((job.get("delivery") or {}).get("completionDestination") or {}).get("to") or ""
-        if not dest.endswith("/reminder"):
+        if not _rings_at_home(dest):
             continue
         message = (job.get("payload") or {}).get("message") or ""
         cache[job_id] = {"name": job.get("name") or job.get("displayName"),
