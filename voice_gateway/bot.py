@@ -1855,14 +1855,18 @@ async def bot(runner_args: RunnerArguments):
         await params.result_callback(r, properties=FunctionCallResultProperties(run_llm=not r["aplicado"]))
 
     async def volume_in_room(params: FunctionCallParams, deps, sid: str):
-        try:
-            command = dict(sm.args_volume(rooms.without_room(params.arguments)), acao="volume")
-        except ValueError as e:
-            r = {"aplicado": False, "erro": str(e)}
-        else:
-            r = rooms.in_room(sm.resultado_volume(await rooms.send_command(deps, sid, command)), deps.satelites, sid)
-        logger.info(f"[{sessao}] {params.function_name} sat={sid} -> {r}")
-        await params.result_callback(r)
+        async def work():
+            try:
+                command = dict(sm.args_volume(rooms.without_room(params.arguments)), acao="volume")
+            except ValueError as e:
+                r = {"aplicado": False, "erro": str(e)}
+            else:
+                answer = await rooms.send_command(deps, sid, command)
+                r = rooms.in_room(sm.resultado_volume(answer), deps.satelites, sid)
+            logger.info(f"[{sessao}] {params.function_name} sat={sid} -> {r}")
+            return r
+
+        await params.result_callback(await rooms.to_the_end(work()))
 
     def record_timer_voice(r: dict, sid: str):
         """Spec 2026-11-24: o aviso falado do timer com nome é feito já, em segundo plano."""
@@ -1876,17 +1880,20 @@ async def bot(runner_args: RunnerArguments):
     timer_rooms = rooms.TimerRooms()
 
     async def timer_in_room(params: FunctionCallParams, deps, sid: str):
-        try:
-            command = sm.args_do_timer(params.function_name, rooms.without_room(params.arguments))
-        except ValueError as e:
-            r = {"ok": False, "erro": str(e)}
-        else:
-            r = rooms.in_room(sm.resultado_timer(await rooms.send_command(deps, sid, command)), deps.satelites, sid)
-            timer_rooms.remember(r, sid)
-            if params.function_name == "criar_timer":
-                record_timer_voice(r, sid)
-        logger.info(f"[{sessao}] {params.function_name} sat={sid} -> {r}")
-        await params.result_callback(r)
+        async def work():
+            try:
+                command = sm.args_do_timer(params.function_name, rooms.without_room(params.arguments))
+            except ValueError as e:
+                r = {"ok": False, "erro": str(e)}
+            else:
+                r = rooms.in_room(sm.resultado_timer(await rooms.send_command(deps, sid, command)), deps.satelites, sid)
+                timer_rooms.remember(r, sid)
+                if params.function_name == "criar_timer":
+                    record_timer_voice(r, sid)
+            logger.info(f"[{sessao}] {params.function_name} sat={sid} -> {r}")
+            return r
+
+        await params.result_callback(await rooms.to_the_end(work()))
 
     async def timer_do_satelite(params: FunctionCallParams):
         try:
@@ -1935,9 +1942,12 @@ async def bot(runner_args: RunnerArguments):
         return handler
 
     async def dnd_in_rooms(params: FunctionCallParams, deps, sids: list, ligado: bool):
-        r = await rooms.set_do_not_disturb(deps, sids, ligado)
-        logger.info(f"[{sessao}] {params.function_name} sat={sids} -> {r}")
-        await params.result_callback(r)
+        async def work():
+            r = await rooms.set_do_not_disturb(deps, sids, ligado)
+            logger.info(f"[{sessao}] {params.function_name} sat={sids} -> {r}")
+            return r
+
+        await params.result_callback(await rooms.to_the_end(work()))
 
     async def nao_perturbe_tool(params: FunctionCallParams):
         ligado = bool(params.arguments.get("ligado"))
@@ -1947,24 +1957,33 @@ async def bot(runner_args: RunnerArguments):
             await by_room(alternar_nao_perturbe, there)(params)
             return
         deps = DepsAnuncio(REGISTRO_SATELITES.current())
-        own = await set_own_dnd(ligado)
-        others = [sid for sid in deps.satelites if sid != satelite_id]
-        name = (deps.satelites.get(satelite_id) or {}).get("comodo") or comodo or satelite_id
-        r = rooms.with_own_room(await rooms.set_do_not_disturb(deps, others, ligado), name, own["mudou"])
-        logger.info(f"[{sessao}] {params.function_name} sat={[satelite_id, *others]} -> {r}")
-        await params.result_callback(r)
+
+        async def work():
+            own = await set_own_dnd(ligado)
+            others = [sid for sid in deps.satelites if sid != satelite_id]
+            name = (deps.satelites.get(satelite_id) or {}).get("comodo") or comodo or satelite_id
+            r = rooms.with_own_room(await rooms.set_do_not_disturb(deps, others, ligado), name, own["mudou"])
+            logger.info(f"[{sessao}] {params.function_name} sat={[satelite_id, *others]} -> {r}")
+            return r
+
+        await params.result_callback(await rooms.to_the_end(work()))
 
     async def say_in_room(params: FunctionCallParams):
-        deps, sid = DepsAnuncio(REGISTRO_SATELITES.current()), None
-        try:
-            sid = rooms.other_room(params.arguments.get("room"), deps.satelites, satelite_id, required=True)
-        except rooms.RoomError as e:
-            r = rooms.room_error(e)
-        else:
-            r = (await rooms.say_in_room(deps, sid, params.arguments.get("message")) if sid
-                 else {"ok": False, "erro": "a pessoa já está nesse cômodo"})
-        logger.info(f"[{sessao}] say_in_room sat={sid} -> {r}")
-        await params.result_callback(r)
+        deps = DepsAnuncio(REGISTRO_SATELITES.current())
+
+        async def work():
+            sid = None
+            try:
+                sid = rooms.other_room(params.arguments.get("room"), deps.satelites, satelite_id, required=True)
+            except rooms.RoomError as e:
+                r = rooms.room_error(e)
+            else:
+                r = (await rooms.say_in_room(deps, sid, params.arguments.get("message")) if sid
+                     else {"ok": False, "erro": "a pessoa já está nesse cômodo"})
+            logger.info(f"[{sessao}] say_in_room sat={sid} -> {r}")
+            return r
+
+        await params.result_callback(await rooms.to_the_end(work()))
 
     trava_aprendizagem = sm.TravaAprendizagem()
 

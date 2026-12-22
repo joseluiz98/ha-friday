@@ -1,9 +1,12 @@
 """Commands for another room: find the room by its name and talk to its satellite through the local port."""
 import asyncio
+import logging
 import re
 
 import anuncios
-from parar_timers import falar_com, norm
+from parar_timers import falar_com, ips, norm
+
+ADDRESS_TIMEOUT_S = 2.5
 
 ARTICLES = frozenset("o a os as no na nos nas do da dos das de em".split())
 MESSAGE_RESULTS = {
@@ -106,8 +109,48 @@ async def _ask(deps, sid: str, request) -> dict | None:
     return answer if isinstance(answer, dict) else None
 
 
+async def _address(deps, sid: str) -> str | None:
+    """The first address of the satellite that answers a status read."""
+    for ip in await ips(deps, sid):
+        try:
+            if isinstance(await deps.status(ip, deps.satelites[sid]["senha"]), dict):
+                return ip
+        except Exception:
+            continue
+    return None
+
+
 async def send_command(deps, sid: str, command: dict) -> dict | None:
-    return await _ask(deps, sid, lambda ip, senha: deps.comandar(ip, senha, command))
+    """Sends once: a volume step or a new timer must not be applied twice when only the answer is lost."""
+    try:
+        ip = await asyncio.wait_for(_address(deps, sid), ADDRESS_TIMEOUT_S)
+        if ip is None:
+            return None
+        answer = await asyncio.wait_for(deps.comandar(ip, deps.satelites[sid]["senha"], command),
+                                        getattr(deps, "comando_timeout_s", 3.0))
+    except Exception:
+        return None
+    return answer if isinstance(answer, dict) else None
+
+
+_running: set = set()  # strong reference: a task with none may be collected midway
+
+
+def _log_failure(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logging.warning("rooms: work nobody waited for failed", exc_info=task.exception())
+
+
+async def to_the_end(coro):
+    """Waits for `coro` in its own task: a cancelled wait does not stop the work."""
+    task = asyncio.ensure_future(coro)
+    _running.add(task)
+    task.add_done_callback(_running.discard)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(_log_failure)
+        raise
 
 
 async def set_do_not_disturb(deps, sids: list[str], on: bool) -> dict:

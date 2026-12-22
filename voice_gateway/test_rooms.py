@@ -102,7 +102,27 @@ class TestSendCommand(unittest.IsolatedAsyncioTestCase):
     async def test_send_command_uses_wifi_when_the_cable_fails(self):
         self.deps.down = {"192.0.2.16"}
         self.assertEqual(await rooms.send_command(self.deps, "sat-000002", {"acao": "x"}), {"ok": True})
-        self.assertEqual([c[0] for c in self.deps.commands], ["192.0.2.16", "192.0.2.6"])
+        self.assertEqual([c[0] for c in self.deps.commands], ["192.0.2.6"])
+
+    async def test_a_command_that_was_sent_is_never_sent_again(self):
+        self.deps.answers = {"192.0.2.16": ConnectionError("the answer was lost")}
+        self.assertIsNone(await rooms.send_command(self.deps, "sat-000002", {"acao": "x"}))
+        self.assertEqual([c[0] for c in self.deps.commands], ["192.0.2.16"])
+
+    async def test_nobody_answers_the_status_so_nothing_is_sent(self):
+        self.deps.down = {"192.0.2.16", "192.0.2.6"}
+        self.assertIsNone(await rooms.send_command(self.deps, "sat-000002", {"acao": "x"}))
+        self.assertEqual(self.deps.commands, [])
+
+    async def test_the_search_for_the_address_has_its_own_limit(self):
+        self.assertEqual(rooms.ADDRESS_TIMEOUT_S, 2.5)
+
+        async def slow(*a):
+            await asyncio.sleep(5)
+        self.deps.status = slow
+        with mock.patch.object(rooms, "ADDRESS_TIMEOUT_S", 0.05):
+            self.assertIsNone(await asyncio.wait_for(rooms.send_command(self.deps, "sat-000002", {"acao": "x"}), 1))
+        self.assertEqual(self.deps.commands, [])
 
     async def test_send_command_no_answer_is_none(self):
         self.deps.down = {"192.0.2.16", "192.0.2.6"}
@@ -120,6 +140,55 @@ class TestSendCommand(unittest.IsolatedAsyncioTestCase):
         self.deps.answers = {"192.0.2.16": asyncio.CancelledError()}
         with self.assertRaises(asyncio.CancelledError):
             await rooms.send_command(self.deps, "sat-000002", {"acao": "x"})
+
+
+class TestToTheEnd(unittest.IsolatedAsyncioTestCase):
+    async def abandoned(self, work):
+        caller = asyncio.create_task(rooms.to_the_end(work))
+        await asyncio.sleep(0)
+        caller.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await caller
+
+    async def test_cancelling_the_caller_does_not_cancel_the_work(self):
+        gate, done = asyncio.Event(), []
+
+        async def work():
+            await gate.wait()
+            done.append(True)
+
+        await self.abandoned(work())
+        self.assertEqual(len(rooms._running), 1)
+        gate.set()
+        await asyncio.gather(*rooms._running)
+        self.assertEqual(done, [True])
+        self.assertEqual(rooms._running, set())
+
+    async def test_the_result_passes_through(self):
+        async def work():
+            return 7
+        self.assertEqual(await rooms.to_the_end(work()), 7)
+
+    async def test_an_exception_passes_through(self):
+        async def work():
+            raise KeyError("x")
+        with self.assertRaises(KeyError):
+            await rooms.to_the_end(work())
+
+    async def test_an_exception_nobody_waits_for_is_logged(self):
+        gate = asyncio.Event()
+
+        async def work():
+            await gate.wait()
+            raise KeyError("lost")
+
+        await self.abandoned(work())
+        asyncio.get_running_loop().set_exception_handler(lambda *a: None)  # shield reports it too, on newer Pythons
+        with self.assertLogs(level="WARNING") as logs:
+            gate.set()
+            await asyncio.wait(rooms._running)
+            await asyncio.sleep(0)
+        self.assertIn("lost", "".join(logs.output))
 
 
 class TestDoNotDisturb(unittest.IsolatedAsyncioTestCase):

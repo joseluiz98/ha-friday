@@ -31,22 +31,22 @@ def args_parar_timers(a) -> dict:
     return r
 
 
-async def _ips(deps, sid: str) -> list:
-    sat, ips = deps.satelites[sid], []
+async def ips(deps, sid: str) -> list:
+    sat, found = deps.satelites[sid], []
     for origem in (lambda: sat.get("ip"), lambda: deps.ip_wifi(sid)):
         try:
             ip = origem()
             ip = await ip if asyncio.iscoroutine(ip) else ip
         except Exception:
             continue
-        if ip and ip not in ips:
-            ips.append(ip)
-    return ips
+        if ip and ip not in found:
+            found.append(ip)
+    return found
 
 
 async def falar_com(deps, sid: str, pedido):
     """`pedido(ip, senha)` no cabo e, se falhar, no Wi-Fi; None se nenhum respondeu."""
-    for ip in await _ips(deps, sid):
+    for ip in await ips(deps, sid):
         try:
             return await pedido(ip, deps.satelites[sid]["senha"])
         except Exception:

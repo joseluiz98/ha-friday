@@ -73,6 +73,23 @@ class TestHandlers(unittest.TestCase):
             for name in ("volume_set", "deferred_volume", "nao_perturbe[0]", "comandar_pi"):
                 self.assertNotIn(name, body, start)
 
+    def test_work_for_another_room_goes_to_the_end(self):
+        for start, end in (("async def volume_in_room", "def record_timer_voice"),
+                           ("async def timer_in_room", "async def timer_do_satelite"),
+                           ("async def dnd_in_rooms", "async def nao_perturbe_tool"),
+                           ("async def nao_perturbe_tool", "async def say_in_room"),
+                           ("async def say_in_room", "trava_aprendizagem =")):
+            self.assertIn("await rooms.to_the_end(work())", piece(start, end), start)
+
+    def test_a_cancelled_wait_keeps_what_follows_the_command(self):
+        work = piece("async def timer_in_room", "async def timer_do_satelite")
+        work = work[work.index("async def work():"):work.index("await rooms.to_the_end(work())")]
+        for part in ("rooms.send_command(", "timer_rooms.remember(", "record_timer_voice("):
+            self.assertIn(part, work)
+        house = piece("async def nao_perturbe_tool", "async def say_in_room")
+        self.assertIn("await set_own_dnd(ligado)",
+                      house[house.index("async def work():"):house.index("await rooms.to_the_end(work())")])
+
     def test_registered_through_the_room(self):
         text = source()
         for part in ('takeover_session.tool(by_room(volume_do_satelite, volume_in_room, "aplicado"))',
