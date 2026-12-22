@@ -72,7 +72,7 @@ class Medida(typing.NamedTuple):
 
 class Direcao:
     def __init__(self, janela_s: float = JANELA_BUFFER_S):
-        self._amostras = collections.deque()  # (t, azimuth rad, or None for silence)
+        self._amostras = collections.deque()  # (t, azimuth rad or None for silence, weight: energy, 1.0 without bruto)
         self._polls = collections.deque()  # every poll, for the journal and the weight: (t, raw azimuth, energy)
         self._janela = janela_s
         self._lock = threading.Lock()
@@ -84,7 +84,8 @@ class Direcao:
         peso_ok = bruto is None or (e_b is not None and math.isfinite(e_b) and e_b > 0)
         fala = az_rad is not None and math.isfinite(az_rad) and peso_ok
         with self._lock:
-            self._amostras.append((t, float(az_rad) if fala else None))
+            peso = 1.0 if e_b is None else float(e_b)
+            self._amostras.append((t, float(az_rad) if fala else None, peso if fala else 0.0))
             self._polls.append((t, None if az_b is None else float(az_b), None if e_b is None else float(e_b)))
             while self._amostras and self._amostras[0][0] < t - self._janela:
                 self._amostras.popleft()
@@ -97,14 +98,21 @@ class Direcao:
             na_janela = [p for p in self._polls if agora - janela_s <= p[0] <= agora]
         return registro_polls(na_janela, agora)
 
+    def _leituras_locked(self, ini: float, fim: float) -> list:
+        """Speech readings in [ini, fim]: [(t, azimuth rad, weight)]. The caller holds self._lock."""
+        return [(t, a, w) for t, a, w in self._amostras if a is not None and ini <= t <= fim]
+
+    def leituras(self, ini: float, fim: float) -> list:
+        """Speech readings in [ini, fim] (both limits inclusive): [(t, azimuth rad, weight)]. Silence is left out."""
+        with self._lock:
+            return self._leituras_locked(ini, fim)
+
     def medir(self, ini: float, fim: float, excluir=None) -> Medida:
         """Speech readings in [ini, fim], weighted by energy. `excluir` = (theta_rad, meia_largura_graus): readings inside
         that sector (the TV) do not count; the poll count does."""
         with self._lock:
-            na_janela = [(a, 1.0 if e is None else e) for (t, a), (_, _, e) in zip(self._amostras, self._polls)
-                         if ini <= t <= fim]
-            n_polls = sum(1 for t, _ in self._amostras if ini <= t <= fim)
-        falas = [(a, w) for a, w in na_janela if a is not None]
+            falas = [(a, w) for _, a, w in self._leituras_locked(ini, fim)]
+            n_polls = sum(1 for t, _, _ in self._amostras if ini <= t <= fim)
         if excluir is not None:
             centro, meia = excluir
             falas = [(a, w) for a, w in falas if _dif_graus(a, centro) > meia]

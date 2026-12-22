@@ -71,6 +71,18 @@ class TestJanelaDaPalavra(unittest.TestCase):
         g = self._graus(self._d([(9.5, 350, 1.0), (9.6, 10, 1.0)]).decidir(10.0))
         self.assertLess(min(g, 360 - g), 0.5)
 
+    def test_leituras_lists_speech_inside_inclusive_limits(self):
+        d = doa.Direcao()
+        d.alimentar(9.3, rad(10), bruto=(rad(10), 2.0))  # at ini: in
+        d.alimentar(9.5, None, bruto=(None, 1.0))  # silence: out
+        d.alimentar(9.6, rad(20))  # no bruto: weight 1.0
+        d.alimentar(10.0, rad(30), bruto=(rad(30), 0.5))  # at fim: in
+        d.alimentar(10.1, rad(40), bruto=(rad(40), 3.0))  # after fim: out
+        got = d.leituras(9.3, 10.0)
+        self.assertEqual([(t, w) for t, _, w in got], [(9.3, 2.0), (9.6, 1.0), (10.0, 0.5)])
+        self.assertAlmostEqual(got[0][1], rad(10))
+        self.assertAlmostEqual(got[2][1], rad(30))
+
     def test_bad_values_are_silence(self):
         d = doa.Direcao()
         for az, e in ((float("nan"), 1.0), (rad(90), float("inf")), (rad(90), float("nan")), (None, 1.0), (rad(90), -1.0), (float("inf"), 1.0)):
@@ -369,11 +381,11 @@ class TestLerContinuoDoisFeixes(unittest.TestCase):
         link, livre = self.LinkLeitura(), doa.Direcao()
         doa.ler_continuo(link, doa.Direcao(), self.Parar(2), relogio=lambda: 5.0, ativo=lambda: True, livre=livre)
         self.assertAlmostEqual(livre.decidir(5.0), 0.3, places=6)  # two readings decide
-        self.assertEqual([a for _, a in livre._amostras], [0.3, 0.3])
+        self.assertEqual([a for _, a, _ in livre._amostras], [0.3, 0.3])
         link.read_bounded = lambda nome: [1.0, 1.0, 0.0, 3.0] if nome == "AEC_SPENERGY_VALUES" else [0.1, 0.2, 0.3, 0.4]
         livre2 = doa.Direcao()
         doa.ler_continuo(link, doa.Direcao(), self.Parar(1), relogio=lambda: 6.0, ativo=lambda: True, livre=livre2)
-        self.assertEqual([a for _, a in livre2._amostras], [None])  # no energy on the free beam: no direction
+        self.assertEqual([a for _, a, _ in livre2._amostras], [None])  # no energy on the free beam: no direction
 
     def test_inactive_still_feeds_the_free_beam_but_not_the_two_beam_hooks(self):
         from detectores import EnergiaFeixes
@@ -381,7 +393,7 @@ class TestLerContinuoDoisFeixes(unittest.TestCase):
         doa.ler_continuo(link, doa.Direcao(), self.Parar(2), relogio=lambda: 5.0, energia=en, reaponta=re,
                          ativo=lambda: False, ao_ciclo=ciclos.append, livre=livre)
         self.assertEqual(link.limitadas, ["AEC_SPENERGY_VALUES", "AEC_AZIMUTH_VALUES"] * 2)
-        self.assertEqual([a for _, a in livre._amostras], [0.3, 0.3])
+        self.assertEqual([a for _, a, _ in livre._amostras], [0.3, 0.3])
         self.assertEqual(en.ultimas(), (None, None))  # a fresh EnergiaFeixes: never fed
         self.assertEqual(ciclos, [])
         self.assertEqual(len(re._polls), 0)
@@ -392,7 +404,7 @@ class TestLerContinuoDoisFeixes(unittest.TestCase):
         doa.ler_continuo(link, doa.Direcao(), self.Parar(1), relogio=lambda: 5.0, ativo=lambda: False, livre=livre)
         link.read_bounded = lambda nome: [1.0, 1.0]  # fewer than 3 beams
         doa.ler_continuo(link, doa.Direcao(), self.Parar(1), relogio=lambda: 5.1, ativo=lambda: False, livre=livre)
-        self.assertEqual([a for _, a in livre._amostras], [None, None])
+        self.assertEqual([a for _, a, _ in livre._amostras], [None, None])
 
     def test_wake_word_direction_excludes_the_tv_sector(self):
         d = doa.Direcao()
@@ -715,6 +727,18 @@ class TestAprenderTv(unittest.TestCase):
         r = self.rodar(p)
         self.assertEqual((r["result"], r["reason"]), ("refused", "error"))
         self.fim_liberado(p)
+
+    def test_disagreeing_readings_give_a_mean_but_no_direction(self):
+        d = doa.Direcao()
+        d.alimentar(9.5, rad(90), bruto=(rad(90), 1.0))
+        d.alimentar(9.6, rad(200), bruto=(rad(200), 1.0))
+        r = doa.Regra(d, doa.TravaFeixe(Link(), log=lambda m: None), ligada=lambda: True)
+        self.assertIsNone(r.palavra(10.35, em=10.0))
+        u = r.ultima_direcao
+        self.assertIsNone(u["free_deg"])
+        self.assertAlmostEqual(u["free_mean_deg"], 145.0, delta=0.1)
+        self.assertLess(round(u["resultant"], 2), 0.8)
+        self.assertEqual(u["window_ms"], [-1050, -350])  # the word window, relative to agora (10.35)
 
     def test_busy_regra_does_not_lock(self):
         trava = doa.TravaFeixe(Link(), lambda m: None)
