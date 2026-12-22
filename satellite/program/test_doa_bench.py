@@ -14,6 +14,7 @@ import io
 import json
 import math
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +26,18 @@ import test_satelite_ligacao as lig  # import, não `from`: um `from` rodaria os
 fs = lig.fs
 doa = fs.doa
 EMISSOR_ORIGINAL = fs.Emissor  # o do programa, sem a thread de envio (o banco não fala com a rede)
+MIXER_ORIGINAL = fs.placa.MixerXvf  # o do programa; o banco troca só o executor (o amixer não roda)
+VOLUME_ORIGINAL = fs.volume_inicial.aplicar
+CHAMADAS_EVITADAS = []  # o que o programa tentou executar pelo executor trocado
+
+
+def _executor_falso(args, **kw):
+    CHAMADAS_EVITADAS.append(list(args))
+    return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+
+def _sem_processo(*a, **k):
+    raise AssertionError(f"o banco não inicia processos: {a!r}")
 
 INICIO = 1000.0
 T = 1002.0  # hora da palavra nos cenários
@@ -52,6 +65,11 @@ class PlacaSimulada(lig.LinkFalso):
         super().__init__()
         self.relogio, self.sons, self.falha = relogio, [], None
         self.falhas_leitura, self.leituras_energia = 0, 0
+        self.diario = []  # o registro do quadro falso: (relógio, nome, valores) de cada escrita, na ordem
+
+    def write(self, nome, valores):
+        self.diario.append((self.relogio.t, nome, list(valores)))
+        return super().write(nome, valores)
 
     def read(self, nome):  # o último valor escrito nesse registrador (a trava confere o OP_L)
         for n, v in reversed(self.escritas):
@@ -95,6 +113,7 @@ class Cena:
     """Roteiro de um cenário: sons da sala e eventos no relógio simulado."""
     def __init__(self):
         self.sons, self.eventos, self.falha, self.marcas = [], [], None, {}
+        self.inicios, self.fins = [], []  # início e fim (por fala) das falas de quem chama
         self.banco = None  # o teste que roda a cena: dá o `s` do programa, criado depois
 
     def som(self, ini, fim, graus, energia=1.0):
@@ -126,10 +145,13 @@ class Cena:
         self.ev(t + dur, "ela_parou")
 
     def inicio_fala(self, t):
+        self.inicios.append(t)
         self.ev(t, "fala_comecou")
 
     def parada(self, t, pausa=PAUSA_S, valor=None):
         """O `fala_parou` do detector. O `_pausa_fim` é o valor que a thread de captura grava antes do evento."""
+        self.fins.append(t - pausa)
+
         def para():
             s = self.banco.s
             s._pausa_fim = pausa
@@ -171,6 +193,10 @@ class Cena:
             self.at(t, lambda: self.banco.s.tique())
             t += 1.0
 
+    def janelas(self):
+        """(início, fim) de cada fala de quem chama, na ordem: a primeira é o turno 2."""
+        return list(zip(self.inicios, self.fins))
+
 
 class Resultado:
     def __init__(self, **kw):
@@ -180,6 +206,26 @@ class Resultado:
         """O último `result` do turno `tid` (None se o turno não foi julgado)."""
         achados = [t["result"] for t in self.turnos if t["turn_id"] == tid]
         return achados[-1] if achados else None
+
+    def resultados(self, tid):
+        """Todos os `result` do turno `tid`, na ordem em que saíram."""
+        return [t["result"] for t in self.turnos if t["turn_id"] == tid]
+
+    def turno_aberto(self, tid):
+        return any(t == "speech_started" and i == tid for t, i in self.msgs)
+
+    def turno_fechado(self, tid):
+        ids = [k for k, (t, i) in enumerate(self.msgs) if t == "speech_started" and i == tid]
+        return bool(ids) and any(t == "speech_stopped" for t, _ in self.msgs[ids[0] + 1:])
+
+    def feixe_do_turno(self, tid):
+        """Graus médios das leituras livres na janela da fala do turno `tid` (o 2 é a primeira fala de quem chama)."""
+        i = tid - 2
+        return self.feixe[i][0] if 0 <= i < len(self.feixe) else None
+
+    def turno_no_feixe(self, tid, graus):
+        """O turno abriu, fechou e as leituras livres da janela dele apontam para `graus` (tolerância da tabela)."""
+        return self.turno_aberto(tid) and self.turno_fechado(tid) and perto(self.feixe_do_turno(tid), graus)
 
     def resumo(self):
         partes = []
@@ -336,8 +382,7 @@ def c21(c):
     c.resposta_dela(T + 1.0)
     c.fala_em(T + 3.0, T + 6.5, [(T + 3.0, T + 6.5, CORREDOR, 1.0)], veredito=False)
     c.veredito(T + 3.6, False, k=2)  # veredito cedo, com poucas leituras
-    c.marca(T + 5.0, "antes_do_fim")
-    c.veredito(T + 6.5 + PAUSA_S + 0.2, True, k=2)
+    c.marca(T + 5.0, "antes_do_fim")  # o turno fecha na parada: só o pendente o julga
 
 
 def c22(c):
@@ -350,9 +395,11 @@ def c23(c):
     c.palavra(T, SOFA)
     c.resposta_dela(T + 1.0)
     c.ev(T + 2.5, "cerebro_pendente", 1)
-    c.tique_de(T + 1.0, T + 95.0)
-    c.marca(T + 92.0, "depois_teto")
-    c.fala(T + 97.0, T + 98.5, SOFA)  # o turno 2 depois do teto: o veredito não escreve nada
+    c.tique_de(T + 1.0, T + 95.0)  # o teto de 90 s solta a trava em T+91 s; a conversa segue aberta
+    c.ev(T + 92.0, "cerebro_entregando")  # a resposta chega com a conversa em aguardando
+    c.ev(T + 92.2, "cerebro_pendente", 0)
+    c.resposta_dela(T + 92.5, dur=1.5)  # ela fala: ela_comecou, resposta_completa, ela_parou
+    c.fala(T + 96.0, T + 99.5, CORREDOR)  # quem chamou fala do corredor, depois da resposta: turno 2
 
 
 def c24(c):
@@ -409,6 +456,11 @@ def c31(c):
     c.parada(T + 6.3 + PAUSA_S)
 
 
+def c32(c):
+    c.palavra(T, SOFA, som=False)
+    c.som(T - 0.70, T - 0.40, SOFA, 1.0)  # a voz só até -0,40 s; a janela de 0,70 s precisa dela
+
+
 # ---- o que é esperado (o da tabela do brief) ---------------------------------------------------------------------
 
 def _travado_em(graus):
@@ -422,13 +474,15 @@ def _soltou_por(motivo, rs):
 CENARIOS = [
     Cen(1, "quiet_room_word_from_sofa", "locked 178", [c01], _travado_em(SOFA)),
     Cen(2, "tv_on_quiet_under_voice_locks", "locked 178", [c02], _travado_em(SOFA)),
-    Cen(3, "tv_as_loud_alternating_no_lock", "no lock", [c03], lambda rs: not rs[0].travado),
+    Cen(3, "tv_as_loud_alternating_no_lock", "no lock",
+        [c03], lambda rs: (not rs[0].travado) and rs[0].wake[0]["n_free"] >= 2 and rs[0].wake[0]["resultant"] < 0.8),
     Cen(4, "tv_ends_before_word_window_locks", "locked 178", [c04], _travado_em(SOFA)),
     Cen(5, "tv_starts_after_word_connection_late", "locked 178", [c05], _travado_em(SOFA)),
     Cen(6, "word_355_then_5_locks_at_0", "locked 0", [c06], _travado_em(0.0)),
     Cen(7, "one_reading_only_no_lock", "no lock",
         [c07], lambda rs: (not rs[0].travado) and rs[0].wake[0]["n_free"] == 1),
-    Cen(8, "zero_energy_sound_no_lock", "no lock", [c08], lambda rs: not rs[0].travado),
+    Cen(8, "zero_energy_sound_no_lock", "no lock",
+        [c08], lambda rs: (not rs[0].travado) and rs[0].wake[0]["n_polls"] > 0 and rs[0].wake[0]["n_free"] == 0),
     Cen(9, "usb_fails_during_word_conversation_opens", "no lock, the conversation opens",
         [c09], lambda rs: (not rs[0].travado) and rs[0].falhas > 0 and rs[0].conexoes >= 1),
     Cen(10, "each_wake_word_locks_at_door_same_fields", "locked 120 for each word, same log fields",
@@ -447,7 +501,7 @@ CENARIOS = [
         lambda rs: rs[0].marcas["depois_1"]["travado"] is True and rs[0].res(3) == "moved"
         and _soltou_por("caller_moved", rs)),
     Cen(16, "tv_followup_no_verdict_stays_locked", "locked", [c16],
-        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) is None),
+        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) is None and rs[0].turno_no_feixe(2, TV)),
     Cen(17, "caller_and_tv_alternating_is_scattered", "locked, scattered", [c17],
         lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) == "scattered"),
     Cen(18, "tv_louder_whole_turn_released_known_limit", "released (known limit); conversation open, next turn sent",
@@ -455,37 +509,39 @@ CENARIOS = [
         lambda rs: _soltou_por("caller_moved", rs) and rs[0].res(2) == "moved" and rs[0].conexao_aberta
         and rs[0].turnos_inicio >= 3),
     Cen(19, "move_followup_under_1_5s_short_locked", "locked", [c19],
-        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) is None),
+        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) is None and rs[0].turno_no_feixe(2, CORREDOR)),
     Cen(20, "verdict_after_stop_with_tv_in_new_turn_released_by_first_id", "released, by the id of the first turn",
         [c20],
         lambda rs: _soltou_por("caller_moved", rs) and rs[0].res(2) == "moved"),
     Cen(21, "early_verdict_few_readings_judged_at_turn_end", "released at the end of the turn", [c21],
         lambda rs: rs[0].marcas["antes_do_fim"]["travado"] is True and _soltou_por("caller_moved", rs)
-        and rs[0].res(2) == "moved"),
+        and rs[0].resultados(2) == ["few_readings", "moved"]),
     Cen(22, "friday_from_corridor_over_answer_after_13_locks_270", "locked 270", [c22],
-        lambda rs: _travado_em(CORREDOR)(rs)),
+        lambda rs: _travado_em(CORREDOR)(rs) and rs[0].motivos[:1] == ["caller_moved"]),
     Cen(23, "cerebro_pendente_95s_ceiling_then_verdict_writes_nothing", "released ceiling90; a later caller_voice writes nothing",
         [c23],
-        lambda rs: _soltou_por("ceiling90", rs) and rs[0].marcas["depois_teto"]["escritas"] == rs[0].escritas_fim
-        and rs[0].res(2) is None),
+        lambda rs: _soltou_por("ceiling90", rs) and rs[0].conexao_aberta and rs[0].conexoes == 1
+        and rs[0].turno_aberto(2) and rs[0].turno_fechado(2) and rs[0].res(2) is None
+        and rs[0].ultima_escrita_feixe is not None and rs[0].ultima_escrita_feixe <= rs[0].soltou_em[-1]),
     Cen(24, "conversation_without_lock_verdict_writes_nothing", "no lock, no write", [c24],
-        lambda rs: (not rs[0].travado) and rs[0].turnos == [] and not rs[0].ligou),
+        lambda rs: (not rs[0].travado) and rs[0].turnos == [] and not rs[0].ligou and rs[0].turno_aberto(2)),
     Cen(25, "new_word_after_release_and_close_locks_clean_summary",
         "locked 178; the old summary says caller_moved", [c25],
         lambda rs: _travado_em(SOFA)(rs) and len(rs[0].resumos) == 1 and rs[0].resumos[0].get("release") == "caller_moved"
         and rs[0].modos[-1]["reason"] == "locked"),
     Cen(26, "other_known_voice_full_turn_from_corridor_keeps_lock", "locked 178", [c26],
-        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) is None),
+        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) is None and rs[0].turno_no_feixe(2, CORREDOR)),
     Cen(27, "caller_and_other_voice_at_once_scattered_or_mixed", "locked, scattered or mixed", [c27],
-        lambda rs: rs[0].travado and rs[0].res(2) in ("scattered", "mixed")),
+        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) in ("scattered", "mixed")),
     Cen(28, "after_26_caller_from_sofa_is_near_other_turn_not_counted", "locked, near", [c28],
         lambda rs: _travado_em(SOFA)(rs) and rs[0].res(3) == "near" and rs[0].res(2) is None),
     Cen(29, "fallback_closes_followup_tv_in_pause_released", "released", [c29],
         lambda rs: _soltou_por("caller_moved", rs) and rs[0].res(2) == "moved"),
     Cen(30, "unenrolled_caller_accepted_by_anchor_moves_locked", "locked", [c30],
-        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) is None),
+        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) is None and rs[0].turno_no_feixe(2, CORREDOR)),
     Cen(31, "caller_1_2s_then_tv_open_turn_verdict_3_3s_mixed", "locked, mixed", [c31],
-        lambda rs: rs[0].travado and rs[0].res(2) == "mixed"),
+        lambda rs: _travado_em(SOFA)(rs) and rs[0].res(2) == "mixed"),
+    Cen(32, "word_voice_ends_at_0_40s_still_locks_178", "locked 178", [c32], _travado_em(SOFA)),
 ]
 
 
@@ -524,7 +580,13 @@ class BancoDeMesa(lig.Base):
                      mock.patch.object(fs, "time", relogio),
                      mock.patch.object(fs, "DIRECOES", os.path.join(self.d, "direcoes.ndjson")),
                      mock.patch.object(fs, "Emissor",
-                                       lambda url, token: EMISSOR_ORIGINAL(url, token, iniciar_thread=False))):
+                                       lambda url, token: EMISSOR_ORIGINAL(url, token, iniciar_thread=False)),
+                     mock.patch.object(fs.placa, "MixerXvf",
+                                       lambda *a, **k: MIXER_ORIGINAL(*a, executar=_executor_falso, **k)),
+                     mock.patch.object(fs.volume_inicial, "aplicar",
+                                       lambda *a, **k: VOLUME_ORIGINAL(*a, run=_executor_falso, **k)),
+                     mock.patch.object(subprocess, "Popen", _sem_processo),
+                     mock.patch.object(subprocess, "run", _sem_processo)):
             alvo.start()
             self.addCleanup(alvo.stop)
         s = fs.Satelite(asyncio.get_running_loop())
@@ -545,11 +607,12 @@ class BancoDeMesa(lig.Base):
         placa.sons, placa.falha = list(cena.sons), cena.falha
         self.placa = placa
         s = self._montar(relogio, placa)
-        motivos = []
+        motivos, soltou_em = [], []
         soltar_original = s.doa_trava.soltar
 
-        def soltar(motivo="closed"):  # só observa: o soltar do programa, com o motivo que ele deu
+        def soltar(motivo="closed"):  # só observa: o soltar do programa, com o motivo e a hora do relógio simulado
             motivos.append(motivo)
+            soltou_em.append(relogio.t)
             return soltar_original(motivo)
         s.doa_trava.soltar = soltar
         fim = max(t for t, _ in cena.eventos) + 0.5
@@ -580,7 +643,17 @@ class BancoDeMesa(lig.Base):
 
         def de(nome):
             return [l[nome] for l in linhas if nome in l]
+        def de_feixe(nome):  # os registradores que a trava escreve (TravaFeixe) e só eles
+            return nome.startswith("AEC_FIXEDBEAMS") or nome in ("AUDIO_MGR_OP_R", "AUDIO_MGR_OP_L")
+        ultima_escrita_feixe = max((t for t, nome, _ in placa.diario if de_feixe(nome)), default=None)
+        feixe = []
+        for ini, fim in cena.janelas():
+            m = s.doa_livre.medir(ini, fim)
+            feixe.append((None if m.theta is None else round(math.degrees(m.theta) % 360), m.n))
         return Resultado(
+            soltou_em=soltou_em, ultima_escrita_feixe=ultima_escrita_feixe,
+            feixe=feixe, msgs=[(tipo, (d or {}).get("turn_id")) for tipo, d in lig.F.mensagens],
+            chamadas_evitadas=len(CHAMADAS_EVITADAS),
             travado=s.doa_trava.travado,
             graus=None if not s.doa_trava.travado else math.degrees(s.doa_trava.theta_a) % 360,
             motivos=motivos, ligou=ligou, coerente=coerente, marcas=cena.marcas,
