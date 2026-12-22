@@ -206,6 +206,18 @@ class TestRegra(unittest.TestCase):
         r.conversa_fechou()
         self.assertFalse(self.trava.travado)
 
+    def test_disagreeing_readings_give_a_mean_but_no_direction(self):
+        d = doa.Direcao()
+        d.alimentar(9.5, rad(90), bruto=(rad(90), 1.0))
+        d.alimentar(9.6, rad(200), bruto=(rad(200), 1.0))
+        r = doa.Regra(d, doa.TravaFeixe(Link(), log=lambda m: None), ligada=lambda: True)
+        self.assertIsNone(r.palavra(10.35, em=10.0))
+        u = r.ultima_direcao
+        self.assertIsNone(u["free_deg"])
+        self.assertAlmostEqual(u["free_mean_deg"], 145.0, delta=0.1)
+        self.assertLess(round(u["resultant"], 2), 0.8)
+        self.assertEqual(u["window_ms"], [-1050, -350])  # the word window, relative to agora (10.35)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -297,35 +309,16 @@ class TestDoisFeixes(unittest.TestCase):
         self.assertEqual(r.ultima_decisao, "lock_failed")
         self.assertFalse(r.dois_feixes_ativo)
 
-    def test_reaponta_needs_three_of_four_far_from_beams(self):
-        r = doa.Reaponta()
-        for i in range(4):
-            r.alimentar(10.0 + i * 0.125, rad(230), 1.0)
-        self.assertAlmostEqual(math.degrees(r.decidir(10.4, rad(140), rad(10))) % 360, 230, delta=0.5)
-        r.zerar()
-        for i in range(4):
-            r.alimentar(10.0 + i * 0.125, rad(150), 1.0)
-        self.assertIsNone(r.decidir(10.4, rad(140), rad(10)))
-        r.zerar()
-        for i, e in enumerate((1.0, 0.0, 0.0, 1.0)):
-            r.alimentar(10.0 + i * 0.125, rad(230), e)
-        self.assertIsNone(r.decidir(10.4, rad(140), rad(10)))
-        r.zerar()
-        for i in range(4):
-            r.alimentar(10.0 + i * 0.125, rad(15), 1.0)  # near T
-        self.assertIsNone(r.decidir(10.4, rad(140), rad(10)))
-        self.assertAlmostEqual(math.degrees(r.decidir(10.4, rad(140), None)), 15, delta=0.5)
-
     def test_reaim_rewrites_azimuth_pair_and_logs(self):
         link, logs = Link(), []
         t = doa.TravaFeixe(link, log=logs.append, relogio=lambda: 1.0)
         t.travar(rad(140), rad(10), rad(45)); link.escritas.clear()
-        self.assertTrue(t.reapontar(rad(230), causa="follow_up", polls=4))
+        self.assertTrue(t.reapontar(rad(230), polls=4))
         self.assertEqual(len(link.escritas), 1)
         self.assertEqual(link.escritas[0][0], "AEC_FIXEDBEAMSAZIMUTH_VALUES")
         self.assertAlmostEqual(link.escritas[0][1][0], rad(230)); self.assertAlmostEqual(link.escritas[0][1][1], rad(10))
         ev = [m for m in logs if isinstance(m, dict)]
-        self.assertEqual(ev, [{"two_beam_reaim": {"cause": "follow_up", "from_deg": 140.0, "to_deg": 230.0, "polls": 4}}])
+        self.assertEqual(ev, [{"two_beam_reaim": {"cause": "wake_word", "from_deg": 140.0, "to_deg": 230.0, "polls": 4}}])
         self.assertAlmostEqual(t.theta_a, rad(230))
 
     def test_ceiling_rearmed_by_renovar(self):
@@ -352,6 +345,45 @@ class TestDoisFeixes(unittest.TestCase):
             self.assertIsNone(doa.mediana_direcoes(caminho, now + 9 * 86400))  # all too old
 
 
+class TestLeitor(unittest.TestCase):
+    class Link:
+        def __init__(self, relogio, custo=0.016, az=(0, 0, 1.0, 0), e=(0, 0, 2.0, 0)):
+            self.relogio, self.custo, self.az, self.e, self.lidos = relogio, custo, az, e, []
+        def read_bounded(self, nome):
+            self.lidos.append(nome); self.relogio[0] += self.custo
+            v = self.e if nome == "AEC_SPENERGY_VALUES" else self.az
+            return None if v is None else list(v)
+
+    class Parar:
+        def __init__(self, relogio, voltas): self.relogio, self.voltas, self.esperas = relogio, voltas, []
+        def wait(self, s):
+            self.esperas.append(s); self.relogio[0] += s; self.voltas -= 1
+            return self.voltas < 0
+
+    def _rodar(self, voltas=10, **kw):
+        relogio = [0.0]; link = self.Link(relogio, **kw); parar = self.Parar(relogio, voltas); d = doa.Direcao()
+        doa.ler_continuo(link, d, parar, relogio=lambda: relogio[0])
+        return link, parar, d, relogio[0]
+
+    def test_two_registers_and_a_fixed_period(self):
+        link, parar, d, fim = self._rodar()
+        self.assertEqual(set(link.lidos), {"AEC_SPENERGY_VALUES", "AEC_AZIMUTH_VALUES"})
+        self.assertEqual(len(link.lidos), 20)
+        self.assertAlmostEqual(parar.esperas[1], 0.048, places=3)
+        self.assertEqual(d.medir(0, fim).n, 10)
+
+    def test_a_slow_board_never_makes_a_busy_loop(self):
+        _, parar, _, _ = self._rodar(custo=0.3)
+        self.assertTrue(all(abs(s - doa.PAUSA_MINIMA_S) < 1e-9 for s in parar.esperas[1:]))
+
+    def test_no_answer_or_a_short_list_is_silence(self):
+        for kw in ({"az": None}, {"e": None}, {"az": (1.0,)}, {"e": (1.0,)}):
+            with self.subTest(kw=kw):
+                _, _, d, fim = self._rodar(**kw)
+                m = d.medir(0, fim)
+                self.assertEqual((m.n, m.n_polls), (0, 10))
+
+
 class TestLerContinuoDoisFeixes(unittest.TestCase):
     class LinkLeitura:
         def __init__(self): self.limitadas = []
@@ -366,44 +398,37 @@ class TestLerContinuoDoisFeixes(unittest.TestCase):
             self.n -= 1
             return self.n < 0
 
-    def test_two_beam_reads_energy_and_feeds_reaim(self):
-        import threading
+    def test_two_beam_reads_energy(self):
         from detectores import EnergiaFeixes
-        link, en, re, ciclos = self.LinkLeitura(), EnergiaFeixes(), doa.Reaponta(), []
-        doa.ler_continuo(link, doa.Direcao(), self.Parar(2), relogio=lambda: 5.0, energia=en, reaponta=re,
-                         ativo=lambda: True, ao_ciclo=ciclos.append)
+        link, en = self.LinkLeitura(), EnergiaFeixes()
+        doa.ler_continuo(link, doa.Direcao(), self.Parar(2), relogio=lambda: 5.0, energia=en, ativo=lambda: True)
         self.assertEqual(link.limitadas, ["AEC_SPENERGY_VALUES", "AEC_AZIMUTH_VALUES"] * 2)
         self.assertEqual(en.ultimas(), ((1.0, 1.0, 2.0), 5.0))
-        self.assertEqual(ciclos, [5.0, 5.0])
-        self.assertEqual(list(re._polls)[-1], (5.0, 0.3, 2.0))
 
-    def test_two_beam_feeds_the_free_beam_direction_only_with_energy(self):
+    def test_the_free_beam_direction_needs_energy(self):
         link, livre = self.LinkLeitura(), doa.Direcao()
-        doa.ler_continuo(link, doa.Direcao(), self.Parar(2), relogio=lambda: 5.0, ativo=lambda: True, livre=livre)
+        doa.ler_continuo(link, livre, self.Parar(2), relogio=lambda: 5.0)
         self.assertAlmostEqual(livre.decidir(5.0), 0.3, places=6)  # two readings decide
         self.assertEqual([a for _, a, _ in livre._amostras], [0.3, 0.3])
         link.read_bounded = lambda nome: [1.0, 1.0, 0.0, 3.0] if nome == "AEC_SPENERGY_VALUES" else [0.1, 0.2, 0.3, 0.4]
         livre2 = doa.Direcao()
-        doa.ler_continuo(link, doa.Direcao(), self.Parar(1), relogio=lambda: 6.0, ativo=lambda: True, livre=livre2)
+        doa.ler_continuo(link, livre2, self.Parar(1), relogio=lambda: 6.0)
         self.assertEqual([a for _, a, _ in livre2._amostras], [None])  # no energy on the free beam: no direction
 
-    def test_inactive_still_feeds_the_free_beam_but_not_the_two_beam_hooks(self):
+    def test_inactive_still_feeds_the_free_beam_but_not_the_energy_meter(self):
         from detectores import EnergiaFeixes
-        link, livre, en, re, ciclos = self.LinkLeitura(), doa.Direcao(), EnergiaFeixes(), doa.Reaponta(), []
-        doa.ler_continuo(link, doa.Direcao(), self.Parar(2), relogio=lambda: 5.0, energia=en, reaponta=re,
-                         ativo=lambda: False, ao_ciclo=ciclos.append, livre=livre)
+        link, livre, en = self.LinkLeitura(), doa.Direcao(), EnergiaFeixes()
+        doa.ler_continuo(link, livre, self.Parar(2), relogio=lambda: 5.0, energia=en, ativo=lambda: False)
         self.assertEqual(link.limitadas, ["AEC_SPENERGY_VALUES", "AEC_AZIMUTH_VALUES"] * 2)
         self.assertEqual([a for _, a, _ in livre._amostras], [0.3, 0.3])
         self.assertEqual(en.ultimas(), (None, None))  # a fresh EnergiaFeixes: never fed
-        self.assertEqual(ciclos, [])
-        self.assertEqual(len(re._polls), 0)
 
     def test_busy_or_short_free_beam_reads_become_silence(self):
         link, livre = self.LinkLeitura(), doa.Direcao()
         link.read_bounded = lambda nome: None
-        doa.ler_continuo(link, doa.Direcao(), self.Parar(1), relogio=lambda: 5.0, ativo=lambda: False, livre=livre)
+        doa.ler_continuo(link, livre, self.Parar(1), relogio=lambda: 5.0)
         link.read_bounded = lambda nome: [1.0, 1.0]  # fewer than 3 beams
-        doa.ler_continuo(link, doa.Direcao(), self.Parar(1), relogio=lambda: 5.1, ativo=lambda: False, livre=livre)
+        doa.ler_continuo(link, livre, self.Parar(1), relogio=lambda: 5.1)
         self.assertEqual([a for _, a, _ in livre._amostras], [None, None])
 
     def test_wake_word_direction_excludes_the_tv_sector(self):
@@ -414,7 +439,7 @@ class TestLerContinuoDoisFeixes(unittest.TestCase):
         self.assertIsNone(doa.direcao_da_palavra(d, 10.0, (math.radians(100), 0.0)))
 
 
-class TestDirecaoDaPalavraReaponta(unittest.TestCase):
+class TestDirecaoDaPalavra(unittest.TestCase):
     def _livre(self, graus):
         d = doa.Direcao()
         for t in (9.4, 9.6, 9.8, 10.0):
@@ -490,24 +515,22 @@ class TestRegraFeixeLivre(unittest.TestCase):
         def travar(self, theta, *a): self.travas.append(math.degrees(theta) % 360); return True
         def nova_conversa(self): pass
 
-    def _buffers(self, livre_graus, proc_graus, n_livre=4):
-        livre, proc = doa.Direcao(), doa.Direcao()
+    def _livre(self, graus, n_livre=4):
+        livre = doa.Direcao()
         for i in range(n_livre):
-            livre.alimentar(10.0 - 0.2 * i, None if livre_graus is None else math.radians(livre_graus))
-        for i in range(6):
-            proc.alimentar(10.0 - 0.2 * i, math.radians(proc_graus))
-        return livre, proc
+            livre.alimentar(10.0 - 0.2 * i, None if graus is None else math.radians(graus))
+        return livre
 
-    def test_word_locks_on_the_free_beam_not_the_parked_processed_one(self):
-        livre, proc = self._buffers(178, 359.7)
+    def test_word_locks_on_the_free_beam(self):
+        livre = self._livre(178)
         tr = self.Trava()
-        r = doa.Regra(livre, tr, ligada=lambda: True, processada=proc)
+        r = doa.Regra(livre, tr, ligada=lambda: True)
         self.assertAlmostEqual(r.palavra(10.0), 178, delta=0.5)
         self.assertAlmostEqual(tr.travas[0], 178, delta=0.5)
         self.assertEqual(r.ultima_direcao["n_free"], 4)
         self.assertEqual(r.ultima_direcao["n_polls"], 4)
         self.assertAlmostEqual(r.ultima_direcao["free_deg"], 178, delta=0.5)
-        self.assertAlmostEqual(r.ultima_direcao["processed_deg"], 359.7, delta=0.5)
+        self.assertNotIn("processed_deg", r.ultima_direcao)
 
     def test_silent_polls_count_as_polls_but_not_as_speech(self):
         livre, tr = doa.Direcao(), self.Trava()
@@ -521,44 +544,36 @@ class TestRegraFeixeLivre(unittest.TestCase):
         self.assertEqual(r.ultima_direcao["n_free"], 4)
 
     def test_busy_board_clears_the_log_of_the_previous_word(self):
-        livre, proc = self._buffers(178, 178)
-        r = doa.Regra(livre, self.Trava(), ligada=lambda: True, processada=proc)
+        r = doa.Regra(self._livre(178), self.Trava(), ligada=lambda: True)
         r.palavra(10.0)
         self.assertTrue(r.ultima_direcao)
         r.ocupada = True
         self.assertIsNone(r.palavra(10.0))
         self.assertEqual(r.ultima_direcao, {})
 
-    def test_too_few_free_samples_means_no_lock_even_if_processed_agrees(self):
-        livre, proc = self._buffers(178, 178, n_livre=1)
+    def test_too_few_free_samples_means_no_lock(self):
         tr = self.Trava()
-        r = doa.Regra(livre, tr, ligada=lambda: True, processada=proc)
+        r = doa.Regra(self._livre(178, n_livre=1), tr, ligada=lambda: True)
         self.assertIsNone(r.palavra(10.0))
         self.assertEqual(tr.travas, [])
         self.assertEqual(r.ultima_decisao, "lock_failed")
         self.assertEqual(r.ultima_direcao["n_free"], 1)
         self.assertIsNone(r.ultima_direcao["free_deg"])
-        self.assertAlmostEqual(r.ultima_direcao["processed_deg"], 178, delta=0.5)
 
-    def test_two_beam_word_also_records_both(self):
-        livre, proc = self._buffers(120, 179.4)
-        r = doa.Regra(livre, self.Trava(), ligada=lambda: True, dois_feixes=lambda: True, processada=proc)
+    def test_two_beam_word_locks_on_the_free_beam(self):
+        r = doa.Regra(self._livre(120), self.Trava(), ligada=lambda: True, dois_feixes=lambda: True)
         self.assertAlmostEqual(r.palavra(10.0), 120, delta=0.5)
-        self.assertAlmostEqual(r.ultima_direcao["processed_deg"], 179.4, delta=0.5)
-
-    def test_without_processed_buffer_the_log_has_none(self):
-        livre, _ = self._buffers(178, 0)
-        r = doa.Regra(livre, self.Trava(), ligada=lambda: True)
-        r.palavra(10.0)
-        self.assertIsNone(r.ultima_direcao["processed_deg"])
+        self.assertEqual(r.ultima_decisao, "locked")
 
 
 class TestRegistroPorLeitura(unittest.TestCase):
     """17/12: the journal keeps each poll of the decision window: [ms from the decision, free azimuth deg, energy]."""
     class Parar:
-        def __init__(self, n): self.n = n
+        def __init__(self, n, relogio=None, passo=0.0): self.n, self.relogio, self.passo = n, relogio, passo
         def wait(self, _):
             self.n -= 1
+            if self.relogio is not None:
+                self.relogio[0] += self.passo  # the next poll's time
             return self.n < 0
 
     class LinkRoteiro:
@@ -572,10 +587,10 @@ class TestRegistroPorLeitura(unittest.TestCase):
             return [0.0, 0.0, self.polls[self.i][0], 0.0]
 
     def _ler(self, polls, t0=10.0, passo=0.2):
-        tempos = iter(t0 + passo * i for i in range(len(polls)))
+        relogio = [t0 - passo]
         livre = doa.Direcao()
-        doa.ler_continuo(self.LinkRoteiro(polls), doa.Direcao(), self.Parar(len(polls)),
-                         relogio=lambda: next(tempos), livre=livre)
+        doa.ler_continuo(self.LinkRoteiro(polls), livre, self.Parar(len(polls), relogio, passo),
+                         relogio=lambda: relogio[0])
         return livre
 
     def test_wake_direction_lists_every_poll_with_offset_azimuth_and_energy(self):
@@ -614,18 +629,18 @@ class TestRegistroPorLeitura(unittest.TestCase):
         d.alimentar(10.0, None)
         self.assertEqual(d.polls(10.0), [[-200, 45.0, None], [0, None, None]])
 
-    def test_reaim_window_log_and_the_reaim_line(self):
-        r = doa.Reaponta()
+    def test_reaim_line_carries_the_polls_of_the_window(self):
+        d = doa.Direcao()
         for i, e in enumerate((1.0, 2.0, 3.0, 4.0)):
-            r.alimentar(10.0 + i * 0.125, rad(230), e)
-        self.assertIsNotNone(r.decidir(10.375, rad(140), rad(10)))
-        self.assertEqual(r.ultimo_log, [[-375, 230.0, 1.0], [-250, 230.0, 2.0], [-125, 230.0, 3.0], [0, 230.0, 4.0]])
+            d.alimentar(10.0 + i * 0.125, rad(230), bruto=(rad(230), e))
+        log = d.polls(10.375)
+        self.assertEqual(log, [[-375, 230.0, 1.0], [-250, 230.0, 2.0], [-125, 230.0, 3.0], [0, 230.0, 4.0]])
         logs = []
         t = doa.TravaFeixe(Link(), log=logs.append, relogio=lambda: 1.0)
         t.travar(rad(140), rad(10), rad(45))
-        t.reapontar(rad(230), causa="follow_up", polls=4, poll_log=r.ultimo_log)
+        t.reapontar(rad(230), polls=4, poll_log=log)
         ev = [m for m in logs if isinstance(m, dict)][0]["two_beam_reaim"]
-        self.assertEqual(ev["poll_log"], r.ultimo_log)
+        self.assertEqual(ev["poll_log"], log)
         self.assertEqual(ev["polls"], 4)
 
 
@@ -727,18 +742,6 @@ class TestAprenderTv(unittest.TestCase):
         r = self.rodar(p)
         self.assertEqual((r["result"], r["reason"]), ("refused", "error"))
         self.fim_liberado(p)
-
-    def test_disagreeing_readings_give_a_mean_but_no_direction(self):
-        d = doa.Direcao()
-        d.alimentar(9.5, rad(90), bruto=(rad(90), 1.0))
-        d.alimentar(9.6, rad(200), bruto=(rad(200), 1.0))
-        r = doa.Regra(d, doa.TravaFeixe(Link(), log=lambda m: None), ligada=lambda: True)
-        self.assertIsNone(r.palavra(10.35, em=10.0))
-        u = r.ultima_direcao
-        self.assertIsNone(u["free_deg"])
-        self.assertAlmostEqual(u["free_mean_deg"], 145.0, delta=0.1)
-        self.assertLess(round(u["resultant"], 2), 0.8)
-        self.assertEqual(u["window_ms"], [-1050, -350])  # the word window, relative to agora (10.35)
 
     def test_busy_regra_does_not_lock(self):
         trava = doa.TravaFeixe(Link(), lambda m: None)
