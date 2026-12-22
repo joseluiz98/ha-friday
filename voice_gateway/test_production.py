@@ -36,7 +36,7 @@ class TestProducao(unittest.TestCase):
         self.assertIn('local_config.get("FRIDAY_HA_URL")', t)  # 09/11: o endereço do HA vem da configuração local
         self.assertIn('f"{HA_URL}/api/mcp"', t)
         self.assertIn('f"{HA_URL}/api/states/{entidade}"', t)
-        self.assertEqual(t.count("os.environ['FRIDAY_HA_TOKEN']") + t.count('os.environ["FRIDAY_HA_TOKEN"]'), 7)  # 21/10: +1 do estado do player (fato de música), +1 do play_music (R11); 23/10: +1 do inventário em /voice_skills
+        self.assertEqual(t.count("os.environ['FRIDAY_HA_TOKEN']") + t.count('os.environ["FRIDAY_HA_TOKEN"]'), 8)  # 21/10: +1 do estado do player (fato de música), +1 do play_music (R11); 23/10: +1 do inventário em /voice_skills; 22/12: +1 das listas
 
     def test_conversa_pela_fila(self):
         t = open(os.path.join(AQUI, "bot.py")).read()
