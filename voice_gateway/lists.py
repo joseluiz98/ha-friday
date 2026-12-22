@@ -1,4 +1,4 @@
-"""Lists by voice (spec 2026-12-22, part 5): match what a person says to a list or item name.
+"""Lists by voice (spec 2026-12-22): match what a person says to a list or item name.
 Text matching only; the Home Assistant client and the operations come in later parts."""
 import unicodedata
 from dataclasses import dataclass
@@ -8,6 +8,7 @@ PART = 5
 
 ARTICLES = {"o", "a", "os", "as", "um", "uma", "de", "da", "do", "das", "dos", "na", "no", "nas", "nos"}
 LIST_WORDS = {"lista", "minha", "nossa", "meu"}
+SHOPPING = ("shopping", "list")
 
 
 @dataclass(frozen=True)
@@ -24,18 +25,31 @@ class Item:
     done: bool = False
 
 
+def _singular(w: str) -> str:
+    if len(w) <= 3:
+        return w
+    if w.endswith(("oes", "aes")):
+        w = w[:-3] + "ao"
+    elif w.endswith(("ais", "eis", "ois", "uis")):
+        w = w[:-2] + "l"
+    elif w.endswith("ns"):
+        w = w[:-2] + "m"
+    elif w.endswith("s"):
+        w = w[:-1]
+    if w.endswith(("re", "ze")):
+        w = w[:-1]
+    return w
+
+
 def words(text: str) -> tuple[str, ...]:
     t = unicodedata.normalize("NFKD", text.casefold())
     t = "".join(c for c in t if not unicodedata.combining(c))
     t = "".join(c if c.isalnum() else " " for c in t)
-    out = []
-    for w in t.split():
-        if w in ARTICLES:
-            continue
-        if len(w) > 3 and w.endswith("s"):
-            w = w[:-1]
-        out.append(w)
-    return tuple(out)
+    return tuple(_singular(w) for w in t.split() if w not in ARTICLES)
+
+
+def _name_words(text: str) -> tuple[str, ...]:
+    return tuple(w for w in words(text) if w not in LIST_WORDS)
 
 
 def _pick(q: tuple, options: list, key: Callable) -> tuple[object | None, list]:
@@ -55,11 +69,16 @@ def pick(query: str, options: list, text: Callable) -> tuple[object | None, list
 
 
 def find_list(query: str | None, lists: list[HouseList]) -> tuple[HouseList | None, list[HouseList]]:
-    rest = tuple(w for w in words(query or "") if w not in LIST_WORDS)
+    rest = _name_words(query or "")
     default_list = next((x for x in lists if x.default), None)
-    if not rest or rest == ("compra",):
+    if not rest:
         return default_list, []
-    return _pick(rest, lists, lambda x: words(x.name))
+    for x in lists:
+        if _name_words(x.name) == rest:
+            return x, []
+    if rest == ("compra",) and default_list and words(default_list.name) == SHOPPING:
+        return default_list, []
+    return _pick(rest, lists, lambda x: _name_words(x.name))
 
 
 def as_items(value) -> list[str]:
