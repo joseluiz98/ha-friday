@@ -416,10 +416,11 @@ Setup of each scenario:
 | 26 | Another known voice speaks a full turn from the corridor (verdict `accepted`, no `caller_voice`) | locked 178 |
 | 27 | The caller (energy 1.0) and another person in the corridor (energy 1.0) speak at once, alternating; `caller_voice` | locked, `scattered` or `mixed` |
 | 30 | A caller with no enrolment, accepted by the conversation anchor, moves (no `caller_voice`) | locked |
+| 31 | The caller says 1.2 s from the sofa, then the TV (energy 3) goes on with the turn still open; the verdict comes 3.3 s after the start | locked, `mixed` |
 | 28 | After 26, the caller speaks from the sofa | locked, `near`: the turn of the other voice does not count |
 | 29 | Follow-up closed by the 2.0 s fallback with the TV in the pause; the caller moved | released |
 
-- [ ] **Step 2: Run it.** Expected: 30 scenarios OK in less than 60 s. Each scenario also checks that the last board state is coherent: locked = `ONOFF 1`, `OP_R 7 0`, `OP_L 6 0`; released = `ONOFF 0`, `OP_R 7 3`, `OP_L 8 0`.
+- [ ] **Step 2: Run it.** Expected: 31 scenarios OK in less than 60 s. Each scenario also checks that the last board state is coherent: locked = `ONOFF 1`, `OP_R 7 0`, `OP_L 6 0`; released = `ONOFF 0`, `OP_R 7 3`, `OP_L 8 0`.
 - [ ] **Step 3: Prove that the bench can fail.** Set `doa.SOLTA_GRAUS = 200` by hand: scenarios 13, 14, 15, 18, 20, 21, 29 fail, and 22 and 25 can fail. Set `PALAVRA_ANTES_S = 3.0`: scenarios 3 and 4 fail, and 2 can fail. Put the values back. Report both results.
 - [ ] **Step 4: Run the full satellite set.** Expected: OK.
 - [ ] **Step 5: Commit** `test(satellite): desk bench of the beam lock on the real program`
