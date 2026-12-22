@@ -30,6 +30,8 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 | [satellite-music.md](satellite-music.md) | Music on a satellite: the audio path, the fixed player identity, finding the player, the settings copy and restore, the wake word with music |
 | [reminders.md](reminders.md) | Reminders: how one is made, listed, changed and cancelled by voice or by the brain, spoken times, which satellite rings, what happens at its time, what Home Assistant shows, logs |
 | [room-commands.md](room-commands.md) | Commands for another room: how a room is found, volume, timers, do not disturb, the whole house, messages, taught routines |
+| [room-commands.md](room-commands.md) | Commands for another room: how a room is found, volume, timers, do not disturb, the whole house, messages, taught routines |
+| [reminders.md](reminders.md) | Reminders: how one is made, which satellite rings, what happens at its time, what Home Assistant shows, logs |
 | [wake-word-models.md](wake-word-models.md) | How a new wake word model is made: diagnosis, collection, labels, cycle, Kaggle run, proof, installation, models in use |
 | [../evolution/README.md](../evolution/README.md) | Proposed changes that are not in the code yet (for example growth of learned voices), each with its test |
 
