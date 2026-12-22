@@ -24,6 +24,21 @@ R_NOT_CHANGED = "nada mudou: as listas recusaram o pedido"
 R_NOT_KNOWN = "sem resposta das listas: não se sabe se mudou"
 R_UNREADABLE = "não foi possível ler as listas agora"
 
+D_READ = ("Lê os itens abertos de uma lista da casa, até 5 por vez. O resultado traz o total e quantos ainda "
+          "faltam (remaining).")
+D_ADD = "Põe um ou mais itens numa lista da casa. Um item que já está aberto não se repete."
+D_CHECK = ("Risca itens de uma lista da casa: 'risca', 'tira', 'já comprei', 'limpa a lista'. O item riscado sai da "
+           "leitura e pode ser recuperado no aplicativo; a lista continua existindo.")
+D_MOVE = "Passa itens de uma lista da casa para outra."
+D_CREATE = ("Cria uma lista da casa e, se houver, já põe itens nela. Apagar uma lista inteira só é possível pelo "
+            "aplicativo.")
+P_LIST = "Nome da lista. Sem nome, vale a lista de compras."
+P_MORE = "true traz os próximos itens, os que ainda não vieram nesta conversa; sem ele, a leitura vem do começo."
+P_ITEMS_ADD = "Os itens, um por elemento."
+P_ITEMS_FIND = "Os itens, um por elemento, como a pessoa disse; parte do nome basta."
+P_ALL = "true vale para todos os itens abertos da lista."
+P_FROM, P_TO, P_NAME = "Lista de onde os itens saem.", "Lista para onde os itens vão.", "Nome da lista nova."
+
 ARTICLES = {"o", "a", "os", "as", "um", "uma", "de", "da", "do", "das", "dos", "na", "no", "nas", "nos"}
 LIST_WORDS = {"lista", "minha", "nossa", "meu"}
 SHOPPING = ("shopping", "list")
@@ -166,6 +181,51 @@ def _result(**keys) -> dict:
             keys[f"{key}_total"] = len(keys[key])
             keys[key] = keys[key][:PROBLEM_TEXTS]
     return {"ok": ok, **{k: v for k, v in keys.items() if v != []}}
+
+
+def _text(description: str) -> dict:
+    return {"type": "string", "description": description}
+
+
+def _flag(description: str) -> dict:
+    return {"type": "boolean", "description": description}
+
+
+def _texts(description: str) -> dict:
+    return {"type": "array", "items": {"type": "string"}, "description": description}
+
+
+def tool_specs(names: list[str]) -> list[dict]:
+    """What the voice reads about each tool; names are the lists that exist now, when known."""
+    read = f"{D_READ} Listas que existem agora: {', '.join(names)}." if names else D_READ
+    rows = (
+        (read, {"list": _text(P_LIST), "more": _flag(P_MORE)}, []),
+        (D_ADD, {"list": _text(P_LIST), "items": _texts(P_ITEMS_ADD)}, ["items"]),
+        (D_CHECK, {"list": _text(P_LIST), "items": _texts(P_ITEMS_FIND), "all": _flag(P_ALL)}, []),
+        (D_MOVE, {"from_list": _text(P_FROM), "to_list": _text(P_TO), "items": _texts(P_ITEMS_FIND),
+                  "all": _flag(P_ALL)}, ["from_list", "to_list"]),
+        (D_CREATE, {"name": _text(P_NAME), "items": _texts(P_ITEMS_ADD)}, ["name"]),
+    )
+    return [{"name": name, "description": d, "properties": p, "required": r}
+            for name, (d, p, r) in zip(TOOLS, rows)]
+
+
+def without_old_tools(tools: list) -> list:
+    """The Home Assistant list tools, which these replace, left out."""
+    return [t for t in tools if not t.name.startswith("todo__")]
+
+
+def log_summary(result: dict) -> str:
+    """A result as one log line: counts and the reason, no item text and no list name."""
+    parts = [f"ok={result.get('ok')}"]
+    for key, value in result.items():
+        if isinstance(value, list):
+            parts.append(f"{key}={result.get(f'{key}_total', len(value))}")
+        elif key in ("checked_off_count", "moved_count"):
+            parts.append(f"{key.removesuffix('_count')}={value}")
+    if result.get("reason"):
+        parts.append(f"reason={result['reason']}")
+    return " ".join(parts)
 
 
 class _Problem(Exception):
