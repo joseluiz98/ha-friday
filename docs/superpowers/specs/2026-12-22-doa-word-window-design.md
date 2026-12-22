@@ -1,6 +1,6 @@
 # Direction of the wake word: read it where the word is, and keep the beam there
 
-Date: 22/12/2026. Status: **waiting for the owner's approval.** Nothing is built.
+Date: 22/12/2026. Status: **approved by the owner (22/12)**, with the release of part 4 in place of a beam that stays until the next "Friday".
 Replaces the open proposal of `docs/evolution/doa-beam-lock-rebuild.md` when it ships.
 Measurements: MK2 (XVF3800, firmware 2.1.1, 48 kHz, 2 channels). Numbers only, no audio and no transcripts in this repository.
 
@@ -79,12 +79,21 @@ Expected rate: 80–90 % (estimate from 57 % of positive polls and 4–5 polls i
 
 No change in the registers, in the 90 s ceiling, in the release or in the fallback to factory routing.
 
-### 4. Re-aim
+### 4. A caller who moves: release on a confirmed voice
 
-- The re-aim after her answer goes out (`Reaponta`, cause `follow_up`).
-- The re-aim by a new wake word in the conversation stays. It uses the function of part 2.
-- Effect for a person: the beam stays where the person said "Friday". A person who walks up to 45° keeps most of the gain.
-  Farther than that, "Friday" moves the beam.
+- The re-aim after her answer goes out (`Reaponta`, cause `follow_up`). It listens when the caller is quiet, so it follows the TV (F9).
+- In its place, the satellite releases the lock when the voice of the caller comes from another place. The board then follows the speech, as with no lock.
+- Release and not re-aim (owner, 22/12): a wrong release gives the state of most conversations today. A wrong re-aim locks on the TV.
+- The server confirms the voice. A new message `caller_voice` goes out only when VoiceAnchor matched the turn with a profile or with the conversation
+  anchor. The verdict `accepted` is not enough: it also goes out on a fail open and on a first turn that matched nobody.
+- The satellite looks at the readings of that turn: its last 3 s, without the pause that ended it. It releases only if all are true:
+  5 readings or more; 1.0 s or more between the first and the last; resultant length 0.8 or more; the mean is more than 45° from the beam;
+  80 % or more of the readings are more than 45° from the beam.
+- If the turn is still open and has too few readings, the satellite looks one more time when the turn ends.
+- "Friday" said over her answer moves the beam, as today. If the beam was released in this conversation, "Friday" locks it again on the new place.
+- Limits: the turn said during the move still uses the old beam. Turns under 1.5 s have no identity, so they never release.
+  With a loud TV the direction can be the TV while the caller speaks from the beam. Then the lock is lost without need.
+- An old server sends no `caller_voice`: the lock stays. An old satellite ignores the message.
 
 ### 5. Listen direction (θL)
 
@@ -94,7 +103,9 @@ It gets about three times more samples, so the first days can move θL and send 
 ### 6. Log
 
 - `wake_direction` keeps `poll_log`. It adds the resultant length and the window limits.
-- One line for each caller turn gives the polls with speech energy (numbers only, at most 40). Step 2 needs them.
+- `processed_deg` and `n_free_2s` go out.
+- `turn_direction`: one line for each confirmed turn of a locked conversation, with the result (`moved`, `near`, `mixed`, `scattered`, `few_readings`),
+  the numbers of the rule and the polls. Numbers only.
 
 ## Why each part works in production
 
@@ -103,7 +114,8 @@ It gets about three times more samples, so the first days can move θL and send 
 | Polling | Measured on the MK2 with the program running (F11) | USB contention | The reads are bounded (300 ms). A failed read is silence. The capture-rate watch already exists |
 | Word window | The energy is there (F1), and the direction is real where today gives nothing (F4) | A loud TV during the word | Readings that disagree give no lock. If they agree on the TV, the beam still covers 45° to each side (F5) |
 | More locks | Less TV in follow-ups (F6), no loss of speech start (F8) | F6 is selection and not cause | The alpha shows no gain. The lock costs nothing measured. The code stays or goes by the stop rule |
-| No blind re-aim | It pointed at the TV about half of the time (F9) | A person walks far in a long conversation | The gain falls to about 2 dB, not to silence. "Friday" moves the beam |
+| No blind re-aim | It pointed at the TV about half of the time (F9) | - | - |
+| Release on a confirmed voice | It looks at the direction only while a known voice speaks. A move is rare: 1 of 10 measurable conversations of 15 s or more moved more than 45° (26/11–01/12) | A loud TV gives the direction during the speech of the caller | The lock ends. The conversation goes on with no lock, as most do today |
 | θL with more samples | One rule for the lock and for the learning | The fixed sound at 225–245° enters the samples | The learning counts only wakes that a caller turn follows, as today |
 
 ## Proof
@@ -112,7 +124,10 @@ Before the merge (free, on the desk):
 
 1. The 99 logged wakes become a test fixture with invented times and only angles and energies. The function decides in 85 of 99 or more with a minimum of 1 reading, and never uses a poll outside the window.
 2. Unit tests: one reading gives no lock; opposite readings give no lock; the window crosses 0°; NaN; a late connection gives the same direction.
-3. `scripts/test-all.sh` is green.
+3. Desk bench: `satellite/program/test_doa_bench.py` runs the real program, the real reader loop and the real rules against a simulated board and room.
+   It covers a quiet room, a TV, a move, a late verdict, a USB failure and each wake word. It prints one table.
+4. The new reader loop runs for 30 s on the MK2, read only: 11 polls/s or more, 0 failures, no capture overrun.
+5. `scripts/test-all.sh` is green.
 
 Promotion gate (alpha on the MK2, 10 days):
 
@@ -122,7 +137,11 @@ Promotion gate (alpha on the MK2, 10 days):
 4. `captura_taxa` 0.98 or more and no new USB error.
 5. Live, TV on: the owner calls 5 times from the left side of the sofa, 5 from the right side and 5 from the door. The ring points to the correct side in 11 of 15 or more.
 
-Stop rule: item 3 or item 4 fails → roll back. Item 2 fails alone → the lock did not help. Keep the direction for θL and tell the owner.
+6. Movement, TV off and TV on: the owner starts on the sofa and goes on from the door and from the corridor. `turn_direction` gives `moved` after a turn of
+   3 s or more in 4 of 6 moves or more with the TV off. The assistant answers each turn.
+7. False releases: `moved` in 10 % or less of the confirmed turns of callers who did not move (sofa, TV on, item 5).
+
+Stop rule: item 7 fails → take the release out and keep the rest. Item 3 or item 4 fails → roll back. Item 2 fails alone → the lock did not help. Keep the direction for θL and tell the owner.
 
 ## Out of this work, with the reason
 
@@ -133,7 +152,7 @@ Stop rule: item 3 or item 4 fails → roll back. Item 2 fails alone → the lock
 | Raise channel 1 by 10 dB in the lock | The detector hears more TV (30 % → 42 % of frames) and speech starts only 2 points more often. |
 | `AEC_FIXEDBEAMSGATING` | Acts only with two different beams. The community reports that it cuts speech. |
 | `PP_ATTNS_*` | The XMOS pages disagree on the range, and no one has measured the effect. |
-| Re-aim by identity (VoiceAnchor accepts the turn, then the beam follows that direction) | Good idea, no data. The new log line of part 6 gives the data. |
+| Re-aim (and not release) on a confirmed voice | The line `turn_direction` gives the data to decide later. |
 | 6-channel firmware | Two beams already fit in the two channels. The 48 kHz 6-channel image is a beta. |
 
 ## House side
@@ -142,5 +161,6 @@ None. No setting, entity or voice tool appears or disappears.
 
 ## Files
 
-`satellite/program/doa.py`, `friday_satelite.py`, their tests, `docs/how-it-works/direction-of-arrival.md` (§1, §3, §5, §8, §9),
-`docs/evolution/doa-beam-lock-rebuild.md` and its row in the README, release notes of the next version.
+`satellite/program/doa.py`, `friday_satelite.py`, `conexao.py` and their tests; `satellite/program/test_doa_bench.py`;
+`voice_gateway/voice_gate.py`, `satelite_modo.py`, `bot.py` and their tests; `docs/protocol.md`;
+`docs/how-it-works/direction-of-arrival.md`; `docs/evolution/doa-beam-lock-rebuild.md` and its row in the README.
