@@ -1,6 +1,6 @@
 """The room commands in the voice tools: static checks on bot.py (it cannot be imported in tests) and the pure glue.
 cd voice_gateway && python3 -m unittest -q test_rooms_wiring"""
-import ast, asyncio, os, types, unittest
+import __future__, ast, asyncio, os, types, unittest
 
 import rooms
 import satelite_modo as sm
@@ -101,7 +101,9 @@ class TestHandlers(unittest.TestCase):
 def handler(name, **env):
     """One nested handler of bot.py, compiled alone with fakes for what it closes over."""
     node = next(n for n in ast.walk(ast.parse(source())) if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
-    exec(compile(ast.Module(body=[node], type_ignores=[]), "bot.py", "exec"), env)
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "bot.py", "exec",
+                 flags=__future__.annotations.compiler_flag), env)  # its annotations name pipecat types
+    env[name].__annotations__  # 3.11/3.13 evaluate them at def; reading them does the same on 3.14
     return env[name]
 
 
@@ -175,6 +177,23 @@ class TestHandlerBehaviour(unittest.TestCase):
                              [{key: False, "erro": "inválido", "comodo": "Escritório"}], name)
 
 
+    def test_no_answer_from_another_room(self):
+        async def nobody(deps, sid, command):
+            return None
+
+        fake = types.SimpleNamespace(**{n: getattr(rooms, n) for n in dir(rooms) if not n.startswith("__")})
+        fake.send_command = nobody
+        log = types.SimpleNamespace(info=lambda *a: None)
+        for name, tool, key, arguments in (("volume_in_room", "volume_do_satelite", "aplicado", {"numero": 5}),
+                                           ("timer_in_room", "criar_timer", "ok", {"duracao_s": 60})):
+            env = {"rooms": fake, "sm": sm, "logger": log, "sessao": "s"}
+            if name == "timer_in_room":
+                env.update(timer_rooms=rooms.TimerRooms(), record_timer_voice=lambda *a: None)
+            self.assertEqual(call(handler(name, **env), arguments, self.deps, "sat-000002", tool=tool),
+                             [{key: False, "erro": "sem resposta de lá: não se sabe se valeu",
+                               "comodo": "Escritório"}], name)
+
+
 class TestGlue(unittest.TestCase):
     def test_without_room(self):
         args = {"numero": 5, "comodo": "Sala"}
@@ -203,6 +222,15 @@ class TestGlue(unittest.TestCase):
                          {"ok": False, "erro": "nenhum cômodo com esse nome", "comodos": ["Escritório", "Sala"]})
         self.assertEqual(rooms.room_error(rooms.RoomError(["Sala"], many=True), "aplicado"),
                          {"aplicado": False, "erro": "mais de um cômodo combina", "comodos": ["Sala"]})
+
+    def test_from_room(self):
+        unknown = "sem resposta de lá: não se sabe se valeu"
+        self.assertEqual(rooms.from_room(sm.resultado_volume, None), {"aplicado": False, "erro": unknown})
+        self.assertEqual(rooms.from_room(sm.resultado_timer, None), {"ok": False, "erro": unknown})
+        refused = {"ok": False, "erro": "volume de 1 a 10"}
+        self.assertEqual(rooms.from_room(sm.resultado_timer, refused), refused)
+        self.assertEqual(sm.resultado_volume(None)["erro"], "o satélite não confirmou")  # the own room
+        self.assertEqual(sm.resultado_timer(None)["erro"], "o satélite não confirmou")
 
     def test_in_room(self):
         here = sm.resultado_volume({"ok": True, "volume": 5, "posicao": 5, "percentual": 50})

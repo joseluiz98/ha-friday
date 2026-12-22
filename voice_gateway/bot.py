@@ -1862,7 +1862,7 @@ async def bot(runner_args: RunnerArguments):
                 r = rooms.in_room({"aplicado": False, "erro": str(e)}, deps.satelites, sid)
             else:
                 answer = await rooms.send_command(deps, sid, command)
-                r = rooms.in_room(sm.resultado_volume(answer), deps.satelites, sid)
+                r = rooms.in_room(rooms.from_room(sm.resultado_volume, answer), deps.satelites, sid)
             logger.info(f"[{sessao}] {params.function_name} sat={sid} -> {r}")
             return r
 
@@ -1886,7 +1886,8 @@ async def bot(runner_args: RunnerArguments):
             except ValueError as e:
                 r = rooms.in_room({"ok": False, "erro": str(e)}, deps.satelites, sid)
             else:
-                r = rooms.in_room(sm.resultado_timer(await rooms.send_command(deps, sid, command)), deps.satelites, sid)
+                answer = await rooms.send_command(deps, sid, command)
+                r = rooms.in_room(rooms.from_room(sm.resultado_timer, answer), deps.satelites, sid)
                 timer_rooms.remember(r, sid)
                 if params.function_name == "criar_timer":
                     record_timer_voice(r, sid)

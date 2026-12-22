@@ -172,7 +172,7 @@ def validate(candidate, schemas, inv):
             if tipo and not _tipo_ok(v, tipo):
                 erros.append(pre + f"argumento '{k}' de {tool} deveria ser {tipo}")
         if _volume_of_a_room(tool, args):
-            erros.append(pre + "o volume de outro cômodo não pode ser passo de habilidade")
+            erros.append(pre + "o passo de volume não leva cômodo: vale onde a habilidade rodar")
         if "__" in tool:  # ferramentas do MCP do HA: alvo resolvido contra o inventário exposto ao Assist
             n = args.get("name")
             if isinstance(n, str) and n.casefold() not in inv.names:

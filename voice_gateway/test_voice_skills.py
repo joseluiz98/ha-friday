@@ -106,7 +106,7 @@ class TestValidate(unittest.TestCase):
 
     def test_volume_step_with_a_room_is_refused(self):
         e = vs.validate(boa(steps=[vol(numero=5, comodo="Quarto")]), SCHEMAS, INV)
-        self.assertEqual(e, ["passo 1: o volume de outro cômodo não pode ser passo de habilidade"])
+        self.assertEqual(e, ["passo 1: o passo de volume não leva cômodo: vale onde a habilidade rodar"])
 
     def test_volume_step_with_no_room_is_valid(self):
         for step in (vol(numero=5), vol(numero=5, comodo="")):

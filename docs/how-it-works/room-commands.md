@@ -26,6 +26,7 @@ Spec: `docs/superpowers/specs/2026-12-22-room-commands-design.md`.
 - Capital letters, accents, punctuation and Portuguese articles such as "no" and "na" do not count.
 - An equal name wins. If no name is equal, a name that holds all the words of the other also matches.
 - The own room wins a shared name (spec 22/12).
+- One exception: a timer request with a kept timer id goes to the room of that timer (§4).
 - If no room matches, or more than one other satellite matches, nothing changes. The result lists all the rooms.
 - A result from another room always names the room. Nobody here hears a confirmation there, so she tells the result.
 - At the start of each satellite conversation, she gets the names of the other rooms.
@@ -39,7 +40,8 @@ Spec: `docs/superpowers/specs/2026-12-22-room-commands-design.md`.
 3. The VM sends the command one time, to the address that answered.
 
 - **Reason:** if only the answer is lost, a second send changes the volume two steps or makes two timers.
-- If no confirmation comes, the result says that the satellite did not confirm. The command can have run.
+- If no answer comes, the result says that there was no answer from that room.
+- It also says that nobody knows if the change applied. The command can have run.
 - An interruption does not stop a change that began. This also applies to do not disturb and messages.
 
 ## 3. Volume

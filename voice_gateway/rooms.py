@@ -16,6 +16,7 @@ MESSAGE_RESULTS = {
     "reenviando": (False, "ainda sem confirmação de que o recado tocou; novas tentativas seguem por até 5 minutos"),
 }
 NOT_PLAYED = (False, "o recado não tocou")
+NO_ANSWER = "sem resposta de lá: não se sabe se valeu"
 
 
 class RoomError(ValueError):
@@ -79,6 +80,12 @@ def without_room(args: dict) -> dict:
 def room_error(error: RoomError, key: str = "ok") -> dict:
     text = "mais de um cômodo combina" if error.many else "nenhum cômodo com esse nome"
     return {key: False, "erro": text, "comodos": error.rooms}
+
+
+def from_room(result_of, answer: dict | None) -> dict:
+    """The result of a command to another room. With no answer, the command may still have run there."""
+    result = result_of(answer)
+    return result if answer is not None else {**result, "erro": NO_ANSWER}
 
 
 def in_room(result: dict, satellites: dict, sid: str) -> dict:
