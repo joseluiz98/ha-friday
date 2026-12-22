@@ -627,11 +627,120 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         await self._primeiro_aceito(g)
         await self.para(g)
         await self.fala(g)
-        await self.quadro(g, entrada(3.0))
-        await self.para(g)                      # its window is still being scored
-        await self.fala(g)                      # the room speaks again at once
+        await self.quadro(g, entrada(3.0))      # its window is still being scored
+        await self.fala(g)                      # a new start with no Stop before it: ended by force, not judged
         await asyncio.sleep(0.01)
         self.assertEqual(self.avisos, ["accepted"])
+
+    # 21/12: the Pi reopens right after the server ended the turn (the room is still loud). The score of the last window
+    # is on its way (25-87 ms late in production): the new turn waits for it, up to the usual limit.
+    async def _segundo_turno_parado_sem_nota(self, g):
+        await self._primeiro_aceito(g)
+        await self.para(g)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(2)
+        await self.para(g)
+        return len(self.saida)
+
+    async def test_reopen_waits_for_the_pending_verdict_of_the_stopped_turn(self):
+        g = await self.montar()
+        antes = await self._segundo_turno_parado_sem_nota(g)
+        reabre = asyncio.create_task(self.fala(g))
+        await asyncio.sleep(0.05)
+        self.pontuar.responde(1, 0.60)
+        await reabre
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.registros[1][1]["action"], "forwarded")
+        self.assertEqual(self.reportar.chamadas, [])
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio", "stop"])
+        self.assertEqual((self.avisos[-1], self.depois_do_stop[-1]), ("accepted", True))
+
+    async def test_reopen_after_tv_speech_sends_none_of_it_and_judges_the_new_turn(self):
+        g = await self.montar()
+        antes = await self._segundo_turno_parado_sem_nota(g)
+        reabre = asyncio.create_task(self.fala(g))
+        await asyncio.sleep(0.05)
+        self.pontuar.responde(1, 0.05)
+        await reabre
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.saida[antes:], [])
+        self.assertEqual(self.registros[1][1]["action"], "dropped")
+        self.assertEqual((self.avisos[-1], self.depois_do_stop[-1]), ("dropped", True))
+        await self.quadro(g, entrada(3.0))      # the new turn is held and judged on its own
+        self.assertEqual(self.saida[antes:], [])
+        await self.pontuar.espera(3)
+        self.pontuar.responde(2, 0.60)
+        await asyncio.sleep(0.01)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+        self.assertEqual(bytes_de_audio(self.saida[antes:]), 96000)
+        self.assertEqual(self.reportar.chamadas, [])
+
+    async def test_reopen_wait_ends_at_the_score_limit_with_a_fail_open(self):
+        g = await self.montar(prazo_s=0.2)
+        antes = await self._segundo_turno_parado_sem_nota(g)
+        inicio = asyncio.get_running_loop().time()
+        await self.fala(g)                      # the score never comes
+        espera = asyncio.get_running_loop().time() - inicio
+        await asyncio.sleep(0.01)
+        self.assertGreater(espera, 0.1)
+        self.assertLess(espera, 0.5)
+        self.assertEqual(self.registros[1][1]["action"], "fail_open")
+        self.assertEqual(self.reportar.chamadas, ["start"])
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio", "stop"])
+
+    async def test_reset_turn_while_the_reopen_waits_keeps_the_stopped_turn(self):
+        # the reset is for the turn that is still waiting to open, not for the stopped one
+        g = await self.montar()
+        antes = await self._segundo_turno_parado_sem_nota(g)
+        reabre = asyncio.create_task(self.fala(g))
+        await asyncio.sleep(0.01)
+        await g.reset_turn()
+        self.pontuar.responde(1, 0.60)
+        await reabre
+        self.assertEqual([r[1]["action"] for r in self.registros], ["forwarded", "forwarded"])
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio", "stop"])
+        self.assertEqual(g.turnos_abertos, 3)
+
+    async def test_reset_turn_just_before_the_reopen_waits_releases_the_wait(self):
+        g = await self.montar()
+        await self._segundo_turno_parado_sem_nota(g)
+        async with g._lock:                     # a verdict is going out: the reset queues behind it
+            zera = asyncio.create_task(g.reset_turn())
+            await asyncio.sleep(0)
+            reabre = asyncio.create_task(self.fala(g))
+            await asyncio.sleep(0.01)
+        await asyncio.wait_for(reabre, 0.5)     # the stopped turn is gone: nothing to wait for
+        await zera
+        self.assertEqual(g.turnos_abertos, 3)
+
+    async def test_reopen_keeps_the_pi_turn_that_started_it(self):
+        # the Pi turn picks the room report that decides what is learned: a later one may be of another room state
+        pi = [2]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._segundo_turno_parado_sem_nota(g)
+        pi[0] = 3
+        reabre = asyncio.create_task(self.fala(g))
+        await asyncio.sleep(0.01)
+        pi[0] = 4                               # the Pi opens one more while turn 3 waits
+        self.pontuar.responde(1, 0.60)
+        await reabre
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(3)
+        self.pontuar.responde(2, 0.05)          # a voice nobody knows
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual([tid for tid, _ in g.para_aprender], [3])
+
+    async def test_end_of_conversation_while_the_reopen_waits_opens_nothing(self):
+        g = await self.montar()
+        antes = await self._segundo_turno_parado_sem_nota(g)
+        reabre = asyncio.create_task(self.fala(g))
+        await asyncio.sleep(0.01)
+        await self.quadro(g, EndFrame())        # a control frame: pipecat handles it while the start frame waits
+        await asyncio.wait_for(reabre, 0.5)
+        self.assertEqual([type(f) for f in self.saida[antes:]], [EndFrame])
+        self.assertEqual(self.reportar.chamadas, [])
 
     async def test_fail_open_notifies_accepted(self):
         g = await self.montar()
@@ -888,6 +997,35 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         await self.para(g)
         await asyncio.sleep(0.01)
         self.assertEqual(reporta.chamadas, ["start", "end"])
+
+    # 21/12: two drains asked for in the same step both started, sent the same item and the second one popped an empty
+    # list (IndexError in production)
+    async def test_two_drains_in_a_row_report_each_item_once(self):
+        class Lenta(Reporta):
+            async def __call__(self, *a):
+                await asyncio.sleep(0.005)      # the real report is a POST: it yields
+                return await super().__call__(*a)
+        g = await self.montar(reportar=Lenta())
+        vg._FILAS_FO[SAT] = [("start", "20:00", "atraso"), ("end", "20:00", "atraso")]
+        g._fo_drenar()
+        g._fo_drenar()
+        fins = await asyncio.gather(*list(g._tarefas), return_exceptions=True)
+        self.assertEqual([f for f in fins if f is not None], [])
+        self.assertEqual(self.reportar.chamadas, ["start", "end"])
+        self.assertEqual((vg._FILAS_FO[SAT], vg._DRENANDO), ([], set()))
+
+    async def test_drain_cancelled_before_it_runs_does_not_block_the_next_one(self):
+        g = await self.montar()
+        vg._FILAS_FO[SAT] = [("start", "20:00", "atraso")]
+        g._fo_drenar()
+        for tarefa in list(g._tarefas):         # the conversation ends in the same step
+            tarefa.cancel()
+        await asyncio.sleep(0.01)
+        self.assertEqual(vg._DRENANDO, set())
+        self.assertEqual(self.reportar.chamadas, [])
+        g._fo_drenar()                          # next contact
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.reportar.chamadas, ["start"])
 
     async def test_known_unavailable_gate_forwards_live_without_hold(self):
         # I2: com o portão indisponível (cache de curta duração), o turno segue ao vivo, sem segurar nada
