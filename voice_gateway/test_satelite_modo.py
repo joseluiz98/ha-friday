@@ -278,13 +278,13 @@ class TestConversasAbertasPelaPi(unittest.TestCase):
         m = sm.mensagem_de_abertura("Estender a roupa", None)
         self.assertEqual(m["role"], "developer")
         self.assertIn("Estender a roupa", m["content"])
-        self.assertIn("cérebro", m["content"])
+        self.assertIn("lembrete", m["content"])
 
     def test_abertura_do_lembrete_diz_que_a_mensagem_ainda_nao_foi_falada(self):
         # 15/10: com "o satélite já tocou o som de aviso de lembrete", o 1º turno vinha "<no speech>{pause}" em até 37%
         # (API, 31 tentativas: 24 falaram); com o fato "a mensagem ainda não foi falada", 20/20 falaram
         c = sm.mensagem_de_abertura("Alex, este é o seu lembrete de teste.", None, "lembrete")["content"]
-        self.assertIn("chegou a hora de um lembrete do cérebro: «Alex, este é o seu lembrete de teste.»", c)
+        self.assertIn("chegou a hora de um lembrete: «Alex, este é o seu lembrete de teste.»", c)
         self.assertIn("a mensagem ainda não foi falada", c)
         self.assertIn("Ninguém falou nada ainda", c)
         self.assertNotIn("já tocou", c)
@@ -730,8 +730,8 @@ class TestAprendizagemDeVoz(unittest.TestCase):
         for tipo in ("lembrete", "aviso"):  # os textos já medidos (20/20) não mudam
             self.assertNotIn("contado a ninguém", sm.mensagem_de_abertura("x", None, tipo)["content"])
 
-    def test_so_lembrete_e_aviso_falam_do_cerebro(self):
-        self.assertEqual({t for t, m in sm.MOTIVO_DA_ENTREGA.items() if "cérebro" in m}, {"lembrete", "aviso"})
+    def test_so_o_aviso_fala_do_cerebro(self):  # um lembrete vem da voz ou do cérebro
+        self.assertEqual({t for t, m in sm.MOTIVO_DA_ENTREGA.items() if "cérebro" in m}, {"aviso"})
 
     def test_contexto_informa_o_programa(self):
         self.assertIn("aprendizagem_de_voz", sm.contexto_satelite("sat-7f3a2c"))

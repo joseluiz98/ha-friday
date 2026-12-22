@@ -47,8 +47,7 @@ lembrete: a entrega já é feita pelo agendador.
 sh .../criar.sh list
 ```
 
-Uma linha por lembrete: `<id>`, próximo disparo em UTC (ou `-`) e o nome. Só aparecem os lembretes criados por
-esta skill.
+Uma linha por lembrete: `<id>`, próximo disparo em UTC (ou `-`) e o nome. Aparecem também os lembretes criados pela voz.
 
 ## Cancelar
 
