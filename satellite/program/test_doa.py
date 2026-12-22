@@ -755,3 +755,177 @@ class TestAprenderTv(unittest.TestCase):
         regra.ocupada = True
         self.assertIsNone(regra.palavra(1.0))
         self.assertFalse(trava.travado)
+
+
+def _serie(d, ini, fim, graus, energia=None, passo=0.1):
+    """Polls every `passo` s from `ini` to `fim` (both inclusive) at `graus`; `energia` = the weight (None: 1.0)."""
+    for k in range(round((fim - ini) / passo) + 1):
+        t = round(ini + k * passo, 6)
+        if energia is None:
+            d.alimentar(t, rad(graus))
+        else:
+            d.alimentar(t, rad(graus), bruto=(rad(graus), energia))
+
+
+class TestDirecaoDoTurno(unittest.TestCase):
+    """Soltar (22/12): o satélite julga as leituras de uma fala contra o feixe (spec parte 4)."""
+
+    def test_the_release_values_are_the_brief_values(self):
+        self.assertEqual((doa.TURNO_JANELA_S, doa.SOLTA_MIN_LEITURAS, doa.SOLTA_SPAN_S, doa.SOLTA_GRAUS, doa.SOLTA_FRACAO),
+                         (3.0, 5, 1.0, 45.0, 0.8))
+
+    def test_two_seconds_at_270_with_the_beam_at_178_moved_by_92(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.0, 270)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(12.0, 0.0)
+        r = dt.conferir(d, 12.5, rad(178), 1, True)
+        self.assertEqual(r["result"], "moved")
+        self.assertAlmostEqual(r["off_deg"], 92.0, delta=0.1)
+        self.assertAlmostEqual(r["to_deg"], 270.0, delta=0.1)
+
+    def test_a_voice_32_degrees_from_the_beam_is_near(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.0, 210)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(12.0, 0.0)
+        self.assertEqual(dt.conferir(d, 12.5, rad(178), 1, True)["result"], "near")
+
+    def test_four_readings_are_few(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 10.3, 270)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(10.3, 0.0)
+        self.assertEqual(dt.conferir(d, 10.5, rad(178), 1, True)["result"], "few_readings")
+
+    def test_six_readings_in_half_a_second_are_few(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 10.5, 270)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(10.5, 0.0)
+        self.assertEqual(dt.conferir(d, 10.7, rad(178), 1, True)["result"], "few_readings")
+
+    def test_half_at_270_and_half_at_178_with_the_same_energy_is_scattered(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 10.5, 270)  # 6 readings
+        _serie(d, 10.6, 11.1, 178)  # 6 readings, the same energy
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(11.1, 0.0)
+        self.assertEqual(dt.conferir(d, 11.2, rad(178), 1, True)["result"], "scattered")
+
+    def test_seventy_percent_far_with_energy_and_thirty_percent_near_is_mixed(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 10.9, 270, energia=1.0)  # 10 readings, strong
+        _serie(d, 11.0, 11.3, 178, energia=0.1)  # 4 readings, weak: 10 of 14 are far (71 %)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(11.3, 0.0)
+        r = dt.conferir(d, 11.4, rad(178), 1, True)
+        self.assertEqual(r["result"], "mixed")
+        self.assertEqual(r["far"], 0.71)
+
+    def test_only_the_last_three_seconds_of_a_long_turn_count(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.9, 178)  # the first 3 s at the beam
+        _serie(d, 13.0, 16.0, 270)  # the last 3 s at 270
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(16.0, 0.0)
+        self.assertEqual(dt.conferir(d, 16.2, rad(178), 1, True)["result"], "moved")
+
+    def test_across_zero_degrees_is_near(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.0, 20)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(12.0, 0.0)
+        self.assertEqual(dt.conferir(d, 12.5, rad(350), 1, True)["result"], "near")
+
+    def test_the_turn_two_closed_is_judged_while_turn_three_is_open(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.0, 270)  # turn 2
+        _serie(d, 12.5, 13.0, 100)  # turn 3, open
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 2)
+        dt.parou(12.0, 0.0)
+        dt.comecou(12.5, 3)
+        r = dt.conferir(d, 13.0, rad(178), 2, False)
+        self.assertEqual((r["turn_id"], r["result"]), (2, "moved"))
+        self.assertAlmostEqual(r["to_deg"], 270.0, delta=0.1)
+
+    def test_open_turn_that_already_ended_is_judged_when_it_closes(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.0, 270)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 2)
+        self.assertIsNone(dt.conferir(d, 12.0, rad(178), 2, True))
+        self.assertEqual(dt.pendente, 2)
+        dt.parou(12.0, 0.0)
+        r = dt.conferir(d, 12.0, rad(178), 2, True)
+        self.assertEqual(r["result"], "moved")
+        self.assertIsNone(dt.pendente)
+
+    def test_few_readings_on_an_open_turn_stay_pending_until_another_call(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 10.3, 270)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 2)
+        self.assertEqual(dt.conferir(d, 10.3, rad(178), 2, False)["result"], "few_readings")
+        self.assertEqual(dt.pendente, 2)
+        self.assertIsNone(dt.conferir(d, 10.3, rad(178), 9, False))  # another call clears it
+        self.assertIsNone(dt.pendente)
+
+    def test_an_unknown_turn_is_none(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.0, 270)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(12.0, 0.0)
+        self.assertIsNone(dt.conferir(d, 12.0, rad(178), 7, True))
+
+    def test_a_pause_of_two_seconds_at_the_end_does_not_count(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.0, 178)  # her beam's voice
+        _serie(d, 12.1, 14.0, 100)  # the TV, in the pause
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(14.0, 2.0)  # the turn ends at 12.0
+        self.assertEqual(dt.conferir(d, 14.0, rad(178), 1, True)["result"], "near")
+
+    def test_a_second_start_with_the_same_id_keeps_the_first(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 11.0, 270)  # from the first start; a reset start at 11.0 would keep one reading
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.comecou(11.0, 1)
+        dt.parou(12.0, 0.0)
+        self.assertEqual(dt.conferir(d, 12.0, rad(178), 1, True)["result"], "moved")
+
+    def test_zerar_forgets_every_turn(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.0, 270)
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(12.0, 0.0)
+        dt.zerar()
+        self.assertIsNone(dt.conferir(d, 12.0, rad(178), 1, True))
+        self.assertIsNone(dt.pendente)
+
+    def test_the_result_has_the_fields_of_the_journal(self):
+        d = doa.Direcao()
+        _serie(d, 10.0, 12.0, 270, passo=0.05)  # 41 polls in the window: the log keeps the last 40
+        dt = doa.DirecaoDoTurno()
+        dt.comecou(10.0, 1)
+        dt.parou(12.0, 0.0)
+        r = dt.conferir(d, 12.0, rad(178), 1, True)
+        self.assertEqual(set(r), {"turn_id", "result", "to_deg", "off_deg", "resultant", "n", "span_ms", "far", "poll_log"})
+        self.assertEqual(r["n"], 41)
+        self.assertEqual(r["span_ms"], 2000)
+        self.assertEqual(r["far"], 1.0)
+        self.assertEqual(len(r["poll_log"]), 40)
+        self.assertEqual(r["poll_log"][-1], [0, 270.0, None])

@@ -679,6 +679,43 @@ class Ligacao(tl.Base):
         self.assertEqual(self.s.proto.modo(0.0), "off")
         self.assertFalse(self.s.proto.aberto)
 
+    def _quadro_sem_loop(self, p):
+        """Um quadro da thread de captura, como `quadros`, mas o laço não roda nada até o teste aguardar."""
+        modo, decidiu = self.s._turnos_antes(self.df, p, False)
+        fala = self.df.alimentar(p)
+        fala, _ = self.s._turnos_depois(self.df, fala, decidiu)
+        self.s._postar_fala(self.df, fala, modo, decidiu)
+
+    async def test_a_decision_stores_the_silence_that_ended_the_turn(self):
+        """22/12: o fim da fala (sem a pausa) vem da thread de captura, antes da decisão."""
+        await self.abrir_por_palavra()
+        await self.quadros([0.9] * 3 + [0.0] * 8)  # 8 frames = 0.64 s of silence
+        self.s._de_fora("turn_decision", {"turn_id": 1, "source": "model"})
+        self.s._turnos_antes(self.df, 0.0, False)
+        self.assertAlmostEqual(self.s._pausa_fim, 0.6, delta=0.08)
+        await self.flush()
+
+    async def test_the_absolute_fallback_stores_two_seconds(self):
+        await self.abrir_por_palavra()
+        for _ in range(3):
+            self._quadro_sem_loop(0.9)
+        ref = self.s.proto._ref  # the request has started: the pause is the protocol's 2.0 s again
+        for dt in (0.05, 0.1):
+            self.s.proto.quadro(ref + dt, True, None, None, False)
+        for _ in range(25):
+            self._quadro_sem_loop(0.0)
+        self.assertAlmostEqual(self.s._pausa_fim, 2.0, delta=0.08)
+        await self.flush()
+
+    async def test_a_ceiling_cut_stores_no_pause(self):
+        await self.abrir_por_palavra()
+        self.df.max_quadros = 5
+        self.s._pausa_fim = 9.9
+        for _ in range(8):
+            self._quadro_sem_loop(0.9)
+        self.assertEqual(self.s._pausa_fim, 0.0)
+        await self.flush()
+
 
 if __name__ == "__main__":
     unittest.main()

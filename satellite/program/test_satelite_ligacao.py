@@ -1752,6 +1752,18 @@ class LinkFalso:
         return None
 
 
+class _RelogioDeTeste:
+    """O relógio de `friday_satelite` no teste: `monotonic` é o do teste; o resto é o `time` real."""
+    def __init__(self, agora):
+        self.agora = agora
+
+    def monotonic(self):
+        return self.agora
+
+    def __getattr__(self, nome):
+        return getattr(time, nome)
+
+
 class TestXvf3800(Base):
     @staticmethod
     def _linhas(texto):
@@ -1989,6 +2001,12 @@ class TestXvf3800Trava(TestXvf3800):
                 mock.patch.object(s, "feixe", types.SimpleNamespace(theta_deg=None)):
             campos = s._campos_feixe("friday", 0.5)
         self.assertAlmostEqual(campos["free_deg"], 178, delta=1)
+
+
+    async def test_caller_voice_on_the_jabra_does_nothing(self):
+        self.assertIsNone(self.s.doa_trava)
+        self.s.evento("caller_voice", {"turn_id": 1, "turn_ended": False})
+        self.assertEqual(self.link.escritas, [])
 
 
 class TestDoisFeixesLigacao(TestXvf3800):
@@ -2380,6 +2398,170 @@ class TestDoisFeixesLigacao(TestXvf3800):
         linhas = self._imprimindo(lambda: s.evento("botao", "vermelho"))
         resumo = next(l["two_beam_summary"] for l in linhas if "two_beam_summary" in l)
         self.assertEqual((resumo["lock_s"], resumo["release"]), (5.0, "ceiling90"))
+
+
+    # ---- soltar quando quem chamou fala de outro lugar (22/12, spec parte 4)
+    def _relogio(self, agora):
+        rel = _RelogioDeTeste(agora)
+        p = mock.patch.object(fs, "time", rel)
+        p.start()
+        self.addCleanup(p.stop)
+        return rel
+
+    def _leituras(self, s, graus, ini, fim, passo=0.1):
+        """Leituras do feixe livre a cada `passo` s, de `ini` a `fim` (os dois inclusive), em `graus`."""
+        for k in range(round((fim - ini) / passo) + 1):
+            s.doa_livre.alimentar(round(ini + k * passo, 6), fs.math.radians(graus))
+
+    def _soltou_pela_voz_dela(self, s, rel):
+        """A primeira resposta dela termina; quem chamou fala de novo (turno 2) de 150 graus; o servidor avisa. Devolve as linhas."""
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 150, 102.0, 104.0)
+        rel.agora = 104.0
+        s.evento("fala_parou")
+        return self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+
+    async def test_caller_who_moves_releases_the_beam_and_keeps_the_conversation(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self.link.escritas.clear()
+        linhas = self._soltou_pela_voz_dela(s, rel)
+        self.assertFalse(s.doa_trava.travado)
+        self.assertEqual(s.doa_trava.motivo_soltura, "caller_moved")
+        self.assertIn(("AEC_FIXEDBEAMSONOFF", [0]), self.link.escritas)
+        self.assertIsNone(s.anel._dir_fixa)  # the ring points nowhere
+        self.assertIsNotNone(s.conexao)  # the conversation is still open
+        self.assertTrue(s.dois_feixes)
+        r = next(l["turn_direction"] for l in linhas if "turn_direction" in l)
+        self.assertEqual((r["turn_id"], r["result"]), (2, "moved"))
+        self.assertAlmostEqual(r["beam_a_deg"], 45.0, delta=0.5)
+
+    async def test_caller_speaking_from_the_beam_does_not_release(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self.link.escritas.clear()
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 60, 102.0, 104.0)
+        rel.agora = 104.0
+        s.evento("fala_parou")
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertTrue(s.doa_trava.travado)
+        self.assertFalse([e for e in self.link.escritas if e[0] == "AEC_FIXEDBEAMSONOFF"])
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "near")
+
+    async def test_a_turn_with_few_readings_is_judged_again_when_it_closes(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 150, 102.0, 102.3)  # four readings: too few while the turn is open
+        rel.agora = 102.3
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": False}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "few_readings")
+        self.assertTrue(s.doa_trava.travado)
+        self._leituras(s, 150, 102.4, 104.0)
+        rel.agora = 104.0
+        linhas = self._imprimindo(lambda: s.evento("fala_parou"))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+
+    async def test_the_answer_closes_the_mic_while_the_caller_speaks_and_the_verdict_is_at_once(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 150, 102.0, 103.0)
+        rel.agora = 103.0
+        s.evento("ela_comecou")  # over the caller: the mic closes and the window with it
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": False}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+
+    async def test_the_server_ends_the_turn_before_the_pi_and_the_verdict_waits_for_fim_decidido(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 150, 102.0, 104.0)
+        rel.agora = 104.0
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertFalse([l for l in linhas if "turn_direction" in l])
+        self.assertTrue(s.doa_trava.travado)  # turn still open here: judged when the end arrives
+        linhas = self._imprimindo(lambda: s.evento("fim_decidido", "model"))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+
+    async def test_sound_at_100_degrees_during_her_answer_is_not_the_callers_turn(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        rel.agora = 101.0
+        s.evento("ela_comecou")
+        self._leituras(s, 100, 101.0, 101.5)  # the TV, during her answer
+        s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 45, 102.0, 104.0)
+        rel.agora = 104.0
+        s.evento("fala_parou")
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "near")
+        self.assertTrue(s.doa_trava.travado)
+
+    async def test_a_word_after_the_release_locks_on_the_new_place(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self._soltou_pela_voz_dela(s, rel)
+        self.assertFalse(s.doa_trava.travado)
+        rel.agora = 105.0
+        s.evento("ela_comecou")  # her answer again: the word said over it
+        self._leituras(s, 300, 104.4, 104.8)
+        self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
+        self.assertTrue(s.doa_trava.travado)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 300, delta=1)
+        self.assertAlmostEqual(s.anel._dir_fixa, 300, delta=1)
+
+    async def test_a_conversation_that_never_locked_does_nothing(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=None)  # no direction: the Pi drives the turns, without a lock
+        self.assertTrue(s.dois_feixes)
+        self.assertFalse(s.doa_trava.travado)
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 1, "turn_ended": False}))
+        self.assertEqual(self.link.escritas, [])
+        self.assertFalse([l for l in linhas if "turn_direction" in l])
+
+    async def test_an_unknown_turn_or_a_released_beam_writes_and_prints_nothing(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 9, "turn_ended": False}))
+        self.assertEqual((self.link.escritas, [l for l in linhas if "turn_direction" in l]), ([], []))
+        self._soltou_pela_voz_dela(s, rel)
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertEqual((self.link.escritas, [l for l in linhas if "turn_direction" in l]), ([], []))
+
+    async def test_the_summary_says_the_release_was_the_callers(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self._soltou_pela_voz_dela(s, rel)
+        linhas = self._imprimindo(lambda: s.evento("botao", "vermelho"))
+        resumo = next(l["two_beam_summary"] for l in linhas if "two_beam_summary" in l)
+        self.assertEqual(resumo["release"], "caller_moved")
+
+    async def test_the_maestro_never_gets_caller_voice(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        with mock.patch.object(s.maestro, "evento", wraps=s.maestro.evento) as evento:
+            s._de_fora("caller_voice", {"turn_id": 2, "turn_ended": False})
+        self.assertNotIn("caller_voice", [c.args[0] for c in evento.call_args_list])
 
 
 class TestQuietRoom(TestXvf3800):

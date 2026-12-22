@@ -42,6 +42,12 @@ REAPONTA_DISTANCIA_GRAUS = 30.0
 TV_SETOR_GRAUS = 30.0
 HISTORICO_S = 7 * 86400.0
 MIN_HISTORICO = 10
+TURNO_JANELA_S = 3.0  # soltar: as últimas 3 s do turno
+SOLTA_MIN_LEITURAS = 5
+SOLTA_SPAN_S = 1.0
+SOLTA_GRAUS = 45.0
+SOLTA_FRACAO = 0.8
+TURNO_POLLS_LOG = 40
 
 
 def _dif_graus(a: float, b: float) -> float:
@@ -95,6 +101,12 @@ class Direcao:
             na_janela = [p for p in self._polls if agora - janela_s <= p[0] <= agora]
         return registro_polls(na_janela, agora)
 
+    def polls_entre(self, ini: float, fim: float, agora: float, maximo: int = TURNO_POLLS_LOG) -> list:
+        """Lista do diário das leituras em [ini, fim], as últimas `maximo` (ver `registro_polls`)."""
+        with self._lock:
+            na_janela = [p for p in self._polls if ini <= p[0] <= fim]
+        return registro_polls(na_janela[-maximo:], agora)
+
     def _leituras_locked(self, ini: float, fim: float) -> list:
         """Speech readings in [ini, fim]: [(t, azimuth rad, weight)]. The caller holds self._lock."""
         return [(t, a, w) for t, a, w in self._amostras if a is not None and ini <= t <= fim]
@@ -127,6 +139,82 @@ class Direcao:
         if m.n < MIN_LEITURAS or m.resultante < RESULTANTE_MIN:
             return None
         return m.theta
+
+
+class DirecaoDoTurno:
+    """As últimas 3 falas da conversa, pelo id do turno (soltar, spec parte 4). O turno abre na mensagem que o começa e
+    fecha onde a janela do bot fecha; o satélite o julga com `conferir`."""
+    GUARDA = 3
+
+    def __init__(self):
+        self._turnos = collections.OrderedDict()  # id do turno -> [início, fim ou None enquanto aberto]
+        self.pendente = None  # id de um turno aberto que o servidor já encerrou: julgado quando fechar
+
+    def comecou(self, t: float, turn_id) -> None:
+        """Abre um turno. Id já conhecido (aberto ou fechado) não faz nada; o turno aberto termina onde o novo começa."""
+        if turn_id is None or turn_id in self._turnos:
+            return
+        for v in self._turnos.values():
+            if v[1] is None:
+                v[1] = t
+        self._turnos[turn_id] = [t, None]
+        while len(self._turnos) > self.GUARDA:
+            self._turnos.popitem(last=False)
+
+    def parou(self, t: float, pausa_s: float):
+        """Fecha o turno aberto em max(início, t - pausa_s), o fim da fala antes da pausa. Devolve o id."""
+        for tid, v in self._turnos.items():
+            if v[1] is None:
+                v[1] = max(v[0], t - pausa_s)
+                return tid
+        return None
+
+    def zerar(self) -> None:
+        self._turnos.clear()
+        self.pendente = None
+
+    def conferir(self, direcao: "Direcao", agora: float, theta_a: float, turn_id: int, turno_acabou: bool):
+        """Julga as leituras do turno `turn_id` contra o feixe `theta_a` (radianos). None para turno desconhecido e para
+        turno aberto que o servidor já encerrou (fica em `pendente`, julgado quando o turno fechar)."""
+        self.pendente = None  # cada chamada limpa
+        if turn_id not in self._turnos:
+            return None
+        ini, fim = self._turnos[turn_id]
+        aberto = fim is None
+        if aberto and turno_acabou:
+            self.pendente = turn_id
+            return None
+        fim = agora if aberto else fim
+        ini = max(ini, fim - TURNO_JANELA_S)
+        m = direcao.medir(ini, fim)
+        leit = direcao.leituras(ini, fim)
+        n = len(leit)
+        span = (max(t for t, _, _ in leit) - min(t for t, _, _ in leit)) if n else 0.0
+        longe = sum(1 for _, a, _ in leit if _dif_graus(a, theta_a) > SOLTA_GRAUS)
+        off = _dif_graus(m.theta, theta_a) if m.theta is not None else None
+        if n < SOLTA_MIN_LEITURAS or span < SOLTA_SPAN_S:
+            resultado = "few_readings"
+            if aberto:
+                self.pendente = turn_id
+        elif m.resultante < RESULTANTE_MIN:
+            resultado = "scattered"
+        elif off <= SOLTA_GRAUS:
+            resultado = "near"
+        elif longe / n < SOLTA_FRACAO:
+            resultado = "mixed"
+        else:
+            resultado = "moved"
+        return {
+            "turn_id": turn_id,
+            "result": resultado,
+            "to_deg": None if m.theta is None else round(math.degrees(m.theta) % 360, 1),
+            "off_deg": None if off is None else round(off, 1),
+            "resultant": round(m.resultante, 2),
+            "n": n,
+            "span_ms": None if n == 0 else round(span * 1000),
+            "far": None if n == 0 else round(longe / n, 2),
+            "poll_log": direcao.polls_entre(ini, fim, agora),
+        }
 
 
 class TravaFeixe:
