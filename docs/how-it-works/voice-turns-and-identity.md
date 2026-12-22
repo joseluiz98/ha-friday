@@ -1,7 +1,7 @@
 # Voice turns and voice identity
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 19/12/2026.
-Code: `voice_gateway/turn_session.py`, `agents/server/friday_server_agent/speaker_gate.py`,
+Status: v0.5.1 (branch `fix/voice-gate-reopen-race`). Last change: 21/12/2026.
+Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`.
@@ -18,6 +18,7 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 | Grace | The time after the wake word when the system waits for the request to start. |
 | Turn arbiter | The VM part that decides the end of a turn. |
 | VoiceAnchor | The VM part that compares speech with the voice profiles and with the conversation anchor. It removes TV speech. Old names: speaker gate, VoiceGate (owner, 16/12). |
+| Fail open | VoiceAnchor gets no score in time. It sends the audio of that turn to the assistant without a check. |
 | Profile | The voice vector of one person or of one learned voice. |
 | Gate threshold | The score that speech must reach against a profile. One value for each satellite. |
 | Guided enrolment | The voice learning program. The person speaks when the satellite tells them to. |
@@ -151,6 +152,17 @@ cut is small.
   3. The agent enrols all profiles again with ECAPA. Profile growth starts at zero.
 - The model comes from the vault (`server/models/ecapa_voxceleb.onnx`).
 - Rollback: see `docs/release-notes/v0.5.0.md` (House side).
+
+How it treats the end of a turn:
+
+1. VoiceAnchor holds the audio of a turn until it has a score.
+2. Each window has a limit of 1 s for its score. After the limit, the turn fails open.
+3. A new turn can start while the last window of the stopped turn waits for its score. This occurs when the room stays loud.
+4. The new turn then waits for that score, for 1 s at most. The new audio stays in order and is not lost.
+5. VoiceAnchor sends or drops the stopped turn by its score. Then it opens the new turn.
+
+Reason: before this rule, a new turn made the stopped turn fail open at once. TV speech could go to the assistant.
+MK2, 18/12 to 20/12: 6 turns failed open this way. In the 4 turns checked, the score came 25 to 87 ms later.
 
 **Planned:**
 

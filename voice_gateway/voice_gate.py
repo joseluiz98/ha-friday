@@ -527,6 +527,7 @@ class _Turno:
         self.janelas = {}             # i -> pcm (para refinar as janelas aceitas)
         self.prazos = {}              # i -> tarefa do prazo de 1 s
         self.descartado = bytearray()  # áudio descartado/cortado do turno, gravado uma vez no fim
+        self.resolvido = asyncio.Event()  # 21/12: the turn is over for the gate (a reopen waits for this)
         self.pi_turno = None          # Task 13: the Pi's turn id when this gate turn opened (for its room report)
         self.vetores = {}             # Task 12: i -> unit vector of each scored window (only kept for gate turn 1; memory only)
 
@@ -548,6 +549,8 @@ class PortaoDeVoz(FrameProcessor):
         self._lock = asyncio.Lock()
         self._turno = None
         self._segmento = False        # 05/12 (C): o decisor fechou com a Pi ainda aberta; o áudio seguinte abre um segmento
+        self._esperando = False       # 21/12: a new turn waits for the verdict of the one the Pi already stopped
+        self._terminou = False        # EndFrame/CancelFrame seen: nothing opens after it
         self._n = 0
         self._limiar = LIMIAR_INICIAL
         self._limiar_definido = False
@@ -588,8 +591,11 @@ class PortaoDeVoz(FrameProcessor):
             return
         if isinstance(frame, (EndFrame, CancelFrame)):
             self._turno1 = None   # the reference is dropped with the conversation
+            self._terminou = True
             for tarefa in list(self._tarefas):
                 tarefa.cancel()
+            if self._turno is not None:
+                self._turno.resolvido.set()  # its scores were just cancelled: a waiting reopen must not hang
             await self.push_frame(frame, direction)
         elif isinstance(frame, UserStartedSpeakingFrame):
             await self._abrir()
@@ -600,7 +606,25 @@ class PortaoDeVoz(FrameProcessor):
         else:
             await self.push_frame(frame, direction)
 
+    async def _esperar_anterior(self):
+        """21/12: the Pi can reopen right after the server ended the turn, while the score of its last window is on its
+        way. That verdict goes out before the new turn opens. Outside the lock: the score needs it. Each window's own
+        limit bounds the wait (fail open, as always)."""
+        t = self._turno
+        if t is None or not t.pi_parou or not t.d.pendentes:
+            return
+        self._esperando = True
+        try:
+            await asyncio.wait_for(t.resolvido.wait(), self._prazo_s + 0.1)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            self._esperando = False
+
     async def _abrir(self):
+        await self._esperar_anterior()
+        if self._terminou:
+            return
         async with self._lock:
             self._segmento = False
             anterior = self._turno
@@ -685,7 +709,11 @@ class PortaoDeVoz(FrameProcessor):
     async def reset_turn(self):
         """Spec 2026-12-14 (turn protocol): the Pi opened a new turn id while this turn was still open (a cut on the
         Pi). The old turn's held audio and pending scores are dropped, its verdicts never reach the satellite, and an
-        open Gemini window is closed. The next audio opens a fresh segment, held as usual."""
+        open Gemini window is closed. The next audio opens a fresh segment, held as usual.
+        While a reopen waits for the verdict of a stopped turn, the turn to drop has not opened yet and `self._turno`
+        is the stopped one: nothing to reset."""
+        if self._esperando:
+            return
         async with self._lock:
             t = self._turno
             if t is None:
@@ -823,6 +851,7 @@ class PortaoDeVoz(FrameProcessor):
 
     def _encerrar(self, t):
         self._turno = None
+        t.resolvido.set()
         for tarefa in t.prazos.values():
             tarefa.cancel()
         t.prazos.clear()
@@ -887,11 +916,17 @@ class PortaoDeVoz(FrameProcessor):
     def _fo_drenar(self):
         if self._sat_id in _DRENANDO or not _FILAS_FO.get(self._sat_id):
             return
-        self._segundo_plano(self._fo_drenar_laco())
+        # 21/12: marked here, not in the task: two calls in the same step would start two drains of the same queue
+        _DRENANDO.add(self._sat_id)
+        self._segundo_plano(self._fo_drenar_laco()).add_done_callback(self._fo_cancelada)
+
+    def _fo_cancelada(self, tarefa):
+        """A task cancelled before its first step never reaches its own `finally`."""
+        if tarefa.cancelled():
+            _DRENANDO.discard(self._sat_id)
 
     async def _fo_drenar_laco(self):
         sat = self._sat_id
-        _DRENANDO.add(sat)
         try:
             fila = _FILAS_FO.get(sat, [])
             while fila:
