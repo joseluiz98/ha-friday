@@ -2,6 +2,7 @@
 import importlib.util
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _spec = importlib.util.spec_from_file_location("public_surface",
                                                Path(__file__).resolve().parents[1] / "scripts" / "public_surface.py")
@@ -15,7 +16,11 @@ class Names(unittest.TestCase):
     def test_the_list_tools_are_public_names(self):
         tools = {f"tool:{n}" for n in ("read_list", "add_to_list", "check_off_list_items", "move_list_items",
                                        "create_list")}
-        self.assertEqual(tools - ps.names(), set())
+        def read(path):  # the working tree with no git: the test container has none
+            return (ps.ROOT / path).read_text(encoding="utf-8") if (ps.ROOT / path).is_file() else ""
+
+        with mock.patch.object(ps, "_reader", lambda ref: ([], read)):
+            self.assertEqual(tools - ps.names(), set())
 
 
 class Problems(unittest.TestCase):

@@ -81,6 +81,7 @@ A list name matches without case, accents, plural endings, articles, "lista", "m
 - One request has 20 s. After that time she starts no change and no new list. The rest is "not changed".
   Reason: the voice tool stops after 30 s, and then the person gets no true result.
   The wait for an earlier request counts in the 20 s.
+- If the 20 s end between the two writes of a move, that item is in both lists. The result says so.
 - A read that waits more than 20 s for an earlier request says that she cannot read the lists.
 - When a result is "not known", it gives no count of open items.
 - A result names 5 failed items at most, and gives their total.
