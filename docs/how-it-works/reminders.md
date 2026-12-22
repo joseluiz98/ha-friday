@@ -131,8 +131,10 @@ Limits:
 3. The voice gateway asks Home Assistant if the owner is home. If the owner is away, no satellite rings.
 4. The satellite plays the reminder sound, F.R.I.D.A.Y. says the text two times, and the conversation closes (owner, 18/12).
 
-- She says each reminder two times (owner, 22/12). The brain writes its text two times.
-  For a voice job, the voice gateway makes the second one: "Lembrete: ... Lembrete: ...". Telegram shows the text one time.
+- She says each reminder two times (owner, 22/12). Telegram shows the text one time.
+- The voice gateway gives her this rule in each conversation that delivers a reminder.
+  Reason: the nightly list of taught rules kept it on some nights only.
+- One satellite, 20/12 to 21/12: with the rule, 7 of 7 reminders were said two times.
 
 - If Home Assistant does not answer, or if the presence is unknown, the satellite rings.
 - A job that ends with an error or without a text does not ring.

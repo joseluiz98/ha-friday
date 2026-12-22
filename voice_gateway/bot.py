@@ -1376,6 +1376,8 @@ async def bot(runner_args: RunnerArguments):
     # lidas no arquivo inteiro (spec 2026-10-23 §4); sem a vista, todas as ativas como antes.
     diretrizes = vd.load()
     preferencias = diretrizes.context
+    if entrega and entrega.tipo == "lembrete":
+        preferencias = vd.with_reminder_rule(preferencias)
     if diretrizes.overflow:
         logger.warning(f"diretrizes fora da voz por teto do dia: {len(diretrizes.overflow)}")
     if diretrizes.missing:
