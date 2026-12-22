@@ -33,6 +33,14 @@ class LedgerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ledger.make_record(datetime(2026, 10, 23, tzinfo=timezone.utc), "x", "bogus", "o", "m", None, None, {})
 
+    def test_service_tier_is_kept_only_when_known(self):
+        ts = datetime(2026, 10, 23, 12, tzinfo=timezone.utc)
+        self.assertNotIn("service_tier", rec(ts))
+        with tempfile.TemporaryDirectory() as d:
+            r = ledger.make_record(ts, "f", "lucid", "lucid", "m", None, None, {}, service_tier="flex")
+            ledger.append([r], d)
+            self.assertEqual(ledger.read(date(2026, 10, 23), date(2026, 10, 23), d)[0][0]["service_tier"], "flex")
+
     def test_read_dedupes_by_id(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
