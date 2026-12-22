@@ -31,6 +31,7 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 | [reminders.md](reminders.md) | Reminders: how one is made, which satellite rings, what happens at its time, what Home Assistant shows, logs |
 | [wake-word-models.md](wake-word-models.md) | How a new wake word model is made: diagnosis, collection, labels, cycle, Kaggle run, proof, installation, models in use |
 | [../evolution/README.md](../evolution/README.md) | Proposed changes that are not in the code yet (for example growth of learned voices), each with its test |
+| [costs.md](costs.md) | Gemini costs: where a cost comes from, what the report and Home Assistant show |
 
 Two documents outside this folder are also binding:
 

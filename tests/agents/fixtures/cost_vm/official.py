@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -180,6 +181,27 @@ def load_sku_map(path=SKU_MAP_PATH):
         return {}
 
 
+# "gemini 3.8 flash text", "gemini 4 live audio", "for gemini-3.8-live"; not "flash tts" or "flash image"
+_SKU_MODEL = re.compile(r"gemini[ -](\d+(?:\.\d+)?)[ -](?:(live)\b|(flash)(?= text\b))")
+MEASURED = ("gemini-3.8-flash",)  # flash models that the usage records cover; every Live model is covered
+
+
+def sku_model(line, sku_map):
+    """Model of an invoice line: the map first, then the description, so a new Live model needs no edit."""
+    if line.get("sku_id") in sku_map:
+        return sku_map[line["sku_id"]]
+    found = _SKU_MODEL.search((line.get("sku") or "").lower())
+    if found:
+        model = f"gemini-{found[1]}-{found[2] or found[3]}"
+        if found[2] or model in MEASURED:
+            return model
+    return "unmapped"
+
+
+def net(line):
+    return float(line.get("cost") or 0) + float(line.get("credits") or 0)
+
+
 def official_by_day(first, last, state_dir=STATE_DIR, sku_map=None, today=None):
     sku_map = load_sku_map() if sku_map is None else sku_map
     today = today or datetime.now(ledger.BRT).date()
@@ -196,11 +218,11 @@ def official_by_day(first, last, state_dir=STATE_DIR, sku_map=None, today=None):
         if lines is not None:
             by_model, total = {}, 0.0
             for l in lines:
-                net = float(l.get("cost") or 0) + float(l.get("credits") or 0)
-                key = sku_map.get(l.get("sku_id"), "unmapped")
-                by_model[key] = by_model.get(key, 0.0) + net
-                total += net
-            out[day] = {"total_brl": total, "by_model": by_model, "closed": day <= today - timedelta(days=3)}
+                key = sku_model(l, sku_map)
+                by_model[key] = by_model.get(key, 0.0) + net(l)
+                total += net(l)
+            out[day] = {"total_brl": total, "by_model": by_model, "lines": lines,
+                        "closed": day <= today - timedelta(days=3)}
         day += timedelta(days=1)
     return out
 
@@ -209,38 +231,42 @@ def _prev_month(m):
     return (m.replace(day=1) - timedelta(days=1)).replace(day=1)
 
 
-def _factor_for(month, records, prices, official):
-    """Sum official BRL of measured models / sum list USD of the same models, closed days with usage records."""
-    off_sum = usd_sum = 0.0
+def _list_usd(line, prices, day):
+    """List price of an invoice line, from Google's own token count; None when it has no list price here."""
+    text = (line.get("sku") or "").lower()
+    if any(word in text for word in ("flex", "batch", "priority")):  # another price
+        return None
+    price = pricing.price_for(prices, sku_model({"sku": text}, {}), day)
+    kind = next((k for k in ("input", "output") if f"{k} token" in text), None)
+    if price is None or kind is None:
+        return None
+    unit = price.get("cache_read" if "cached" in text else f"{kind}_{'audio' if 'audio' in text else 'text'}")
+    return None if unit is None else float(line.get("usage_amount") or 0) * unit / 1_000_000
+
+
+def _factor_for(month, prices, official):
+    """BRL paid per USD of list price, from the invoice alone: the usage records can count more than Google bills."""
+    brl = usd = 0.0
     for day, o in official.items():
         if (day.year, day.month) != (month.year, month.month) or not o["closed"]:
             continue
-        day_recs = [r for r in records
-                    if datetime.fromisoformat(r["ts"]).astimezone(ledger.BRT).date() == day and r["model"].removeprefix("models/") in prices]
-        if not day_recs:
-            continue
-        models = {r["model"].removeprefix("models/") for r in day_recs}
-        d_usd = 0.0
-        for r in day_recs:
-            c = pricing.list_cost_usd(r, prices)
-            if c is not None:
-                d_usd += c
-        d_off = sum(v for k, v in o["by_model"].items() if k in models)
-        if d_usd > 0:
-            off_sum += d_off
-            usd_sum += d_usd
-    return off_sum / usd_sum if usd_sum > 0 and off_sum > 0 else None
+        for line in o["lines"]:
+            v = _list_usd(line, prices, day)
+            if v:
+                brl += net(line)
+                usd += v
+    return brl / usd if usd > 0 and brl > 0 else None
 
 
-def month_factor(month, records, prices, official, today=None):
+def month_factor(month, prices, official):
     month = month.replace(day=1)
-    f = _factor_for(month, records, prices, official)
+    f = _factor_for(month, prices, official)
     if f:
         return f, "oficial do mês"
     m = month
     for _ in range(6):
         m = _prev_month(m)
-        f = _factor_for(m, records, prices, official)
+        f = _factor_for(m, prices, official)
         if f:
             return f, "mês anterior"
     return DEFAULT_FACTOR, "padrão 7,4"

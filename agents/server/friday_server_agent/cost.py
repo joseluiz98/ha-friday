@@ -5,10 +5,9 @@ usage records, pricing.list_cost_usd for the list-price maths) instead of recomp
 Those modules are imported at runtime from COST_DIR; the pure functions below take the
 records and a `cost_usd(record)` callable, so they are testable without the VM.
 
-The sensors AGREE with cost_report.py: they use its Ctx (bill-calibrated R$/US$ factor per
-month, official figures for closed days) and fall back to BRL_PER_USD = 7.4 (list price x 7.4,
-memory "Cobranca do Gemini API"; = DEFAULT_FACTOR in official.py) only when no calibrated
-factor exists (Ctx.factor does that itself).
+The sensors AGREE with cost_report.py: they use its Ctx (the invoice for closed days, and for
+open days the ratio between invoice and usage records of each model) and fall back to
+BRL_PER_USD = 7.4 (= DEFAULT_FACTOR in official.py) only when there is no invoice at all.
 """
 
 from __future__ import annotations
