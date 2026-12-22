@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ledger import BRT
 
+TIER_FACTOR = {"flex": 0.5}  # Google: the Flex queue costs half of the list price
 PRICES_PATH = Path(__file__).with_name("prices.json")
 
 
@@ -46,4 +47,4 @@ def list_cost_usd(record, prices, day=None):
             if price is None:
                 return None
             total += n * price / 1_000_000
-    return total
+    return total * TIER_FACTOR.get(record.get("service_tier"), 1.0)

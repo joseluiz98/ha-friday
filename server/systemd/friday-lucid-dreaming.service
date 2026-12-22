@@ -6,4 +6,5 @@ Description=F.R.I.D.A.Y. - Lucid Dreaming (cataloger)
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /opt/friday/cataloger/run_lucid.py
-TimeoutStartSec=3600
+# 3 pending days, each with one Flex call without an answer (900 s) and one slow standard call (600 s)
+TimeoutStartSec=5400

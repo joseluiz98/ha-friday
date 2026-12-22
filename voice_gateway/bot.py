@@ -59,6 +59,8 @@ import inventario_casa as ic
 import gemini_watch as gw
 import speech_cut
 import canal_casa as cc
+import lists as ls
+import lists_client as lc
 import anuncios as an
 import timer_voz as tvz
 import parar_timers as pt
@@ -950,8 +952,11 @@ REMINDER_FUNCTIONS = [FunctionSchema(**spec) for spec in reminders.tool_specs()]
 
 
 async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, skill_tools: bool = False,
-                      search_tool: bool = False, apresentacao: bool = False, own_player: str | None = None) -> tuple:
-    """(ToolsSchema, cliente do MCP ou None, nomes das ferramentas vindas do MCP)."""
+                      search_tool: bool = False, apresentacao: bool = False, own_player: str | None = None,
+                      house_lists: ls.HouseLists | None = None) -> tuple:
+    """(ToolsSchema, cliente do MCP ou None, nomes das ferramentas vindas do MCP).
+    With house_lists, the list tools take the place of Home Assistant's in the declared tools; the names of the MCP
+    stay whole, because taught routines run from them."""
     brain = BRAIN_FUNCTION if brain_desc is None else _brain_function(brain_desc)
     standard = [brain] + (
         [ENCERRAR_FUNCTION, RESPOSTA_TELEGRAM_FUNCTION, NAO_PERTURBE_FUNCTION, VOLUME_FUNCTION, *TIMER_FUNCTIONS,
@@ -967,6 +972,7 @@ async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, 
     if search_tool:
         standard.append(SEARCH_SKILLS_FUNCTION)
     mcp, nomes_mcp = None, set()
+    names_task = asyncio.create_task(asyncio.wait_for(house_lists.names(), 2)) if house_lists else None
     try:
         ha_token = os.environ["FRIDAY_HA_TOKEN"]
         mcp_params = StreamableHttpParameters(url=HA_MCP_URL, headers={"Authorization": f"Bearer {ha_token}"})
@@ -975,12 +981,21 @@ async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, 
         else:
             mcp = MCPClient(server_params=mcp_params)
         ha_tools = await mcp.tools()
-        standard = ha_tools.standard_tools + standard
+        declared = ls.without_old_tools(ha_tools.standard_tools) if house_lists else ha_tools.standard_tools
+        standard = declared + standard
         nomes_mcp = {t.name for t in ha_tools.standard_tools}
         logger.info(f"MCP do HA: {len(ha_tools.standard_tools)} ferramentas")
     except Exception:
         mcp = None
         logger.exception("MCP do HA indisponível; seguindo só com o cérebro")
+    if names_task:
+        try:
+            names = await names_task
+        except Exception:
+            names = []
+        if not names:
+            logger.warning("listas da casa: nenhum nome lido; ferramentas declaradas sem eles")
+        standard = standard + [FunctionSchema(**spec) for spec in ls.tool_specs(names)]
     return ToolsSchema(standard_tools=standard), mcp, nomes_mcp
 
 
@@ -1439,9 +1454,10 @@ async def bot(runner_args: RunnerArguments):
         except Exception:
             return []
 
+    listas = ls.HouseLists(lc.ListsClient(HA_URL, os.environ["FRIDAY_HA_TOKEN"]))  # one per conversation
     (ferramentas, mcp, nomes_mcp), (inventario, erro_inventario), fato_musica, outros = await asyncio.gather(
         build_tools(eh_satelite, mv.brain_description(caps), skill_tools=bool(habilidades), search_tool=cortou,
-                    apresentacao=bool(apresentacao), own_player=player_proprio),
+                    apresentacao=bool(apresentacao), own_player=player_proprio, house_lists=listas),
         ic.buscar(HA_MCP_URL, os.environ["FRIDAY_HA_TOKEN"]),
         ms.music_fact_for(satelite_id, _cadastro, _estado_do_player, sm.music_fact) if eh_satelite else _vazio(),
         _alarmes_de_fora() if eh_satelite else _vazio(),
@@ -2048,6 +2064,15 @@ async def bot(runner_args: RunnerArguments):
         r = sm.resultado_instalar_atualizacao(await pedir_instalacao(satelite_id))
         logger.info(f"[{sessao}] instalar_atualizacao -> {r.get('ok')}")
         await params.result_callback(r)
+
+    async def listas_da_casa(params: FunctionCallParams):
+        r = await listas.run(params.function_name, params.arguments)
+        logger.info(f"[{sessao}] {params.function_name} -> {ls.log_summary(r)}")
+        await params.result_callback(r)
+
+    for list_tool in ls.TOOLS:  # satellite and page; only a read may be cancelled by an interruption
+        llm.register_function(list_tool, takeover_session.tool(listas_da_casa),
+                              cancel_on_interruption=list_tool == "read_list", timeout_secs=30)
 
     if eh_satelite:
         llm.register_function("encerrar_conversa", takeover_session.tool(encerrar_conversa))

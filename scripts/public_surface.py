@@ -48,6 +48,8 @@ def names(ref=None):
                                                  read("satellite/program/configuracao.py"), re.M)}
     for p in VOICE_FILES:
         out |= {f"tool:{n}" for n in re.findall(r'\bname="([a-z_]{4,})"', read(p))}
+    for block in re.findall(r"^TOOLS\s*=\s*\(([^)]*)\)", read("voice_gateway/lists.py"), re.M):
+        out |= {f"tool:{n}" for n in re.findall(r'"([a-z_]+)"', block)}
     return out
 
 
