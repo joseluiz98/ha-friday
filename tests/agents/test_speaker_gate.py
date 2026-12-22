@@ -1099,6 +1099,19 @@ def test_identities_join_through_a_common_member():
     assert ids == {"ana": "ana", "ana_2": "ana", "bruno": "ana"}
 
 
+def test_identity_compares_the_enrolment_not_its_growth():
+    # Two enrolments at 0.50 are two people. The growth of both moves their effective profiles to 0.87, over 0.70,
+    # but the identity compares the enrolment vectors only (owner, 22/12).
+    growth = {"sum": [100.0, 100 * math.sqrt(3)], "w": 2.0, "n": 20}
+    ana = {"vector": [1.0, 0.0], "online": dict(growth)}
+    ana_2 = {"vector": _at(0.50), "online": dict(growth)}
+    enrolment = sg._exact_cos(ana["vector"], ana_2["vector"])
+    assert enrolment == pytest.approx(0.50) and enrolment < 0.70
+    effective = sg._cos(sg._effective(ana), sg._effective(ana_2))
+    assert effective == pytest.approx(0.866, abs=1e-3) and effective >= 0.70
+    assert sg.identities({"ana": ana, "ana_2": ana_2}) == {"ana": "ana", "ana_2": "ana_2"}
+
+
 def test_identities_vectors_of_different_length_never_join():
     assert sg.identities({"ana": {"vector": [1.0, 0.0]}, "ana_2": {"vector": [1.0, 0.0, 0.0]}}) == {"ana": "ana", "ana_2": "ana_2"}
 
