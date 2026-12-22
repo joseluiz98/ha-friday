@@ -40,15 +40,15 @@ class TestMatching(unittest.TestCase):
         self.assertEqual(found("o", "O leite"), (None, []))    # only an article: no match
 
 class TestLists(unittest.TestCase):
-    L = [ls.HouseList("todo.a", "Shopping list", True), ls.HouseList("todo.b", "Ideias de automação"),
+    L = [ls.HouseList("todo.a", "Shopping list", True), ls.HouseList("todo.b", "Ideias de leitura"),
          ls.HouseList("todo.c", "Ideias de jardim")]
     def test_find(self):
         for q, want in ((None, "todo.a"), ("", "todo.a"), ("minha lista", "todo.a"), ("lista de compras", "todo.a"),
-                        ("shopping list", "todo.a"), ("IDEIAS DE AUTOMACAO", "todo.b"), ("jardim", "todo.c")):
+                        ("shopping list", "todo.a"), ("IDEIAS DE LEITURA", "todo.b"), ("jardim", "todo.c")):
             self.assertEqual(ls.find_list(q, self.L)[0].id, want, q)
     def test_ambiguous_and_unknown(self):
         self.assertEqual([x.id for x in ls.find_list("ideias", self.L)[1]], ["todo.b", "todo.c"])
-        self.assertEqual(ls.find_list("viagem", self.L), (None, []))
+        self.assertEqual(ls.find_list("festa", self.L), (None, []))
     def test_no_name_and_no_default(self):
         self.assertEqual(ls.find_list(None, self.L[1:]), (None, []))
     def test_compras_is_an_extra_name_of_the_shopping_list_default(self):
@@ -63,11 +63,11 @@ class TestLists(unittest.TestCase):
         self.assertEqual(ls.find_list("compras do sítio", [shopping, sitio])[0].id, "todo.t")
         self.assertEqual(ls.find_list("compras", [mercado]), (None, []))
     def test_lista_words_are_dropped_from_list_names_too(self):
-        lists = [ls.HouseList("todo.v", "Lista de viagem"), ls.HouseList("todo.l", "Viagem longa")]
-        self.assertEqual(ls.find_list("lista de viagem", lists)[0].id, "todo.v")
-        self.assertEqual(ls.find_list("viagem longa", lists)[0].id, "todo.l")
+        lists = [ls.HouseList("todo.v", "Lista de festa"), ls.HouseList("todo.l", "Festa longa")]
+        self.assertEqual(ls.find_list("lista de festa", lists)[0].id, "todo.v")
+        self.assertEqual(ls.find_list("festa longa", lists)[0].id, "todo.l")
     def test_a_list_named_only_lista_never_crashes(self):
-        self.assertEqual(ls.find_list("viagem", [ls.HouseList("todo.x", "Lista")]), (None, []))
+        self.assertEqual(ls.find_list("festa", [ls.HouseList("todo.x", "Lista")]), (None, []))
         self.assertEqual(ls.find_list("lista", [ls.HouseList("todo.x", "Lista")]), (None, []))
     def test_as_items(self):
         self.assertEqual(ls.as_items("leite"), ["leite"])
@@ -197,7 +197,7 @@ class TestListProblems(OpsCase):
     async def test_unknown_list_returns_the_names(self):
         self.house(Mercado=[], Jardim=[])
         for tool in ("read_list", "add_to_list", "check_off_list_items"):
-            self.assertEqual(await self.run_tool(tool, list="viagem", items=["sal"]),
+            self.assertEqual(await self.run_tool(tool, list="festa", items=["sal"]),
                              {"ok": False, "reason": ls.R_NO_LIST, "lists": ["Mercado", "Jardim"]})
         self.assertEqual((await self.run_tool("read_list", list=5))["reason"], ls.R_NO_LIST)
         self.assertEqual(self.client.calls, [])
@@ -439,18 +439,18 @@ class TestMove(OpsCase):
 class TestCreate(OpsCase):
     async def test_create_with_items(self):
         self.house()
-        self.assertEqual(await self.run_tool("create_list", name=" Viagem ", items=["mala", "mala"]),
-                         {"ok": True, "created": True, "list": "Viagem", "added": ["Mala"], "total": 1})
+        self.assertEqual(await self.run_tool("create_list", name=" Festa ", items=["mala", "mala"]),
+                         {"ok": True, "created": True, "list": "Festa", "added": ["Mala"], "total": 1})
         self.assertEqual(await self.run_tool("create_list", name="Praia"),
                          {"ok": True, "created": True, "list": "Praia"})
 
     async def test_create_existing_adds_to_it(self):
-        self.house(**{"Mercado": [], "Lista de viagem": ["Mala"]})
-        out = await self.run_tool("create_list", name="VIAGEM", items=["sunga"])
-        self.assertEqual(out, {"ok": True, "created": False, "list": "Lista de viagem",
+        self.house(**{"Mercado": [], "Lista de festa": ["Mala"]})
+        out = await self.run_tool("create_list", name="FESTA", items=["sunga"])
+        self.assertEqual(out, {"ok": True, "created": False, "list": "Lista de festa",
                                "added": ["Sunga"], "total": 2})
-        self.assertEqual(await self.run_tool("create_list", name="viagem"),
-                         {"ok": True, "created": False, "list": "Lista de viagem"})
+        self.assertEqual(await self.run_tool("create_list", name="festa"),
+                         {"ok": True, "created": False, "list": "Lista de festa"})
         self.assertNotIn("create", self.methods())
 
     async def test_create_with_a_failed_item_has_no_total(self):

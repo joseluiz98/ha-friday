@@ -82,15 +82,15 @@ class TestMatching(unittest.TestCase):
         self.assertEqual(found("o", "O leite"), (None, []))    # only an article: no match
 
 class TestLists(unittest.TestCase):
-    L = [ls.HouseList("todo.a", "Shopping list", True), ls.HouseList("todo.b", "Ideias de automação"),
+    L = [ls.HouseList("todo.a", "Shopping list", True), ls.HouseList("todo.b", "Ideias de leitura"),
          ls.HouseList("todo.c", "Ideias de jardim")]
     def test_find(self):
         for q, want in ((None, "todo.a"), ("", "todo.a"), ("minha lista", "todo.a"), ("lista de compras", "todo.a"),
-                        ("shopping list", "todo.a"), ("IDEIAS DE AUTOMACAO", "todo.b"), ("jardim", "todo.c")):
+                        ("shopping list", "todo.a"), ("IDEIAS DE LEITURA", "todo.b"), ("jardim", "todo.c")):
             self.assertEqual(ls.find_list(q, self.L)[0].id, want, q)
     def test_ambiguous_and_unknown(self):
         self.assertEqual([x.id for x in ls.find_list("ideias", self.L)[1]], ["todo.b", "todo.c"])
-        self.assertEqual(ls.find_list("viagem", self.L), (None, []))
+        self.assertEqual(ls.find_list("festa", self.L), (None, []))
     def test_no_name_and_no_default(self):
         self.assertEqual(ls.find_list(None, self.L[1:]), (None, []))
     def test_as_items(self):
