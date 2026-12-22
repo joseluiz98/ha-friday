@@ -251,10 +251,27 @@ class TestAdd(OpsCase):
         self.house()
         self.client.fail["add", "Sal"] = UNKNOWN
         out = await self.run_tool("add_to_list", items=["sal", "sal", "arroz"])
-        self.assertEqual((out["not_known"], out["added"]), (["Sal", "Sal"], ["Arroz"]))
+        self.assertEqual((out["not_known"], out["not_changed"]), (["Sal", "Sal"], ["Arroz"]))
         self.assertNotIn("reason", out)
         self.assertNotIn("total", out)
-        self.assertEqual(self.methods(), ["add", "add"])
+        self.assertEqual(self.methods(), ["add"])
+
+    async def test_add_stops_after_an_unknown_answer(self):
+        self.house(Mercado=["Pão", "~Vinho"])
+        self.client.fail["add", "Sal"] = UNKNOWN
+        out = await self.run_tool("add_to_list", items=["sal", "pão", "vinho", "mel"])
+        self.assertEqual(out, {"ok": False, "list": "Mercado", "already_there": ["Pão"], "not_known": ["Sal"],
+                               "not_changed": ["Vinho", "Mel"]})
+        self.assertEqual(self.methods(), ["add"])
+        del self.client.fail["add", "Sal"]
+        self.assertEqual((await self.run_tool("add_to_list", items="mel"))["added"], ["Mel"])
+
+    async def test_create_stops_after_an_unknown_answer(self):
+        self.house()
+        self.client.fail["add", "Mala"] = UNKNOWN
+        out = await self.run_tool("create_list", name="Praia", items=["mala", "sunga"])
+        self.assertEqual((out["not_known"], out["not_changed"]), (["Mala"], ["Sunga"]))
+        self.assertEqual(self.methods(), ["create", "add"])
 
     async def test_add_without_items(self):
         self.house()
@@ -305,6 +322,33 @@ class TestCheckOff(OpsCase):
                          (False, ["sal"], ["arroz"], ["feijão"]))
         self.assertNotIn("reason", out)
         self.assertNotIn("remaining", out)
+
+    async def test_all_stops_after_an_unknown_answer(self):
+        self.house(Mercado=THINGS[:12])
+        self.client.fail["set_done", "coisa01"] = UNKNOWN
+        out = await self.run_tool("check_off_list_items", all=True)
+        self.assertEqual(out, {"ok": False, "list": "Mercado", "checked_off_count": 1, "not_known": ["coisa01"],
+                               "not_changed": THINGS[2:7], "not_changed_total": 10})
+        self.assertEqual(self.methods(), ["set_done"] * 2)
+
+    async def test_problem_texts_are_at_most_5(self):
+        self.house(Mercado=THINGS[:6])
+        for thing in THINGS[:6]:
+            self.client.fail["set_done", thing] = REFUSED
+        out = await self.run_tool("check_off_list_items", items=THINGS[:5])
+        self.assertEqual(out["not_changed"], THINGS[:5])
+        self.assertNotIn("not_changed_total", out)
+        out = await self.run_tool("check_off_list_items", all=True)
+        self.assertEqual((out["not_changed"], out["not_changed_total"], out["remaining"]), (THINGS[:5], 6, 6))
+
+    async def test_a_repeated_item_touches_only_one(self):
+        for stock in (["Leite", "Leite condensado"], ["Café"]):
+            self.house(Mercado=stock)
+            said = stock[0].lower()
+            out = await self.run_tool("check_off_list_items", items=[said, stock[0]])
+            self.assertEqual(out, {"ok": True, "list": "Mercado", "checked_off": stock[:1],
+                                   "remaining": len(stock) - 1})
+            self.assertEqual(self.client.open("Mercado"), stock[1:])
 
     async def test_refused_items_keep_the_count(self):
         self.house(Mercado=["sal"])
@@ -365,6 +409,21 @@ class TestMove(OpsCase):
             out = await self.move(all=True)
             self.assertEqual((out["ok"], out[key], out["moved_count"]), (False, ["terra", "Terra"], 0))
             self.assertEqual(self.methods(), ["add"])
+
+    async def test_a_repeated_item_moves_only_one(self):
+        for stock in (["Leite", "Leite condensado"], ["Café"]):
+            self.house(Mercado=stock, Jardim=[])
+            out = await self.move(items=[stock[0].lower(), stock[0]])
+            self.assertEqual(out, {"ok": True, "from_list": "Mercado", "to_list": "Jardim", "moved": stock[:1]})
+            self.assertEqual((self.client.open("Mercado"), self.client.open("Jardim")), (stock[1:], stock[:1]))
+
+    async def test_move_stops_after_an_unknown_answer(self):
+        for method, key in (("add", "not_known"), ("remove", "in_both")):
+            self.house(Mercado=["terra", "vaso", "pá"], Jardim=["Vaso"])
+            self.client.fail[method, "terra"] = UNKNOWN
+            out = await self.move(all=True)
+            self.assertEqual((out[key], out["not_changed"], out["moved_count"]), (["terra"], ["vaso", "pá"], 0))
+            self.assertEqual(self.methods(), ["add"] if method == "add" else ["add", "remove"])
 
     async def test_move_to_the_same_list(self):
         self.house(Mercado=["sal"])
@@ -465,6 +524,9 @@ class TestRun(OpsCase):
         self.client.fail["add", "Sal"] = asyncio.CancelledError()
         with self.assertRaises(asyncio.CancelledError):
             await self.run_tool("add_to_list", items=["sal"])
+        self.client.fail.clear()
+        out = await asyncio.wait_for(self.run_tool("add_to_list", items=["sal"]), 1)
+        self.assertEqual(out["added"], ["Sal"])
 
     async def test_one_operation_at_a_time(self):
         self.house()

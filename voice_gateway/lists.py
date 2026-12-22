@@ -7,6 +7,7 @@ from typing import Callable
 
 PART = 5
 CANDIDATES = 5
+PROBLEM_TEXTS = 5
 ITEM_CHARS = 200
 NAME_CHARS = 40
 NAMES_TIMEOUT_S = 1
@@ -130,11 +131,19 @@ def _open(items: list[Item]) -> list[Item]:
     return [i for i in items if not i.done]
 
 
+def _unique(said: list[str]) -> list[str]:
+    first = {}
+    for text in said:
+        first.setdefault(_item_key(text), text)
+    return list(first.values())
+
+
 def _match(said: list[str], there: list[Item]) -> tuple[list[Item], list[str], list[dict]]:
-    """Each text is matched against what the ones before it left: (found, not found, ambiguous)."""
+    """Each text is matched against what the ones before it left: (found, not found, ambiguous).
+    A repeated text counts once: it must not fall back to another item."""
     left = list(there)
     found, missing, ambiguous = [], [], []
-    for text in said:
+    for text in _unique(said):
         item, candidates = pick(text, left, lambda i: i.text)
         if item:
             found.append(item)
@@ -152,6 +161,10 @@ def _result(**keys) -> dict:
     if keys.get("not_known"):  # then the number of open items is not known either
         keys.pop("total", None)
         keys.pop("remaining", None)
+    for key in ("not_changed", "not_known", "in_both"):
+        if len(keys.get(key, ())) > PROBLEM_TEXTS:
+            keys[f"{key}_total"] = len(keys[key])
+            keys[key] = keys[key][:PROBLEM_TEXTS]
     return {"ok": ok, **{k: v for k, v in keys.items() if v != []}}
 
 
@@ -172,6 +185,7 @@ class HouseLists:
         self._client = client
         self._lock = asyncio.Lock()
         self._read: dict[str, set[str]] = {}  # list id -> uids already read aloud
+        self._silent = False  # a write of this request got no usable answer
 
     async def names(self) -> list[str]:
         try:
@@ -182,6 +196,7 @@ class HouseLists:
     async def run(self, tool: str, args: dict) -> dict:
         args = args if isinstance(args, dict) else {}
         async with self._lock:
+            self._silent = False
             try:
                 if tool not in TOOLS:
                     raise _Problem(R_NOT_KNOWN)
@@ -213,12 +228,17 @@ class HouseLists:
             raise _Problem(R_MANY_LISTS, candidates)
         raise _Problem(R_NO_LIST, lists)
 
-    async def _write(self, call) -> str | None:
+    async def _write(self, method, *args) -> str | None:
         """None when done, else the result key for what was not."""
+        if self._silent:  # each more write could hold the list for another timeout
+            return "not_changed"
         try:
-            await call
+            await method(*args)
         except Exception as e:
-            return "not_changed" if getattr(e, "kind", "unknown") == "refused" else "not_known"
+            if getattr(e, "kind", "unknown") == "refused":
+                return "not_changed"
+            self._silent = True
+            return "not_known"
         return None
 
     async def _put(self, list_id: str, text: str, there: list[Item], failed: dict) -> tuple[str, str]:
@@ -232,9 +252,9 @@ class HouseLists:
                 return "already_there", item.text
         if same:
             text = same[0].text
-            problem = await self._write(self._client.set_done(list_id, same[0].uid, False))
+            problem = await self._write(self._client.set_done, list_id, same[0].uid, False)
         else:
-            problem = await self._write(self._client.add(list_id, text))
+            problem = await self._write(self._client.add, list_id, text)
         if problem:
             failed[key] = problem
             return problem, text
@@ -284,7 +304,7 @@ class HouseLists:
         found, missing, ambiguous = (there, [], []) if every else _match(said, there)
         out = {"checked_off": [], "not_changed": [], "not_known": []}
         for item in found:
-            problem = await self._write(self._client.set_done(target.id, item.uid, True))
+            problem = await self._write(self._client.set_done, target.id, item.uid, True)
             out[problem or "checked_off"].append(item.text)
         count = len(out["checked_off"])
         if every:
@@ -311,8 +331,10 @@ class HouseLists:
         # The destination is written first: a failure leaves the item in both lists, never in none.
         for item in found:
             key, _ = await self._put(target.id, item.text, there, failed)
-            if key in ("added", "already_there"):
-                problem = await self._write(self._client.remove(origin.id, item.uid))
+            if key == "already_there" and self._silent:
+                key = "not_changed"  # the remove is not tried
+            elif key in ("added", "already_there"):
+                problem = await self._write(self._client.remove, origin.id, item.uid)
                 key = "in_both" if problem else "moved"
             out[key].append(item.text)
         count = len(out["moved"])
