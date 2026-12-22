@@ -366,6 +366,19 @@ class TestLembreteDoAgendador(unittest.TestCase):
         self.assertEqual(cc.pedido_do_lembrete(self.evento()),
                          {"destino": "jose", "tipo": "lembrete", "texto": "Alex, lembrete das 18:30: hora de testar."})
 
+    def test_a_reminder_made_by_the_voice_is_said_twice(self):
+        # taught by the owner; the brain writes its own text twice, a `command` job carries it once
+        job = {"payload": {"kind": "command", "argv": ["printf", "%s", "x"]}}
+        for text, said in (("comprar ração", "Lembrete: comprar ração. Lembrete: comprar ração."),
+                           ("já tomou o remédio?", "Lembrete: já tomou o remédio? Lembrete: já tomou o remédio?"),
+                           ("lembrete da ração", "lembrete da ração. lembrete da ração.")):
+            self.assertEqual(cc.pedido_do_lembrete(self.evento(summary=text, job=job))["texto"], said)
+        self.assertLess(len(cc.pedido_do_lembrete(self.evento(summary="a" * 300, job=job))["texto"]), 700)
+
+    def test_a_reminder_of_the_brain_keeps_its_text(self):
+        for job in ({"payload": {"kind": "agentTurn"}}, {"payload": None}, "x", None):
+            self.assertEqual(cc.pedido_do_lembrete(self.evento(job=job))["texto"], "Alex, lembrete das 18:30: hora de testar.")
+
     def test_pedido_passa_na_validacao_da_entrega(self):
         self.assertEqual(cc.validar_pedido(cc.pedido_do_lembrete(self.evento()))[2], "lembrete")
 

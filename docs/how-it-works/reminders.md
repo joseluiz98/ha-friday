@@ -3,7 +3,7 @@
 This page tells how a reminder is made, listed, changed and cancelled, and where it rings.
 It also tells what happens at its time, and what Home Assistant shows.
 
-Status: v0.5.1 (branch `feat/voice-reminders`). Last change: 22/12/2026.
+Status: after v0.5.1 (branch `feat/voice-reminders`). Last change: 22/12/2026.
 Code: `voice_gateway/reminders.py`, `voice_gateway/reminders_client.py`, `voice_gateway/bot.py`,
 `voice_gateway/canal_casa.py`, `brain/skills/criar-lembrete/criar.py`, `agents/server/friday_server_agent/reminders.py`,
 `custom_components/friday/reminders.py`.
@@ -129,7 +129,10 @@ Limits:
 1. OpenClaw sends the text to Telegram. This does not depend on the satellite.
 2. OpenClaw calls the webhook. The voice gateway answers 202 at once and rings in the background.
 3. The voice gateway asks Home Assistant if the owner is home. If the owner is away, no satellite rings.
-4. The satellite plays the reminder sound, F.R.I.D.A.Y. says the text, and the conversation closes (owner, 18/12).
+4. The satellite plays the reminder sound, F.R.I.D.A.Y. says the text two times, and the conversation closes (owner, 18/12).
+
+- She says each reminder two times (owner, 22/12). The brain writes its text two times.
+  For a voice job, the voice gateway makes the second one: "Lembrete: ... Lembrete: ...". Telegram shows the text one time.
 
 - If Home Assistant does not answer, or if the presence is unknown, the satellite rings.
 - A job that ends with an error or without a text does not ring.

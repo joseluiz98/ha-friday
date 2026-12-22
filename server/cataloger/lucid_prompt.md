@@ -20,8 +20,8 @@ e útil numa conversa de voz, tirado da seção "Aprendido nas conversas de voz"
 fatos datados do MEMORY.md. As diretrizes do USER.md ficam de fora: a voz já as recebe.
 brain_capabilities: até 400 caracteres, uma frase de fato começando por "O cérebro consegue", resumindo o que ele faz
 para a casa: as skills úteis da lista mais as ferramentas fixas dele (pesquisar na web, abrir páginas no navegador,
-criar lembretes e agendamentos, mandar mensagens no Telegram, consultar e controlar o Home Assistant). Skills de
-desenvolvimento de software ficam de fora.
+agendar tarefas que pesquisam ou fazem algo na hora marcada, mandar mensagens no Telegram, consultar e controlar o Home Assistant). Skills de
+desenvolvimento de software ficam de fora, e lembretes simples, timers e listas também: a voz cuida deles.
 
 voice_directives: a lista de diretrizes ativas do USER.md que valem numa conversa de voz da casa, cada uma copiada
 letra por letra do USER.md, sem o "- " inicial. A voz recebe as falas do {DONO} e tem as ferramentas do Home Assistant

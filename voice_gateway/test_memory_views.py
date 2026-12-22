@@ -75,6 +75,12 @@ class TestTextos(unittest.TestCase):
     def test_description_sem_capacidades_e_identica(self):
         self.assertEqual(mv.brain_description(""), BRAIN_DESCRIPTION_ATUAL)
 
+    def test_description_leaves_reminders_to_the_voice_tools(self):
+        # the nightly view can say "o cérebro consegue gerenciar lembretes": the last sentence says who makes them
+        for caps in ("", "O cérebro consegue gerenciar e disparar lembretes."):
+            self.assertTrue(mv.brain_description(caps, reminder_tools=True).endswith(mv.REMINDERS_FACT))
+            self.assertNotIn("create_reminder", mv.brain_description(caps))
+
     def test_description_com_capacidades(self):
         d = mv.brain_description("O cérebro consegue pesquisar na web.")
         self.assertTrue(d.startswith(PREFIXO))

@@ -597,7 +597,7 @@ def duracao_falada(s: int) -> str:
 
 # Spec 2026-10-15 D25: o motivo de cada tipo de entrega diz a fonte verdadeira. canal_casa aceita estes tipos.
 MOTIVO_DA_ENTREGA = {
-    "lembrete": "chegou a hora de um lembrete",
+    "lembrete": "chegou a hora de um lembrete do cérebro",
     "aviso": "chegou um aviso do cérebro",
     "aprendizagem": "chegou o resultado do programa de aprendizagem de voz deste satélite",
 }

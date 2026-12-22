@@ -97,6 +97,13 @@ def pedido_do_lembrete(evento):
     texto = texto.strip() if isinstance(texto, str) else ""
     if not texto or texto == "NO_REPLY":
         return None
+    # The owner taught that a reminder is said twice. The brain already writes its text twice; a job made by the voice
+    # carries the text once (Telegram shows it once), so it is doubled here, in the words the brain uses.
+    job = evento.get("job")
+    payload = job.get("payload") if isinstance(job, dict) else None
+    if isinstance(payload, dict) and payload.get("kind") == "command":
+        said = ("" if texto.lower().startswith("lembrete") else "Lembrete: ") + texto + ("" if texto[-1] in ".!?…" else ".")
+        texto = f"{said} {said}"
     return {"destino": "jose", "tipo": "lembrete", "texto": texto[:MAX_TEXTO]}
 
 

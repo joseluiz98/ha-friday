@@ -1437,7 +1437,7 @@ async def bot(runner_args: RunnerArguments):
             return []
 
     (ferramentas, mcp, nomes_mcp), (inventario, erro_inventario), fato_musica, outros = await asyncio.gather(
-        build_tools(eh_satelite, mv.brain_description(caps), skill_tools=bool(habilidades), search_tool=cortou,
+        build_tools(eh_satelite, mv.brain_description(caps, reminder_tools=bool(TELEGRAM_JOSE)), skill_tools=bool(habilidades), search_tool=cortou,
                     apresentacao=bool(apresentacao), own_player=player_proprio),
         ic.buscar(HA_MCP_URL, os.environ["FRIDAY_HA_TOKEN"]),
         ms.music_fact_for(satelite_id, _cadastro, _estado_do_player, sm.music_fact) if eh_satelite else _vazio(),
