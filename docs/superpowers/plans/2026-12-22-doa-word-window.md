@@ -429,4 +429,20 @@ Setup of each scenario:
 ### Task 8: Final review and PR (coordinator)
 
 - [ ] Whole-branch review (Opus) with `docs/review-checklist.md`; fix; `bash scripts/test-all.sh` green.
+- [ ] Desk check pilot (Task 9). A defect that it finds in the product is fixed and reviewed before the PR.
 - [ ] `git fetch`, rebase on `origin/master`, run the tests again, push the branch, `python3 scripts/pr_check.py --body FILE`, open the PR as ready. The promotion gate is the one of the spec. No merge and no tag: they wait for the owner.
+
+### Task 9: Desk check pilot (coordinator; after the final review, before the PR)
+
+Owner, 22/12: approved with these criteria. The rule goes in the documented process only after the result.
+A desk check here is the classic one: a reader follows the real code by hand, with given inputs, and writes the value of each variable. It runs nothing. It is not the bench of Task 6.
+
+- [ ] **Step 1: Fix the material before any run.** 3 or 4 pure functions of the final code (candidates: `Direcao.medir`/`decidir`, `DirecaoDoTurno.conferir`, `DirecaoDoTurno.parou`, `_instante_da_palavra`), and 8 inputs in total: normal, limit and error. The expected result of each input comes from the spec, not from the code. Write them in a file and commit it.
+- [ ] **Step 2: Plant 6 defects**, one for each copy of a function, in a temporary folder outside the repo. Each defect changes the result of at least one of the 8 inputs (check by running it). Do not tell the reader that defects can be there.
+- [ ] **Step 3: Readers (Haiku, clean context, not the implementer).** Each gets one function with the functions it calls, and the inputs. No expected result, no tool that runs code. It fills a table for each input: step, line, condition, variables, output. "I do not know" is a valid answer. No line is skipped.
+- [ ] **Step 4: Compare by script.** Record the real values of each line with `sys.settrace`. Compare them with the table line by line, and the output with the expected result.
+- [ ] **Step 5: Confirm each difference by running the code** before any change.
+- [ ] **Step 6: Decide.** A defect counts as found if the output of the table differs from the expected result for the reason of the defect. A false alarm is a difference on correct code that the real run does not confirm.
+  **Pass: 4 or more of the 6 defects, and 1 false alarm or less in the 8 inputs on the correct code.** If Haiku fails, do it one time with Sonnet. If Sonnet fails too, there is no rule: say so.
+  These limits are our choice. No paper gives them.
+- [ ] **Step 7: Report to the owner** with the count, the cost in tokens and what the check found that tests and reviews did not. Only after his decision, write the synthesis in the process of the repo.
