@@ -283,6 +283,49 @@ def repeats_text(schedule: dict) -> str | None:
     return f"{every} {_listed([_WEEKDAYS[(item - 1) % 7] for item in days])}"
 
 
+D_CREATE = ("Cria um lembrete, que na hora marcada é falado em casa e chega pelo Telegram com o texto pedido. O resultado traz "
+            "o dia e a hora que ficaram valendo. Sem hora no pedido, não há lembrete: a hora é uma informação da pessoa. Um "
+            "lembrete que precise pesquisar ou fazer algo na hora marcada é com perguntar_ao_cerebro.")
+D_LIST = "Lista os lembretes marcados, os mais próximos primeiro, até 5 por vez. O resultado traz o total e quantos ainda faltam."
+D_CHANGE = "Muda o texto, o dia, a hora, a repetição ou o cômodo de um lembrete que já existe. O que não for informado fica como está."
+D_CANCEL = "Cancela um lembrete. Se mais de um combinar com o pedido, nenhum é cancelado e o resultado traz os candidatos."
+P_TEXT = "O que lembrar, como a pessoa vai ouvir na hora."
+P_IN_MINUTES = "Daqui a quantos minutos."
+P_DATE = "Dia, no formato AAAA-MM-DD. Sem dia, vale a próxima vez que o relógio marcar a hora."
+P_TIME = "Hora, no formato HH:MM."
+P_WEEKDAYS = "Para repetir: dias da semana, como 'segunda'. Os sete dias valem por todo dia."
+P_MONTH_DAY = "Para repetir todo mês: o dia do mês."
+P_REMINDER_ROOM = "Cômodo onde toca, quando o pedido cita outro; sem ele, toca aqui."
+P_WHICH = "O id do lembrete, ou parte do texto dele."
+P_ABOUT = "Parte do texto, para procurar um lembrete."
+P_MORE = "true traz os próximos, os que ainda não vieram nesta conversa."
+
+
+def _property(kind: str, description: str, **more) -> dict:
+    return {"type": kind, "description": description, **more}
+
+
+def tool_specs() -> list[dict]:
+    """The four tools as the voice declares them. `name="..."` is what scripts/public_surface.py reads."""
+    text = _property("string", P_TEXT)
+    which = _property("string", P_WHICH)
+    times = {"in_minutes": _property("integer", P_IN_MINUTES),
+             "date": _property("string", P_DATE),
+             "time": _property("string", P_TIME),
+             "weekdays": _property("array", P_WEEKDAYS, items={"type": "string"}),
+             "month_day": _property("integer", P_MONTH_DAY)}
+    room = _property("string", P_REMINDER_ROOM)
+    return [
+        dict(name="create_reminder", description=D_CREATE,
+             properties={"text": text, **times, "room": room}, required=["text"]),
+        dict(name="list_reminders", description=D_LIST,
+             properties={"about": _property("string", P_ABOUT), "more": _property("boolean", P_MORE)}, required=[]),
+        dict(name="change_reminder", description=D_CHANGE,
+             properties={"which": which, "text": text, **times, "room": room}, required=["which"]),
+        dict(name="cancel_reminder", description=D_CANCEL, properties={"which": which}, required=["which"]),
+    ]
+
+
 class _Problem(Exception):
     def __init__(self, reason: str, **extra):
         super().__init__(reason)
