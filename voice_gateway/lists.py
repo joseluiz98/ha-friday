@@ -1,6 +1,7 @@
 """Lists by voice (spec 2026-12-22): match what a person says to a list or item name.
 Text matching and the operations; the Home Assistant calls are in lists_client.py."""
 import asyncio
+import time
 import unicodedata
 from dataclasses import dataclass
 from typing import Callable
@@ -11,6 +12,7 @@ PROBLEM_TEXTS = 5
 ITEM_CHARS = 200
 NAME_CHARS = 40
 NAMES_TIMEOUT_S = 1
+DEADLINE_S = 20  # no write starts later: the answer must arrive before the tool's 30 s
 TOOLS = ("read_list", "add_to_list", "check_off_list_items", "move_list_items", "create_list")
 # Any of these in a result means that not all of the request was done.
 PROBLEMS = ("not_found", "ambiguous", "in_both", "not_changed", "not_known")
@@ -171,6 +173,11 @@ def _match(said: list[str], there: list[Item]) -> tuple[list[Item], list[str], l
     return found, missing, ambiguous
 
 
+def _capital(text: str) -> str:
+    first = text.split()[0]
+    return text[0].upper() + text[1:] if first == first.lower() else text  # "iPhone" stays
+
+
 def _result(**keys) -> dict:
     ok = not any(keys.get(k) for k in PROBLEMS)
     if keys.get("not_known"):  # then the number of open items is not known either
@@ -241,8 +248,10 @@ class _Problem(Exception):
 class HouseLists:
     """The list tools of one conversation."""
 
-    def __init__(self, client):
+    def __init__(self, client, clock=time.monotonic):
         self._client = client
+        self._clock = clock
+        self._deadline = 0.0  # of the request that holds the lock
         self._lock = asyncio.Lock()
         self._read: dict[str, set[str]] = {}  # list id -> uids already read aloud
         self._silent = False  # a write of this request got no usable answer
@@ -255,16 +264,22 @@ class HouseLists:
 
     async def run(self, tool: str, args: dict) -> dict:
         args = args if isinstance(args, dict) else {}
+        deadline = self._clock() + DEADLINE_S  # the wait for the lock counts too
         async with self._lock:
-            self._silent = False
+            self._silent, self._deadline = False, deadline
             try:
                 if tool not in TOOLS:
                     raise _Problem(R_NOT_KNOWN)
+                if self._late():
+                    raise _Problem(R_UNREADABLE if tool == "read_list" else R_NOT_CHANGED)
                 return await getattr(self, f"_{tool}")(args)
             except _Problem as p:
                 return p.answer
             except Exception:
                 return {"ok": False, "reason": R_NOT_KNOWN}
+
+    def _late(self) -> bool:
+        return self._clock() >= self._deadline
 
     async def _lists(self) -> list[HouseList]:
         try:
@@ -290,7 +305,7 @@ class HouseLists:
 
     async def _write(self, method, *args) -> str | None:
         """None when done, else the result key for what was not."""
-        if self._silent:  # each more write could hold the list for another timeout
+        if self._silent or self._late():  # each more write could hold the list for another timeout
             return "not_changed"
         try:
             await method(*args)
@@ -327,11 +342,11 @@ class HouseLists:
     async def _put_all(self, list_id: str, said: list[str], there: list[Item]) -> dict:
         out = {"added": [], "already_there": [], "not_changed": [], "not_known": []}
         failed = {}
-        for text in said:
+        for text in _unique(said):
             if len(text) > ITEM_CHARS:
                 out["not_changed"].append(text)
                 continue
-            key, text = await self._put(list_id, text[0].upper() + text[1:], there, failed)
+            key, text = await self._put(list_id, _capital(text), there, failed)
             out[key].append(text)
         return out
 
@@ -395,7 +410,8 @@ class HouseLists:
                 key = "not_changed"  # the remove is not tried
             elif key in ("added", "already_there"):
                 problem = await self._write(self._client.remove, origin.id, item.uid)
-                key = "in_both" if problem else "moved"
+                # with no answer, the item may be gone from the origin
+                key = {None: "moved", "not_changed": "in_both"}.get(problem, problem)
             out[key].append(item.text)
         count = len(out["moved"])
         if every:
@@ -415,6 +431,8 @@ class HouseLists:
         created = target is None
         there = [] if created or not said else await self._items(target)
         if created:
+            if self._late():
+                raise _Problem(R_NOT_CHANGED)
             try:
                 target = await self._client.create(name)
             except Exception as e:

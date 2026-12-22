@@ -225,9 +225,14 @@ class TestAdd(OpsCase):
         self.house(Mercado=["Pães"])
         self.assertEqual(await self.run_tool("add_to_list", items=["pão"]),
                          {"ok": True, "list": "Mercado", "already_there": ["Pães"], "total": 1})
-        out = await self.run_tool("add_to_list", items=["leite", "Leite"])
-        self.assertEqual((out["added"], out["already_there"], out["total"]), (["Leite"], ["Leite"], 2))
+        self.assertEqual(await self.run_tool("add_to_list", items=["leite", "Leite"]),
+                         {"ok": True, "list": "Mercado", "added": ["Leite"], "total": 2})
         self.assertEqual(self.methods(), ["add"])
+
+    async def test_only_a_lower_case_first_word_gets_a_capital(self):
+        self.house()
+        out = await self.run_tool("add_to_list", items=["iPhone", "eSIM novo", "leite", "pão PITA"])
+        self.assertEqual(out["added"], ["iPhone", "eSIM novo", "Leite", "Pão PITA"])
 
     async def test_items_without_words_are_not_all_the_same(self):
         self.house(Mercado=["🍞"])
@@ -251,7 +256,7 @@ class TestAdd(OpsCase):
         self.house()
         self.client.fail["add", "Sal"] = UNKNOWN
         out = await self.run_tool("add_to_list", items=["sal", "sal", "arroz"])
-        self.assertEqual((out["not_known"], out["not_changed"]), (["Sal", "Sal"], ["Arroz"]))
+        self.assertEqual((out["not_known"], out["not_changed"]), (["Sal"], ["Arroz"]))
         self.assertNotIn("reason", out)
         self.assertNotIn("total", out)
         self.assertEqual(self.methods(), ["add"])
@@ -394,12 +399,11 @@ class TestMove(OpsCase):
         self.assertEqual(self.methods(), ["set_done", "remove"])
 
     async def test_move_whose_remove_fails(self):
-        for failure in (REFUSED, UNKNOWN):
+        for failure, key in ((REFUSED, "in_both"), (UNKNOWN, "not_known")):
             self.house(Mercado=["terra"], Jardim=[])
             self.client.fail["remove", "terra"] = failure
             out = await self.move(items=["terra"])
-            self.assertEqual((out["ok"], out["in_both"]), (False, ["terra"]))
-            self.assertNotIn("moved", out)
+            self.assertEqual(out, {"ok": False, "from_list": "Mercado", "to_list": "Jardim", key: ["terra"]})
             self.assertEqual(self.client.open("Mercado"), ["terra"])
 
     async def test_move_whose_add_fails_removes_nothing(self):
@@ -418,7 +422,7 @@ class TestMove(OpsCase):
             self.assertEqual((self.client.open("Mercado"), self.client.open("Jardim")), (stock[1:], stock[:1]))
 
     async def test_move_stops_after_an_unknown_answer(self):
-        for method, key in (("add", "not_known"), ("remove", "in_both")):
+        for method, key in (("add", "not_known"), ("remove", "not_known")):
             self.house(Mercado=["terra", "vaso", "pá"], Jardim=["Vaso"])
             self.client.fail[method, "terra"] = UNKNOWN
             out = await self.move(all=True)
@@ -436,8 +440,7 @@ class TestCreate(OpsCase):
     async def test_create_with_items(self):
         self.house()
         self.assertEqual(await self.run_tool("create_list", name=" Viagem ", items=["mala", "mala"]),
-                         {"ok": True, "created": True, "list": "Viagem", "added": ["Mala"],
-                          "already_there": ["Mala"], "total": 1})
+                         {"ok": True, "created": True, "list": "Viagem", "added": ["Mala"], "total": 1})
         self.assertEqual(await self.run_tool("create_list", name="Praia"),
                          {"ok": True, "created": True, "list": "Praia"})
 
@@ -482,6 +485,66 @@ class TestCreate(OpsCase):
             self.assertEqual(await self.run_tool("create_list", name="Praia", items=["mala"]),
                              {"ok": False, "reason": reason})
             self.assertEqual(self.methods(), ["create"])
+
+
+class TestDeadline(OpsCase):
+    """A request stops writing after DEADLINE_S, so that its result arrives before the tool times out."""
+
+    def slow(self, seconds, **stock):
+        """A house where each write takes that long on a fake clock."""
+        self.now = 0.0
+        self.client = FakeClient(**stock)
+        write = self.client._write
+
+        def timed(*call):
+            self.now += seconds
+            write(*call)
+
+        self.client._write = timed
+        self.lists = ls.HouseLists(self.client, clock=lambda: self.now)
+
+    async def test_all_stops_at_the_deadline(self):
+        self.assertEqual(ls.DEADLINE_S, 20)
+        self.slow(6, Mercado=THINGS[:12])
+        out = await self.run_tool("check_off_list_items", all=True)
+        self.assertEqual(out, {"ok": False, "list": "Mercado", "checked_off_count": 4, "not_changed": THINGS[4:9],
+                               "not_changed_total": 8, "remaining": 8})
+        self.assertEqual(self.methods(), ["set_done"] * 4)
+        # the next request has its own time
+        self.assertTrue((await self.run_tool("add_to_list", items="sal"))["ok"])
+
+    async def test_delete_not_tried_after_the_deadline_is_in_both(self):
+        self.slow(25, Mercado=["terra", "vaso"], Jardim=[])
+        out = await self.run_tool("move_list_items", to_list="jardim", all=True)
+        self.assertEqual(out, {"ok": False, "from_list": "Mercado", "to_list": "Jardim", "moved_count": 0,
+                               "in_both": ["terra"], "not_changed": ["vaso"]})
+        self.assertEqual(self.methods(), ["add"])
+
+    async def test_lock_wait_past_the_deadline(self):
+        for tool, args, reason in (("add_to_list", {"items": "mel"}, ls.R_NOT_CHANGED),
+                                   ("check_off_list_items", {"all": True}, ls.R_NOT_CHANGED),
+                                   ("move_list_items", {"to_list": "jardim", "all": True}, ls.R_NOT_CHANGED),
+                                   ("create_list", {"name": "Praia"}, ls.R_NOT_CHANGED),
+                                   ("read_list", {}, ls.R_UNREADABLE)):
+            self.slow(25, Mercado=["pá"], Jardim=[])
+            first, second = await asyncio.gather(self.run_tool("add_to_list", items="sal"),
+                                                 self.run_tool(tool, **args))
+            self.assertTrue(first["ok"])
+            self.assertEqual(second, {"ok": False, "reason": reason}, tool)
+            self.assertEqual(self.methods(), ["add"], tool)
+
+    async def test_no_creation_after_the_deadline(self):
+        self.slow(0, Mercado=[])
+        read = self.client.lists
+
+        async def slow_read():
+            self.now += 25
+            return await read()
+
+        self.client.lists = slow_read
+        self.assertEqual(await self.run_tool("create_list", name="Praia", items=["mala"]),
+                         {"ok": False, "reason": ls.R_NOT_CHANGED})
+        self.assertEqual(self.client.calls, [])
 
 
 class TestRun(OpsCase):
