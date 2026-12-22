@@ -1,10 +1,17 @@
-"""Reminders by voice: a spoken time becomes a job of the OpenClaw scheduler, and a job becomes words. No network."""
+"""Reminders by voice: a spoken time becomes a job of the OpenClaw scheduler, and a job becomes words. No network:
+the scheduler is given to `Reminders`."""
+import asyncio
+import logging
 import re
 import unicodedata
 from datetime import date, datetime, time, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
+import rooms
 from satelite_modo import _MONTHS, _WEEKDAYS
+
+TOOLS = ("create_reminder", "list_reminders", "change_reminder", "cancel_reminder")
 
 WEBHOOK_URL = "http://127.0.0.1:7860/reminder"
 TIMEZONE = "America/Sao_Paulo"
@@ -18,6 +25,11 @@ _CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 _PREAMBLE_OPENING = "This is a scheduled reminder for "
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _INVALID = "data ou hora inválida"
+_PART = 5
+_NO_MATCH = "nenhum lembrete combina"
+_REFUSED = "o agendamento foi recusado: nada mudou"
+_NO_ANSWER = "sem resposta: não se sabe se mudou"
+_UNREADABLE = "não foi possível ler os lembretes agora"
 
 
 def _fold(text: str) -> str:
@@ -229,3 +241,167 @@ def repeats_text(schedule: dict) -> str | None:
         return "de segunda-feira a sexta-feira"
     every = "todo" if days[0] in (0, 6) else "toda"
     return f"{every} {_listed([_WEEKDAYS[(item - 1) % 7] for item in days])}"
+
+
+class _Problem(Exception):
+    def __init__(self, reason: str, **extra):
+        super().__init__(reason)
+        self.result = {"ok": False, "reason": reason, **extra}
+
+
+def _checked(make, *args):
+    """For the functions above, whose ValueError carries the reason."""
+    try:
+        return make(*args)
+    except ValueError as error:
+        raise _Problem(str(error)) from None
+
+
+def _answered(answer: dict) -> dict:
+    """The job of an answer of the scheduler: at the top or under "job"."""
+    return answer["job"] if isinstance(answer.get("job"), dict) else answer
+
+
+def _next_ms(job: dict):
+    for value in (_dict(job.get("state")).get("nextRunAtMs"), job.get("nextRunAtMs")):
+        if type(value) in (int, float):
+            return value
+    return None
+
+
+def _nearest_first(job: dict):
+    next_ms = _next_ms(job)
+    return next_ms is None, next_ms or 0
+
+
+class Reminders:
+    """The four operations of one conversation."""
+
+    def __init__(self, scheduler, chat: str, satellites, own: str | None,
+                 now=lambda: datetime.now(timezone.utc)):
+        self._scheduler, self._chat, self._satellites, self._own, self._now = scheduler, chat, satellites, own, now
+        self._read_ids: set = set()
+        self._lock = asyncio.Lock()
+
+    async def run(self, tool: str, args: dict) -> dict:
+        if tool not in TOOLS:
+            return {"ok": False, "reason": _REFUSED}
+        try:
+            async with self._lock:
+                return await getattr(self, "_" + tool)(_dict(args))
+        except _Problem as problem:
+            return problem.result
+        except rooms.RoomError as error:
+            reason = "mais de um cômodo combina" if error.many else "nenhum cômodo com esse nome"
+            return {"ok": False, "reason": reason, "rooms": error.rooms}
+        except Exception as error:
+            # by `kind`, not by class: this module does not import the client
+            kind = getattr(error, "kind", None)
+            if kind not in ("refused", "unknown"):
+                logging.warning("reminders: %s failed (%s)", tool, type(error).__name__)
+            if tool == "list_reminders":
+                return {"ok": False, "reason": _UNREADABLE}
+            return {"ok": False, "reason": _REFUSED if kind == "refused" else _NO_ANSWER}
+
+    async def _create_reminder(self, args: dict) -> dict:
+        schedule = _checked(schedule_from, args, self._now())
+        text = _checked(_one_line, args.get("text"))
+        sid = self._room_of(args)
+        job = build_job(text, schedule, self._chat, self._own if sid is None else sid)
+        return {"ok": True, "reminder": self._form(_answered(await self._scheduler.add(job)))}
+
+    async def _list_reminders(self, args: dict) -> dict:
+        jobs = await self._jobs()
+        wanted = set(rooms.words(str(args.get("about") or "")))
+        jobs = [job for job in jobs if wanted <= set(rooms.words(text_of(job)))]
+        if args.get("more") not in (True, "true"):
+            self._read_ids.clear()
+        unread = [job for job in jobs if job["id"] not in self._read_ids]
+        part = unread[:_PART]
+        self._read_ids.update(job["id"] for job in part)
+        return {"ok": True, "total": len(jobs), "reminders": [self._form(job) for job in part],
+                "remaining": len(unread) - len(part)}
+
+    async def _change_reminder(self, args: dict) -> dict:
+        new_text = args.get("text") not in (None, "")
+        new_time = has_time(args)
+        new_room = bool(rooms.words(str(args.get("room") or "")))
+        if not (new_text or new_time or new_room):
+            raise _Problem("nada para mudar foi informado")
+        text = _checked(_one_line, args.get("text")) if new_text else None
+        schedule = _checked(schedule_from, args, self._now()) if new_time else None
+        sid = self._room_of(args)
+        job = await self._find(args.get("which"))
+        patch = {}
+        if new_text:
+            patch["payload"] = _checked(with_text, job, text)
+            patch["name"] = text[:60]
+        if new_time:
+            patch["schedule"] = schedule
+            patch["deleteAfterRun"] = schedule["kind"] == "at"
+        if new_room:
+            patch["delivery"] = {"completionDestination": {"mode": "webhook", "to": webhook(sid)}}
+        answer = await self._scheduler.update(job["id"], patch)
+        return {"ok": True, "reminder": self._form(_answered(answer))}
+
+    async def _cancel_reminder(self, args: dict) -> dict:
+        job = await self._find(args.get("which"))
+        before = self._form(job)
+        await self._scheduler.remove(job["id"])
+        return {"ok": True, "cancelled": before}
+
+    async def _jobs(self) -> list[dict]:
+        """The reminders, nearest first. A read that fails changed nothing, whatever the call was."""
+        try:
+            jobs = await self._scheduler.list()
+        except Exception:
+            raise _Problem(_UNREADABLE) from None
+        return sorted((job for job in jobs if is_reminder(job) and isinstance(job.get("id"), str)),
+                      key=_nearest_first)
+
+    async def _find(self, which) -> dict:
+        said = str(which or "").strip()
+        wanted = rooms.words(said)
+        if not wanted:
+            raise _Problem(_NO_MATCH)
+        jobs = await self._jobs()
+        found = [job for job in jobs if len(said) >= 8 and job["id"].lower().startswith(said.lower())]
+        if not found:
+            found = [job for job in jobs if rooms.words(text_of(job)) == wanted] or [
+                job for job in jobs if set(wanted) <= set(rooms.words(text_of(job)))]
+        if not found:
+            raise _Problem(_NO_MATCH)
+        if len(found) > 1:
+            raise _Problem("mais de um lembrete combina",
+                           candidates=[self._form(job) for job in found[:_PART]], total=len(found))
+        return found[0]
+
+    def _room_of(self, args: dict) -> str | None:
+        """The satellite of the room that was said; None when no room was said."""
+        name = str(args.get("room") or "")
+        return rooms.find_room(name, self._satellites(), self._own) if rooms.words(name) else None
+
+    def _room_name(self, job: dict) -> str | None:
+        """Never raises: it also runs after a write was accepted."""
+        try:
+            sid = parse_qs(urlsplit(_destination(job)).query).get("satellite", [None])[0]
+            return _str(_dict(_dict(self._satellites()).get(sid)).get("comodo")) or None
+        except Exception:
+            return None
+
+    def _form(self, job: dict) -> dict:
+        form = {"id": _str(job.get("id"))[:8], "text": text_of(job)}
+        next_ms = _next_ms(job)
+        if next_ms is not None:
+            try:
+                form["when"] = when_text(next_ms)
+            except (ValueError, OverflowError, OSError):
+                pass
+        schedule = _dict(job.get("schedule"))
+        repeats = repeats_text(schedule) if schedule else None
+        if repeats:
+            form["repeats"] = repeats
+        room = self._room_name(job)
+        if room:
+            form["room"] = room
+        return form
