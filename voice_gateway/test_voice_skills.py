@@ -9,6 +9,8 @@ SCHEMAS = {
     "criar_timer": {"properties": {"duracao_s": {"type": "integer"}, "rotulo": {"type": "string"}},
                     "required": ["duracao_s"]},
     "perguntar_ao_cerebro": {"properties": {"pedido": {"type": "string"}}, "required": ["pedido"]},
+    "volume_do_satelite": {"properties": {"numero": {"type": "integer"}, "comodo": {"type": "string"}},
+                           "required": []},
 }
 INV = vs.parse_inventory(INV_TEXT)
 
@@ -101,6 +103,14 @@ class TestValidate(unittest.TestCase):
     def test_nativa_sem_checar_alvo(self):
         self.assertEqual(vs.validate(boa(steps=[{"tool": "criar_timer", "args": {"duracao_s": 5, "rotulo": "Varanda"}}]),
                                      SCHEMAS, INV), [])
+
+    def test_volume_step_with_a_room_is_refused(self):
+        e = vs.validate(boa(steps=[vol(numero=5, comodo="Quarto")]), SCHEMAS, INV)
+        self.assertEqual(e, ["passo 1: o volume de outro cômodo não pode ser passo de habilidade"])
+
+    def test_volume_step_with_no_room_is_valid(self):
+        for step in (vol(numero=5), vol(numero=5, comodo="")):
+            self.assertEqual(vs.validate(boa(steps=[step]), SCHEMAS, INV), [], step)
 
     def test_teaching_invalido(self):
         e = vs.validate(boa(teaching="magia"), SCHEMAS, INV)
@@ -492,6 +502,15 @@ class TestExecucao(unittest.TestCase):
         self.assertLessEqual(len(b), vs.DEMO_MAX_CHARS)
         self.assertIn("t9", b)
         self.assertNotIn("t0 ", b)
+
+    def test_demonstration_leaves_out_a_volume_with_a_room(self):
+        calls = [dict(vol(numero=5, comodo="Quarto"), ok=True), dict(vol(numero=3), ok=True),
+                 dict(vol(numero=4, comodo=""), ok=True),
+                 {"tool": "criar_timer", "args": {"comodo": "Quarto"}, "ok": True}]
+        self.assertEqual(vs.demonstration_block(calls),
+                         '\n\n[chamadas de ferramenta que deram certo nesta conversa, em ordem: '
+                         'volume_do_satelite {"numero": 3}; volume_do_satelite {"numero": 4, "comodo": ""}; '
+                         'criar_timer {"comodo": "Quarto"}]')
 
     def test_demonstration_block_vazio(self):
         self.assertEqual(vs.demonstration_block([]), "")
