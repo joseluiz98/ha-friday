@@ -287,6 +287,14 @@ def test_reminders_only_home_enabled_future_sorted():
     assert r.DESCRIPTOR in c.capabilities(False)
 
 
+def test_reminder_that_names_its_satellite_is_listed():
+    import json
+    from friday_server_agent import reminders as r
+    home = {"completionDestination": {"to": "http://127.0.0.1:7860/reminder?satellite=sat-0a1b2c"}}
+    rows = [(json.dumps({"name": "a", "enabled": True, "delivery": home}), json.dumps({"nextRunAtMs": 2_000_000}))]
+    assert [x["name"] for x in r.pending(rows, 1_000_000)] == ["a"]
+
+
 def test_activity_view_counts_sessions_and_brain_turns():
     a = {"updated_at": 1000.0, "sessions": ["voz-1", "voz-2"], "brain_turns": 1}
     assert c.activity_view(a, 1010.0) == {"conversation_open": True, "sessions": 2, "brain_turns": 1}

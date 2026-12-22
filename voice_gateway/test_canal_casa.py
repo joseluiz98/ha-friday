@@ -174,6 +174,43 @@ class TestEntregar(unittest.IsolatedAsyncioTestCase):
         r, _ = await asyncio.gather(cc.entregar({"destino": "jose", "texto": "x"}, d), simular_satelite(d))
         self.assertEqual((r["resultado"], d.tocadas), ("entregue", ["192.0.2.15", "192.0.2.8"]))
 
+    def two_rooms(self, **kw):
+        d = Deps(**kw)
+        d.satelites = {"sat-0a1b2c": SAT["sat-0a1b2c"], "sat-9f8e7d": {**SAT["sat-0a1b2c"], "ip": "192.0.2.16"}}
+        d.respostas = {"192.0.2.15": "vou_abrir", "192.0.2.16": "vou_abrir"}
+        return d
+
+    async def deliver_reminder(self, d, asked_on):
+        r, _ = await asyncio.gather(
+            cc.entregar({"destino": "jose", "texto": "Roupa", "tipo": "lembrete"}, d, asked_on=asked_on),
+            simular_satelite(d, atender=False))
+        return r
+
+    async def test_reminder_rings_on_the_satellite_that_was_asked(self):
+        d = self.two_rooms()
+        r = await self.deliver_reminder(d, "sat-9f8e7d")
+        self.assertEqual((r["satelite"], d.tocadas), ("sat-9f8e7d", ["192.0.2.16"]))
+        self.assertEqual(d.registros[0]["pedido_no"], "sat-9f8e7d")
+
+    async def test_reminder_without_a_known_satellite_rings_on_the_first(self):
+        for asked_on in (None, "", "sat-000000", "lixo"):
+            d = self.two_rooms()
+            r = await self.deliver_reminder(d, asked_on)
+            self.assertEqual((r["satelite"], d.tocadas), ("sat-0a1b2c", ["192.0.2.15"]), asked_on)
+
+    async def test_reminder_asked_on_a_satellite_still_needs_the_owner_at_home(self):
+        d = self.two_rooms(presenca="not_home")
+        self.assertEqual((await self.deliver_reminder(d, "sat-9f8e7d"))["resultado"], "fora_de_casa")
+        self.assertEqual(d.tocadas, [])
+
+    async def test_reminder_never_moves_to_another_room(self):
+        for answer, result in ((None, "sem_satelite"), ("calado", "calado")):
+            d = self.two_rooms()
+            d._ip_wifi = None
+            d.respostas["192.0.2.16"] = answer
+            self.assertEqual((await self.deliver_reminder(d, "sat-9f8e7d"))["resultado"], result)
+            self.assertEqual(d.tocadas, ["192.0.2.16"])
+
     async def test_satelite_fora_do_ar(self):
         d = Deps(respostas={}, ip_wifi=None)
         self.assertEqual((await cc.entregar({"destino": "jose", "texto": "x"}, d))["resultado"], "sem_satelite")
