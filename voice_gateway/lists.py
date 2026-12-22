@@ -90,12 +90,20 @@ def find_list(query: str | None, lists: list[HouseList]) -> tuple[HouseList | No
     default_list = next((x for x in lists if x.default), None)
     if not rest:
         return default_list, []
+    named = _equal_list(rest, lists)
+    if named:
+        return named, []
+    return _pick(rest, lists, lambda x: _name_words(x.name))
+
+
+def _equal_list(rest: tuple, lists: list[HouseList]) -> HouseList | None:
+    """The list these name words mean as a whole; a part of a name does not count."""
     for x in lists:
         if _name_words(x.name) == rest:
-            return x, []
-    if rest == ("compra",) and default_list and words(default_list.name) == SHOPPING:
-        return default_list, []
-    return _pick(rest, lists, lambda x: _name_words(x.name))
+            return x
+    if rest == ("compra",):  # the default list also answers to this while it has its first name
+        return next((x for x in lists if x.default and words(x.name) == SHOPPING), None)
+    return None
 
 
 def as_items(value) -> list[str]:
@@ -105,9 +113,13 @@ def as_items(value) -> list[str]:
     return [v.strip() for v in values if isinstance(v, str) and v.strip()]
 
 
-def _key(text: str) -> tuple[str, ...]:
-    """Two texts with the same key are the same item or list."""
-    return _name_words(text) or words(text) or (text.casefold(),)
+def _existing(name: str, lists: list[HouseList]) -> HouseList | None:
+    """The list that a new one with this name would repeat."""
+    rest = _name_words(name)
+    if rest:
+        return _equal_list(rest, lists)
+    # A name of list words only ("Lista") is compared as it is.
+    return next((x for x in lists if _item_key(x.name) == _item_key(name)), None)
 
 
 def _item_key(text: str) -> tuple[str, ...]:
@@ -135,8 +147,11 @@ def _match(said: list[str], there: list[Item]) -> tuple[list[Item], list[str], l
     return found, missing, ambiguous
 
 
-def _result(done: bool, **keys) -> dict:
-    ok = done and not any(keys.get(k) for k in PROBLEMS)
+def _result(**keys) -> dict:
+    ok = not any(keys.get(k) for k in PROBLEMS)
+    if keys.get("not_known"):  # then the number of open items is not known either
+        keys.pop("total", None)
+        keys.pop("remaining", None)
     return {"ok": ok, **{k: v for k, v in keys.items() if v != []}}
 
 
@@ -247,7 +262,7 @@ class HouseLists:
         unread = [i for i in there if i.uid not in read]
         part = unread[:PART]
         self._read[target.id] = read | {i.uid for i in part}
-        return _result(True, list=target.name, total=len(there), items=[i.text for i in part],
+        return _result(list=target.name, total=len(there), items=[i.text for i in part],
                        remaining=len(unread) - len(part))
 
     async def _add_to_list(self, args: dict) -> dict:
@@ -257,7 +272,7 @@ class HouseLists:
         target = self._resolve(args.get("list"), await self._lists())
         there = await self._items(target)
         out = await self._put_all(target.id, said, there)
-        return _result(bool(out["added"]), list=target.name, **out, total=len(_open(there)))
+        return _result(list=target.name, **out, total=len(_open(there)))
 
     async def _check_off_list_items(self, args: dict) -> dict:
         every = args.get("all") is True
@@ -275,7 +290,7 @@ class HouseLists:
         if every:
             del out["checked_off"]
             out["checked_off_count"] = count
-        return _result(count > 0, list=target.name, **out, not_found=missing, ambiguous=ambiguous,
+        return _result(list=target.name, **out, not_found=missing, ambiguous=ambiguous,
                        remaining=len(there) - count)
 
     async def _move_list_items(self, args: dict) -> dict:
@@ -304,7 +319,7 @@ class HouseLists:
         if every:
             del out["moved"]
             out["moved_count"] = count
-        return _result(count > 0, from_list=origin.name, to_list=target.name, **out,
+        return _result(from_list=origin.name, to_list=target.name, **out,
                        not_found=missing, ambiguous=ambiguous)
 
     async def _create_list(self, args: dict) -> dict:
@@ -314,7 +329,7 @@ class HouseLists:
             raise _Problem(R_BAD_NAME)
         said = as_items(args.get("items"))
         lists = await self._lists()
-        target = next((x for x in lists if _key(x.name) == _key(name)), None)
+        target = _existing(name, lists)
         created = target is None
         there = [] if created or not said else await self._items(target)
         if created:
@@ -324,7 +339,6 @@ class HouseLists:
                 refused = getattr(e, "kind", "unknown") == "refused"
                 raise _Problem(R_NOT_CHANGED if refused else R_NOT_KNOWN) from None
         if not said:
-            return _result(created, created=created, list=target.name)
+            return _result(created=created, list=target.name)
         out = await self._put_all(target.id, said, there)
-        return _result(created or bool(out["added"]), created=created, list=target.name, **out,
-                       total=len(_open(there)))
+        return _result(created=created, list=target.name, **out, total=len(_open(there)))

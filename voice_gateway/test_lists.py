@@ -91,6 +91,7 @@ class FakeClient:
         self.stock = {n: [ls.Item(f"{n}{i}", t.lstrip("~"), t.startswith("~")) for i, t in enumerate(v)]
                       for n, v in stock.items()} or {"Mercado": []}
         self.fail, self.calls, self.serial = {}, [], 0
+        self.default = "Mercado"
 
     def _check(self, method, key=None):
         if (method, key) in self.fail:
@@ -106,7 +107,7 @@ class FakeClient:
     async def lists(self):
         await asyncio.sleep(0)
         self._check("lists")
-        return [ls.HouseList(n, n, n == "Mercado") for n in self.stock]
+        return [ls.HouseList(n, n, n == self.default) for n in self.stock]
 
     async def items(self, list_id):
         await asyncio.sleep(0)
@@ -223,7 +224,7 @@ class TestAdd(OpsCase):
     async def test_add_open_item_is_not_repeated(self):
         self.house(Mercado=["Pães"])
         self.assertEqual(await self.run_tool("add_to_list", items=["pão"]),
-                         {"ok": False, "list": "Mercado", "already_there": ["Pães"], "total": 1})
+                         {"ok": True, "list": "Mercado", "already_there": ["Pães"], "total": 1})
         out = await self.run_tool("add_to_list", items=["leite", "Leite"])
         self.assertEqual((out["added"], out["already_there"], out["total"]), (["Leite"], ["Leite"], 2))
         self.assertEqual(self.methods(), ["add"])
@@ -252,6 +253,7 @@ class TestAdd(OpsCase):
         out = await self.run_tool("add_to_list", items=["sal", "sal", "arroz"])
         self.assertEqual((out["not_known"], out["added"]), (["Sal", "Sal"], ["Arroz"]))
         self.assertNotIn("reason", out)
+        self.assertNotIn("total", out)
         self.assertEqual(self.methods(), ["add", "add"])
 
     async def test_add_without_items(self):
@@ -302,6 +304,21 @@ class TestCheckOff(OpsCase):
         self.assertEqual((out["ok"], out["checked_off"], out["not_changed"], out["not_known"]),
                          (False, ["sal"], ["arroz"], ["feijão"]))
         self.assertNotIn("reason", out)
+        self.assertNotIn("remaining", out)
+
+    async def test_refused_items_keep_the_count(self):
+        self.house(Mercado=["sal"])
+        self.client.fail["set_done", "sal"] = REFUSED
+        self.assertEqual((await self.run_tool("check_off_list_items", items="sal"))["remaining"], 1)
+        self.client.fail["add", "Arroz"] = REFUSED
+        self.assertEqual((await self.run_tool("add_to_list", items="arroz"))["total"], 1)
+
+    async def test_nothing_open_to_check_off_or_move(self):
+        self.house(Mercado=["~sal"], Jardim=[])
+        self.assertEqual(await self.run_tool("check_off_list_items", all=True),
+                         {"ok": True, "list": "Mercado", "checked_off_count": 0, "remaining": 0})
+        self.assertEqual(await self.run_tool("move_list_items", to_list="jardim", all=True),
+                         {"ok": True, "from_list": "Mercado", "to_list": "Jardim", "moved_count": 0})
 
 
 class TestMove(OpsCase):
@@ -371,8 +388,25 @@ class TestCreate(OpsCase):
         self.assertEqual(out, {"ok": True, "created": False, "list": "Lista de viagem",
                                "added": ["Sunga"], "total": 2})
         self.assertEqual(await self.run_tool("create_list", name="viagem"),
-                         {"ok": False, "created": False, "list": "Lista de viagem"})
+                         {"ok": True, "created": False, "list": "Lista de viagem"})
         self.assertNotIn("create", self.methods())
+
+    async def test_create_with_a_failed_item_has_no_total(self):
+        self.house()
+        self.client.fail["add", "Mala"] = UNKNOWN
+        self.assertEqual(await self.run_tool("create_list", name="Praia", items=["mala"]),
+                         {"ok": False, "created": True, "list": "Praia", "not_known": ["Mala"]})
+
+    async def test_create_compras_is_the_default_shopping_list(self):
+        self.house(**{"Shopping list": []})
+        self.client.default = "Shopping list"
+        self.assertEqual(await self.run_tool("create_list", name="Compras", items=["sal"]),
+                         {"ok": True, "created": False, "list": "Shopping list", "added": ["Sal"], "total": 1})
+        self.assertNotIn("create", self.methods())
+
+    async def test_create_part_of_a_name_is_a_new_list(self):
+        self.house(**{"Mercado": [], "Compras do sítio": []})
+        self.assertTrue((await self.run_tool("create_list", name="Compras"))["created"])
 
     async def test_create_bad_name(self):
         self.house()
