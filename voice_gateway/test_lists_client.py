@@ -32,14 +32,16 @@ def rows(*names):
 
 
 class ClientCase(unittest.IsolatedAsyncioTestCase):
-    def client(self, *answers):
+    def client(self, *answers, sleep_takes=0):
         self.fake = Fake(*answers)
         self.slept = []
+        self.now = 100.0
 
         async def sleep(seconds):
             self.slept.append(seconds)
+            self.now += sleep_takes
 
-        return ListsClient(BASE, TOKEN, request=self.fake, sleep=sleep)
+        return ListsClient(BASE, TOKEN, request=self.fake, sleep=sleep, clock=lambda: self.now)
 
     async def fails(self, coro, kind):
         with self.assertRaises(ListsError) as ctx:
@@ -93,9 +95,14 @@ class WriteTests(ClientCase):
 
 class ErrorTests(ClientCase):
     async def test_http_error_is_refused(self):
-        for status in (400, 500):
+        for status in (400, 401, 404, 500, 501, 505):
             await self.fails(self.client((status, None)).add("todo.a", "soap"), "refused")
             await self.fails(self.client((status, None)).lists(), "refused")
+
+    async def test_gateway_error_is_unknown(self):
+        for status in (502, 503, 504):
+            await self.fails(self.client((status, None)).add("todo.a", "soap"), "unknown")
+            await self.fails(self.client((status, None)).lists(), "unknown")
 
     async def test_no_answer_is_unknown(self):
         for error in (asyncio.TimeoutError(), OSError("down")):
@@ -150,6 +157,33 @@ class CreateTests(ClientCase):
         client = self.client(rows(), FORM, (200, {"type": "abort"}))
         await self.fails(client.create("Garden"), "refused")
         self.assertEqual(len(self.fake.calls), 3)
+
+    async def test_create_refused_by_http_closes_the_flow(self):
+        for closing in ((200, {}), OSError()):
+            client = self.client(rows(), FORM, (400, None), closing)
+            error = await self.fails(client.create("Garden"), "refused")
+            self.assertIn("HTTP 400", str(error))
+            self.assertEqual(self.fake.calls[-1], ("DELETE", f"{FLOW}/f1", None))
+
+    async def test_create_stops_waiting_after_5_seconds(self):
+        client = self.client(rows(), FORM, CREATED, *[rows()] * 3, sleep_takes=2)
+        await self.fails(client.create("Garden"), "unknown")
+        self.assertEqual(self.fake.answers, [])
+
+    async def test_create_cuts_a_read_that_passes_the_limit(self):
+        answers = Fake(rows(), FORM, CREATED)
+        times = iter([0, 4.99])  # start of the wait, then 0.01 s left
+
+        async def request(method, path, body):
+            if answers.answers:
+                return await answers(method, path, body)
+            await asyncio.sleep(60)
+
+        async def sleep(seconds):
+            pass
+
+        client = ListsClient(BASE, TOKEN, request=request, sleep=sleep, clock=lambda: next(times, 5))
+        await asyncio.wait_for(self.fails(client.create("Garden"), "unknown"), 1)
 
     async def test_create_without_a_flow_id_is_unknown(self):
         await self.fails(self.client(rows(), (200, {})).create("Garden"), "unknown")
