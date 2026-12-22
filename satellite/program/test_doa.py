@@ -1,6 +1,9 @@
 """DOA v0 / trava de feixe (spec 2026-11-17-xvf3800-support). python3 -m unittest -q test_doa"""
+import json
 import math
+import os
 import unittest
+from unittest import mock
 
 import doa
 
@@ -25,37 +28,76 @@ class Link:
 class TestDirecao(unittest.TestCase):
     def test_circular_mean_wraps(self):
         d = doa.Direcao()
-        for t, g in ((9.0, 350), (9.3, 10), (9.6, 350), (9.9, 10)):
+        for t, g in ((9.4, 350), (9.5, 10), (9.6, 350), (9.7, 10)):
             d.alimentar(t, rad(g))
         theta = d.decidir(10.0)
         self.assertAlmostEqual(math.degrees(theta) % 360 if math.degrees(theta) % 360 < 180 else math.degrees(theta) % 360 - 360, 0, delta=0.5)
 
-    def test_needs_three_speech_samples(self):
-        d = doa.Direcao()
-        d.alimentar(9.5, rad(90)); d.alimentar(9.6, rad(90)); d.alimentar(9.7, None)
-        self.assertIsNone(d.decidir(10.0))
-        d.alimentar(9.8, rad(90))
-        self.assertAlmostEqual(math.degrees(d.decidir(10.0)), 90, delta=0.5)
-
-    def test_needs_70_percent_within_30_degrees(self):
-        d = doa.Direcao()
-        for t, g in ((9.0, 90), (9.2, 95), (9.4, 270), (9.6, 260)):  # pessoa e TV disputando
-            d.alimentar(t, rad(g))
-        self.assertIsNone(d.decidir(10.0))
-
-    def test_only_the_last_window_counts(self):
-        d = doa.Direcao()
-        for t in (5.0, 5.1, 5.2):  # velhas: fora de 1,5 s
-            d.alimentar(t, rad(200))
-        for t in (9.0, 9.2, 9.4):
-            d.alimentar(t, rad(30))
-        self.assertAlmostEqual(math.degrees(d.decidir(10.0)), 30, delta=0.5)
-
     def test_nan_counts_as_silence(self):
         d = doa.Direcao()
-        for t in (9.0, 9.2, 9.4):
+        for t in (9.4, 9.5, 9.6):
             d.alimentar(t, float("nan"))
         self.assertIsNone(d.decidir(10.0))
+
+
+class TestJanelaDaPalavra(unittest.TestCase):
+    def _d(self, leituras):  # [(t, deg or None, energy)]
+        d = doa.Direcao()
+        for t, g, e in leituras:
+            d.alimentar(t, None if g is None or not e else rad(g), bruto=(None if g is None else rad(g), e))
+        return d
+
+    def _graus(self, theta):
+        return None if theta is None else math.degrees(theta) % 360
+
+    def test_two_readings_decide_and_one_does_not(self):
+        self.assertIsNone(self._d([(9.6, 90, 1.0)]).decidir(10.0))
+        self.assertAlmostEqual(self._graus(self._d([(9.6, 90, 1.0), (9.7, 94, 1.0)]).decidir(10.0)), 92, delta=0.5)
+
+    def test_only_the_word_window_counts(self):
+        antes, depois = [(9.0, 200, 9.0), (9.15, 200, 9.0)], [(10.15, 200, 9.0), (10.3, 200, 9.0)]
+        palavra = [(9.5, 90, 1.0), (9.6, 90, 1.0)]
+        self.assertAlmostEqual(self._graus(self._d(antes + palavra + depois).decidir(10.0)), 90, delta=0.5)
+        self.assertIsNone(self._d(antes + depois).decidir(10.0))
+
+    def test_the_energy_is_the_weight(self):
+        d = self._d([(9.5, 90, 10.0), (9.6, 130, 1.0)])
+        self.assertAlmostEqual(self._graus(d.decidir(10.0)), 93, delta=2)
+
+    def test_opposite_readings_of_the_same_energy_give_nothing(self):
+        self.assertIsNone(self._d([(9.5, 90, 1.0), (9.6, 270, 1.0)]).decidir(10.0))
+
+    def test_the_mean_crosses_zero(self):
+        g = self._graus(self._d([(9.5, 350, 1.0), (9.6, 10, 1.0)]).decidir(10.0))
+        self.assertLess(min(g, 360 - g), 0.5)
+
+    def test_bad_values_are_silence(self):
+        d = doa.Direcao()
+        for az, e in ((float("nan"), 1.0), (rad(90), float("inf")), (rad(90), float("nan")), (None, 1.0), (rad(90), -1.0), (float("inf"), 1.0)):
+            d.alimentar(9.6, az, bruto=(az, e))
+        self.assertEqual(d.medir(9.0, 10.0), doa.Medida(None, 0.0, 0, 6))
+        self.assertIsNone(d.decidir(10.0))
+
+    def test_a_late_connection_gives_the_same_direction(self):
+        d = self._d([(9.5, 90, 1.0), (9.6, 90, 1.0), (10.2, 200, 9.0), (10.3, 200, 9.0)])
+        link, linhas = Link(), []
+        regra = doa.Regra(d, doa.TravaFeixe(link, log=linhas.append, relogio=lambda: 10.35), ligada=lambda: True)
+        self.assertAlmostEqual(regra.palavra(10.35, em=10.0), 90, delta=0.5)
+        self.assertEqual(regra.ultima_direcao["word_ms"], -350)
+        self.assertEqual((regra.ultima_direcao["n_free"], regra.ultima_direcao["n_polls"]), (2, 2))
+        self.assertEqual(len(regra.ultima_direcao["poll_log"]), 4)
+
+    def test_replay_of_the_logged_wakes(self):
+        # 99 wakes of 18/12 to 22/12 at 6 polls/s, so one reading is what two are at 12.5 polls/s
+        with open(os.path.join(os.path.dirname(__file__), "fixtures", "wake_polls.json")) as f:
+            casos = json.load(f)
+        decide = 0
+        with mock.patch.object(doa, "MIN_LEITURAS", 1):
+            for c in casos:
+                d = self._d([(100 + ms / 1000, g, e) for ms, g, e in c["polls"]])
+                decide += d.decidir(100 + c["word_ms"] / 1000) is not None
+        self.assertEqual(len(casos), 99)
+        self.assertGreaterEqual(decide, 85)
 
 
 class TestTrava(unittest.TestCase):
@@ -120,7 +162,7 @@ class TestRegra(unittest.TestCase):
     def setUp(self):
         self.link = Link()
         self.d = doa.Direcao()
-        for t in (9.0, 9.2, 9.4):
+        for t in (9.5, 9.6, 9.7):
             self.d.alimentar(t, rad(45))
         self.trava = doa.TravaFeixe(self.link, log=lambda m: None, relogio=lambda: 10.0)
 
@@ -204,7 +246,7 @@ class TestDoisFeixes(unittest.TestCase):
     def test_whole_conversation_lock_survives_first_answer(self):
         link = Link()
         d = doa.Direcao()
-        for t in (9.0, 9.2, 9.4):
+        for t in (9.5, 9.6, 9.7):
             d.alimentar(t, rad(140))
         trava = doa.TravaFeixe(link, log=lambda m: None, relogio=lambda: 10.0)
         r = doa.Regra(d, trava, ligada=lambda: True, dois_feixes=lambda: True, tv=lambda: (rad(10), rad(45)))
@@ -218,7 +260,7 @@ class TestDoisFeixes(unittest.TestCase):
 
     def test_two_beam_locks_even_with_beam_lock_off(self):
         d = doa.Direcao()
-        for t in (9.0, 9.2, 9.4):
+        for t in (9.5, 9.6, 9.7):
             d.alimentar(t, rad(140))
         trava = doa.TravaFeixe(Link(), log=lambda m: None, relogio=lambda: 10.0)
         r = doa.Regra(d, trava, ligada=lambda: False, dois_feixes=lambda: True)
@@ -326,7 +368,7 @@ class TestLerContinuoDoisFeixes(unittest.TestCase):
     def test_two_beam_feeds_the_free_beam_direction_only_with_energy(self):
         link, livre = self.LinkLeitura(), doa.Direcao()
         doa.ler_continuo(link, doa.Direcao(), self.Parar(2), relogio=lambda: 5.0, ativo=lambda: True, livre=livre)
-        self.assertAlmostEqual(livre.decidir(5.0, 1.0) or 0.0, 0.0)  # fewer than 3 samples: no decision, but they are in
+        self.assertAlmostEqual(livre.decidir(5.0), 0.3, places=6)  # two readings decide
         self.assertEqual([a for _, a in livre._amostras], [0.3, 0.3])
         link.read_bounded = lambda nome: [1.0, 1.0, 0.0, 3.0] if nome == "AEC_SPENERGY_VALUES" else [0.1, 0.2, 0.3, 0.4]
         livre2 = doa.Direcao()
@@ -392,7 +434,7 @@ class TestMetricasDaTrava(unittest.TestCase):
     def _regra(self, link, relogio):
         trava = doa.TravaFeixe(link, log=lambda m: None, relogio=relogio)
         livre = doa.Direcao()
-        for t in (9.0, 9.2, 9.4):
+        for t in (9.5, 9.6, 9.7):
             livre.alimentar(t, rad(45))
         return doa.Regra(livre, trava, ligada=lambda: True, dois_feixes=lambda: True), trava
 
@@ -417,7 +459,7 @@ class TestMetricasDaTrava(unittest.TestCase):
         regra.conversa_fechou()
         link.ok = False  # the next lock fails on USB
         agora["t"] = 60.0
-        for t in (59.0, 59.2, 59.4):
+        for t in (59.5, 59.6, 59.7):
             regra.direcao.alimentar(t, rad(45))
         self.assertIsNone(regra.palavra(60.0))
         self.assertIsNone(trava.travada_desde)
@@ -452,7 +494,6 @@ class TestRegraFeixeLivre(unittest.TestCase):
         self.assertAlmostEqual(tr.travas[0], 178, delta=0.5)
         self.assertEqual(r.ultima_direcao["n_free"], 4)
         self.assertEqual(r.ultima_direcao["n_polls"], 4)
-        self.assertEqual(r.ultima_direcao["n_free_2s"], 4)
         self.assertAlmostEqual(r.ultima_direcao["free_deg"], 178, delta=0.5)
         self.assertAlmostEqual(r.ultima_direcao["processed_deg"], 359.7, delta=0.5)
 
@@ -460,8 +501,8 @@ class TestRegraFeixeLivre(unittest.TestCase):
         livre, tr = doa.Direcao(), self.Trava()
         for t in (9.9, 9.7, 9.5, 9.3):
             livre.alimentar(t, math.radians(178))
-        for t in (9.1, 8.9, 8.7):
-            livre.alimentar(t, None)  # silent polls inside the same 1.5 s window
+        for t in (9.35, 9.45, 9.55):
+            livre.alimentar(t, None)  # silent polls inside the same word window
         r = doa.Regra(livre, tr, ligada=lambda: True)
         self.assertAlmostEqual(r.palavra(10.0), 178, delta=0.5)
         self.assertEqual(r.ultima_direcao["n_polls"], 7)
@@ -477,13 +518,13 @@ class TestRegraFeixeLivre(unittest.TestCase):
         self.assertEqual(r.ultima_direcao, {})
 
     def test_too_few_free_samples_means_no_lock_even_if_processed_agrees(self):
-        livre, proc = self._buffers(178, 178, n_livre=2)
+        livre, proc = self._buffers(178, 178, n_livre=1)
         tr = self.Trava()
         r = doa.Regra(livre, tr, ligada=lambda: True, processada=proc)
         self.assertIsNone(r.palavra(10.0))
         self.assertEqual(tr.travas, [])
         self.assertEqual(r.ultima_decisao, "lock_failed")
-        self.assertEqual(r.ultima_direcao["n_free"], 2)
+        self.assertEqual(r.ultima_direcao["n_free"], 1)
         self.assertIsNone(r.ultima_direcao["free_deg"])
         self.assertAlmostEqual(r.ultima_direcao["processed_deg"], 178, delta=0.5)
 
@@ -540,13 +581,13 @@ class TestRegistroPorLeitura(unittest.TestCase):
         import json
         json.dumps(log, allow_nan=False)
 
-    def test_mean_of_the_readings_is_logged_with_fewer_than_three(self):
-        livre = self._ler([(rad(100), 1.0), (rad(110), 1.0)])
+    def test_mean_of_the_readings_is_logged_with_fewer_than_two(self):
+        livre = self._ler([(rad(100), 1.0), (rad(110), 0.0)])  # one reading, one silent poll
         r = doa.Regra(livre, doa.TravaFeixe(Link(), log=lambda m: None), ligada=lambda: True)
         self.assertIsNone(r.palavra(10.4))
         self.assertIsNone(r.ultima_direcao["free_deg"])
-        self.assertAlmostEqual(r.ultima_direcao["free_mean_deg"], 105.0, delta=0.1)
-        self.assertEqual(r.ultima_direcao["n_free"], 2)
+        self.assertAlmostEqual(r.ultima_direcao["free_mean_deg"], 100.0, delta=0.1)
+        self.assertEqual(r.ultima_direcao["n_free"], 1)
 
     def test_mean_is_null_without_readings(self):
         livre = self._ler([(rad(100), 0.0), (rad(110), 0.0)])

@@ -1862,7 +1862,7 @@ class TestXvf3800Trava(TestXvf3800):
     async def test_wake_word_locks_on_the_free_beam_when_the_processed_doa_is_parked(self):
         s = self._novo_satelite_xvf()
         agora = fs.time.monotonic()
-        for dt in (0.8, 0.6, 0.4, 0.2):
+        for dt in (0.6, 0.45, 0.3, 0.15):  # inside the word window (-0.70 s to 0.0 s)
             s.doa_dir.alimentar(agora - dt, fs.math.radians(359.7))   # parked on the previous lock (01/12)
             s.doa_livre.alimentar(agora - dt, fs.math.radians(178))   # where the caller is
         linhas = self._imprimindo(lambda: s._travar_na_palavra())
@@ -1873,7 +1873,6 @@ class TestXvf3800Trava(TestXvf3800):
         self.assertAlmostEqual(log["locked_deg"], 178, delta=1)
         self.assertEqual(log["n_free"], 4)
         self.assertIn("n_polls", log)
-        self.assertIn("n_free_2s", log)
         self.assertIn("read_failures", log)
         self.assertEqual(log["read_failures"], 0)
 
@@ -1886,8 +1885,8 @@ class TestXvf3800Trava(TestXvf3800):
         linhas = self._imprimindo(lambda: s._travar_na_palavra())
         log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
         self.assertEqual(log["n_free"], 2)
-        self.assertIsNone(log["free_deg"])  # fewer than 3 readings: no decision ...
-        self.assertAlmostEqual(log["free_mean_deg"], 105.0, delta=0.1)  # ... but the mean of the two is logged
+        self.assertAlmostEqual(log["free_deg"], 109.8, delta=0.1)  # two readings decide; the 2.0 energy weighs most
+        self.assertAlmostEqual(log["free_mean_deg"], 109.8, delta=0.1)
         self.assertEqual([p[1:] for p in log["poll_log"]], [[10.0, 0.0], [100.0, 0.0432], [110.0, 2.0]])
         offsets = [p[0] for p in log["poll_log"]]
         self.assertTrue(all(-1500 <= o <= 0 for o in offsets) and offsets == sorted(offsets))
