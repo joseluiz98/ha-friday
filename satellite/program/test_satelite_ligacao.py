@@ -2516,13 +2516,45 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
         self.assertFalse(s.doa_trava.travado)
 
-    async def test_sound_at_100_degrees_during_her_answer_is_not_the_callers_turn(self):
+    async def test_sound_at_200_degrees_during_her_answer_is_not_the_callers_turn(self):
+        """The TV (20 readings, 200 degrees) is louder in count than the caller (13 readings, 45 degrees, 1.2 s) and
+        comes during her answer, before the turn opens. A window that starts at her answer gives a mix, not `near`."""
         rel = self._relogio(100.0)
         s, _ = self._conversa(graus=45)
         rel.agora = 101.0
         s.evento("ela_comecou")
-        self._leituras(s, 100, 101.0, 101.5)  # the TV, during her answer
+        self._leituras(s, 200, 100.5, 101.45, passo=0.05)  # 20 readings of the TV during her answer
         s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 45, 102.0, 103.2)  # 13 readings over 1.2 s
+        rel.agora = 103.2
+        s.evento("fala_parou")
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "near")
+        self.assertTrue(s.doa_trava.travado)
+
+    async def test_the_pause_that_ended_the_turn_is_not_part_of_it(self):
+        """Wiring (22/12): the turn ends the pause before the decision. 2 s of TV after the caller are not the caller."""
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 45, 102.0, 104.0)  # the caller
+        self._leituras(s, 150, 104.1, 106.0)  # 2 s of TV in the pause
+        rel.agora = 106.0
+        s.evento("caller_voice", {"turn_id": 2, "turn_ended": True})  # the server knows the end: pending
+        s._pausa_fim = 2.0  # the capture thread's value for this decision
+        linhas = self._imprimindo(lambda: s.evento("fim_decidido", "model"))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "near")
+        self.assertTrue(s.doa_trava.travado)
+
+    async def test_a_new_conversation_starts_with_no_turns_of_the_old_one(self):
+        """Turn ids start again in each conversation (turn 2 in both). The second turn 2 is judged with its own readings."""
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
         rel.agora = 102.0
         s.evento("fala_comecou")
         self._leituras(s, 45, 102.0, 104.0)
@@ -2530,7 +2562,43 @@ class TestDoisFeixesLigacao(TestXvf3800):
         s.evento("fala_parou")
         linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
         self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "near")
+        s.evento("botao", "vermelho")  # the first conversation ends
+        rel.agora = 200.0
+        self._leituras(s, 45, 199.4, 199.8)  # the word of the second conversation, at 45 degrees
+        s.evento("palavra", dict(self.PALAVRA))
+        s.evento("conectou")
         self.assertTrue(s.doa_trava.travado)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 202.0
+        s.evento("fala_comecou")  # turn 2 again
+        self._leituras(s, 150, 202.0, 204.0)
+        rel.agora = 204.0
+        s.evento("fala_parou")
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+
+    async def test_a_word_over_her_answer_does_not_lock_a_conversation_that_never_locked(self):
+        """pi_unlocked (no lock at connect): the word over her answer goes through `_reapontar` and must not lock."""
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=None)
+        self.assertFalse(s.doa_trava.travado)
+        rel.agora = 105.0
+        s.evento("ela_comecou")
+        self._leituras(s, 300, 104.4, 104.8)
+        self.link.escritas.clear()
+        self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
+        self.assertFalse(s.doa_trava.travado)
+        self.assertEqual([e for e in self.link.escritas if e[0] == "AEC_FIXEDBEAMSONOFF"], [])
+        self.assertIsNone(s.anel._dir_fixa)
+
+    async def test_a_turn_start_clears_a_stale_pause(self):
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        s._pausa_fim = 2.0  # left over from an earlier stop
+        self._imprimindo(lambda: s.evento("fala_comecou"))
+        self.assertIn("speech_started", [m[0] for m in F.mensagens])
+        self.assertEqual(s._pausa_fim, 0.0)
 
     async def test_a_word_after_the_release_locks_on_the_new_place(self):
         rel = self._relogio(100.0)
