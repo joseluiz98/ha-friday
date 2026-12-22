@@ -1,17 +1,13 @@
 """Reminders by voice: times and jobs of the scheduler.
 cd voice_gateway && python3 -m unittest -q test_reminders"""
-import importlib.util
 import unittest
 from datetime import datetime, timezone
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import reminders
 
-_spec = importlib.util.spec_from_file_location(
-    "criar_lembrete", Path(__file__).resolve().parents[1] / "brain/skills/criar-lembrete/criar.py")
-skill = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(skill)
+# the start of PREAMBLE in the brain skill; tests/tools/test_voice_reminders_skill.py checks the real one
+PREAMBLE = "This is a scheduled reminder for Alex. Answer with the text itself."
 
 LOCAL = ZoneInfo("America/Sao_Paulo")
 NOW = datetime(2026, 12, 22, 9, 30, tzinfo=LOCAL)  # a Tuesday
@@ -192,12 +188,6 @@ class Jobs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^o texto do lembrete está vazio ou passa de 300 caracteres$"):
                 argv(bad)
 
-    def test_same_webhook_as_the_brain_skill(self):
-        self.assertEqual(reminders.WEBHOOK_URL, skill.WEBHOOK_URL)
-        self.assertEqual(reminders.TIMEZONE, skill.TIMEZONE)
-        self.assertEqual(reminders.webhook(SID), skill._webhook(SID))
-        self.assertEqual(reminders.webhook(None), skill._webhook("telegram"))
-
     def test_is_reminder(self):
         job = reminders.build_job("ração", cron("0 10 * * *"), "123", SID)
         self.assertTrue(reminders.is_reminder(job))
@@ -212,10 +202,10 @@ class Jobs(unittest.TestCase):
         self.assertEqual(reminders.with_text(command, "dar\nbanho"),
                          {"kind": "command", "argv": ["printf", "%s", "dar banho"]})
 
-        brain = agent_job(skill.PREAMBLE + "\n\ncomprar ração\n\ne areia")
+        brain = agent_job(PREAMBLE + "\n\ncomprar ração\n\ne areia")
         self.assertEqual(reminders.text_of(brain), "comprar ração\n\ne areia")
         self.assertEqual(reminders.with_text(brain, "dar banho"),
-                         {**brain["payload"], "message": skill.PREAMBLE + "\n\ndar banho"})
+                         {**brain["payload"], "message": PREAMBLE + "\n\ndar banho"})
 
         bare = agent_job("comprar ração")
         self.assertEqual(reminders.text_of(bare), "comprar ração")

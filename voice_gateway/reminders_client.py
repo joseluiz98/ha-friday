@@ -1,4 +1,6 @@
 """The OpenClaw scheduler through `openclaw gateway call`, in the same container."""
+from __future__ import annotations  # `Scheduler.list` hides `list` in the class on Python 3.11
+
 import asyncio
 import contextlib
 import json

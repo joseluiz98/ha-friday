@@ -2,6 +2,7 @@
 cd voice_gateway && python3 -m unittest -q test_reminders_client"""
 import asyncio
 import copy
+import inspect
 import json
 import unittest
 from datetime import datetime
@@ -10,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import reminders
 import reminders_client
+import rooms
 from reminders_client import Scheduler, SchedulerError
 
 NOW = datetime(2026, 12, 22, 9, 30, tzinfo=ZoneInfo("America/Sao_Paulo"))  # a Tuesday
@@ -32,6 +34,19 @@ def answering(code=0, out=b"{}"):
         return code, out
 
     return run, calls
+
+
+class Annotations(unittest.TestCase):
+    def test_no_annotation_needs_a_builtin_that_a_method_hides(self):
+        # Python 3.11 reads annotations while the class is built, so after `def list` the name `list` is the method.
+        # 3.14 reads them only when asked: ask for each one.
+        for module in (reminders, reminders_client, rooms):
+            for _, owner in inspect.getmembers(module, inspect.isclass):
+                if owner.__module__ != module.__name__:
+                    continue
+                for value in vars(owner).values():
+                    if inspect.isfunction(value):
+                        value.__annotations__
 
 
 class Client(unittest.IsolatedAsyncioTestCase):
