@@ -30,22 +30,22 @@ The voice gateway sends one new message, `caller_voice`, when VoiceAnchor matche
 
 ```bash
 VM=$(cat /config/.friday/vm)
-rsync -az --delete --exclude __pycache__ --exclude .git ./ $VM:ha-friday-doa/
-ssh $VM 'cd ha-friday-doa/satellite/program && python3 -m unittest -q test_doa'
+rsync -az --delete --exclude __pycache__ --exclude .git ./ ${VM}:ha-friday-doa/
+ssh "$VM" 'cd ha-friday-doa/satellite/program && python3 -m unittest -q test_doa'
 # wiring classes: one process each, at the same time (TestDoisFeixesLigacao takes about 90 s)
-ssh $VM 'cd ha-friday-doa/satellite/program && for c in TestXvf3800Trava TestDoisFeixesLigacao; do (python3 -m unittest -q test_satelite_ligacao.$c >/tmp/doa-$c.log 2>&1; echo "$c exit $?"; grep -E "^(FAIL|ERROR|Ran|OK)" /tmp/doa-$c.log) & done; wait'
+ssh "$VM" 'cd ha-friday-doa/satellite/program && for c in TestXvf3800Trava TestDoisFeixesLigacao; do (python3 -m unittest -q test_satelite_ligacao.$c >/tmp/doa-$c.log 2>&1; echo "$c exit $?"; grep -E "^(FAIL|ERROR|Ran|OK)" /tmp/doa-$c.log) & done; wait'
 ```
 
 **"The full satellite set"** (Tasks 2, 3, 5, 6) is each `test_*.py` of `satellite/program`, one process each, 3 at a time on the VM:
 
 ```bash
-ssh $VM 'cd ha-friday-doa/satellite/program && ls test_*.py | sed "s/.py$//" | xargs -P 3 -I{} sh -c "timeout 400 python3 -m unittest -q {} >/tmp/doa-{}.log 2>&1 || echo FAILED {}"; echo end'
+ssh "$VM" 'cd ha-friday-doa/satellite/program && ls test_*.py | sed "s/.py$//" | xargs -P 3 -I{} sh -c "timeout 400 python3 -m unittest -q {} >/tmp/doa-{}.log 2>&1 || echo FAILED {}"; echo end'
 ```
 
 Voice gateway tests need the production image:
 
 ```bash
-ssh $VM 'sudo docker run --rm --entrypoint /opt/pc/bin/python -e FRIDAY_LOCAL_CONFIG=/w/local.example.env -v $HOME/ha-friday-doa/voice_gateway:/w -w /w "$(sudo docker inspect --format {{.Config.Image}} friday)" -m unittest -q test_voice_gate test_satelite_modo'
+ssh "$VM" 'sudo docker run --rm --entrypoint /opt/pc/bin/python -e FRIDAY_LOCAL_CONFIG=/w/local.example.env -v $HOME/ha-friday-doa/voice_gateway:/w -w /w "$(sudo docker inspect --format {{.Config.Image}} friday)" -m unittest -q test_voice_gate test_satelite_modo'
 ```
 
 ## Review Focus
