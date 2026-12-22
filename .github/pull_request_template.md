@@ -12,7 +12,8 @@ the same job, routines that use a tool: what you found and what you did. No hous
 
 **Behaviour changes**
 
-**House side:** None.
+**House side:**
+<!-- "None." or the steps outside the release. -->
 
 ## Promotion gate
 

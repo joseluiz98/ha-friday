@@ -10,8 +10,9 @@ written. The reviewers compared the code with the plan only, and the plan did no
 
 Run `scripts/what_she_knows.sh TERM...` with the subject in Portuguese and in English. Its output stays out of the repo.
 
-1. **Taught rules.** Does a rule of the owner apply to this subject? A rule that only the brain reads is lost when the
-   voice does the job directly. The new path must keep it, in code and with a test.
+1. **Taught rules.** Does a rule of the owner apply to this subject? The new path must keep it, in code and with a test.
+   A nightly run picks the rules that the voice reads, so a rule that is there today can be absent tomorrow.
+   Before you say who keeps a rule today, look at what really happened (conversation records), not only at the text.
 2. **One path for each job.** Does another text give the same job to another tool or to the brain? Change that text and
    the prompt that writes it (`server/cataloger/lucid_prompt.md` writes a new one each night).
 3. **Taught routines.** Does a routine use a tool that changes its name, its values or its result?
