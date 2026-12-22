@@ -159,6 +159,28 @@ class Jobs(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reminders.with_text(job, text)
 
+    def test_odd_jobs_never_raise(self):
+        hook = {"completionDestination": {"mode": "webhook", "to": "http://127.0.0.1:7860/reminder"}}
+        for job in (None, [], "job", 5, {}, {"delivery": "x"}, {"delivery": [1]}, {"payload": "x"},
+                    {"enabled": True, "delivery": {"completionDestination": "x"}},
+                    {"enabled": True, "delivery": {"completionDestination": {"to": 5}}},
+                    {"name": 5, "payload": ["x"]}, {"payload": {"kind": "command", "argv": []}},
+                    {"payload": {"kind": "command", "argv": [1, 2]}},
+                    {"payload": {"kind": "command", "argv": "printf"}},
+                    {"payload": {"kind": "command", "argv": {"a": 1}}},
+                    {"payload": {"kind": "agentTurn", "message": 5}},
+                    {"payload": {"kind": ["command"]}}):
+            self.assertIs(reminders.is_reminder(job), False, job)
+            self.assertEqual(reminders.text_of(job), "", job)
+        odd = {"enabled": True, "delivery": hook, "name": "ração", "payload": {"kind": "command", "argv": [1]}}
+        self.assertTrue(reminders.is_reminder(odd))
+        self.assertEqual(reminders.text_of(odd), "ração")
+
+    def test_text_that_is_not_a_string(self):
+        for bad in (None, 5, ["x"], {"a": 1}):
+            with self.assertRaisesRegex(ValueError, "^o texto do lembrete está vazio ou passa de 300 caracteres$"):
+                reminders.build_job(bad, cron("0 10 * * *"), "123", None)
+
     def test_command_with_another_program_is_not_edited_in_place(self):
         job = {"payload": {"kind": "command", "argv": ["sh", "-c", "echo oi"]}}
         self.assertEqual(reminders.with_text(job, "$(id)")["argv"], ["printf", "%s", "$(id)"])

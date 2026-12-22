@@ -122,8 +122,16 @@ def schedule_from(args: dict, now: datetime) -> dict:
     return _at(moment)
 
 
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _str(value) -> str:
+    return value if isinstance(value, str) else ""
+
+
 def _one_line(text: str) -> str:
-    line = _CONTROLS.sub(" ", text).strip()
+    line = _CONTROLS.sub(" ", _str(text)).strip()
     if not 1 <= len(line) <= _MAX_TEXT:
         raise ValueError("o texto do lembrete está vazio ou passa de 300 caracteres")
     return line
@@ -148,9 +156,12 @@ def build_job(text: str, schedule: dict, chat: str, sid: str | None) -> dict:
     return job
 
 
+def _destination(job: dict) -> str:
+    return _str(_dict(_dict(_dict(job).get("delivery")).get("completionDestination")).get("to"))
+
+
 def is_reminder(job: dict) -> bool:
-    dest = (job.get("delivery") or {}).get("completionDestination") or {}
-    return bool(job.get("enabled")) and str(dest.get("to") or "").partition("?")[0].endswith("/reminder")
+    return bool(_dict(job).get("enabled")) and _destination(job).partition("?")[0].endswith("/reminder")
 
 
 def _split_message(message: str) -> tuple[str, str]:
@@ -163,13 +174,15 @@ def _split_message(message: str) -> tuple[str, str]:
 
 
 def text_of(job: dict) -> str:
-    payload = job.get("payload") or {}
+    job = _dict(job)
+    payload = _dict(job.get("payload"))
     text = ""
     if payload.get("kind") == "command":
-        text = (payload.get("argv") or [""])[-1]
+        argv = payload.get("argv")
+        text = _str(argv[-1]) if isinstance(argv, list) and argv else ""
     elif payload.get("kind") == "agentTurn":
-        text = _split_message(payload.get("message") or "")[1]
-    return text or job.get("name") or ""
+        text = _split_message(_str(payload.get("message")))[1]
+    return text or _str(job.get("name"))
 
 
 def with_text(job: dict, text: str) -> dict:
