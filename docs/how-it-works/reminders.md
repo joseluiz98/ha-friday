@@ -70,7 +70,9 @@ Each job has two deliveries: Telegram, and the webhook `/reminder` of the voice 
 - A reminder is found by its id, or by words of its text. A reminder whose words are equal wins.
 - If more than one reminder matches, nothing changes. The result gives up to 5 candidates and the total.
 - A new text on a brain job keeps its kind and its tools.
-- "Not known" also applies to a change and a cancel: no answer from the scheduler means that nobody knows.
+- "Not known" applies when the scheduler does not answer a write: a new job, a change or a cancel.
+- If the list cannot be read, nothing changed. The result says that the reminders could not be read.
+- If the scheduler refuses a write, the result says that nothing changed.
 - One call to the scheduler has a limit of 10 s. A whole list has a limit of 15 s.
 - Measured on the real scheduler (22/12): make, change and delete took about 1.7 s each. A list took about 2 s.
 
@@ -91,8 +93,9 @@ Each job has two deliveries: Telegram, and the webhook `/reminder` of the voice 
 
 - A monthly reminder on day 29, 30 or 31 rings only in the months that have that day.
 - A change of only the time keeps the day or the days. A change of only the day keeps the time.
+- For a one-time reminder, a new time that already passed on its day is refused. It does not move to the next day.
 - Some repeating jobs have their own pattern, such as "each 5 minutes", or a different time zone.
-  For such a job, a new time needs the days too.
+  For such a job, a new time needs the days too, and a new day needs the time too.
 
 ## 4. Which satellite rings
 
@@ -106,7 +109,7 @@ Each job has two deliveries: Telegram, and the webhook `/reminder` of the voice 
 | The satellite of the job is no longer in the registry | The first satellite of the registry, in id order |
 
 - A room can be named only in a voice request. The voice can also move an existing reminder to another room.
-- If no room matches, or more than one matches, no job is made or changed. The result lists the rooms.
+- [room-commands.md](room-commands.md#1-how-a-room-is-found) tells how a room is found. If it finds none, no job is made or changed.
 - If the satellite does not answer, or if its do-not-disturb is on, no other satellite rings.
 
 Limits:

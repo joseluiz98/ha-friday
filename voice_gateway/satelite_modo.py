@@ -97,7 +97,7 @@ DESCRICAO_NAO_PERTURBE = (
 MOTIVO_NAO_PERTURBE = "calada pelo não perturbe"
 
 
-# D27: "aprende a minha voz" compete com "lembrar de algo → cérebro" na instrução de sistema; o fato diz onde mora.
+# D27: "aprende a minha voz" compete com "guardar na memória → cérebro" na instrução de sistema; o fato diz onde mora.
 FATO_APRENDIZAGEM = ("Existe um programa de aprendizagem de voz, local, que ensina a casa a reconhecer as palavras de "
                      "ativação de cada pessoa da casa (ferramentas aprendizagem_de_voz e comecar_aprendizagem_de_voz).")
 
