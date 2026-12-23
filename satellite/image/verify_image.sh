@@ -45,6 +45,14 @@ $SUDO grep -q 'SystemMaxUse=500M' "$MNT/etc/systemd/journald.conf.d/50-persisten
 $SUDO grep -q 'idVendor}=="2886"' "$MNT/etc/udev/rules.d/99-respeaker.rules" || bad "udev rule"
 $SUDO grep -q 'idVendor}=="0b0e"' "$MNT/etc/udev/rules.d/70-jabra-satelite.rules" || bad "Jabra udev rule"
 
+if [ -n "${APT_LIST:-}" ]; then  # the packages of third_party.json (written by stage.sh) are installed
+  echo "-- apt packages of the inventory"
+  while read -r p; do
+    [ -n "$p" ] || continue
+    $SUDO env TMPDIR=/tmp chroot "$MNT" dpkg -s "$p" >/dev/null 2>&1 || bad "package $p is not installed"
+  done < "$APT_LIST"
+fi
+
 echo "-- units enabled"
 for u in friday-firstboot friday-satelite friday-satellite-agent; do
   $SUDO test -L "$MNT/etc/systemd/system/multi-user.target.wants/$u.service" || bad "$u.service not enabled"

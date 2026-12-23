@@ -29,7 +29,7 @@ SATELLITE_PATHS = [
     "agents/common/friday_agent_core", "vault/manifest.json", "ota/release.json",
 ]
 SERVER_PATHS = ["agents", "server", "voice_gateway", "brain", "scripts", "tools/wakeword", "custom_components", "ota",
-                "vault/manifest.json"]
+                "vault/manifest.json", "third_party.json", "satellite/image/base-packages.txt"]
 # fallback for releases without package.satellite in ota/release.json (the release is the source)
 # repo path (file or folder) -> folder inside system/; only unit files, helpers and configs the Pi installs as root
 SYSTEM_SOURCES = ["satellite/program", "satellite/sync", "satellite/audio/jabra.conf",

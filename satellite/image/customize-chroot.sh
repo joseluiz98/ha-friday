@@ -7,11 +7,11 @@ export DEBIAN_FRONTEND=noninteractive
 P=/payload
 H=/home/jose
 
-echo "== packages"
+echo "== packages (the satellite's common apt items of third_party.json, written by stage.sh as plain names)"
 apt-get update -q
-apt-get install -y -q --no-install-recommends \
-  python3 python3-venv python3-pip alsa-utils libasound2-plugins libportaudio2 libusb-1.0-0 rsync openssh-client \
-  libavahi-compat-libdnssd1 libpipewire-0.3-0 ca-certificates curl xz-utils network-manager
+PKGS=$(cat $P/apt-packages.txt)   # no python here before apt: stage.sh wrote the list
+[ -n "$PKGS" ] || { echo "apt-packages.txt is empty" >&2; exit 1; }
+apt-get install -y -q --no-install-recommends $PKGS
 
 echo "== user jose (no password, key only) + sudo + groups"
 id jose >/dev/null 2>&1 || useradd -m -s /bin/bash -G audio,plugdev,video,netdev,gpio,i2c,spi jose 2>/dev/null \
