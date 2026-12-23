@@ -2650,6 +2650,39 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertNotIn("caller_voice", [c.args[0] for c in evento.call_args_list])
 
 
+    async def test_caller_voice_moved_with_failing_writes_keeps_the_program_and_the_conversation(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        with mock.patch.object(self.link, "write", return_value=False):
+            linhas = self._soltou_pela_voz_dela(s, rel)
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+        self.assertIsNotNone(s.conexao)
+        self.assertTrue(s.dois_feixes)
+        self.link.escritas.clear()
+        self._imprimindo(lambda: s.evento("botao", "vermelho"))  # the close writes the release again
+        self.assertIn(("AEC_FIXEDBEAMSONOFF", [0]), self.link.escritas)
+        self.assertIn(("AUDIO_MGR_OP_L", [8, 0]), self.link.escritas)
+
+    async def test_a_one_beam_conversation_writes_a_failed_release_again_when_it_closes(self):
+        s = self._satelite()
+        s.cfg["two_beam_listening"] = False
+        self._imprimindo(lambda: (s.evento("palavra", dict(self.PALAVRA)), s.evento("conectou")))
+        self.assertTrue(s.doa_trava.travado)
+        with mock.patch.object(self.link, "write", return_value=False):
+            self._imprimindo(lambda: s._agir("fim_da_resposta", None))
+        self.assertFalse(s.doa_trava.travado)
+        self.link.escritas.clear()
+        self._imprimindo(lambda: s.evento("tique"))
+        self.assertNotIn(("AUDIO_MGR_OP_L", [8, 0]), self.link.escritas)  # not at each event: at the close
+        self._imprimindo(lambda: s.evento("botao", "vermelho"))
+        self.assertEqual(s.maestro.estado, "parada")
+        self.assertEqual(self.link.escritas.count(("AUDIO_MGR_OP_L", [8, 0])), 1)
+        self.link.escritas.clear()
+        self._imprimindo(lambda: s.evento("tique"))
+        self.assertEqual(self.link.escritas, [])
+
+
 class TestQuietRoom(TestXvf3800):
     """spec 2026-12-08 §6: gain for the end-of-speech detector in a quiet room, whisper only there."""
     PALAVRA = TestDoisFeixesLigacao.PALAVRA

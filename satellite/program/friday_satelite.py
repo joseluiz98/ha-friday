@@ -708,6 +708,7 @@ class Satelite:
             self.janela_pi.aberta = False
             self._fim_verde = valor == "green"  # the green button's end: no 1.5 s of silence behind it (spec parte 4)
             self._fechar_fala()  # 22/12: sem mensagem para ela, a fala fecha aqui
+        estado_antes = self.maestro.estado
         acoes = self.maestro.evento(nome, time.monotonic(), valor)
         self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
         for tipo, arg in acoes:
@@ -744,8 +745,9 @@ class Satelite:
                         print(json.dumps({"mudo_gravar_erro": str(e)}), flush=True)
                     self.emissor.emitir("config", {"mudancas": {"mudo": bool(valor)}, "origem": "botao"})
                 self.anel.set_muted(self._mudo_visivel())
-        if (self.doa_trava is not None and (self.doa_trava.travado or self.dois_feixes)
-                and self.maestro.estado == "parada"):
+        if (self.doa_trava is not None and self.maestro.estado == "parada"
+                and (self.doa_trava.travado or self.dois_feixes
+                     or (self.doa_trava.soltura_pendente and estado_antes != "parada"))):  # só no fechamento
             self._doa_evento("parada")  # a conversa fechou com a trava ainda ligada
         self._escuta_depois_do_evento()  # Tarefa 12: a conversa fechou: o feixe de escuta volta ao ar
 

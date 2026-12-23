@@ -151,7 +151,8 @@ class DirecaoDoTurno:
         self.pendente = None  # id de um turno aberto que o servidor já encerrou: julgado quando fechar
 
     def comecou(self, t: float, turn_id) -> None:
-        """Abre um turno. Id já conhecido (aberto ou fechado) não faz nada; o turno aberto termina onde o novo começa."""
+        """Abre um turno. Id já conhecido (aberto ou fechado) não faz nada; o turno aberto termina onde o novo começa.
+        Um turno `pendente` fechado assim não é julgado (`parou` não o devolve): a trava fica."""
         if turn_id is None or turn_id in self._turnos:
             return
         for v in self._turnos.values():
@@ -222,6 +223,7 @@ class TravaFeixe:
         """`log` aceita str (linha de diário) ou dict (evento; o programa imprime como JSON de topo)."""
         self._link, self._log, self._teto, self._relogio = link, log, teto_s, relogio
         self.travado, self._desde = False, None
+        self.soltura_pendente = False  # a write of the release failed: the next close writes it again
         self.theta_a, self.theta_t = None, None
         self.travada_desde, self.motivo_soltura = None, None
         self.soltada_em = None  # when the beams were last released (the lock duration ends there, not at the close)
@@ -239,6 +241,7 @@ class TravaFeixe:
         theta_a = theta_a % (2 * math.pi)  # o firmware espera [0, 2π); a média circular devolve (−π, π]
         if theta_t is not None:
             theta_t = theta_t % (2 * math.pi)
+        self.soltura_pendente = False  # the new lock writes the board again
         ok = self._link.write("AEC_FIXEDBEAMSAZIMUTH_VALUES", [theta_a, theta_a if theta_t is None else theta_t])
         if ok and theta_t is not None:
             ok = self._link.write("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, elev_t])
@@ -282,14 +285,23 @@ class TravaFeixe:
         if self.travado:
             self._desde = self._relogio()
 
-    def soltar(self, motivo: str = "closed") -> bool:
-        if not self.travado:
-            return True
-        sufixo = self._sufixo_tv()
+    def _escrever_soltura(self) -> bool:
         ok = self._link.write("AEC_FIXEDBEAMSONOFF", [0])
         ok = self._link.write("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0]) and ok
         ok = self._link.write("AUDIO_MGR_OP_R", [7, 3]) and ok
         ok = self._link.write("AUDIO_MGR_OP_L", [8, 0]) and ok
+        self.soltura_pendente = not ok
+        return ok
+
+    def soltar(self, motivo: str = "closed") -> bool:
+        if not self.travado:
+            if not self.soltura_pendente:
+                return True
+            ok = self._escrever_soltura()
+            self._log("trava de feixe: soltura escrita de novo" + ("" if ok else " (com falha de USB)"))
+            return ok
+        sufixo = self._sufixo_tv()
+        ok = self._escrever_soltura()
         self.travado, self._desde = False, None
         self.theta_a, self.theta_t = None, None
         self.motivo_soltura, self.soltada_em = motivo, self._relogio()

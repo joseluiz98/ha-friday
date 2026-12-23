@@ -169,6 +169,59 @@ class TestTrava(unittest.TestCase):
         self.assertEqual(link.escritas, [])
 
 
+RELEASE = [("AEC_FIXEDBEAMSONOFF", [0]), ("AEC_FIXEDBEAMSELEVATION_VALUES", [0.0, 0.0]),
+           ("AUDIO_MGR_OP_R", [7, 3]), ("AUDIO_MGR_OP_L", [8, 0])]
+
+
+class FailingLink(Link):
+    """Writes of the registers in `failing` fail."""
+    failing = frozenset()
+
+    def write(self, nome, valores):
+        super().write(nome, valores)
+        return nome not in self.failing
+
+
+class TestFailedRelease(unittest.TestCase):
+    def _locked(self):
+        link, logs = FailingLink(), []
+        t = doa.TravaFeixe(link, log=logs.append, relogio=lambda: 100.0)
+        self.assertTrue(t.travar(rad(30)))
+        return link, logs, t
+
+    def _release_that_fails(self, failing):
+        link, logs, t = self._locked()
+        link.failing = frozenset(failing)
+        self.assertFalse(t.soltar())
+        link.escritas.clear()
+        logs.clear()
+        return link, logs, t
+
+    def test_the_close_writes_the_four_registers_again(self):
+        for failing in ({n for n, _ in RELEASE}, {"AUDIO_MGR_OP_L"}):
+            with self.subTest(failing=failing):
+                link, logs, t = self._release_that_fails(failing)
+                self.assertFalse(t.soltar())  # still failing: kept for the next close
+                self.assertEqual(link.escritas, RELEASE)
+                self.assertEqual(len(logs), 1)
+                link.failing = frozenset()
+                link.escritas.clear()
+                self.assertTrue(t.soltar())
+                self.assertEqual(link.escritas, RELEASE)
+                link.escritas.clear()
+                self.assertTrue(t.soltar())
+                self.assertEqual(link.escritas, [])
+
+    def test_a_new_lock_forgets_the_failed_release(self):
+        link, _, t = self._release_that_fails({"AUDIO_MGR_OP_L"})
+        link.failing = frozenset()
+        self.assertTrue(t.travar(rad(30)))
+        self.assertTrue(t.soltar())
+        link.escritas.clear()
+        self.assertTrue(t.soltar())
+        self.assertEqual(link.escritas, [])
+
+
 class TestRegra(unittest.TestCase):
     """Regra do ESPHome (dono, 17/11): trava na palavra, solta quando acaba o primeiro pedido."""
     def setUp(self):
