@@ -1,43 +1,117 @@
-// Pure helpers of the "Rótulos de voz" page (no DOM): texts, the four questions, the payload and error messages.
+// Pure helpers of the "Voice clip labels" page (no DOM): texts, the four questions, the payload and error messages.
+// Every visible text is in TEXTS, in English and pt-BR. The lists below keep keys; the helpers take `t` to read them.
+import { pickLanguage } from "./i18n.js";
+
+// The texts of the page. Both languages must have the same keys (tests/frontend/labels-format.test.mjs).
+export const TEXTS = {
+  en: {
+    title: "Voice clip labels", listen: "Listen and score", menu: "Open the menu", refresh: "Refresh",
+    kind_filter: "Clip type", only_open: "only unlabelled", back_list: "‹ List", back: "Back", leave: "Leave",
+    more: "10 more", save: "Save", saving: "Saving…", save_next: "Save and next", skip: "Skip",
+    saved: "Label saved.", play: "Play", pause: "Pause", seek: "Audio position", what_listen: "What to listen to",
+    labelled: "labelled", progress_aria: "Clip {progress}", pick_title: "Pick a clip",
+    pick_body: "Or start a round of 10 clips without a label.", nothing_title: "Nothing to score",
+    nothing_body: "No clips without a label.", nothing_body_kind: "No clips without a label of this type.",
+    list_failed: "Could not list the clips", all_labelled_title: "All labelled here",
+    all_labelled_body: 'Turn off "only unlabelled" to review the clips already labelled.',
+    none_title: "No clips stored", none_body: "When the server has recordings of this type, they appear here.",
+    done_of: "{saved} of {total}", done_labelled: "clips labelled", done_skipped_one: ", {n} skipped",
+    done_skipped_many: ", {n} skipped",
+    "kind.all": "All kinds", "kind.activation": "Activations", "kind.near_miss": "Near misses",
+    "kind.barred": "Refused", "kind.gate": "Voice gate audio", "kind.session": "Guided sessions",
+    "chip.all": "All", "chip.activation": "Activations", "chip.near_miss": "Near", "chip.barred": "Refused",
+    "chip.gate": "Gate", "chip.session": "Sessions",
+    "q.who": "Who is speaking?", "who.owner": "Home owner", "who.resident2": "Another resident",
+    "who.visitor": "Visitor", "who.tv": "TV or other device", "who.nobody": "Nobody (only noise)",
+    "who.unknown": "Not sure",
+    "q.for_her": "Was it meant for Friday?", "for_her.yes": "Yes", "for_her.no": "No", "for_her.unknown": "Not sure",
+    "q.wake_said": 'Did the person say "Friday"?', "wake_said.yes": "Yes", "wake_said.no": "No",
+    "wake_said.unknown": "Not sure",
+    "q.whole": "Is the clip complete?", "whole.whole": "Complete", "whole.cut_start": "Start cut off",
+    "whole.cut_end": "End cut off", "whole.tv_attached": "Came with TV audio", "whole.unknown": "Not sure",
+    "src.clip": "Clip", "src.tail": "Listen longer (15 s)", "src.full": "Context",
+    "err.not_connected": "The F.R.I.D.A.Y. server is not connected right now.",
+    "err.agent_unreachable": "The server did not answer.", "err.not_found": "This clip is no longer on the server.",
+    "err.too_large": "This clip is too long to play here.", "err.unauthorized": "Only administrators can use this page.",
+    "err.invalid_format": "The server refused the request.", "err.default": "Could not talk to the server.",
+  },
+  "pt-BR": {
+    title: "Rótulos de voz", listen: "Escute e pontue", menu: "Abrir o menu", refresh: "Atualizar",
+    kind_filter: "Tipo de trecho", only_open: "só sem rótulo", back_list: "‹ Lista", back: "Voltar", leave: "Sair",
+    more: "Mais 10", save: "Salvar", saving: "Salvando…", save_next: "Salvar e próxima", skip: "Pular",
+    saved: "Rótulo salvo.", play: "Tocar", pause: "Pausar", seek: "Posição do áudio", what_listen: "O que ouvir",
+    labelled: "com rótulo", progress_aria: "Trecho {progress}", pick_title: "Escolha um trecho",
+    pick_body: "Ou comece uma rodada de 10 trechos sem rótulo.", nothing_title: "Nada para pontuar",
+    nothing_body: "Não há trechos sem rótulo.", nothing_body_kind: "Não há trechos sem rótulo neste tipo.",
+    list_failed: "Não foi possível listar", all_labelled_title: "Tudo com rótulo por aqui",
+    all_labelled_body: 'Desligue "só sem rótulo" para rever os trechos já rotulados.',
+    none_title: "Nenhum trecho guardado", none_body: "Quando houver gravações deste tipo no servidor, elas aparecem aqui.",
+    done_of: "{saved} de {total}", done_labelled: "trechos rotulados", done_skipped_one: ", {n} pulado",
+    done_skipped_many: ", {n} pulados",
+    "kind.all": "Todos os tipos", "kind.activation": "Ativações", "kind.near_miss": "Quase ativações",
+    "kind.barred": "Recusadas", "kind.gate": "Áudio do portão de voz", "kind.session": "Sessões guiadas",
+    "chip.all": "Todos", "chip.activation": "Ativações", "chip.near_miss": "Quase", "chip.barred": "Recusadas",
+    "chip.gate": "Portão", "chip.session": "Sessões",
+    "q.who": "Quem está falando?", "who.owner": "Dono da casa", "who.resident2": "Outro morador",
+    "who.visitor": "Visita", "who.tv": "TV ou outro aparelho", "who.nobody": "Ninguém (só ruído)",
+    "who.unknown": "Não sei",
+    "q.for_her": "A fala era para a Friday?", "for_her.yes": "Sim", "for_her.no": "Não", "for_her.unknown": "Não sei",
+    "q.wake_said": 'A pessoa disse "Friday"?', "wake_said.yes": "Sim", "wake_said.no": "Não",
+    "wake_said.unknown": "Não sei",
+    "q.whole": "O trecho está inteiro?", "whole.whole": "Inteiro", "whole.cut_start": "Cortou o começo",
+    "whole.cut_end": "Cortou o final", "whole.tv_attached": "Veio com TV junto", "whole.unknown": "Não sei",
+    "src.clip": "Trecho", "src.tail": "Ouvir mais (15 s)", "src.full": "Contexto",
+    "err.not_connected": "O servidor da F.R.I.D.A.Y. não está conectado agora.",
+    "err.agent_unreachable": "O servidor não respondeu.", "err.not_found": "Este trecho não existe mais no servidor.",
+    "err.too_large": "Este trecho é longo demais para tocar aqui.", "err.unauthorized": "Só administradores podem usar esta página.",
+    "err.invalid_format": "O servidor recusou o pedido.", "err.default": "Não foi possível falar com o servidor.",
+  },
+};
 
 export const KINDS = [
-  ["", "Todos os tipos"],
-  ["activation", "Ativações"],
-  ["near_miss", "Quase ativações"],
-  ["barred", "Recusadas"],
-  ["gate", "Áudio do portão de voz"],
-  ["session", "Sessões guiadas"],
+  ["", "kind.all"],
+  ["activation", "kind.activation"],
+  ["near_miss", "kind.near_miss"],
+  ["barred", "kind.barred"],
+  ["gate", "kind.gate"],
+  ["session", "kind.session"],
 ];
 
 export const QUESTIONS = [
-  { key: "who", text: "Quem está falando?", options: [
-    ["owner", "Dono da casa"], ["resident2", "Outro morador"], ["visitor", "Visita"],
-    ["tv", "TV ou outro aparelho"], ["nobody", "Ninguém (só ruído)"], ["unknown", "Não sei"]] },
-  { key: "for_her", text: "A fala era para a Friday?", options: [
-    ["yes", "Sim"], ["no", "Não"], ["unknown", "Não sei"]] },
-  { key: "wake_said", text: "A pessoa disse \"Friday\"?", options: [
-    ["yes", "Sim"], ["no", "Não"], ["unknown", "Não sei"]] },
-  { key: "whole", text: "O trecho está inteiro?", options: [
-    ["whole", "Inteiro"], ["cut_start", "Cortou o começo"], ["cut_end", "Cortou o final"],
-    ["tv_attached", "Veio com TV junto"], ["unknown", "Não sei"]] },
+  { key: "who", text: "q.who", options: [
+    ["owner", "who.owner"], ["resident2", "who.resident2"], ["visitor", "who.visitor"],
+    ["tv", "who.tv"], ["nobody", "who.nobody"], ["unknown", "who.unknown"]] },
+  { key: "for_her", text: "q.for_her", options: [
+    ["yes", "for_her.yes"], ["no", "for_her.no"], ["unknown", "for_her.unknown"]] },
+  { key: "wake_said", text: "q.wake_said", options: [
+    ["yes", "wake_said.yes"], ["no", "wake_said.no"], ["unknown", "wake_said.unknown"]] },
+  { key: "whole", text: "q.whole", options: [
+    ["whole", "whole.whole"], ["cut_start", "whole.cut_start"], ["cut_end", "whole.cut_end"],
+    ["tv_attached", "whole.tv_attached"], ["unknown", "whole.unknown"]] },
 ];
 
-export function kindLabel(kind) {
+export function kindLabel(kind, t) {
   const hit = KINDS.find(([k]) => k === kind);
-  return hit ? hit[1] : String(kind ?? "");
+  return hit ? t(hit[1]) : String(kind ?? "");
 }
 
-export function clipTitle(clip) {
+export function clipTitle(clip, language) {
   const d = new Date(clip.at);
   const when = Number.isNaN(d.getTime()) ? String(clip.at ?? "")
-    : d.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+    : d.toLocaleString(pickLanguage(language), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
   return when;
 }
 
-export function clipSubtitle(clip) {
-  const parts = [kindLabel(clip.kind)];
+// The length of a clip, with the decimal mark of the language: "2,5 s" in pt-BR, "2.5 s" in English.
+export function secondsText(seconds, language) {
+  const mark = pickLanguage(language) === "pt-BR" ? "," : ".";
+  return `${String(seconds).replace(".", mark)} s`;
+}
+
+export function clipSubtitle(clip, t, language) {
+  const parts = [kindLabel(clip.kind, t)];
   if (clip.sat) parts.push(clip.sat);
-  if (typeof clip.seconds === "number") parts.push(`${String(clip.seconds).replace(".", ",")} s`);
+  if (typeof clip.seconds === "number") parts.push(secondsText(clip.seconds, language));
   return parts.join(" · ");
 }
 
@@ -64,16 +138,13 @@ export function base64ToBytes(b64) {
   return out;
 }
 
-export function errorText(err) {
-  switch (err?.code) {
-    case "not_connected": return "O servidor da F.R.I.D.A.Y. não está conectado agora.";
-    case "agent_unreachable": return "O servidor não respondeu.";
-    case "not_found": return "Este trecho não existe mais no servidor.";
-    case "too_large": return "Este trecho é longo demais para tocar aqui.";
-    case "unauthorized": return "Só administradores podem usar esta página.";
-    case "invalid_format": return "O servidor recusou o pedido.";
-    default: return "Não foi possível falar com o servidor.";
-  }
+const ERROR_KEYS = {
+  not_connected: "err.not_connected", agent_unreachable: "err.agent_unreachable", not_found: "err.not_found",
+  too_large: "err.too_large", unauthorized: "err.unauthorized", invalid_format: "err.invalid_format",
+};
+
+export function errorText(err, t) {
+  return t(ERROR_KEYS[err?.code] ?? "err.default");
 }
 
 export const BATCH_SIZE = 10;
@@ -140,17 +211,18 @@ export function showMenuButton(narrow, dockedSidebar) {
   return Boolean(narrow) || dockedSidebar === "always_hidden";
 }
 
-// Short names for the filter chips (the long ones stay in KINDS).
+// Short keys for the filter chips (the long ones stay in KINDS).
 export const KIND_CHIPS = {
-  "": "Todos", activation: "Ativações", near_miss: "Quase", barred: "Recusadas", gate: "Portão", session: "Sessões",
+  "": "chip.all", activation: "chip.activation", near_miss: "chip.near_miss", barred: "chip.barred",
+  gate: "chip.gate", session: "chip.session",
 };
 
 // Where a clip can be heard from. The clip itself always; its surrounding audio only when the server has it.
-export function listenSources(clip) {
-  const out = [{ key: "clip", label: "Trecho" }];
+export function listenSources(clip, t) {
+  const out = [{ key: "clip", label: t("src.clip") }];
   if (clip?.has_context) {
-    out.push({ key: "tail", label: "Ouvir mais (15 s)", seconds: 15 });
-    out.push({ key: "full", label: "Contexto" });
+    out.push({ key: "tail", label: t("src.tail"), seconds: 15 });
+    out.push({ key: "full", label: t("src.full") });
   }
   return out;
 }

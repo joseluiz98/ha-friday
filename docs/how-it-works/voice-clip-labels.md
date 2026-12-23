@@ -1,10 +1,11 @@
-# Voice clip labels ("Rótulos de voz" page)
+# Voice clip labels (Rótulos de voz)
 
 This page tells how a person labels short voice clips, and where the labels go.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 19/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`); languages on branch `feat/page-languages`. Last change: 23/12/2026.
 Code: `agents/server/friday_server_agent/labels.py`, `custom_components/friday/labels_panel.py`,
-`custom_components/friday/frontend/friday-labels.js`, `custom_components/friday/frontend/labels-format.js`.
+`custom_components/friday/page_titles.py`, `custom_components/friday/frontend/friday-labels.js`,
+`custom_components/friday/frontend/labels-format.js`, `custom_components/friday/frontend/i18n.js`.
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md` (Part 8).
 Plan and all choices: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-identity.md` (Tasks 16a and 16b, Progress log).
 
@@ -12,7 +13,7 @@ Plan and all choices: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-iden
 
 | Name | Meaning |
 |---|---|
-| Labelling page | The Home Assistant panel "Rótulos de voz" (`friday-labels`). Only administrators see it. |
+| Labels page | The Home Assistant page "Voice clip labels" (Rótulos de voz, `friday-labels`). Only administrators see it. |
 | Clip | One short audio file around a voice event, as the VM keeps it. The page never shows the continuous recordings. |
 | Kind | The source of a clip: `activation`, `near_miss`, `barred`, `gate` or `session` (§1). |
 | Label | The four answers of one person for one clip, saved as one line on the VM. |
@@ -39,6 +40,14 @@ Plan and all choices: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-iden
 ## 2. The page
 
 **Done** (Task 16b, v0.5.0). The page is in the Home Assistant sidebar. The owner decided that it uses the Home Assistant login (owner, 11/12).
+
+**Done** (languages, branch `feat/page-languages`). The page has English and Brazilian Portuguese. Rule:
+
+- The texts of the page use the language of the person who looks at it. Portuguese of any region is pt-BR. Any other language is English.
+- The sidebar title uses the language of the Home Assistant system. It does not follow the person.
+- A Portuguese system language gives "Rótulos de voz". Any other gives "Voice clip labels".
+- When the system language changes, the sidebar title changes at once. No restart is needed.
+- The address (`friday-labels`) and the websocket commands do not change.
 
 1. Select a kind, or all kinds. The switch "só sem rótulo" shows only clips without a label. It is on at the start.
 2. Play the clip. Click the waveform, or use the arrow keys, to move in the clip.

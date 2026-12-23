@@ -26,9 +26,7 @@ _LOGGER = logging.getLogger(__name__)
 
 PANEL_URL_PATH = "friday-labels"
 PANEL_WEBCOMPONENT = "friday-labels"
-PANEL_TITLE = "Rótulos de voz"
 PANEL_ICON = "mdi:tag-text-outline"
-STATIC_URL = "/friday_frontend"  # the same folder the dashboard cards are served from
 
 KINDS = ("activation", "near_miss", "barred", "gate", "session")
 WHO = ("owner", "resident2", "visitor", "tv", "nobody", "unknown")
@@ -56,23 +54,6 @@ def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_audio)
     websocket_api.async_register_command(hass, ws_context)
     websocket_api.async_register_command(hass, ws_label)
-
-
-async def async_register_panel(hass: HomeAssistant, version: str) -> None:
-    """The sidebar entry, admin only. Skipped when the frontend is not there (headless installs)."""
-    from homeassistant.components import panel_custom
-
-    if PANEL_URL_PATH in hass.data.get("frontend_panels", {}):
-        return
-    await panel_custom.async_register_panel(
-        hass,
-        frontend_url_path=PANEL_URL_PATH,
-        webcomponent_name=PANEL_WEBCOMPONENT,
-        module_url=f"{STATIC_URL}/friday-labels.js?v={version}",
-        sidebar_title=PANEL_TITLE,
-        sidebar_icon=PANEL_ICON,
-        require_admin=True,
-    )
 
 
 async def _agent(hass, connection, msg, call):

@@ -92,7 +92,7 @@ async def test_panel_registered_admin_only(hass):
     assert await async_setup_component(hass, DOMAIN, {})
     panel = hass.data["frontend_panels"][labels_panel.PANEL_URL_PATH]
     assert panel.require_admin is True
-    assert panel.sidebar_title == "Rótulos de voz"
+    assert panel.sidebar_title == "Voice clip labels"
     assert panel.frontend_url_path == "friday-labels"
     assert panel.config["_panel_custom"]["name"] == "friday-labels"
     assert panel.config["_panel_custom"]["module_url"].startswith("/friday_frontend/friday-labels.js")

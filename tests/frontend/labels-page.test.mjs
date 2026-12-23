@@ -30,10 +30,11 @@ const CLIPS = [
 ];
 const ANSWERS = [["who", "tv"], ["for_her", "no"], ["wake_said", "no"], ["whole", "whole"]];
 
-function page({ failLabel = false } = {}) {
+function page({ failLabel = false, language = "pt-BR" } = {}) {
   const sent = [];
   const hass = {
     dockedSidebar: "docked",
+    language,
     callWS: async (m) => {
       sent.push(m);
       if (m.type === "friday/labels/list") return m.sample ? CLIPS : CLIPS;
@@ -59,6 +60,27 @@ test("a phone gets one column with the menu button and the list first", async ()
   assert.match(html(), /Rótulos de voz/);
   assert.match(html(), /class="row"/);
   assert.doesNotMatch(html(), /id="save"/);              // the clip card only after a clip is picked
+});
+
+test("the page speaks the language of the person who looks at it", async () => {
+  const { html } = page({ language: "en" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(html(), /Voice clip labels/);
+  assert.doesNotMatch(html(), /Rótulos|Salvar|Não sei|Trecho|Escute/);
+  const other = page({ language: "de" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(other.html(), /Voice clip labels/);
+});
+
+test("a language change on an open page draws it again and keeps the clip", async () => {
+  const { el, html } = page();
+  await el._select(CLIPS[0]);
+  assert.match(html(), /Salvar/);
+  el.hass = { ...el.hass, language: "en" };
+  assert.equal(el._selected.id, ID("a"));
+  assert.match(html(), /Save/);
+  assert.doesNotMatch(html(), /Salvar/);
+  assert.match(html(), /Listen longer \(15 s\)/);
 });
 
 test("a clip with a context offers the two extra listens; a gate clip does not; no path is shown", async () => {

@@ -215,7 +215,7 @@ All variants woke more calls, and all made more fires without the word on the MK
 
 ## 10. Open items
 
-1. **The "Rótulos de voz" labels do not reach the cycle.** See [voice-clip-labels.md §5](voice-clip-labels.md#5-open-items).
+1. **The labels of the Voice clip labels page (Rótulos de voz) do not reach the cycle.** See [voice-clip-labels.md §5](voice-clip-labels.md#5-open-items).
    The cycle uses the temporary listening pages and `rulings.json`.
 2. **The next "Friday" cycle needs a new MK2 harvest.** In the cycle of 08/12 the MK2 had no verifier at the harvest.
    It had 357 positives and 119 negatives, all refused for no voice. The MK2 has had a verifier since 08/12.
