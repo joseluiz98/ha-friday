@@ -2,7 +2,7 @@
 
 This page tells how a person labels short voice clips, and where the labels go.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`); languages on branch `feat/page-languages`. Last change: 23/12/2026.
+Status: after v0.5.1 (branch `feat/turn-arbiter-identity`); languages on branch `feat/page-languages`. Last change: 23/12/2026.
 Code: `agents/server/friday_server_agent/labels.py`, `custom_components/friday/labels_panel.py`,
 `custom_components/friday/page_titles.py`, `custom_components/friday/frontend/friday-labels.js`,
 `custom_components/friday/frontend/labels-format.js`, `custom_components/friday/frontend/i18n.js`.
@@ -41,14 +41,6 @@ Plan and all choices: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-iden
 
 **Done** (Task 16b, v0.5.0). The page is in the Home Assistant sidebar. The owner decided that it uses the Home Assistant login (owner, 11/12).
 
-**Done** (languages, branch `feat/page-languages`). The page has English and Brazilian Portuguese. Rule:
-
-- The texts of the page use the language of the person who looks at it. Portuguese of any region is pt-BR. Any other language is English.
-- The sidebar title uses the language of the Home Assistant system. It does not follow the person.
-- A Portuguese system language gives "Rótulos de voz". Any other gives "Voice clip labels".
-- When the system language changes, the sidebar title changes at once. No restart is needed.
-- The address (`friday-labels`) and the websocket commands do not change.
-
 1. Select a kind, or all kinds. The switch "only unlabelled" (só sem rótulo) shows only clips without a label. It is on at the start.
 2. Play the clip. Click the waveform, or use the arrow keys, to move in the clip.
 3. For an activation or a barred clip, "Listen longer (15 s)" (Ouvir mais (15 s)) plays the last 15 s of the context. "Context" (Contexto) plays all 30 s.
@@ -73,6 +65,15 @@ Rules:
 - The page sends no name. Home Assistant adds the name of the administrator who saved.
 - The audio comes inside the websocket message, not from an address. A clip over 12 MB is refused.
 - The page works on a phone held upright, in the light and in the dark theme.
+
+**Done** (languages, branch `feat/page-languages`). The page has English and Brazilian Portuguese. Rule:
+
+- The texts of the page use the language of the person who looks at it. Portuguese of any region is pt-BR. Any other language is English.
+- The sidebar title uses the language of the Home Assistant system. It does not follow the person.
+- A Portuguese system language gives "Rótulos de voz". Any other gives "Voice clip labels".
+- When the system language changes, the sidebar title changes at once. No restart is needed.
+- A change of the system language opens the page again. Answers that are not saved are lost.
+- The address (`friday-labels`) and the websocket commands do not change.
 
 ## 3. "Listen and score" (Escute e pontue), round of 10
 

@@ -55,9 +55,6 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     return True
 
 
-CARD_URL = "/friday_frontend"
-
-
 async def _async_register_card(hass: HomeAssistant) -> None:
     """Serve the activations card and load it in every dashboard."""
     from pathlib import Path
@@ -68,16 +65,15 @@ async def _async_register_card(hass: HomeAssistant) -> None:
 
     version = (await async_get_integration(hass, DOMAIN)).version
     folder = str(Path(__file__).parent / "frontend")
-    # The versioned path is registered first: the plain prefix would otherwise answer it with a 404. The pages load
-    # from the versioned path; the cards keep the plain one.
+    # The pages load from the versioned path, so their imports change with each release; the cards keep the plain one.
     await hass.http.async_register_static_paths([
-        StaticPathConfig(f"{CARD_URL}/{version}", folder, False),
-        StaticPathConfig(CARD_URL, folder, False),
+        StaticPathConfig(f"{page_titles.STATIC_URL}/{version}", folder, False),
+        StaticPathConfig(page_titles.STATIC_URL, folder, False),
     ])
     if "frontend_extra_module_url" not in hass.data:
         return  # frontend not loaded (e.g. headless): the card is simply unavailable
     for card in ("friday-activations-card", "friday-ota-card"):
-        add_extra_js_url(hass, f"{CARD_URL}/{card}.js?v={version}")
+        add_extra_js_url(hass, f"{page_titles.STATIC_URL}/{card}.js?v={version}")
 
 
 async def _async_register_labels_panel(hass: HomeAssistant) -> None:

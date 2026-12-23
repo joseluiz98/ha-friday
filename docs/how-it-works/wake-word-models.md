@@ -3,7 +3,7 @@
 This page tells how a new wake word model is made, proved and installed: diagnosis, collection, labels, cycle,
 Kaggle run, proof, installation and record.
 
-Status: v0.5.0 (master). Last change: 18/12/2026.
+Status: after v0.5.1 (master). Last change: 23/12/2026.
 Code: `tools/wakeword/` (the scripts named on this page, the Kaggle notebook, the VM images, the nightly feature cache).
 Spec: house document `2026-10-24-wakeword-retrain-design.md` (not in this repository).
 Plan and all measurements: house ledger `sdd/2026-10-24-wakeword-retrain/progress.md` (not in this repository).

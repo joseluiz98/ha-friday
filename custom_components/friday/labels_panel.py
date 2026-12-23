@@ -1,4 +1,4 @@
-"""The "Rótulos de voz" page: an admin-only panel to label short clips around voice events.
+"""The "Voice clip labels" page ("Rótulos de voz" in Portuguese): an admin-only panel to label short clips around voice events.
 
 The page lists the clips the server agent keeps (activations, near misses, refused wake words, voice-gate audio,
 guided sessions), plays them and stores four answers per clip. Everything goes through admin-only websocket commands
