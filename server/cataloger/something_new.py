@@ -4,6 +4,7 @@
 A model picks the theme and writes the text. A second call checks each fact against Wikipedia, and this code checks that
 the quoted proof is really in the article. Only a text that passes goes into stock.json. The voice gateway reads the
 stock and appends to events.ndjson what it offered and what it told; it never writes the stock. Stdlib only."""
+import http.client
 import json
 import os
 import re
@@ -26,17 +27,27 @@ SPARES = 2        # items left over for later requests, besides the one of the d
 MAX_UNDATED = 5   # nobody is listening: stop writing until some are told
 MAX_TRIES = 8     # texts written in one night, at most
 MAX_OFFERS = 3    # offered and never recognised as told: out of the stock
-DEADLINE_S = 5400
+DEADLINE_S = 4500  # no new text after this
+# (queue, timeout, wait): shorter than the memory run, so that one text, its second writer and its check fit in 3700 s
+CALL_STEPS = (("flex", 600, 20), ("standard", 300, 20), ("standard", 300, 0))
+REMEMBERED = 180  # items, about six months: after that a theme can come back
 THEMES_SHOWN, TEXTS_SHOWN = 60, 5
 MIN_WORDS, MAX_WORDS = 20, 70
 ARTICLE_MAX = 8000
 WEEKDAYS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
 MONTHS = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro",
           "dezembro")
-_DATED = re.compile(r"\b(hoje|amanha|ontem|segunda|terca|quarta|quinta|sexta|sabado|domingo|fim de semana|feriado|natal|"
-                    r"reveillon|ano novo|carnaval|pascoa|aniversario|neste dia|nesta data|bom dia d[aeo]s?|"
-                    + "|".join(("janeiro", "fevereiro", "marco", "abril", "junho", "julho", "agosto", "setembro",
-                                "outubro", "novembro", "dezembro")) + r")\b")
+_MONTH = "|".join(("janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
+                   "novembro", "dezembro"))
+_DATED = re.compile(
+    r"\b(?:hoje(?! em dia)|amanha|ontem|(?:segunda|terca|quarta|quinta|sexta) feira|sabado|domingo|fim de semana|feriado|"
+    r"(?<!cidade )(?<!terra )natal|reveillon|ano novo|carnaval|pascoa|aniversario|neste dia|nesta data|dia \d+|"
+    r"dia (?:mundial|nacional|internacional|d[aeo]s?)|(?:neste|nesta|no|na|deste|desta) (?:verao|outono|inverno|primavera)|"
+    r"(?<!rio )(?:de|em|neste|deste) (?:" + _MONTH + r"))\b")
+_GOOD_MORNING = re.compile(r"\bbo(?:m dia|a tarde|a noite)\b")
+# words that say the kind of theme, not the theme
+_GENERIC = set("origem palavra palavras expressao historia dia mundial nacional internacional ciencia curiosidade curioso "
+               "mania manias sobre como porque invencao descoberta aniversario nome cheiro sono vida".split())
 _MARKUP = re.compile("[*_#<>\\[\\]{}|`\U0001F000-\U0001FFFF\u2600-\u27BF]")
 
 
@@ -81,7 +92,7 @@ def read_stock(state=None):
 def read_events(state=None):
     """Lines of events.ndjson: {"event": "offered"|"told", "id", "ts"} from the voice, {"event": "made", ...} from here."""
     try:
-        lines = (Path(state or STATE_DIR) / "events.ndjson").read_text(encoding="utf-8").splitlines()
+        lines = (Path(state or STATE_DIR) / "events.ndjson").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return []
     out = []
@@ -98,8 +109,13 @@ def read_events(state=None):
 def append_event(record, state=None):
     path = Path(state or STATE_DIR) / "events.ndjson"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    with open(path, "ab+") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":  # a write cut in the middle must not swallow this line
+                f.write(b"\n")
+        f.write((json.dumps(record, ensure_ascii=False) + "\n").encode())
 
 
 def usable(stock, events, day):
@@ -114,18 +130,21 @@ def usable(stock, events, day):
 
 
 def history(stock, events):
-    """What the listener knows or will hear, oldest first. A text of a past day that nobody heard does not count."""
-    told = {e["id"] for e in events if e["event"] == "told"}
-    keep = told | {i["id"] for i in stock}
+    """What the listener knows or will hear, oldest first. A text of a past day that was never offered does not count."""
+    keep = {e["id"] for e in events if e["event"] in ("told", "offered")} | {i["id"] for i in stock}
     seen, out = set(), []
     for e in events:
         if e["event"] == "made" and e["id"] in keep and e["id"] not in seen:
             seen.add(e["id"])
             out.append(e)
-    return out
+    return out[-REMEMBERED:]
 
 
 # ---------------------------------------------------------------- Wikipedia
+class WikipediaDown(Exception):
+    """No answer from Wikipedia: nothing can be checked, so the night stops."""
+
+
 class Wikipedia:
     """Plain text of an article, in Portuguese and in English. Sends only the title that the model gave."""
 
@@ -144,7 +163,11 @@ class Wikipedia:
             except urllib.error.HTTPError as e:
                 e.close()
                 if wait is None or e.code not in (429, 500, 502, 503, 504):
-                    raise
+                    raise WikipediaDown(f"HTTP {e.code}") from None
+                self._sleep(wait)
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                if wait is None:
+                    raise WikipediaDown(type(e).__name__) from None
                 self._sleep(wait)
 
     def _page(self, lang, title):
@@ -217,34 +240,40 @@ def check_form(draft, past, any_day):
         raise Refused(f"{n} words")
     if _MARKUP.search(draft["text"]) or re.search(r"https?:|www\.", draft["text"]):
         raise Refused("markup, emoji or link")
-    if any_day and (draft["dated"] or is_dated(draft["text"])):
+    if any_day and (draft["dated"] or is_dated(draft["text"]) or _GOOD_MORNING.search(norm(draft["text"]))):
         raise Refused("tied to a day")
     if past and past[-1].get("text", "").rstrip().endswith("?") and draft["text"].endswith("?"):
         raise Refused("two offers or questions in a row")
-    theme, articles = _words(draft["theme"]), {norm(f["article"]) for f in draft["facts"] if f["article"]}
+    theme, articles = _words(draft["theme"]) - _GENERIC, {norm(f["article"]) for f in draft["facts"] if f["article"]}
     for old in past:
-        before = _words(old.get("theme", ""))
-        same = len(theme & before) / max(1, min(len(theme), len(before)))
-        if norm(old.get("theme", "")) == norm(draft["theme"]) or same >= 0.6:
+        before = _words(old.get("theme", "")) - _GENERIC
+        shared = len(theme & before)
+        if norm(old.get("theme", "")) == norm(draft["theme"]) or shared >= 2 and shared >= 0.6 * min(len(theme), len(before)):
             raise Refused(f"theme already used: {old.get('theme')}")
         if articles & {norm(a) for a in old.get("articles", [])}:
             raise Refused(f"article already used: {old.get('theme')}")
 
 
-def check_verdict(verdict, excerpts):
-    """Every claim confirmed, each with a proof that is really in an excerpt. Raises Refused."""
+def check_verdict(verdict, excerpts, draft):
+    """Every claim confirmed, each with a proof that is really in one excerpt; at least as many as the writer declared; and
+    each number of the text inside a proof. Raises Refused."""
     claims = verdict.get("afirmacoes") if isinstance(verdict, dict) else None
     if not isinstance(claims, list):
         raise Refused("the check gave no list")
-    source = " \n ".join(norm(e) for e in excerpts)
+    sources, proofs = [f" {norm(e)} " for e in excerpts], []
     for c in claims:
         c = c if isinstance(c, dict) else {}
         name, proof = _strings(c.get("afirmacao"))[:120], norm(_strings(c.get("prova")))
         if c.get("situacao") != "confirmada":
             raise Refused(f"{c.get('situacao')}: {name}")
-        if len(proof) < 12 or proof not in source:
+        if len(proof) < 12 or not any(f" {proof} " in source for source in sources):
             raise Refused(f"proof not in the article: {name}")
-    return len(claims)
+        proofs.append(proof)
+    if len(claims) < len(draft["facts"]):
+        raise Refused(f"{len(draft['facts'])} facts declared, {len(claims)} checked")
+    loose = set(re.findall(r"\d+", draft["text"])) - set(re.findall(r"\d+", " ".join(proofs)))
+    if loose:
+        raise Refused(f"number with no proof: {', '.join(sorted(loose))}")
 
 
 class Night:
@@ -261,7 +290,7 @@ class Night:
         body = {"systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": content}]}],
                 "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 16000}}
-        resp = self._call(body, self.key, model=model)
+        resp = self._call(body, self.key, model=model, steps=CALL_STEPS)
         self._calls += 1
         rl.record_usage(resp.get("usageMetadata") or {}, self.day.isoformat(), f"{int(time.time())}-{self._calls}",
                         model=model, origin="something-new")
@@ -295,9 +324,7 @@ class Night:
                    + ("\n".join(f"- {f['claim']}" for f in draft["facts"]) or "- nenhum")
                    + "\n\n# Trechos da Wikipédia\n" + ("\n\n".join(shown) or "nenhum artigo encontrado"))
         system = (HERE / "something_new_check_prompt.md").read_text(encoding="utf-8")
-        found = check_verdict(json.loads(self.ask(CHECKER, system, content)), excerpts)
-        if draft["facts"] and not found:
-            raise Refused("the check skipped the declared facts")
+        check_verdict(json.loads(self.ask(CHECKER, system, content)), excerpts, draft)
 
     def make(self, past, any_day):
         """One item that passed every check. Raises Refused, or the error of the call."""
@@ -323,8 +350,8 @@ class Night:
             tries += 1
             try:
                 item = self.make(past, any_day=for_today)
-            except rl.LucidCallError as e:
-                refused.append(f"no answer: {str(e)[:120]}")
+            except (rl.LucidCallError, WikipediaDown) as e:
+                refused.append(f"no answer: {type(e).__name__}: {str(e)[:120]}")
                 break
             except (Refused, ValueError, KeyError, IndexError, TypeError, AttributeError, OSError) as e:
                 refused.append(f"{type(e).__name__}: {str(e)[:160]}")

@@ -182,9 +182,10 @@ def load_sku_map(path=SKU_MAP_PATH):
 
 
 # "gemini 3.8 flash text", "gemini 4 live audio", "for gemini-3.8-live"; not "flash tts" or "flash image"
-_SKU_MODEL = re.compile(r"gemini[ -](\d+(?:\.\d+)?)[ -](?:(live)\b|(flash)(?= text\b|$))")
+_SKU_MODEL = re.compile(r"gemini[ -](\d+(?:\.\d+)?)[ -](?:(live)\b|(flash|pro)(?= text\b|$))")
 _TIER = re.compile(r"\b(?:flex|batch|priority)\b ?")  # the queue, not the model
-MEASURED = ("gemini-3.8-flash",)  # flash models that the usage records cover; every Live model is covered
+# text models that the usage records cover -> their name there; every Live model is covered
+MEASURED = {"gemini-3.8-flash": "gemini-3.8-flash", "gemini-3.1-pro": "gemini-3.1-pro-preview"}
 
 
 def sku_model(line, sku_map):
@@ -195,7 +196,7 @@ def sku_model(line, sku_map):
     if found:
         model = f"gemini-{found[1]}-{found[2] or found[3]}"
         if found[2] or model in MEASURED:
-            return model
+            return MEASURED.get(model, model)
     return "unmapped"
 
 

@@ -139,16 +139,17 @@ def build_request(system, memory, user_md, skills, day, day_text):
     }
 
 
-def call_gemini(body, key, urlopen=urllib.request.urlopen, sleep=time.sleep, model=None):
+def call_gemini(body, key, urlopen=urllib.request.urlopen, sleep=time.sleep, model=None, steps=None):
     """One generation. The Flex queue (half price, best effort) goes first; the standard queue is the fallback.
 
     429/500/503 try again after the wait of the step. Any other Flex failure (no answer, a model without Flex) goes
     straight to the standard queue, where it is final. The key goes only in the header."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent" if model else URL
-    last = len(CALL_STEPS) - 1
+    steps = steps or CALL_STEPS
+    last = len(steps) - 1
     i = 0
     while True:
-        tier, timeout, wait = CALL_STEPS[i]
+        tier, timeout, wait = steps[i]
         data = json.dumps({**body, "service_tier": "flex"} if tier == "flex" else body).encode("utf-8")
         req = urllib.request.Request(url, data=data, method="POST",
                                      headers={"Content-Type": "application/json", "x-goog-api-key": key})
@@ -175,7 +176,7 @@ def call_gemini(body, key, urlopen=urllib.request.urlopen, sleep=time.sleep, mod
             sleep(wait)
             i += 1
         else:
-            i = next(n for n, step in enumerate(CALL_STEPS) if step[0] != "flex")
+            i = next(n for n, step in enumerate(steps) if step[0] != "flex")
 
 
 def response_text(resp):

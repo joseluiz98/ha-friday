@@ -1226,14 +1226,14 @@ class DeferredVolumeObserver(BaseObserver):
 
 class SomethingNewObserver(BaseObserver):
     """Follows her words to know when the person heard an item (something_new.Teller). `heard` gets the ids and cannot
-    block. First pass of each frame only."""
+    block. First pass of each frame only; nothing counts after another satellite took the conversation."""
 
-    def __init__(self, teller: sn.Teller, heard):
+    def __init__(self, teller: sn.Teller, heard, superseded):
         super().__init__()
-        self._teller, self._heard = teller, heard
+        self._teller, self._heard, self._superseded = teller, heard, superseded
 
     async def on_push_frame(self, data: FramePushed):
-        if data.first_push and isinstance(data.frame, TTSTextFrame) and data.frame.text:
+        if data.first_push and isinstance(data.frame, TTSTextFrame) and data.frame.text and not self._superseded():
             ids = self._teller.said(data.frame.text)
             if ids:
                 self._heard(ids)
@@ -2242,7 +2242,8 @@ async def bot(runner_args: RunnerArguments):
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
         idle_timeout_secs=IDLE_TIMEOUT_SECS,
         observers=[RegistroObserver(turnos, sem_resposta.respondeu if sem_resposta else None), UsageObserver(ab, sessao, arm, satelite_id if eh_satelite else None, settings_kwargs["model"]), ChamadasObserver(chamadas),
-                   SomethingNewObserver(teller, lambda ids: _manter(asyncio.create_task(_note_told(ids))))]
+                   SomethingNewObserver(teller, lambda ids: _manter(asyncio.create_task(_note_told(ids))),
+                                        lambda: takeover_session.superseded)]
                   + ([EntregaObserver(entrega.id)] if entrega else [])
                   + ([SinaisDoSatelite(avisar_pi, contador_pi)] if eh_satelite else [])
                   + ([DeferredVolumeObserver(deferred_volume, apply_deferred_volume_later)] if eh_satelite else [])

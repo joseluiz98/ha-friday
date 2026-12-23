@@ -17,6 +17,7 @@ DESCRIPTION = (
     "assunto definido. Notícias, piadas e perguntas sobre um assunto específico não vêm daqui.")
 NOT_TOLD = ("a pessoa ainda não ouviu este texto; a graça está nele completo. Só os fatos que estão nele foram "
             "conferidos")
+SPEECH_MAX = 1500  # characters after the call: longer than a whole good morning; later talk does not count
 AFTER_NOON = "o texto foi escrito para a manhã, e agora são {time}"
 EMPTY = "não há nenhum algo novo pronto agora; o próximo é preparado de madrugada"
 
@@ -31,10 +32,12 @@ def _words(text):
 
 
 def was_told(text, spoken):
-    """She said this item: at least a quarter of its longer words, and three of them, are in what she said."""
-    words = _words(text)
-    heard = len(words & _words(spoken))
-    return heard >= max(min(3, len(words)), len(words) / 4) if words else False
+    """She said this item: 40% of its longer words, and a quarter of those that come only in its second half, are in what
+    she said. The second half tells a whole item from one that the person cut at the start."""
+    parts = str(text).split()
+    words, start = _words(text), _words(" ".join(parts[:len(parts) // 2]))
+    end, said = words - start, _words(spoken)
+    return bool(words) and len(words & said) >= 0.4 * len(words) and len(end & said) >= 0.25 * len(end)
 
 
 def read(state_dir=None):
@@ -47,7 +50,7 @@ def read(state_dir=None):
         items = []
     told, offers = set(), {}
     try:
-        with open(os.path.join(folder, "events.ndjson"), encoding="utf-8") as f:
+        with open(os.path.join(folder, "events.ndjson"), encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
                     r = json.loads(line)
@@ -94,7 +97,7 @@ class Teller:
 
     def said(self, text):
         """A piece of what she says. Returns the ids that the person has now heard (note them with `note_told`)."""
-        if not self._waiting:
+        if not self._waiting or len(self._spoken) >= SPEECH_MAX:
             return []
         self._spoken += text
         heard = [i for i, t in list(self._waiting.items()) if was_told(t, self._spoken)]
@@ -107,5 +110,11 @@ class Teller:
             self._note("told", i)
 
     def _note(self, event, item_id):
-        with open(os.path.join(self._dir, "events.ndjson"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"event": event, "id": item_id, "ts": self._now().isoformat(timespec="seconds")}) + "\n")
+        line = json.dumps({"event": event, "id": item_id, "ts": self._now().isoformat(timespec="seconds")}) + "\n"
+        with open(os.path.join(self._dir, "events.ndjson"), "ab+") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":  # a write cut in the middle must not swallow this line
+                    f.write(b"\n")
+            f.write(line.encode())

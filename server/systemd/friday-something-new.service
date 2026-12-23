@@ -5,5 +5,5 @@ Description=F.R.I.D.A.Y. - something new for the good morning (cataloger)
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /opt/friday/cataloger/something_new.py
-# the code stops starting new texts after 5400 s; the last one can still wait for Google's queue
+# the code starts no new text after 4500 s, and one text takes 3700 s at most (CALL_STEPS)
 TimeoutStartSec=9000

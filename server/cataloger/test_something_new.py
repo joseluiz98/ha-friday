@@ -43,7 +43,7 @@ class Base(unittest.TestCase):
     def night(self, answers, day=DAY, **kw):
         self.calls = []
 
-        def call(body, key, model=None):
+        def call(body, key, model=None, steps=None):
             self.calls.append((model, body["contents"][0]["parts"][0]["text"]))
             a = answers.pop(0) if isinstance(answers, list) else answers(model, len(self.calls))
             if isinstance(a, Exception):
@@ -94,6 +94,20 @@ class TestForm(unittest.TestCase):
         self.assertIn("theme", self.refused(draft(), [{"theme": "O cocô em cubo do vombate"}]))
         self.assertIn("article", self.refused(draft(), [{"theme": "bichos quadrados", "articles": ["vombate"]}]))
 
+    def test_the_kind_of_theme_can_come_back(self):
+        for new, old in (("origem da palavra sabotagem", "origem da palavra salário"), ("o cheiro do café", "Dia do café"),
+                         ("sono das girafas", "sono das lontras")):
+            sn.check_form(sn.parse_draft(json.dumps(draft(theme=new))), [{"theme": old}], False)
+
+    def test_what_is_a_date(self):
+        for text in ("Hoje tem festa", "sua quinta-feira", "neste sábado", "em maio", "no dia 25", "neste inverno", "é Natal",
+                     "Bom Dia do Mágico", "25 de março"):
+            self.assertTrue(sn.is_dated(text), text)
+        for text in ("Rio de Janeiro", "pela segunda vez", "um marco da ciência", "cidade natal", "hoje em dia", "a quinta parte",
+                     "Bom dia com café"):
+            self.assertFalse(sn.is_dated(text), text)
+        self.assertEqual(self.refused(draft(text="Bom dia com vombate" + FILL), any_day=True), "tied to a day")
+
     def test_two_questions_in_a_row(self):
         q = draft(text="Quer saber do vombate" + FILL + "?")
         self.assertIn("in a row", self.refused(q, [{"theme": "sal", "text": "Quer música?"}]))
@@ -102,13 +116,27 @@ class TestForm(unittest.TestCase):
 
 class TestVerdict(unittest.TestCase):
     def test_confirmed_with_a_real_proof(self):
-        self.assertEqual(sn.check_verdict(verdict(), [ARTICLE]), 1)
+        sn.check_verdict(verdict(), [ARTICLE], self.DRAFT)
+
+    DRAFT = {"text": "fezes em cubo", "facts": [{"claim": "a", "article": "b"}]}
+
+    def test_each_declared_fact_and_each_number_needs_a_proof(self):
+        two = dict(self.DRAFT, facts=self.DRAFT["facts"] * 2)
+        number = dict(self.DRAFT, text="O vombate faz 100 cubos")
+        for d, v in ((two, verdict()), (number, verdict()), (dict(number, facts=[]), verdict(n=0))):
+            with self.assertRaises(sn.Refused):
+                sn.check_verdict(v, [ARTICLE], d)
+        sn.check_verdict(verdict(proof="faz 100 cubos por dia"), ["Ele faz 100 cubos por dia."], number)
+
+    def test_a_proof_does_not_end_in_the_middle_of_a_word_or_number(self):
+        with self.assertRaises(sn.Refused):
+            sn.check_verdict(verdict(proof="A lontra dorme 2"), ["A lontra dorme 20 horas."], self.DRAFT)
 
     def test_everything_else_is_refused(self):
         for v in (verdict("contrariada"), verdict("ausente", ""), verdict(proof="Vombates fazem cubos perfeitos todo dia"),
                   verdict(proof="cubo"), {}, [], {"afirmacoes": [None]}):
             with self.assertRaises(sn.Refused):
-                sn.check_verdict(v, [ARTICLE])
+                sn.check_verdict(v, [ARTICLE], self.DRAFT)
 
 
 class TestNight(Base):
@@ -189,6 +217,23 @@ class TestNight(Base):
         for _ in range(3):
             sn.append_event({"event": "offered", "id": i["id"]}, self.dir)
         self.assertNotIn(i, sn.usable(sn.read_stock(self.dir), sn.read_events(self.dir), DAY))
+
+    def test_wikipedia_down_stops_the_night(self):
+        n = self.night(self.good())
+        n.wiki = sn.Wikipedia(lambda req, timeout=None: (_ for _ in ()).throw(OSError("net")), lambda s: None)
+        self.assertEqual(n.run()[:2], (0, 1))
+
+    def test_a_cut_write_does_not_stop_the_feature_nor_swallow_the_next_line(self):
+        (self.dir / "events.ndjson").write_bytes('{"event": "maç'.encode()[:-1])
+        sn.append_event({"event": "told", "id": "a"}, self.dir)
+        self.assertEqual([e["id"] for e in sn.read_events(self.dir)], ["a"])
+        self.assertEqual(self.night(self.good()).run()[0], 3)
+
+    def test_one_text_fits_between_the_last_start_and_the_limit_of_the_unit(self):
+        one_call = sum(t + w for _, t, w in sn.CALL_STEPS)
+        unit = (Path(sn.__file__).parents[1] / "systemd" / "friday-something-new.service").read_text()
+        limit = int(unit.split("TimeoutStartSec=")[1].split()[0])
+        self.assertLess(sn.DEADLINE_S + 3 * one_call + 600, limit)
 
     def test_a_broken_stock_starts_again(self):
         (self.dir / "stock.json").write_text("{")

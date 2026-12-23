@@ -1,8 +1,10 @@
 """cd voice_gateway && python3 -m unittest -q test_something_new"""
 import ast
+import asyncio
 import json
 import os
 import tempfile
+import textwrap
 import unittest
 from datetime import datetime
 
@@ -87,11 +89,44 @@ class TestTeller(Base):
         self.assertEqual(t.said("Bom dia! Hoje o tempo fica nublado, com máxima de 32 graus e chuva à tarde."), [])
         self.assertEqual(self.teller().give()["algo_novo"], TEXT)  # not told: still there
         heard = []
-        for word in "Bom dia com geometria! O vombate, marsupial australiano, faz fezes em formato de cubo.".split():
+        for word in ("Bom dia com geometria! O vombate, marsupial australiano, faz fezes em formato de cubo. "
+                     "Se ele é estruturado assim, a sua quinta vai ser impecável.").split():
             heard += t.said(word + " ")
         self.assertEqual(heard, ["a"])
         t.note_told(heard)
         self.assertEqual(self.teller().give(), {"erro": sn.EMPTY})
+
+    def test_cut_at_the_start_or_talk_about_something_else_is_not_told(self):
+        for said in ("Sabe aquele aroma de terra molhada", "Tempo quente, com temporal à tarde; a terra ainda está molhada.",
+                     "Sabe aquele aroma de terra molhada quando o temporal bate"):
+            self.assertFalse(sn.was_told(SPARE, said), said)
+        self.assertTrue(sn.was_told(SPARE, "Aquele aroma de terra molhada, quando o temporal bate na calçada, tem nome: petricor!"))
+
+    def test_only_the_speech_right_after_the_call_counts(self):
+        self.stock(item("a"))
+        t = self.teller()
+        t.said(SPARE)
+        t.give()
+        self.assertEqual(t.said("outra conversa " * 100), [])
+        self.assertEqual(t.said(SPARE), [])
+
+    def test_words_from_before_the_second_item_do_not_count_for_it(self):
+        self.stock(item("a", text=TEXT), item("b"))
+        t = self.teller()
+        t.give()
+        t.said(SPARE)
+        t.give()
+        self.assertEqual(t.said("Pois é."), [])
+
+    def test_a_cut_write_does_not_stop_the_feature(self):
+        self.stock(item("a"), item("b"))
+        with open(os.path.join(self.dir, "events.ndjson"), "wb") as f:
+            f.write(b'{"event": "told\xc3')
+        t = self.teller()
+        t.give()
+        t.note_told(["a"])
+        self.assertEqual(self.events_after(), ("told", "a"))
+        self.assertEqual(sn.read(self.dir)[1:], ({"a"}, {"a": 1}))
 
     def test_a_broken_line_of_events_does_not_hide_the_others(self):
         self.stock(item("a"), item("b"))
@@ -102,7 +137,7 @@ class TestTeller(Base):
         self.assertEqual(self.events_after(), ("offered", "b"))
 
     def events_after(self):
-        with open(os.path.join(self.dir, "events.ndjson"), encoding="utf-8") as f:
+        with open(os.path.join(self.dir, "events.ndjson"), encoding="utf-8", errors="replace") as f:
             r = json.loads(f.read().splitlines()[-1])
         return r["event"], r["id"]
 
@@ -127,6 +162,38 @@ class TestTextsAndWiring(unittest.TestCase):
                            {"tool": vs.VOLUME_TOOL, "args": {"numero": 6}}]}
         plan = vs.run_plan(skill, {sn.TOOL})
         self.assertEqual([(p["run"], p["when"]) for p in plan], [(True, "now"), (True, "now"), (True, "after_reply")])
+
+    def test_the_observer_notes_what_was_heard_and_nothing_after_a_takeover(self):
+        text = self.source()
+        i = text.index("class SomethingNewObserver")
+        code = text[i:text.index("\nclass ", i + 1)]
+
+        class Frame:
+            text = SPARE
+        space = {"BaseObserver": object, "TTSTextFrame": Frame, "FramePushed": object, "sn": sn}
+        exec(compile(code, "bot", "exec"), space)
+
+        class FakeTeller:
+            def said(self, t): return ["a"] if t == SPARE else []
+        push = lambda first=True, frame=None: type("D", (), {"first_push": first, "frame": frame or Frame()})()
+        for superseded, data, expected in ((False, push(), [["a"]]), (True, push(), []), (False, push(False), []),
+                                           (False, push(frame=object()), [])):
+            got = []
+            asyncio.run(space["SomethingNewObserver"](FakeTeller(), got.append, lambda s=superseded: s).on_push_frame(data))
+            self.assertEqual(got, expected)
+
+    def test_the_step_of_a_routine(self):
+        text = self.source()
+        i = text.index("        async def call_mcp(step):")
+        code = textwrap.dedent(text[i:text.index("        async def set_volume(args):", i)])
+        for superseded, answer, expected in ((False, {"algo_novo": "x"}, True), (False, {"erro": "y"}, False), (True, None, False)):
+            async def something_new(a=answer):
+                self.assertFalse(superseded, "a conversation that another satellite took must not use an item")
+                return a
+            space = {"sn": sn, "json": json, "mcp": None, "something_new": something_new,
+                     "takeover_session": type("T", (), {"superseded": superseded}), "to": type("X", (), {"NOT_RUN_TEXT": "n"})}
+            exec(compile(code, "bot", "exec"), space)
+            self.assertEqual(asyncio.run(space["call_mcp"]({"tool": sn.TOOL, "args": {}}))[0], expected)
 
     def test_wiring(self):
         text = self.source()

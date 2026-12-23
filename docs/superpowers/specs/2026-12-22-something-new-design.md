@@ -29,9 +29,10 @@ Not in scope: news, a theme on request, a text for one person, a new setting or 
 2. Check: `gemini-3.8-flash` compares each fact with Wikipedia in Portuguese and in English. The code then looks for the quoted proof in the article.
    Reason: 2 of the 14 test texts had a fact that Wikipedia did not confirm.
 3. The night leaves one text for the day and two more. A text with a date is lost after its day.
-4. An item is told only when her own words show it. The voice gateway compares what she said with the text.
-5. Two texts in a row never end with a question. Reason: the writer ended 6 of 7 test texts with an offer.
-6. No new setting and no new entity.
+4. The taught rule "greet with a daily curiosity" left the rules file on 22/12 (owner). The routine step replaces it.
+5. An item is told only when her own words show it. The voice gateway compares what she said with the text.
+6. Two texts in a row never end with a question. Reason: the writer ended 6 of 7 test texts with an offer.
+7. No new setting and no new entity.
 
 ## Parts
 

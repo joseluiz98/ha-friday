@@ -26,17 +26,19 @@ Spec: `docs/superpowers/specs/2026-12-22-something-new-design.md`.
 - If the writer does not answer, `gemini-3.8-flash` writes that night.
 - With 5 free items that nobody heard, no item for the day is written. Reason: cost.
 - One night writes 8 texts at most. This limit was chosen, not measured.
+- If Google or Wikipedia does not answer, the night stops. The stock of the day before stays.
 
 ## 2. The checks
 
 **Done.** A text goes into the stock only if it passes all the checks.
 
 1. The code checks the length (20 to 70 words), and refuses links, emoji and markup.
-2. The code refuses a theme or an article that was used before.
+2. The code refuses a theme or an article of the last 180 items.
 3. The code refuses a question at the end if the item before it also ends with one.
 4. The VM reads the Wikipedia article of each fact, in Portuguese and in English.
 5. The checker lists each fact of the text, with the sentence that proves it.
 6. The code looks for that sentence in the article. If it is not there, the text is refused.
+7. Each fact that the writer declared, and each number of the text in digits, needs its proof.
 
 Reason for the checks: in the test of 22/12, 2 of 14 texts had a fact that Wikipedia did not confirm.
 
@@ -58,12 +60,15 @@ Limits:
 
 ## 4. No repetition
 
-**Done.** An item is told only when her words show it. At least a quarter of its longer words must be in her speech.
+**Done.** An item is told only when her words show it, in the 1500 characters that she says after the call.
 
+- At least 40% of its longer words must be in her speech.
+- A quarter of the words that come only in its second half must also be there. Reason: a person can cut her at the start.
 - Reason: a call of the tool does not prove that the person heard the text.
 - An item that she gave and did not say stays in the stock.
-- An item that was given 3 times and never recognised leaves the stock.
-- The quarter and the 3 times were chosen, not measured.
+- An item that was given 3 times and never recognised leaves the stock. Its theme does not come back.
+- These limits were chosen, not measured.
+- Her text can run ahead of the sound. If a person cuts her near the end, the item can count as told.
 
 ## 5. Logs
 
