@@ -38,7 +38,7 @@ nice -n 19 python3 -m unittest -q test_satelite_ligacao.TestXvf3800Trava test_sa
 cd /config/dev/ha-friday-wt-doa/satellite/program && ls test_*.py | sed "s/.py$//" | nice -n 19 xargs -P 2 -I{} sh -c 'timeout 400 python3 -m unittest -q {} >"$TMPDIR/doa-{}.log" 2>&1 || echo "FAILED {}"'; echo end
 ```
 
-Set `TMPDIR` to a new folder first (`export TMPDIR=$(mktemp -d /root/.claude/jobs/61bbeef6/tmp/t.XXXX)`) and remove it at the end.
+Set `TMPDIR` to a temporary folder first and remove it at the end.
 
 Copy to the VM (voice gateway tests only):
 

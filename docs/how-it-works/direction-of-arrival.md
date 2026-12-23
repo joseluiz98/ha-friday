@@ -57,6 +57,7 @@ Limits:
 
 - A loud TV during the word can give readings that agree on the TV. Then the lock goes to the TV.
 - The free beam is sensitive by design. It also catches noise.
+- Two readings are enough for a lock, also when one of them is very weak.
 - Replay of the same 99 wake words, with the logs at about 6 polls a second. With a minimum of 1 reading, the new rule decides 90 of them.
   The code needs a minimum of 2. With the minimum of 2, the same logs give 48 of 99.
 - The rate at 12.5 polls a second is not measured. A model with a uniform burst estimates about 79%. The spec's estimate was 80–90%.
@@ -75,6 +76,7 @@ Limits:
 - In two-beam mode the "Beam lock" switch has no effect ([settings](../satellite-settings.md#two-beam-listening-two_beam_listening-and-six-related-keys)).
 - A wrong lock in two-beam mode stays until a confirmed turn from another place releases it (§5).
   It also ends at the 90 s ceiling, or when the conversation ends.
+- If a write of the release fails, the satellite remembers it. When the conversation closes, it writes the release registers again. A new lock clears this memory.
 - With the TV on, TV speech entered follow-up turns in 40% of unlocked conversations with too few readings (19 of 47). It entered in 16% of locked conversations (4 of 25).
 - Source: VoiceAnchor actions, MK2, 06/12 to 22/12, p = 0.04. This is not a controlled test: locked conversations can be easier.
 
@@ -180,13 +182,14 @@ quiet room, TV, move, late verdict, USB failure and each wake word. All 32 pass.
 
 Poll list (`poll_log`):
 
-- `poll_log` of `wake_direction` holds the polls of the last 1.5 s before the lock attempt. The word window (§1) is between the two values of `window_ms`.
+- `poll_log` of `wake_direction` holds the polls of the last 1.5 s before the lock attempt. This is about 18 polls.
+  The word window (§1) is between the two values of `window_ms`. It is about 9 of these polls.
 - `poll_log` of a `two_beam_reaim` holds the polls of the last 1.5 s before the word that cut her answer.
   The list ends when the program handles the word.
 - Each poll is `[ms, deg, energy]`. `ms` is the time from the end of the list (0 or negative). For `wake_direction`, that is the lock attempt. For `two_beam_reaim`, it is when the program handles the word. For `turn_direction`, it is the judgment. `deg` is the free-beam direction. `energy` is the free-beam speech energy.
 - A poll with energy 0 is listed. It is not a reading.
 - `deg` is `null` if the board gave no direction. `energy` has 3 significant digits.
-- The list has about 9 polls for the word window. It holds numbers only, no audio.
+- The list holds numbers only, no audio.
 - `free_mean_deg` is the energy-weighted circular mean of all readings of the window. It is `null` with no reading.
 - In `two_beam_reaim`, `polls` is 0 for a wake word.
 
@@ -200,17 +203,30 @@ Summary of a conversation with no lock (`pi_unlocked`, 17/12):
 1. **Beam lock, re-aim and TV sector built again from the literature.** Deferred (owner, 17/12).
    The proposal, the lock on θL (branch `feat/doa-lock-fallback`) and the open points are in
    [evolution/doa-beam-lock-rebuild.md](../evolution/doa-beam-lock-rebuild.md).
-2. **Alpha test of the word window and the release on the MK2, 10 days.** Not run. Criteria:
-   - Movement, TV off and TV on. The owner starts in one place and goes on from two other places. With the TV off, `turn_direction` gives `moved` after a turn of 3 s or more in 4 of 6 moves or more. She answers each turn.
-   - Lock in 75% or more of the wake words (`wake_direction.locked_deg`).
-   - TV speech in follow-up turns of TV-on conversations: 25% or less (before: 40% unlocked, 16% locked).
-   - Conversations that get an answer: 88% or more (before: 91% unlocked, 81% locked, 04/12 to 17/12).
-   - `captura_taxa` 0.98 or more, and no new USB error.
-   - False releases (`moved` on a caller who did not move): 10% or less.
-   - Live test, owner in the room, TV on: 15 calls from three places. The ring points to the correct side in 11 of 15 or more.
+2. **Alpha test of the word window and the release on the MK2, 10 days.** Not run.
+   Revised on 22/12 after the final review. The owner confirms it with the pull request. Criteria:
+   1. Lock in 75% or more of the wake words (`wake_direction.locked_deg`).
+   2. TV speech in follow-up turns of TV-on conversations: 25% or less (before: 40% unlocked, 16% locked).
+      This needs 40 or more TV-on conversations.
+   3. 88% or more of the conversations of a wake word have a real request.
+      A real request is a turn with a prompt of 8 or more characters that VoiceAnchor did not drop.
+      Before: 91% unlocked, 81% locked (04/12 to 17/12).
+   4. `captura_taxa` 0.98 or more, and no new USB error.
+   5. Live test, owner in the room, TV on: 15 calls from three places. It has no limit. Report right, wrong and no decision for the ring.
+      The only known result on known positions: 14 right, 8 wrong, 10 with no decision, at 2 polls a second.
+   6. Movement, TV off and TV on. The owner starts in one place and goes on from two other places.
+      With the TV off, `turn_direction` gives `moved` after a turn of 3 s or more in 4 of 6 moves or more. She answers each turn.
+   7. False releases (`moved` on a caller who did not move): 10% or less. This needs 30 or more confirmed turns.
+   8. No new learned voice (`voz_N`) comes from the TV in the 10 days.
 
-   Stop rule: false releases fail → take the release out and keep the rest.
-   Answers or capture fail → roll back.
-   TV speech in follow-ups fails alone → the lock did not help; keep the direction for θL and tell the owner.
+   Stop rule:
+
+   - Item 1 fails → accept one reading in the word window, and measure again.
+   - Item 2 has fewer than 40 conversations → the alpha continues.
+     Item 2 fails alone → the lock did not help. Keep the direction for θL and tell the owner.
+   - Item 3 is under 88% → label the conversations with no request and compare locked with unlocked. The owner decides.
+     It is not an automatic rollback, because the old difference was not controlled.
+   - Item 4 fails → roll back.
+   - Item 6 or item 7 fails → take the release out and keep the rest.
 3. **Ideas kept out of this work.** Two fixed beams at idle, and the re-aim on a confirmed voice, are not built.
    See [evolution/doa-beam-lock-rebuild.md](../evolution/doa-beam-lock-rebuild.md).

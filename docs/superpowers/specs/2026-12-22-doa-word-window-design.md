@@ -121,7 +121,7 @@ It gets about three times more samples, so the first days can move θL and send 
 |---|---|---|---|
 | Polling | Measured on the MK2 with the program running (F11) | USB contention | The reads are bounded (300 ms). A failed read is silence. The capture-rate watch already exists |
 | Word window | The energy is there (F1), and the direction is real where today gives nothing (F4) | A loud TV during the word | Readings that disagree give no lock. If they agree on the TV, the beam still covers 45° to each side (F5) |
-| More locks | Less TV in follow-ups (F6), no loss of speech start (F8) | F6 is selection and not cause | The alpha shows no gain. The lock costs nothing measured. The code stays or goes by the stop rule |
+| More locks | Less TV in follow-ups (F6), no loss of speech start (F8) | F6 is selection and not cause. Locked conversations also had fewer real requests (81 % against 91 %, 04/12 to 17/12, not controlled: the review of 17/12 calls it confounded) | The alpha shows no gain, or fewer requests. The code stays or goes by the stop rule |
 | No blind re-aim | It pointed at the TV about half of the time (F9) | - | - |
 | Release on a confirmed voice | It looks at the direction only while a known voice speaks. A move is rare: 1 of 10 measurable conversations of 15 s or more moved more than 45° (26/11–01/12) | A loud TV gives the direction during the speech of the caller | The lock ends. The conversation goes on with no lock, as most do today |
 | θL with more samples | One rule for the lock and for the learning | The fixed sound at 225–245° enters the samples | The learning counts only wakes that a caller turn follows, as today |
@@ -139,17 +139,27 @@ Before the merge (free, on the desk):
 
 Promotion gate (alpha on the MK2, 10 days):
 
-1. Lock in 75 % or more of the wakes. Look at `wake_direction.locked_deg`.
-2. TV speech in the follow-ups of TV-on conversations: 25 % or less (before: 40 % unlocked, 16 % locked).
-3. Real requests do not fall: 88 % or more of the conversations of a wake word (before: 91 % unlocked, 81 % locked, 04/12–17/12).
-4. `captura_taxa` 0.98 or more and no new USB error.
-5. Live, TV on: the owner calls 5 times from the left side of the sofa, 5 from the right side and 5 from the door. The ring points to the correct side in 11 of 15 or more.
+Revised on 22/12 after the final review. The owner confirms it with the pull request.
 
+1. Lock in 75 % or more of the wakes. Look at `wake_direction.locked_deg`.
+2. TV speech in the follow-ups of TV-on conversations: 25 % or less (before: 40 % unlocked, 16 % locked). This item needs 40 or more TV-on conversations.
+3. Real requests: 88 % or more of the conversations of a wake word have a turn with a prompt of 8 or more characters that VoiceAnchor did not drop (before: 91 % unlocked, 81 % locked, 04/12–17/12).
+4. `captura_taxa` 0.98 or more and no new USB error.
+5. Live, TV on: the owner calls 5 times from the left side of the sofa, 5 from the right side and 5 from the door. This is a measurement with no limit:
+   report right, wrong and no decision for the ring. The only known result on known positions is 14 right, 8 wrong and 10 with no decision, at 2 polls a second.
 6. Movement, TV off and TV on: the owner starts on the sofa and goes on from the door and from the corridor. `turn_direction` gives `moved` after a turn of
    3 s or more in 4 of 6 moves or more with the TV off. The assistant answers each turn.
-7. False releases: `moved` in 10 % or less of the confirmed turns of callers who did not move (sofa, TV on, item 5).
+7. False releases: `moved` in 10 % or less of the confirmed turns of callers who did not move (sofa, TV on, item 5). This item needs 30 or more confirmed turns.
+8. No new learned voice (`voz_N`) comes from the TV in the 10 days.
 
-Stop rule: item 7 fails → take the release out and keep the rest. Item 3 or item 4 fails → roll back. Item 2 fails alone → the lock did not help. Keep the direction for θL and tell the owner.
+Stop rule:
+
+- Item 1 fails → accept one reading in the word window (the fallback of part 1), and measure again.
+- Item 2 has fewer than 40 TV-on conversations → the alpha goes on. Item 2 fails alone → the lock did not help. Keep the direction for θL and tell the owner.
+- Item 3 is under 88 % → label the conversations with no request, compare locked with unlocked, and the owner decides. It is not an automatic rollback, because the old difference was not controlled.
+- Item 4 fails → roll back.
+- Item 6 fails → take the release out and keep the rest.
+- Item 7 fails → take the release out and keep the rest.
 
 ## Out of this work, with the reason
 

@@ -11,4 +11,4 @@ Raw research and the first notes on the wake direction window and the release on
 
 The result for the current code is in [docs/how-it-works/direction-of-arrival.md](../../how-it-works/direction-of-arrival.md).
 
-The 99 wake words are a test fixture with invented times (`satellite/program/fixtures/wake_polls.json`). The replay scripts of 22/12 are not in this repository. Derived numbers are on the VM in `/srv/nobackup/tmp-cache/doa/20261222/` (no audio, no transcripts).
+The 99 wake words are a test fixture with invented times (`satellite/program/fixtures/wake_polls.json`). The replay scripts of 22/12 are not in this repository. Derived numbers are on the VM (no audio, no transcripts).

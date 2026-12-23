@@ -208,6 +208,18 @@ Without it, the gate drops a follow-up turn that matches no profile.
 
 Rules for the first turn: a turn that is not in a quiet room never makes an anchor. A TV that starts after "Friday" shows in the report of that turn. The turn is then not a source.
 
+The floor during a beam lock (**Done** in the code, branch `docs/doa-word-window`, not in a release; only the MK2 locks a beam):
+
+- The satellite measures the floor on channel 1. A beam lock puts channel 1 on the fixed beam, which is about 10 dB lower.
+- During a lock and for 30 s after it, the floor is the higher of these: the floor before the lock, the floor now.
+- If there is no floor before the lock, or no floor now, there is no floor in that time. The room is then not quiet.
+- The same floor controls the quiet-room gain and the whisper rule on the satellite.
+- Reason: a TV room can look quiet after some seconds of a lock.
+  Measured on the MK2 (19/12 to 22/12). The floor at a wake word was compared with the floor at the next one.
+  The next wake word came 25 s or less after the end of the conversation.
+  In 9 conversations locked for 8 s or more, the median change was -7.6 dB. In 5 of them the floor went from above -50 dBFS to below it.
+  In 23 conversations with no lock or a shorter one, the median change was -0.3 dB.
+
 The anchor comes from the first turn of the conversation. The wake word alone never makes one.
 
 - A person with only the anchor (step 5) keeps the conversation going. The turns are answered as before.
