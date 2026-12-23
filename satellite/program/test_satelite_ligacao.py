@@ -2683,6 +2683,60 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertEqual(self.link.escritas, [])
 
 
+    async def test_a_close_that_fails_again_is_not_retried_at_each_tick(self):
+        s = self._satelite()
+        s.cfg["two_beam_listening"] = False
+        self._imprimindo(lambda: (s.evento("palavra", dict(self.PALAVRA)), s.evento("conectou")))
+        self.assertTrue(s.doa_trava.travado)
+        escritas = []
+        with mock.patch.object(self.link, "write", side_effect=lambda n, v: escritas.append(n) or False):
+            self._imprimindo(lambda: s._agir("fim_da_resposta", None))
+            self._imprimindo(lambda: s.evento("botao", "vermelho"))  # the close: the retry fails too
+            self.assertEqual(s.maestro.estado, "parada")
+            self.assertTrue(s.doa_trava.soltura_pendente)
+            escritas.clear()
+            linhas = []
+            with mock.patch.object(s.doa_trava, "_log", linhas.append):
+                self._imprimindo(lambda: [s.evento("tique") for _ in range(5)])
+        self.assertNotIn("AUDIO_MGR_OP_L", escritas)
+        self.assertEqual(linhas, [])
+
+    async def test_the_idle_routing_ends_a_failed_release_so_the_listen_beam_stays(self):
+        s = self._satelite()
+        placa, falhar = {}, set()  # the fake board keeps OP_L; a register in `falhar` fails one time
+
+        def write(nome, valores):
+            self.link.escritas.append((nome, list(valores)))
+            if nome in falhar:
+                falhar.discard(nome)
+                return False
+            placa[nome] = list(valores)
+            return True
+
+        for patch in (mock.patch.object(self.link, "write", write), mock.patch.object(self.link, "read", placa.get),
+                      mock.patch.object(fs.ouvinte_mod, "Ouvinte"),
+                      mock.patch.object(fs.Satelite, "_duracao_wav", staticmethod(lambda c: 0.02))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        s.feixe.aprendeu({"theta_deg": 120.0, "samples": 20}, time.time())
+        s._ultimo_aprender = fs.time.monotonic()
+        self._imprimindo(lambda: (s.evento("palavra", dict(self.PALAVRA)), s.evento("conectou")))
+        self.assertTrue(s.doa_trava.travado)
+        falhar.update({"AEC_FIXEDBEAMSONOFF", "AUDIO_MGR_OP_L"})  # the release at the close
+        self._imprimindo(lambda: s.evento("botao", "vermelho"))
+        self.assertEqual((s.maestro.estado, falhar, s._roteado), ("parada", set(), 120.0))
+        self.assertEqual(placa["AUDIO_MGR_OP_L"], [6, 0])  # the idle routing wrote the board
+        self.link.escritas.clear()
+        os.makedirs(fs.ANUNCIOS, exist_ok=True)
+        _wav(os.path.join(fs.ANUNCIOS, "abcd1234.wav"))
+        self._imprimindo(lambda: s.anuncio("abcd1234"))
+        self.assertEqual(s.maestro.estado, "anuncio")
+        await s._anuncio_tarefa
+        self.assertEqual(s.maestro.estado, "parada")
+        self.assertEqual([n for n, _ in self.link.escritas if n.startswith(("AEC_FIXEDBEAMS", "AUDIO_MGR_OP"))], [])
+        self.assertEqual(placa["AEC_FIXEDBEAMSONOFF"], [1])
+
+
 class TestQuietRoom(TestXvf3800):
     """spec 2026-12-08 §6: gain for the end-of-speech detector in a quiet room, whisper only there."""
     PALAVRA = TestDoisFeixesLigacao.PALAVRA

@@ -216,6 +216,7 @@ class TestFailedRelease(unittest.TestCase):
         link, _, t = self._release_that_fails({"AUDIO_MGR_OP_L"})
         link.failing = frozenset()
         self.assertTrue(t.travar(rad(30)))
+        self.assertFalse(t.soltura_pendente)
         self.assertTrue(t.soltar())
         link.escritas.clear()
         self.assertTrue(t.soltar())

@@ -1774,6 +1774,8 @@ class Satelite:
         if not ok and self._roteio_ok:  # uma linha por falha (não a cada retentativa)
             print(json.dumps({"listen_routing": "falhou", "theta_deg": alvo}), flush=True)
         self._roteado, self._roteio_ok = alvo, bool(ok)
+        if ok and self.doa_trava is not None:  # o ocioso escreveu os registradores da soltura
+            self.doa_trava.soltura_pendente = False
         if not ok:
             self._roteio_retry_em = agora + 10.0
 
