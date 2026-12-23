@@ -1,7 +1,7 @@
 # System OTA (sOTA)
 
-Status: design approved by the owner in conversation (23/12/2026). This document waits for the owner's review. Marks:
-**[owner]** = decided by the owner (22/12 and 23/12). **[call]** = proposed by the designer, with the reason.
+Status: approved by the owner (23/12/2026), with the small interface of §13 and the `Go back` button. Marks:
+**[owner]** = decided by the owner. **[call]** = proposed by the designer, with the reason.
 
 ## 1. Intent
 
@@ -151,7 +151,9 @@ failure on the server does not hold the satellite parts of the same number, and 
 
 - **Stop the promotion.** The OTA has a switch that stops the promotion of a version in alpha. A set in proof gets the
   same control. It is for a fault that no check sees, for example "she hears worse". **[call: the OTA has it]**
-- **Go back by hand.** Open question (§19).
+- **Go back by hand.** Each target has a `Go back` button on the page (§13). It installs the previous set again. The
+  set that went back stays held for all, until a newer one exists. It is for a fault that shows only after the
+  promotion. **[owner]**
 
 ## 6. Tests on the VM
 
@@ -205,9 +207,8 @@ time + the installed versions are the versions of the set. Time limit: 3 min aft
 - The satellite gets the files from the VM on the OTA port, with its own token. The routes are new: update protocol v1
   does not change. The set carries a sha256 for each file.
 - **Way back:** before the change, the files of the installed versions are already on the card. The satellite can go
-  back without a network. When the VM cannot find the file of an installed version, the satellite makes it from the
-  installed files (`dpkg-repack`). When this fails too, the package is held: nothing installs by itself without a way
-  back. **[call]** Stage 1 must prove `dpkg-repack` on a Pi.
+  back without a network. The satellite makes them from the installed files (`dpkg-repack`). When this fails too, the
+  package is held: nothing installs by itself without a way back. **[call]** Stage 1 must prove `dpkg-repack` on a Pi.
 - Configuration files changed by us or by the owner stay.
 - A set that changes a base library or `systemd` ends with a reboot. Other sets restart only our programs.
 - The timers of `apt` on the satellite stop. Only the System OTA installs by itself.
@@ -336,10 +337,36 @@ Without a kernel there is no light.
 | Cannot work | unavailable or error | red | yes, urgent |
 | Held for 14 days, blocked by another item, new Debian, no alpha with a severe flaw | notice | normal | yes, once for each case |
 
-- Each satellite and the server get one `update` entity named `System`, beside the existing `Software`.
-- **What changed**, for each version: old and new version of each item, security or normal, what waits and until when,
-  what is held and why.
-- **History** for each target: dates, parts, result.
+### 13.1 Where it is in Home Assistant **[owner: small interface]**
+
+Five entities, and no more:
+
+- `System` (`update`) on each satellite and on the server, beside `Software`.
+- `Board firmware` (`update`) on a satellite with the XVF3800.
+- `System OTA status` (`sensor`) on the server: the worst situation of all targets.
+
+Everything else is on one page in the sidebar, for administrators only, as the voice clip label page:
+
+- each target: channel, installed set, proof time, held parts, `Go back`;
+- the newest set: what changes (old and new version, security or normal), what waits and until when, what is held or
+  blocked and why, `Promote`, `Stop the promotion`;
+- history of each target: dates, parts, result;
+- items that nobody declared, items installed by hand, required items that are missing.
+
+`Go back` and `Promote` ask for a confirmation. An automation of Home Assistant cannot use what is only on the page. If
+the owner needs one, that item becomes an entity.
+
+### 13.2 Language **[owner]**
+
+The page is born in English and Brazilian Portuguese. It uses the language of the person who looks at it, and English
+for any other language. Home Assistant does not translate the sidebar title of a custom integration for each person, so
+the title uses the language of the Home Assistant system. The existing label page gets the same treatment, title
+included.
+
+The look of the page goes through the `frontend-design` skill.
+
+### 13.3 Notices and record
+
 - Telegram uses the hours of the OTA (07:30 to 22:00) and the **room**, not the device name. Urgent messages ignore the
   hours.
 - She does not speak about it.
@@ -409,9 +436,3 @@ when a setting changes its meaning.
 - How the independent light program reaches each board.
 - How the image of a set is named. Today `server_install.py` reads the installed release from the tag of the image.
 - What to reuse from `ota/` in both agents. The times of §8 and §12, inside the intent above.
-
-## 19. Open question for the owner
-
-**Go back by hand.** The OTA has no button in HA for this. Proposal: a `Go back` button for each target. It installs
-the previous set again and holds the set that went back, for all, until a newer one exists. Reason: some faults pass
-each check ("she hears worse"), and after the promotion the switch of §5.4 is too late.
