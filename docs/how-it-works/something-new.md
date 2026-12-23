@@ -23,7 +23,7 @@ Spec: `docs/superpowers/specs/2026-12-22-something-new-design.md`.
 
 - The theme is free. The date is a possible theme, not an obligation (owner, 22/12).
 - The writer gets the last 60 themes and the last 5 texts. It must not use them again.
-- If the writer does not answer, `gemini-3.8-flash` writes that night.
+- If the writer does not answer, or gives no text, `gemini-3.8-flash` writes that night.
 - With 5 free items that nobody heard, no item for the day is written. Reason: cost.
 - One night writes 8 texts at most. This limit was chosen, not measured.
 - If Google or Wikipedia does not answer, the night stops. The stock of the day before stays.
@@ -34,7 +34,7 @@ Spec: `docs/superpowers/specs/2026-12-22-something-new-design.md`.
 
 1. The code checks the length (20 to 70 words), and refuses links, emoji and markup.
 2. The code refuses a theme or an article of the last 180 items.
-3. The code refuses a question at the end if the item before it also ends with one.
+3. The code refuses a question at the end if the item written before it also ends with one.
 4. The VM reads the Wikipedia article of each fact, in Portuguese and in English.
 5. The checker lists each fact of the text, with the sentence that proves it.
 6. The code looks for that sentence in the article. If it is not there, the text is refused.
@@ -46,6 +46,8 @@ Limits:
 
 - A fact that is wrong in Wikipedia passes.
 - A good text is lost when Wikipedia does not have its fact.
+- A number written in words needs only the proof of its fact. The code compares only digits.
+- Two themes with one word in common can both pass, if their articles are different.
 
 ## 3. Telling
 
@@ -65,6 +67,7 @@ Limits:
 - At least 40% of its longer words must be in her speech.
 - A quarter of the words that come only in its second half must also be there. Reason: a person can cut her at the start.
 - Reason: a call of the tool does not prove that the person heard the text.
+- After a person cuts her, what she says next does not count for the item.
 - An item that she gave and did not say stays in the stock.
 - An item that was given 3 times and never recognised leaves the stock. Its theme does not come back.
 - These limits were chosen, not measured.

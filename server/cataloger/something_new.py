@@ -37,13 +37,13 @@ ARTICLE_MAX = 8000
 WEEKDAYS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
 MONTHS = ("janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro",
           "dezembro")
-_MONTH = "|".join(("janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
-                   "novembro", "dezembro"))
-_DATED = re.compile(
+_DATED = re.compile(  # on norm(text)
     r"\b(?:hoje(?! em dia)|amanha|ontem|(?:segunda|terca|quarta|quinta|sexta) feira|sabado|domingo|fim de semana|feriado|"
+    r"(?:sua|nesta|esta|essa|nossa|boa|na) (?:segunda|terca|quarta|quinta|sexta)(?! (?:vez|parte|posicao|serie))|"
     r"(?<!cidade )(?<!terra )natal|reveillon|ano novo|carnaval|pascoa|aniversario|neste dia|nesta data|dia \d+|"
-    r"dia (?:mundial|nacional|internacional|d[aeo]s?)|(?:neste|nesta|no|na|deste|desta) (?:verao|outono|inverno|primavera)|"
-    r"(?<!rio )(?:de|em|neste|deste) (?:" + _MONTH + r"))\b")
+    r"dia (?:mundial|nacional|internacional|d[aeo]s?)|(?:neste|nesta|no|na|deste|desta) (?:verao|outono|inverno|primavera))\b")
+# on the text as it is: without the accent, "março" and "marco", or "maio" and "maiô", are equal
+_MONTH_OR_DATE = re.compile(r"\b\d{1,2}/\d{1,2}\b|\b(?<!rio de )(?:" + "|".join(MONTHS) + r")\b", re.I)
 _GOOD_MORNING = re.compile(r"\bbo(?:m dia|a tarde|a noite)\b")
 # words that say the kind of theme, not the theme
 _GENERIC = set("origem palavra palavras expressao historia dia mundial nacional internacional ciencia curiosidade curioso "
@@ -63,7 +63,13 @@ def _words(text, size=4):
 
 def is_dated(text):
     """The text names a day, a month or a date of the year, so it does not fit another day."""
-    return bool(_DATED.search(norm(text)))
+    return bool(_DATED.search(norm(text)) or _MONTH_OR_DATE.search(unicodedata.normalize("NFC", text)))
+
+
+def numbers(text):
+    """The numbers of a text as whole values: "1.500", "1,500", "1 500" and "1500" are equal, and "3.000" is not "3"."""
+    text = re.sub(r"(?<![\d.,])(\d{1,3})((?:[., \u00a0\u202f]\d{3})+)(?!\d)", lambda m: m[1] + re.sub(r"\D", "", m[2]), text)
+    return {n.replace(",", ".") for n in re.findall(r"\d+(?:[.,]\d+)*", text)}
 
 
 def day_in_words(day):
@@ -255,23 +261,25 @@ def check_form(draft, past, any_day):
 
 
 def check_verdict(verdict, excerpts, draft):
-    """Every claim confirmed, each with a proof that is really in one excerpt; at least as many as the writer declared; and
+    """Every claim confirmed, each with a proof that is really in one excerpt; each fact that the writer declared; and
     each number of the text inside a proof. Raises Refused."""
     claims = verdict.get("afirmacoes") if isinstance(verdict, dict) else None
     if not isinstance(claims, list):
         raise Refused("the check gave no list")
-    sources, proofs = [f" {norm(e)} " for e in excerpts], []
+    sources, proofs, declared = [f" {norm(e)} " for e in excerpts], [], set()
     for c in claims:
         c = c if isinstance(c, dict) else {}
-        name, proof = _strings(c.get("afirmacao"))[:120], norm(_strings(c.get("prova")))
+        name, raw = _strings(c.get("afirmacao"))[:120], _strings(c.get("prova"))
         if c.get("situacao") != "confirmada":
             raise Refused(f"{c.get('situacao')}: {name}")
-        if len(proof) < 12 or not any(f" {proof} " in source for source in sources):
+        if len(norm(raw)) < 12 or not any(f" {norm(raw)} " in source for source in sources):
             raise Refused(f"proof not in the article: {name}")
-        proofs.append(proof)
-    if len(claims) < len(draft["facts"]):
-        raise Refused(f"{len(draft['facts'])} facts declared, {len(claims)} checked")
-    loose = set(re.findall(r"\d+", draft["text"])) - set(re.findall(r"\d+", " ".join(proofs)))
+        proofs.append(raw)
+        declared.add(c.get("declarado"))
+    missing = set(range(1, len(draft["facts"]) + 1)) - declared
+    if missing:
+        raise Refused(f"declared fact not checked: {draft['facts'][min(missing) - 1]['claim'][:120]}")
+    loose = numbers(draft["text"]) - set().union(*map(numbers, proofs))
     if loose:
         raise Refused(f"number with no proof: {', '.join(sorted(loose))}")
 
@@ -306,35 +314,41 @@ class Night:
         system = (HERE / "something_new_prompt.md").read_text(encoding="utf-8")
         try:
             return parse_draft(self.ask(self.writer, system, content))
-        except rl.LucidCallError as e:
+        except (rl.LucidCallError, ValueError, KeyError, IndexError, TypeError) as e:  # no answer, or one with no text
             if self.writer == WRITER_FALLBACK:
                 raise
             print(f"{self.writer} did not answer, using {WRITER_FALLBACK}: {str(e)[:120]}", file=sys.stderr)
             self.writer = WRITER_FALLBACK
             return parse_draft(self.ask(self.writer, system, content))
 
-    def check_facts(self, draft):
+    def check_facts(self, draft, past):
+        """Returns the titles of the articles that were read. Raises Refused."""
         claims = " ".join(f["claim"] for f in draft["facts"]) + " " + draft["text"]
-        excerpts, shown = [], []
+        used = {norm(a) for old in past for a in old.get("articles", [])}
+        excerpts, shown, read = [], [], []
         for title in dict.fromkeys(f["article"] for f in draft["facts"] if f["article"]):
             for lang, name, text in self.wiki.article(title):
+                if norm(name) in used:  # another title can lead to the same article
+                    raise Refused(f"article already used: {name}")
+                read.append(name)
                 excerpts.append(relevant(text, claims))
                 shown.append(f"## {name} ({lang})\n{excerpts[-1]}")
         content = (f"# Texto\n{draft['text']}\n\n# Fatos que quem escreveu declarou\n"
-                   + ("\n".join(f"- {f['claim']}" for f in draft["facts"]) or "- nenhum")
+                   + ("\n".join(f"{n}. {f['claim']}" for n, f in enumerate(draft["facts"], 1)) or "nenhum")
                    + "\n\n# Trechos da Wikipédia\n" + ("\n\n".join(shown) or "nenhum artigo encontrado"))
         system = (HERE / "something_new_check_prompt.md").read_text(encoding="utf-8")
         check_verdict(json.loads(self.ask(CHECKER, system, content)), excerpts, draft)
+        return read
 
     def make(self, past, any_day):
         """One item that passed every check. Raises Refused, or the error of the call."""
         draft = self.write(past, any_day)
         check_form(draft, past, any_day)
-        self.check_facts(draft)
+        read = self.check_facts(draft, past)
         dated = not any_day and (draft["dated"] or is_dated(draft["text"]))
         return {"id": f"{self.day:%Y%m%d}-{int(time.time() * 1000) % 10**8:08d}", "day": self.day.isoformat() if dated else None,
                 "theme": draft["theme"], "text": draft["text"], "model": self.writer,
-                "articles": [f["article"] for f in draft["facts"] if f["article"]]}
+                "articles": list(dict.fromkeys([f["article"] for f in draft["facts"] if f["article"]] + read))}
 
     def run(self):
         """Fills the stock. Returns (items usable today, texts written, reasons of the refusals)."""

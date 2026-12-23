@@ -87,7 +87,10 @@ class Teller:
         if item is None:
             return {"erro": EMPTY}
         self._given.add(item["id"])
-        self._note("offered", item["id"])
+        try:
+            self._note("offered", item["id"])
+        except OSError:
+            pass  # the person still hears it; only the count of the offers is lost
         self._spoken = ""
         self._waiting[item["id"]] = item["text"]
         result = {"algo_novo": item["text"], "situacao": NOT_TOLD}
@@ -104,6 +107,10 @@ class Teller:
         for i in heard:
             del self._waiting[i]
         return heard
+
+    def cut(self):
+        """A person cut her: what she says after this is another answer. An item not heard so far stays in the stock."""
+        self._waiting.clear()
 
     def note_told(self, ids):
         for i in ids:

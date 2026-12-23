@@ -23,6 +23,7 @@ from pipecat.frames.frames import (
     Frame,
     InputTextRawFrame,
     InterimTranscriptionFrame,
+    InterruptionFrame,
     LLMMessagesAppendFrame,
     LLMRunFrame,
     TranscriptionFrame,
@@ -1233,7 +1234,9 @@ class SomethingNewObserver(BaseObserver):
         self._teller, self._heard, self._superseded = teller, heard, superseded
 
     async def on_push_frame(self, data: FramePushed):
-        if data.first_push and isinstance(data.frame, TTSTextFrame) and data.frame.text and not self._superseded():
+        if data.first_push and isinstance(data.frame, InterruptionFrame):
+            self._teller.cut()
+        elif data.first_push and isinstance(data.frame, TTSTextFrame) and data.frame.text and not self._superseded():
             ids = self._teller.said(data.frame.text)
             if ids:
                 self._heard(ids)

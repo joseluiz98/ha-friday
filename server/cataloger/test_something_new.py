@@ -23,7 +23,7 @@ def draft(theme="cubo do vombate", text="Bom dia com geometria! O vombate faz fe
 
 
 def verdict(state="confirmada", proof=PROOF, n=1):
-    return {"afirmacoes": [{"afirmacao": "fezes em cubo", "situacao": state, "prova": proof}] * n}
+    return {"afirmacoes": [{"declarado": 1, "afirmacao": "fezes em cubo", "situacao": state, "prova": proof}] * n}
 
 
 class FakeWiki:
@@ -101,9 +101,9 @@ class TestForm(unittest.TestCase):
 
     def test_what_is_a_date(self):
         for text in ("Hoje tem festa", "sua quinta-feira", "neste sábado", "em maio", "no dia 25", "neste inverno", "é Natal",
-                     "Bom Dia do Mágico", "25 de março"):
+                     "Bom Dia do Mágico", "25 de março", "Sua terça promete", "25/12", "Dezembro chegou"):
             self.assertTrue(sn.is_dated(text), text)
-        for text in ("Rio de Janeiro", "pela segunda vez", "um marco da ciência", "cidade natal", "hoje em dia", "a quinta parte",
+        for text in ("Rio de Janeiro", "pela segunda vez", "um marco da ciência", "cidade natal", "hoje em dia", "a quinta parte", "na segunda vez", "de maiô na praia",
                      "Bom dia com café"):
             self.assertFalse(sn.is_dated(text), text)
         self.assertEqual(self.refused(draft(text="Bom dia com vombate" + FILL), any_day=True), "tied to a day")
@@ -123,10 +123,17 @@ class TestVerdict(unittest.TestCase):
     def test_each_declared_fact_and_each_number_needs_a_proof(self):
         two = dict(self.DRAFT, facts=self.DRAFT["facts"] * 2)
         number = dict(self.DRAFT, text="O vombate faz 100 cubos")
-        for d, v in ((two, verdict()), (number, verdict()), (dict(number, facts=[]), verdict(n=0))):
+        for d, v in ((two, verdict()), (two, verdict(n=2)), (number, verdict()), (dict(number, facts=[]), verdict(n=0))):
             with self.assertRaises(sn.Refused):
                 sn.check_verdict(v, [ARTICLE], d)
         sn.check_verdict(verdict(proof="faz 100 cubos por dia"), ["Ele faz 100 cubos por dia."], number)
+
+    def test_numbers_are_whole_values(self):
+        self.assertEqual(sn.numbers("3 106 quilates, 1.500, 1,200 e 621,20 em 1905."), {"3106", "1500", "1200", "621.20", "1905"})
+        text = dict(self.DRAFT, text="O polvo tem 3.000 ventosas")
+        with self.assertRaises(sn.Refused):
+            sn.check_verdict(verdict(proof="tem 3 corações e 2.000 ventosas"), ["tem 3 corações e 2.000 ventosas"], text)
+        sn.check_verdict(verdict(proof="tem cerca de 3000 ventosas"), ["tem cerca de 3000 ventosas"], text)
 
     def test_a_proof_does_not_end_in_the_middle_of_a_word_or_number(self):
         with self.assertRaises(sn.Refused):
@@ -217,6 +224,16 @@ class TestNight(Base):
         for _ in range(3):
             sn.append_event({"event": "offered", "id": i["id"]}, self.dir)
         self.assertNotIn(i, sn.usable(sn.read_stock(self.dir), sn.read_events(self.dir), DAY))
+
+    def test_another_title_of_an_article_already_used(self):
+        n = self.night([draft(theme="tocas", article="Vombates")])
+        n.wiki.article = lambda title: [("pt", "Vombate", ARTICLE)]
+        with self.assertRaises(sn.Refused):
+            n.make([{"theme": "sal", "articles": ["Vombate"]}], False)
+        self.assertEqual(len(self.calls), 1)  # refused before the paid check
+
+    def test_an_answer_with_no_text_also_calls_the_other_writer(self):
+        self.assertEqual(self.night(["", draft(), verdict()]).make([], False)["model"], sn.WRITER_FALLBACK)
 
     def test_wikipedia_down_stops_the_night(self):
         n = self.night(self.good())

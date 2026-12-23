@@ -102,6 +102,19 @@ class TestTeller(Base):
             self.assertFalse(sn.was_told(SPARE, said), said)
         self.assertTrue(sn.was_told(SPARE, "Aquele aroma de terra molhada, quando o temporal bate na calçada, tem nome: petricor!"))
 
+    def test_after_a_person_cuts_her_the_next_answer_does_not_count(self):
+        self.stock(item("a"))
+        t = self.teller()
+        t.give()
+        self.assertEqual(t.said("Sabe aquele aroma de terra molhada quando"), [])
+        t.cut()
+        self.assertEqual(t.said("O temporal bate à tarde na calçada quente; o nome chique é petricor."), [])
+
+    def test_a_note_that_fails_does_not_hide_the_item(self):
+        self.stock(item("a"))
+        os.mkdir(os.path.join(self.dir, "events.ndjson"))
+        self.assertEqual(self.teller().give()["algo_novo"], SPARE)
+
     def test_only_the_speech_right_after_the_call_counts(self):
         self.stock(item("a"))
         t = self.teller()
@@ -170,17 +183,25 @@ class TestTextsAndWiring(unittest.TestCase):
 
         class Frame:
             text = SPARE
-        space = {"BaseObserver": object, "TTSTextFrame": Frame, "FramePushed": object, "sn": sn}
+
+        class Cut:
+            pass
+        space = {"BaseObserver": object, "TTSTextFrame": Frame, "InterruptionFrame": Cut, "FramePushed": object, "sn": sn}
         exec(compile(code, "bot", "exec"), space)
 
         class FakeTeller:
+            cuts = 0
             def said(self, t): return ["a"] if t == SPARE else []
+            def cut(self): FakeTeller.cuts += 1
         push = lambda first=True, frame=None: type("D", (), {"first_push": first, "frame": frame or Frame()})()
         for superseded, data, expected in ((False, push(), [["a"]]), (True, push(), []), (False, push(False), []),
                                            (False, push(frame=object()), [])):
             got = []
             asyncio.run(space["SomethingNewObserver"](FakeTeller(), got.append, lambda s=superseded: s).on_push_frame(data))
             self.assertEqual(got, expected)
+
+        asyncio.run(space["SomethingNewObserver"](FakeTeller(), got.append, lambda: False).on_push_frame(push(frame=Cut())))
+        self.assertEqual(FakeTeller.cuts, 1)
 
     def test_the_step_of_a_routine(self):
         text = self.source()
