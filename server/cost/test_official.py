@@ -125,22 +125,38 @@ class OfficialTest(unittest.TestCase):
                                            today=date(2026, 10, 12))
             self.assertFalse(res[date(2026, 10, 10)]["closed"])
 
-    def test_month_factor_fallbacks(self):
-        def rec(day, id):
-            return ledger.make_record(datetime(2026, 10, day, 15, tzinfo=timezone.utc), id, "brain", "o",
-                                      "gemini-3.8-flash", None, None, {"input_text": M})
-        records = [rec(10, "a")]  # list cost 0.75 USD
-        official_ = {date(2026, 10, 10): {"total_brl": 6.0, "by_model": {"gemini-3.8-flash": 6.0}, "closed": True}}
-        f, label = official.month_factor(date(2026, 10, 1), records, P, official_, today=date(2026, 10, 24))
-        self.assertAlmostEqual(f, 8.0)
-        self.assertIn("outubro", label.lower() + "outubro")  # label is non-empty text
-        # no closed day with usage in November -> previous month
-        f, label = official.month_factor(date(2026, 11, 1), records, P, official_, today=date(2026, 11, 2))
-        self.assertAlmostEqual(f, 8.0)
+    def test_model_of_an_unknown_sku_comes_from_its_description(self):
+        for text, model in (
+                ("Bidi generate content input token count gemini 4 live text", "gemini-4-live"),
+                ("Bidi_generate_content audio output token count for gemini-3.8-live", "gemini-3.8-live"),
+                ("Generate content cached input token count gemini 3.8 flash text", "gemini-3.8-flash"),
+                ("Generate content input token count gemini 3.8 flash text flex", "gemini-3.8-flash"),
+                ("Generate content input token count gemini 3.8 flash flex text", "gemini-3.8-flash"),
+                ("Generate_content text input token count gemini 3.8 flash", "gemini-3.8-flash"),
+                ("Generate_content text input token count for gemini 3 flash", "unmapped"),
+                ("Generate content input token count gemini 3.8 flash image", "unmapped"),
+                ("Generate content output token count gemini 3.8 flash tts audio", "unmapped"),
+                ("Generate content output token count gemini 3.6 flash text", "unmapped"),
+                ("EmbedContent input token count for gemini-embedding-2 text", "unmapped"), (None, "unmapped")):
+            self.assertEqual(official.sku_model({"sku_id": "NEW", "sku": text}, {}), model, text)
+        self.assertEqual(official.sku_model({"sku_id": "Z", "sku": "x gemini 4 live text"}, {"Z": "unmetered"}), "unmetered")
+
+    def test_month_factor_comes_from_the_invoice_alone(self):
+        def line(text, amount, cost, credits=0.0):
+            return {"sku_id": "x", "sku": text, "usage_amount": amount, "cost": cost, "credits": credits}
+        lines = [line("Bidi_generate_content text input token count for gemini-3.8-live", 2 * M, 9.0),   # 1.50 USD
+                 line("Generate content cached input token count gemini 3.8 flash text", 10 * M, 4.5),    # 0.75 USD
+                 line("Generate content input token count gemini 3.8 flash text flex", M, 99.0),          # half price: out
+                 line("Generate content output token count gemini 3.8 flash tts audio", M, 99.0)]         # no list price
+        off_ = {date(2026, 10, 10): {"closed": True, "lines": lines},
+                date(2026, 10, 23): {"closed": False, "lines": [line(lines[0]["sku"], M, 500.0)]}}
+        f, label = official.month_factor(date(2026, 10, 1), P, off_)
+        self.assertAlmostEqual(f, 6.0)
+        self.assertEqual(label, "oficial do mês")
+        f, label = official.month_factor(date(2026, 11, 1), P, off_)
+        self.assertAlmostEqual(f, 6.0)
         self.assertEqual(label, "mês anterior")
-        # nothing at all
-        f, label = official.month_factor(date(2026, 10, 1), [], P, {}, today=date(2026, 10, 24))
-        self.assertEqual((f, label), (7.4, "padrão 7,4"))
+        self.assertEqual(official.month_factor(date(2026, 10, 1), P, {}), (7.4, "padrão 7,4"))
 
     def test_error_messages_mask_secrets(self):
         with tempfile.TemporaryDirectory() as d:

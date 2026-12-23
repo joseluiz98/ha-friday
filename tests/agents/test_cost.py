@@ -1,5 +1,5 @@
-"""Gemini cost sensors in BRL (server agent). Uses a copy of the VM's cost modules
-(tests/agents/fixtures/cost_vm, from /opt/friday/cost) so the sensors are checked against
+"""Gemini cost sensors in BRL (server agent). Uses the VM's cost modules
+(server/cost, installed in /opt/friday/cost) so the sensors are checked against
 cost_report's own functions."""
 
 import asyncio
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents" / "server"))
-FIX = str(Path(__file__).parent / "fixtures" / "cost_vm")
+FIX = str(Path(__file__).resolve().parents[2] / "server" / "cost")
 sys.path.insert(0, FIX)
 
 import cost_report  # noqa: E402
@@ -110,6 +110,14 @@ def test_refresh_diffing_mtime_and_rollover(tmp_path):
     clock["d"] = TODAY + timedelta(days=1)  # rollover: today is empty
     ch = t.refresh()
     assert ch["cost_today_brl"] == 0.0
+
+
+def test_new_invoice_recomputes_without_new_usage(tmp_path):
+    seed(tmp_path, DATA)
+    t = tracker(tmp_path)
+    before = t.refresh()["cost_month_brl"]
+    seed(tmp_path, [], {"2026-10-20": [{"sku_id": FLASH_SKU, "cost": 99.0, "credits": 0}]})
+    assert t.refresh()["cost_month_brl"] != before
 
 
 def test_failure_nulls_all_then_recovery_repushes_equal_value(tmp_path):

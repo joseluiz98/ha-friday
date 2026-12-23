@@ -5,10 +5,9 @@ usage records, pricing.list_cost_usd for the list-price maths) instead of recomp
 Those modules are imported at runtime from COST_DIR; the pure functions below take the
 records and a `cost_usd(record)` callable, so they are testable without the VM.
 
-The sensors AGREE with cost_report.py: they use its Ctx (bill-calibrated R$/US$ factor per
-month, official figures for closed days) and fall back to BRL_PER_USD = 7.4 (list price x 7.4,
-memory "Cobranca do Gemini API"; = DEFAULT_FACTOR in official.py) only when no calibrated
-factor exists (Ctx.factor does that itself).
+The sensors AGREE with cost_report.py: they use its Ctx (the invoice for closed days, and for
+open days the ratio between invoice and usage records of each model) and fall back to
+BRL_PER_USD = 7.4 (= DEFAULT_FACTOR in official.py) only when no invoice line gives a rate.
 """
 
 from __future__ import annotations
@@ -153,6 +152,13 @@ class CostTracker:
     def _day_of(self, r):
         return datetime.fromisoformat(r["ts"]).astimezone(self._ledger.BRT).date()
 
+    @staticmethod
+    def _mtime(path):
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return None
+
     def refresh(self) -> dict:
         """Returns the changed state keys. After FAIL_LIMIT consecutive failures every cost key
         goes to None (and is re-pushed when a value returns, even an equal one). Never raises."""
@@ -160,11 +166,9 @@ class CostTracker:
             try:
                 today = self._now().date()
                 f = Path(self.state_dir) / "usage" / f"{today.isoformat()}.ndjson"
-                try:
-                    mtime = f.stat().st_mtime
-                except OSError:
-                    mtime = None
-                key = (today, mtime, self.budget)
+                # a new invoice (07:00) also changes the figures
+                files = [f, *sorted((Path(self.state_dir) / "official").glob("*.json"))]
+                key = (today, self.budget, *(self._mtime(p) for p in files))
                 if key == self._key:
                     return {}
                 ctx = self._report.Ctx(self.state_dir, today, None)
