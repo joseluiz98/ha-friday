@@ -497,6 +497,10 @@ class Satelite:
             return agora
         return it if 0 <= agora - it <= 3.0 else agora
 
+    def _alimentar_piso(self, pcm):
+        """Thread de captura. Com o feixe travado o canal 1 fica uns 10 dB mais baixo: o piso precisa saber."""
+        self.room_floor.feed(pcm, locked=self.doa_trava is not None and self.doa_trava.travado)
+
     def _whisper_threshold(self, floor):
         """08/12: a wake counts as a whisper only in a quiet room; otherwise the whisper rule is off for it."""
         return self.cfg.get("whisper_min_ratio_db") if is_quiet(floor, self.cfg.get("quiet_floor_dbfs")) else None
@@ -2325,7 +2329,7 @@ class Satelite:
                 palavra.reset()
             x = np.frombuffer(pcm, dtype=np.int16)
             self.recentes.append(pcm)
-            self.room_floor.feed(pcm)
+            self._alimentar_piso(pcm)
             self.contexto.append(pcm)
             if conversa is not None and self._calibracao is not None:  # Tarefa 13: só anexa (sem I/O aqui)
                 self._calibracao_quadro(conversa)

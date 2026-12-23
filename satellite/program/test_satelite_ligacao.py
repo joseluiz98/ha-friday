@@ -2798,13 +2798,33 @@ class TestQuietRoom(TestXvf3800):
         self.assertEqual([l for l in lines if "end_vad" in l], [{"end_vad": "failed", "error": "RuntimeError"}])
         self.assertEqual(vad.calls, ["reset"])
 
+    def _piso_locked(self, s):
+        with mock.patch.object(s.room_floor, "feed") as feed:
+            s._alimentar_piso(self.PCM)
+        return feed.call_args
+
+    async def test_the_floor_is_told_that_the_beam_is_locked(self):
+        s = self._satelite()
+        self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=False))
+        self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
+        self.assertTrue(s.doa_trava.travado)
+        self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=True))
+
+    async def test_the_floor_on_the_jabra_is_never_locked(self):
+        self.p_placa.stop()
+        self.p_placa = mock.patch.object(fs.placa, "ler_placa", return_value="jabra")
+        self.p_placa.start()
+        s = fs.Satelite(asyncio.get_running_loop())
+        self.assertIsNone(s.doa_trava)
+        self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=False))
+
     async def test_capture_loop_wiring(self):
         import inspect
         source = inspect.getsource(fs.Satelite.captura)
         body = source.split("while True:", 1)[1]
         self.assertIn("vad_end = end_vad.create(VAD,", source.split("while True:", 1)[0])  # Silero 6.2 or today's VAD
-        self.assertIn("self.room_floor.feed(pcm)", body)
-        self.assertLess(body.index("self.recentes.append(pcm)"), body.index("self.room_floor.feed(pcm)"))
+        self.assertIn("self._alimentar_piso(pcm)", body)
+        self.assertLess(body.index("self.recentes.append(pcm)"), body.index("self._alimentar_piso(pcm)"))
         self.assertIn("dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())", body)
         self.assertIn('and not calculou and self.cfg.get("whisper_min_ratio_db") is not None', body)
         self.assertIn("prob_fala = self._end_speech_prob(voz, pcm, vad_end)", body)
