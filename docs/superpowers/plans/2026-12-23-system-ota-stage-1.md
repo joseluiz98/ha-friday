@@ -38,7 +38,7 @@
 |---|---|
 | `custom_components/friday/frontend/i18n.js` | Choose language and text (shared by both pages) |
 | `custom_components/friday/page_titles.py` | Sidebar titles and their registration |
-| `third_party.json`, `scripts/check_third_party.py` | Inventory and its CI check |
+| `agents/common/friday_agent_core/third_party.json`, `scripts/check_third_party.py` | Inventory and its CI check |
 | `agents/common/friday_agent_core/system_ota.py` | Constants, set numbers, wire validation |
 | `agents/server/friday_server_agent/system_ota/proof.py` | Pure rules: channels, proof, held, limits |
 | `agents/server/friday_server_agent/system_ota/flaws.py` | Security and severe |
@@ -110,13 +110,13 @@ async def test_title_changes_with_the_system_language(hass):
 ### Task 2: Inventory of third-party items and its CI check
 
 **Files:**
-- Create: `third_party.json`, `scripts/check_third_party.py`, `agents/common/friday_agent_core/third_party.py`, `satellite/image/base-packages.txt`, `tests/tools/test_check_third_party.py`
-- Modify: `.github/workflows/tests.yml` (job `sweep`), `scripts/test-all.sh`, `docs/review-checklist.md`, `satellite/image/customize-chroot.sh`, `agents/server/friday_server_agent/ota/packages.py` (`SERVER_PATHS`: the inventory and `base-packages.txt` reach the VM agent)
+- Create: `agents/common/friday_agent_core/third_party.json`, `scripts/check_third_party.py`, `agents/common/friday_agent_core/third_party.py`, `agents/common/friday_agent_core/base-packages.txt`, `tests/tools/test_check_third_party.py`
+- Modify: `.github/workflows/tests.yml` (job `sweep`), `scripts/test-all.sh`, `docs/review-checklist.md`, `satellite/image/customize-chroot.sh`
 
 **Interfaces:**
-- Produces: `third_party.json` = `{"schema": 1, "items": [{"name", "target": "satellite"|"server", "kind": "apt"|"pip"|"npm"|"image"|"file"|"firmware", "source", "mode": "auto"|"button"|"notice"|"ota", "test", "way_back", "board": null|"jabra"|"xvf3800", "stage": 1|2|3}]}`. All fields are required and not empty (`board` can be null).
-- Produces, in `agents/common/friday_agent_core/third_party.py` (the VM uses it too): `load(path) -> list[dict]`; `required_packages(items, board: str) -> list[str]` (kind `apt`, target `satellite`, common + that board); `declared_files(items) -> list[str]` (paths that items of kind `file` put on a satellite).
-- Produces: `satellite/image/base-packages.txt`, the package names (no versions) of the public Raspberry Pi OS Lite image that `build.sh` uses. Without it, the list "installed by hand" would show the whole system.
+- Produces: `agents/common/friday_agent_core/third_party.json` (the folder reaches the VM agent and the satellites by every path) = `{"schema": 1, "items": [{"name", "target": "satellite"|"server", "kind": "apt"|"pip"|"npm"|"image"|"file"|"firmware", "source", "mode": "auto"|"button"|"notice"|"ota", "test", "way_back", "board": null|"jabra"|"xvf3800", "stage": 1|2|3}]}`. All fields are required and not empty (`board` can be null). An item of kind `file` also has `installs`: the absolute paths that it puts on its target.
+- Produces, in `agents/common/friday_agent_core/third_party.py` (the VM uses it too): `load(path=None) -> list[dict]`; `base_packages() -> set[str]`; `required_packages(items, board: str) -> list[str]` (kind `apt`, target `satellite`, common + that board); `declared_files(items) -> list[str]` (paths that items of kind `file` put on a satellite).
+- Produces: `agents/common/friday_agent_core/base-packages.txt`, the package names (no versions) of the public Raspberry Pi OS Lite image that `build.sh` uses. Without it, the list "installed by hand" would show the whole system.
 - `check(root: Path) -> list[str]`: one line for each problem; empty = OK. Exit code 1 with problems.
 
 - [ ] **Step 1: Write the failing tests** on a small false repository: `test_new_apt_package_without_declaration_fails`, `test_new_pip_line_in_a_lock_fails_only_when_direct`, `test_curl_of_a_binary_fails`, `test_vault_file_with_a_public_source_fails`, `test_incomplete_item_fails`, `test_declared_item_that_nothing_uses_fails`, `test_the_real_repository_passes` (`assert check(ROOT) == []`).

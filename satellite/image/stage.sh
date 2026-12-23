@@ -33,7 +33,7 @@ SHA=$(git -C "$REPO" rev-parse --verify "$REF^{commit}")
 VERSION="$(git -C "$REPO" describe --tags --always "$SHA") $SHA"
 SRC=$(mktemp -d); OUT=$(mktemp -d)
 trap 'rm -rf "$SRC" "$OUT"' EXIT
-git -C "$REPO" archive "$SHA" satellite agents scripts/vault.py vault third_party.json | tar -x -C "$SRC"
+git -C "$REPO" archive "$SHA" satellite agents scripts/vault.py vault | tar -x -C "$SRC"
 S="$SRC/satellite"; A="$SRC/agents"
 mkdir -p "$OUT"/{programa,agent,units,sync,sendspin}
 # program: only the .py files and vendor/SOURCE.md (no tests, no caches); vendor/xvf_host.py comes from the vault
@@ -54,13 +54,15 @@ cp "$S/sendspin/sendspin-cli.conf" "$OUT/sendspin/"
 echo "$VERSION" > "$OUT/FRIDAY_VERSION"
 # the image's apt packages: the common satellite items of third_party.json (spec §10), plain names for customize-chroot.sh
 # (it runs in the chroot, where python3 may not exist before apt)
-python3 -I - "$A/common/friday_agent_core/third_party.py" "$SRC/third_party.json" > "$OUT/apt-packages.txt" <<'PY'
+python3 -I - "$A/common/friday_agent_core/third_party.py" > "$OUT/apt-packages.txt" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("third_party", sys.argv[1])
 tp = importlib.util.module_from_spec(spec); spec.loader.exec_module(tp)
-print("\n".join(tp.required_packages(tp.load(sys.argv[2]), None)))
+names = tp.required_packages(tp.load(*sys.argv[2:]), None)   # no argument: the inventory next to the module
+if not names:
+    sys.exit("no apt packages in the inventory")
+print("\n".join(names))
 PY
-[ -s "$OUT/apt-packages.txt" ] || { echo "no apt packages in third_party.json" >&2; exit 1; }
 if [ -n "$PACKAGE" ]; then cp "$PACKAGE" "$OUT/release.tar.gz"; fi
 
 # nothing from the house

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Static checks of a customised, still-mounted image (called by build.sh; also usable alone):
-#   MNT=/path/to/mounted/rootfs SUDO=sudo ./verify_image.sh
+#   MNT=/path/to/mounted/rootfs SUDO=sudo APT_LIST=payload/apt-packages.txt ./verify_image.sh
 # Prints only names and counts, never a value. Exit 1 on the first group of failures.
 set -uo pipefail
 MNT=${MNT:?mounted rootfs}
@@ -45,12 +45,15 @@ $SUDO grep -q 'SystemMaxUse=500M' "$MNT/etc/systemd/journald.conf.d/50-persisten
 $SUDO grep -q 'idVendor}=="2886"' "$MNT/etc/udev/rules.d/99-respeaker.rules" || bad "udev rule"
 $SUDO grep -q 'idVendor}=="0b0e"' "$MNT/etc/udev/rules.d/70-jabra-satelite.rules" || bad "Jabra udev rule"
 
-if [ -n "${APT_LIST:-}" ]; then  # the packages of third_party.json (written by stage.sh) are installed
-  echo "-- apt packages of the inventory"
+echo "-- apt packages of the inventory"  # the list that stage.sh writes from third_party.json
+if [ -s "${APT_LIST:-}" ]; then
   while read -r p; do
     [ -n "$p" ] || continue
-    $SUDO env TMPDIR=/tmp chroot "$MNT" dpkg -s "$p" >/dev/null 2>&1 || bad "package $p is not installed"
+    # </dev/null: chroot would otherwise eat the rest of the list
+    $SUDO env TMPDIR=/tmp chroot "$MNT" dpkg -s "$p" </dev/null >/dev/null 2>&1 || bad "package $p is not installed"
   done < "$APT_LIST"
+else
+  bad "APT_LIST not given or empty (build.sh passes payload/apt-packages.txt)"
 fi
 
 echo "-- units enabled"
@@ -84,7 +87,7 @@ n=$($SUDO find "$MNT/etc/ssh" -name 'ssh_host_*' 2>/dev/null | wc -l)
 
 echo "-- python (arm64 venv, run under qemu)"
 $SUDO env TMPDIR=/tmp chroot "$MNT" $PY -c \
-  "import spake2, usb, libusb_package, openwakeword, zeroconf, cryptography, aiohttp, numpy, onnxruntime" 2>/dev/null \
+  "import spake2, usb, libusb_package, openwakeword, zeroconf, cryptography, aiohttp, numpy, onnxruntime, aiortc, av, scipy, threadpoolctl" 2>/dev/null \
   || bad "venv imports failed"
 $SUDO env TMPDIR=/tmp chroot "$MNT" $PY -c "import sys; sys.path.insert(0,'$PROG'); import ring, firstboot, comandos, maestro" \
   2>/dev/null || bad "program modules do not import"
