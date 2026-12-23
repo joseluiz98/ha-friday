@@ -74,8 +74,8 @@ full: the program sets the alert volume on the card, for both paths.
 ### 7.2 Flow
 
 1. `friday.announce` arrives with its satellites. The voice gateway gets the speech from the cache or makes it.
-2. If two or more of the satellites have their player connected, the request to each satellite carries
-   `X-Announcement-Sync: 1`. If not, all is as today.
+2. If two or more of the satellites have their player connected, the request to each of those carries
+   `X-Announcement-Sync: 1`. A satellite without a connected player gets today's request. If fewer than two are connected, all is as today.
 3. Each satellite gets the speech file, as today, and answers:
    - `pronto` (new): free. It enters the announcement state now: alert volume, light, music lower. It waits for the stream.
    - `na_fila`, `calado`, `expirado`: as today.
@@ -91,9 +91,9 @@ The public answer of `friday.announce` does not change: `pronto` is reported as 
 |---|---|
 | One satellite is in a conversation, an alarm or a delivery | The free ones play now, in sync. The busy one plays its own copy when it is free, within 5 minutes **[owner]** |
 | Do not disturb | That satellite is silent. The others play |
-| Wake word or button during the announcement | The program kills its player. The conversation opens as today. The other rooms continue |
+| Wake word or button during the announcement | The program kills its player and keeps it down for 5 s, so a stream that starts late cannot speak in the conversation. The conversation opens as today. The other rooms continue |
 | The player comes back while the announcement still plays | The gateway does not put it back in that group |
-| The stream does not start within 4 s of `pronto` | The program kills its player, then plays its own copy with its own chime |
+| The stream does not start within 4 s of `pronto` | The program kills its player and keeps it down until its own copy ends, then plays that copy with its own chime |
 | The stream stops before its end | The satellite goes back to rest. It does not repeat |
 | Two announcements in a row | The gateway sends the second one after the first ends, so both are in sync. The service answers `na_fila` at once. The 5 minutes count from the request |
 | A satellite answers late (after the start) | Its 4 s run out and it plays its own copy |
@@ -172,6 +172,7 @@ Promotion gate, with sound:
 ## 11. Known limits
 
 - A satellite that was busy plays alone, not in sync.
+- For 5 s after a cut, that satellite takes no part in a stream. With two satellites, an announcement in those 5 s plays from the files.
 - Music goes down up to about 2 s before the chime if one satellite answers slowly.
 - The last 0.3 s in the sound card can still play after a cut, as today.
 

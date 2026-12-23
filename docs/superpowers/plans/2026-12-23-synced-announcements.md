@@ -10,16 +10,18 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-23-synced-announcements-design.md` (read it with this plan). Extends `2026-11-20-satellite-announcements-design.md`. The house step has its own spec, outside the repo.
 
-**Deliveries:** PR 1 = Task 1. PR 2 = Tasks 2 to 8. House step = Task 9. A delivery starts only when the one before works in the house.
+**Deliveries:** PR 1 = Task 1. PR 2 = Tasks 2 to 8. House step = Task 9. A delivery is merged only when the one before works in the house. PR 2 may be built before that, on a branch from PR 1.
 
 ## Global Constraints
 
 - Read `CLAUDE.md`, `docs/review-checklist.md` and `docs/releasing.md` before the first edit. Every reviewer answers the checklist.
 - Branch from a freshly fetched `origin/master`, in a worktree. Never edit production. Merge, tag and any test with sound only with the owner's OK.
 - The repo is public: no names, addresses, tokens or phrases of the house. Test data uses `sat-0a1b2c` and `192.0.2.x`.
+- Release notes: a PR does not write `docs/release-notes/` nor change the manifest version (`docs/releasing.md`, "Every PR and the next release"). Its text goes in the PR description, from `.github/pull_request_template.md`.
+- Both PRs touch `server/image/`: each promotion gate has the two items of "Heavy release" in `docs/releasing.md`.
 - Never log or print the pairing token, the identity key or a satellite password.
 - Versions: `aiosendspin[server]==14.0.0`, `sendspin-cli` 1.0.1 arm64. The music player stays at 0.3.0 and its files are not touched.
-- Values: start window 1.5 s after the first `pronto`; satellite wait 4.0 s; end limit = chime + speech + 5 s; maximum age 300 s; first answer within 18 s; gateway port 8937; player port 8948.
+- Values: start window 1.5 s after the first `pronto`; a `pronto` older than 3.0 s does not join; satellite wait 4.0 s; player stays down 5.0 s after a cut; end limit = chime + speech + 5 s; maximum age 300 s; first answer within 18 s; gateway port 8937; player port 8948.
 - `friday.announce` keeps its public answers: `vou_tocar`, `na_fila`, `calado`, `expirado`, `reenviando`, `sem_suporte`, `sem_satelite`, `erro`.
 - No new Home Assistant setting or entity.
 - Two satellites or more use the stream. One satellite is exactly as today.
@@ -29,10 +31,10 @@
 ## Review Focus
 
 1. A satellite answers `pronto` and the gateway dies before the stream: it plays its own file after 4 s, with the music back to normal afterwards. (Task 5)
-2. The wake word cuts the announcement and the player reconnects at once: the speech must not come back in the conversation. (Tasks 3 and 5)
+2. The wake word cuts the announcement after `pronto` and before the stream starts: a player that reconnects at once would join the group, and the speech would come out in the conversation. The player stays down 5 s. (Tasks 4 and 5)
 3. A satellite reinstalled with a new card has a new player identity under the same satellite id: it pairs again and the old identity is forgotten. (Task 3)
 4. The new server packs an older release for a satellite that goes back: the package is still made. (Task 6)
-5. The stream arrives just after the 4 s ran out: the speech is heard once, not twice. (Task 5)
+5. The stream arrives just after the 4 s ran out: the speech is heard once, not twice. The player stays down while the file plays. (Task 5)
 
 ## File Structure
 
@@ -66,7 +68,7 @@
 - [ ] **Step 5: Compare libraries.** `/opt/pc/bin/pip freeze` in the running image and in the new one. Expected difference: only `audioop-lts`. Any other difference: pin it in the lock and build again.
 - [ ] **Step 6: Run** `FRIDAY_TEST_IMAGE=friday:py313-test bash scripts/test-all.sh`. Expected: `ALL GREEN`. In the new image also run `openclaw --version`, `mcporter --version`, `ffmpeg -version`, `chromium --version`, `ssh -V`. Expected: each prints a version.
 - [ ] **Step 7: Commit** `build(image): voice gateway on Python 3.13 (Debian trixie)`.
-- [ ] **Step 8: Release texts and PR.** Follow `docs/releasing.md`; use the skill `writing-friday-release-notes`. Promotion gate: a conversation on each satellite, a question to the brain, a Telegram voice note, an announcement, RAM of the bot within 10 % of the value before. Run `python3 scripts/pr_check.py --body FILE`, then open the PR as ready. Stop: merge is the owner's.
+- [ ] **Step 8: PR.** Fill the template of the description. Promotion gate: the two heavy release items, a conversation on each satellite, a question to the brain, a Telegram voice note, an announcement, RAM of the bot within 10 % of the value before. Run `python3 scripts/pr_check.py --body FILE`, then open the PR as ready. Stop: merge is the owner's.
 
 ---
 
@@ -161,6 +163,8 @@ async def test_state_files_are_private_and_the_token_is_never_logged(self): ... 
 
 ```python
 async def test_two_ready_satellites_get_one_stream_with_chime_then_speech(self): # play called once: pcm == chime + speech; both "vou_tocar"
+async def test_header_goes_only_to_connected_players(self): ...                  # three satellites, two connected: the third gets sync False
+async def test_ready_answer_older_than_3_s_does_not_join(self): ...              # the fake clock moves 3.1 s before the start -> left out
 async def test_one_satellite_never_uses_the_header(self): ...                    # sync False, play not called, reason "one_satellite"
 async def test_only_one_player_connected_uses_todays_path(self): ...             # sync False for both, reason "not_connected"
 async def test_busy_satellite_does_not_delay_the_free_one(self): ...             # answers pronto + na_fila -> play(["sat-0a1b2c"]) at once
@@ -179,8 +183,8 @@ async def test_age_of_a_waiting_announcement_counts_from_the_request(self): ... 
 - [ ] **Step 2:** Run the module. Expected: the new tests FAIL, the old ones PASS.
 - [ ] **Step 3: Implement in `anuncios.py`.**
   - Constants `JANELA_INICIO_S = 1.5`, `ORDEM_MAX_S = 300.0`.
-  - Use the stream when `deps.stream` is set, two or more of the ids are in `connected()`, and there is a chime. The header goes to every satellite of that announcement.
-  - Start at the earlier of: every first attempt finished, or 1.5 s after the first `pronto`. Join only satellites that said `pronto` by then.
+  - Use the stream when `deps.stream` is set, two or more of the ids are in `connected()`, and there is a chime. The header goes only to the satellites in `connected()`; the others would wait 4 s for nothing.
+  - Start at the earlier of: every first attempt finished, or 1.5 s after the first `pronto`. Join only satellites that said `pronto` by then and less than 3.0 s ago.
   - `_resposta_valida("pronto")` is `vou_tocar`.
   - One module-level lock covers a streamed announcement from its first send to its `done`. A streamed announcement that finds the lock taken returns `na_fila` for all and waits in `_em_curso`. The speech is made before the wait.
   - If the lock holder's `play` fails, release the lock at once.
@@ -223,7 +227,7 @@ class AnnouncePlayer:
     def arm(self) -> None                  # forgets old start and end events
     async def wait_start(self, timeout: float) -> bool
     async def wait_end(self, timeout: float) -> bool
-    def silence(self) -> None              # SIGKILL now; the child comes back by itself
+    def silence(self, hold_s: float) -> None   # SIGKILL now; the child comes back by itself after hold_s (a second call keeps the later instant)
     async def close(self) -> None
 
 Maestro.anuncio(anuncio_id, agora, ocupado=False, idade_s=0, sync=False)
@@ -241,7 +245,8 @@ async def test_arguments(self): ...   # -s server, --port 8948, -o voice, -n nam
 async def test_start_and_end_events(self): ...
 async def test_wait_start_times_out(self): ...
 async def test_arm_forgets_events_of_the_stream_before(self): ...
-async def test_silence_kills_now_and_the_child_returns(self): ...                    # dead within 0.2 s, running again within 2 s
+async def test_silence_kills_now_and_the_child_returns_after_the_hold(self): ...     # hold 0.5: dead within 0.2 s, not running at 0.4 s, running at 2 s
+async def test_a_silenced_child_does_not_grow_the_restart_wait(self): ...
 async def test_child_that_dies_is_restarted_with_a_growing_wait(self): ...           # 1, 2, 4 ... 60 s with a fake sleep; back to 1 after 60 s alive
 async def test_close_leaves_no_process(self): ...
 async def test_token_is_never_logged(self): ...
@@ -266,15 +271,15 @@ async def test_announce_player_route_token_404_401(self): ...
 
 ```python
 async def test_stream_plays_and_the_file_does_not(self): ...            # start, end -> anuncio_fim; no tocar_wav; log "stream"
-async def test_no_start_in_4_s_silences_the_player_then_plays_the_file(self): ...  # order: silence(), tocar_wav; log "file"
-async def test_stream_that_arrives_late_is_not_heard_twice(self): ...   # silence() was called before the first tocar_wav
+async def test_no_start_in_4_s_silences_the_player_then_plays_the_file(self): ...  # order: silence(chime + speech + 5), tocar_wav; log "file"
+async def test_stream_that_arrives_late_is_not_heard_twice(self): ...   # the hold covers the whole file
 async def test_no_end_event_closes_at_chime_plus_speech_plus_5_s(self): ...
-async def test_wake_word_silences_the_player_at_once(self): ...         # anuncio_parar -> silence(), also before the stream starts
+async def test_wake_word_silences_the_player_at_once(self): ...         # anuncio_parar -> silence(5.0), also before the stream starts
 async def test_cut_of_a_file_does_not_touch_the_player(self): ...
 async def test_music_goes_down_while_waiting_and_comes_back(self): ...  # should_duck True in "anuncio", False 1 s after the end
 ```
 
-- [ ] **Step 6: Implement.** `anuncio_esperar` starts one task: `arm()` **before** the HTTP answer leaves, `wait_start(4.0)`, then `wait_end(duration + 5)`, then the event `anuncio_fim`. When the start does not come: `silence()`, then today's `_tocar_anuncio`. `anuncio_parar` calls `silence()` when the current announcement is waiting or streaming. The server address is the host of `endereco_friday`, port 8937; without that setting the player stays off. Folder: `/home/jose/announce-player`. Start the player in `principal` after the local port; close it in the clean exit.
+- [ ] **Step 6: Implement.** `anuncio_esperar` starts one task: `arm()` **before** the HTTP answer leaves, `wait_start(4.0)`, then `wait_end(duration + 5)`, then the event `anuncio_fim`. When the start does not come: `silence(duration + 5)`, then today's `_tocar_anuncio`. `anuncio_parar` calls `silence(5.0)` when the current announcement is waiting or streaming. The server address is the host of `endereco_friday`, port 8937; without that setting the player stays off. Folder: `/home/jose/announce-player`. Start the player in `principal` after the local port; close it in the clean exit.
 - [ ] **Step 7:** Run the whole program suite. Expected: PASS and nothing left in `TMPDIR`.
 - [ ] **Step 8: Commit** `feat(satellite): wait for the common announcement stream`.
 
@@ -306,7 +311,7 @@ async def test_music_goes_down_while_waiting_and_comes_back(self): ...  # should
 - Consumes: Tasks 3 to 6.
 
 - [ ] **Step 1:** Write the check. On the VM, in `friday:announce-test`, it starts the real `AnnounceStream` on a free port with a temporary state folder and a generated WAV. On both satellites it starts the real binary from a temporary folder, port 8949, output `null`, through the real `AnnouncePlayer`. It ends in less than 60 s, touches no production service, and removes everything it made.
-- [ ] **Step 2:** It checks and prints one line each: both pair; both start (log times within 1 s); one is silenced in the middle and the other ends; the silenced one is connected again within 3 s and gets no audio; a second announcement has both; after a restart of the server both connect again without a new pairing.
+- [ ] **Step 2:** It checks and prints one line each: both pair; both start (log times within 1 s); one is silenced in the middle and the other ends; the silenced one (hold 1 s) is connected again within 4 s and gets no audio; a second announcement has both; after a restart of the server both connect again without a new pairing.
 - [ ] **Step 3:** Run it. Expected: six `ok` lines, exit 0. **Tell the owner before running it on the satellites; it makes no sound.**
 - [ ] **Step 4: Commit** `test: silent end-to-end check of announcements`.
 
@@ -316,12 +321,12 @@ async def test_music_goes_down_while_waiting_and_comes_back(self): ...  # should
 
 **Files:**
 - Create: `docs/how-it-works/announcements.md`
-- Modify: `docs/how-it-works/README.md`, `docs/how-it-works/satellite-music.md` (a link), the release notes and `custom_components/friday/manifest.json` per `docs/releasing.md`
+- Modify: `docs/how-it-works/README.md`, `docs/how-it-works/satellite-music.md` (a link)
 
 - [ ] **Step 1:** Invoke the skill `writing-friday-how-it-works` and write the page: who speaks, stream or file, the table of §7.3 of the spec, trust, logs, known limits. `python3 -I scripts/check_how_it_works.py` ends with 0.
 - [ ] **Step 2:** `FRIDAY_TEST_IMAGE=friday:announce-test bash scripts/test-all.sh`. Expected: `ALL GREEN`.
 - [ ] **Step 3:** Whole-branch review, then the desk test of the house rules, then fix what they find.
-- [ ] **Step 4:** Release notes with the skill `writing-friday-release-notes`. The promotion gate is §10 of the spec, items 1 to 6, each with `Pass:`. It needs both satellites on the alpha channel. `python3 scripts/pr_check.py --body FILE`, then open the PR as ready. Check every CI job.
+- [ ] **Step 4:** PR description from the template, with the text for the next release notes. The promotion gate is §10 of the spec, items 1 to 6, each with `Pass:`, plus the two heavy release items. It needs both satellites on the alpha channel. `python3 scripts/pr_check.py --body FILE`, then open the PR as ready. Check every CI job.
 - [ ] **Step 5: Stop.** Merge, tag, the change of channel and the test with sound need the owner's OK.
 - [ ] **Step 6:** After the gate passes, remove the prototype (`poc.sh clean` in the house tools).
 
