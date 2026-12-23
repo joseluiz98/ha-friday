@@ -53,7 +53,10 @@ Two satellites with different sound cards, `sendspin-cli` 1.0.1, `aiosendspin` 1
 - The locked libraries of the voice gateway plus `aiosendspin[server]` resolve on Python 3.13 and 3.14, with the same
   Pipecat.
 
-Not proved: pairing (§7.5), and all rules of §7.3 together with the real program.
+- Pairing (null output): an unpaired player gets no role and plays nothing. After the server uses the player's token,
+  it plays. The trust stays after both restart.
+
+Not proved: the rules of §7.3 together with the real program.
 
 ## 7. Design
 
@@ -114,7 +117,6 @@ stream and logs the reason. The local copy keeps the chime of the satellite.
 - The gateway gets the pairing token and the player id through the local port of the satellite, with the password that
   exists. This also ties each player to its satellite; the name of a player is never used for this.
 - The token is never logged. The gateway keeps its identity and pairings in the state folder, mode 600.
-- The first task of the build proves this pairing. If it is not possible, stop and ask the owner.
 
 ### 7.6 Python of the voice gateway
 
@@ -125,8 +127,8 @@ stream and logs the reason. The local copy keeps the chime of the satellite.
 
 ### 7.7 Player binary
 
-- `sendspin-cli` 1.0.1, arm64, goes in the vault with its checksum, in the satellite bundle and in new images. It lives
-  in the program's folder, beside the music player's 0.3.0, not over it: a newer music player gets a new identity in
+- `sendspin-cli` 1.0.1, arm64, goes in the vault with its checksum and in the satellite package, which new images also use. It ships
+  with the program, beside the music player's 0.3.0, not over it: a newer music player gets a new identity in
   Music Assistant and would lose its settings.
 - The binary goes back with a release that goes back.
 - It and `aiosendspin` are declared in the System OTA inventory when that inventory exists.
