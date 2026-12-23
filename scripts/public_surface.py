@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SECTIONS_SINCE = (0, 4, 15)
 VOICE_FILES = ("voice_gateway/bot.py", "voice_gateway/satelite_modo.py", "voice_gateway/timer_voz.py",
-               "voice_gateway/reminders.py")
+               "voice_gateway/reminders.py", "voice_gateway/something_new.py")
 
 
 def _git(*args):

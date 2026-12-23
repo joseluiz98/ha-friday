@@ -1,0 +1,9 @@
+# "Something new" (spec 2026-12-22): writes and checks the short playful item of the good morning. Does not need Docker.
+[Unit]
+Description=F.R.I.D.A.Y. - something new for the good morning (cataloger)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/friday/cataloger/something_new.py
+# the code stops starting new texts after 5400 s; the last one can still wait for Google's queue
+TimeoutStartSec=9000

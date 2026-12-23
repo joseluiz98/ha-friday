@@ -1,0 +1,10 @@
+# After the Lucid Dreaming of 00:30 and before the container restart of 01:40.
+[Unit]
+Description=F.R.I.D.A.Y. - something new, every day at 00:50
+
+[Timer]
+OnCalendar=*-*-* 00:50:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -40,6 +40,7 @@ if [ "${FRIDAY_NO_SYSTEMCTL:-}" != 1 ]; then
   systemctl restart friday-status
   systemctl enable --now friday-browser-idle.timer   # idle Chromium closer (the other timers were enabled by hand)
   systemctl enable --now friday-docker-cache-prune.timer   # Docker build cache kept at 4 GB (keeps the VM backup small)
+  systemctl enable --now friday-something-new.timer   # the item of the good morning, written at night
   systemctl enable --now friday-images-http.service  # satellite images for the Imager manifest (read-only, LAN)
 fi
 echo "server services $LINE installed in $OPT"

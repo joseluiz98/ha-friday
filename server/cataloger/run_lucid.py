@@ -139,17 +139,18 @@ def build_request(system, memory, user_md, skills, day, day_text):
     }
 
 
-def call_gemini(body, key, urlopen=urllib.request.urlopen, sleep=time.sleep):
+def call_gemini(body, key, urlopen=urllib.request.urlopen, sleep=time.sleep, model=None):
     """One generation. The Flex queue (half price, best effort) goes first; the standard queue is the fallback.
 
     429/500/503 try again after the wait of the step. Any other Flex failure (no answer, a model without Flex) goes
     straight to the standard queue, where it is final. The key goes only in the header."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent" if model else URL
     last = len(CALL_STEPS) - 1
     i = 0
     while True:
         tier, timeout, wait = CALL_STEPS[i]
         data = json.dumps({**body, "service_tier": "flex"} if tier == "flex" else body).encode("utf-8")
-        req = urllib.request.Request(URL, data=data, method="POST",
+        req = urllib.request.Request(url, data=data, method="POST",
                                      headers={"Content-Type": "application/json", "x-goog-api-key": key})
         busy = False
         try:
@@ -232,7 +233,7 @@ def usage_cost(usage):
     return round(factor * ((prompt - cached) * PRICE_IN + cached * PRICE_CACHE + saida * PRICE_OUT) / 1e6, 6)
 
 
-def record_usage(usage, day, started_at=None):
+def record_usage(usage, day, started_at=None, model=None, origin="lucid"):
     """Appends the call's tokens to the cost usage ledger (spec 2026-10-23). Never raises: the dream goes on."""
     try:
         from datetime import timezone
@@ -242,7 +243,7 @@ def record_usage(usage, day, started_at=None):
         prompt = int(usage.get("promptTokenCount") or 0)
         cached = int(usage.get("cachedContentTokenCount") or 0)
         rec = ledger.make_record(
-            datetime.now(timezone.utc), f"lucid:{day}:{started_at}", "lucid", "lucid", MODEL, f"lucid:{day}", None,
+            datetime.now(timezone.utc), f"{origin}:{day}:{started_at}", "lucid", origin, model or MODEL, f"{origin}:{day}", None,
             {"input_text": max(0, prompt - cached), "cache_read_text": cached,
              "output_text": int(usage.get("candidatesTokenCount") or 0),
              "reasoning": int(usage.get("thoughtsTokenCount") or 0)},

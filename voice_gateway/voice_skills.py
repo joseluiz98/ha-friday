@@ -27,12 +27,12 @@ DESC_READ_SKILL = ("Devolve a receita de uma habilidade ensinada: os passos (fer
                    "suas ferramentas.")
 DESC_RUN_SKILL = ("Executa de uma vez os passos de Home Assistant de uma habilidade ensinada, exatamente como foram "
                   "guardados, e devolve o resultado de cada passo. Passos de ferramentas da própria voz voltam como "
-                  "não executados, menos os de volume.")
+                  "não executados, menos os de volume e o algo novo.")
 DESC_SEARCH_SKILLS = ("Procura, por assunto, entre as habilidades ensinadas que não aparecem na lista desta "
                       "conversa. Devolve id, nome e descrição.")
 CATALOG_HEADER = ("Habilidades que pessoas da casa ensinaram a você (a receita completa de cada uma vem pela "
                   "ferramenta read_skill; podem não se aplicar a esta conversa):")
-NOT_RUN_DETAIL = "ferramenta da própria voz; o run_skill executa as do Home Assistant e as de volume"
+NOT_RUN_DETAIL = "ferramenta da própria voz; o run_skill executa as do Home Assistant, as de volume e o algo novo"
 NO_VOLUME_DETAIL = "nesta conversa não há volume para ajustar"
 UNCONFIRMED_VOLUME_DETAIL = "o volume não foi confirmado"
 SKIPPED_DETAIL = "o volume foi pedido nesta conversa; o da habilidade não se aplica desta vez"

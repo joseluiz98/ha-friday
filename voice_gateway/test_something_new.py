@@ -1,0 +1,143 @@
+"""cd voice_gateway && python3 -m unittest -q test_something_new"""
+import ast
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime
+
+import something_new as sn
+import voice_skills as vs
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TEXT = ("Bom dia com a geometria da natureza! O vombate, um marsupial australiano fofinho, faz fezes em formato de cubo. "
+        "Se até ele é estruturado assim, sua quinta-feira vai ser impecável.")
+SPARE = "Sabe aquele aroma de terra molhada quando o temporal bate na calçada quente? O nome chique disso é petricor."
+
+
+def item(i, day=None, text=SPARE):
+    return {"id": i, "day": day, "theme": "x", "text": text}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = d.name
+
+    def stock(self, *items):
+        with open(os.path.join(self.dir, "stock.json"), "w", encoding="utf-8") as f:
+            json.dump({"items": list(items)}, f)
+
+    def events(self):
+        try:
+            with open(os.path.join(self.dir, "events.ndjson"), encoding="utf-8") as f:
+                return [(r["event"], r["id"]) for r in map(json.loads, f)]
+        except FileNotFoundError:
+            return []
+
+    def teller(self, hour=8):
+        return sn.Teller(self.dir, now=lambda: datetime(2027, 3, 11, hour, 5, tzinfo=sn.BRT))
+
+
+class TestChoose(unittest.TestCase):
+    def test_the_item_of_today_first(self):
+        self.assertEqual(sn.choose([item("a"), item("b", "2027-03-11")], set(), {}, "2027-03-11")["id"], "b")
+
+    def test_another_day_told_given_or_offered_too_often_stay_out(self):
+        items = [item("old", "2027-03-10"), item("next", "2027-03-12"), item("told"), item("given"), item("tired"), item("ok")]
+        self.assertEqual(sn.choose(items, {"told"}, {"tired": 3}, "2027-03-11", {"given"})["id"], "ok")
+        self.assertIsNone(sn.choose(items[:-1], {"told"}, {"tired": 3}, "2027-03-11", {"given"}))
+
+    def test_the_least_offered_and_then_the_oldest(self):
+        self.assertEqual(sn.choose([item("a"), item("b"), item("c")], set(), {"a": 1}, "2027-03-11")["id"], "b")
+
+
+class TestTeller(Base):
+    def test_gives_each_item_once_in_a_conversation(self):
+        self.stock(item("a"), item("b"))
+        t = self.teller()
+        self.assertEqual([t.give().get("algo_novo"), t.give().get("algo_novo"), t.give()], [SPARE, SPARE, {"erro": sn.EMPTY}])
+        self.assertEqual(self.events(), [("offered", "a"), ("offered", "b")])
+
+    def test_no_stock_or_a_broken_one(self):
+        self.assertEqual(self.teller().give(), {"erro": sn.EMPTY})
+        for broken in ("{", "[]", '{"items": 3}', '{"items": [1, {"id": "a"}]}'):
+            with open(os.path.join(self.dir, "stock.json"), "w") as f:
+                f.write(broken)
+            self.assertEqual(self.teller().give(), {"erro": sn.EMPTY}, broken)
+
+    def test_an_empty_answer_is_a_failed_step_and_an_item_is_not(self):
+        self.assertFalse(vs.call_succeeded({"erro": sn.EMPTY}))
+        self.stock(item("a"))
+        self.assertTrue(vs.call_succeeded(self.teller().give()))
+
+    def test_the_hour_only_when_a_good_morning_comes_late(self):
+        self.stock(item("a", text=TEXT))
+        self.assertNotIn("hora", self.teller(8).give())
+        self.assertIn("15:05", self.teller(15).give()["hora"])
+        self.stock(item("b"))
+        self.assertNotIn("hora", self.teller(15).give())
+
+    def test_told_only_after_she_says_it(self):
+        self.stock(item("a", text=TEXT))
+        t = self.teller()
+        self.assertEqual(t.said(TEXT), [])  # before the call it is not this item
+        t.give()
+        self.assertEqual(t.said("Bom dia! Hoje o tempo fica nublado, com máxima de 32 graus e chuva à tarde."), [])
+        self.assertEqual(self.teller().give()["algo_novo"], TEXT)  # not told: still there
+        heard = []
+        for word in "Bom dia com geometria! O vombate, marsupial australiano, faz fezes em formato de cubo.".split():
+            heard += t.said(word + " ")
+        self.assertEqual(heard, ["a"])
+        t.note_told(heard)
+        self.assertEqual(self.teller().give(), {"erro": sn.EMPTY})
+
+    def test_a_broken_line_of_events_does_not_hide_the_others(self):
+        self.stock(item("a"), item("b"))
+        with open(os.path.join(self.dir, "events.ndjson"), "w") as f:
+            f.write('{"event": "made", "id": "a"}\n{bad\n[]\n{"event": "told", "id": "a"}\n')
+        t = self.teller()
+        t.give()
+        self.assertEqual(self.events_after(), ("offered", "b"))
+
+    def events_after(self):
+        with open(os.path.join(self.dir, "events.ndjson"), encoding="utf-8") as f:
+            r = json.loads(f.read().splitlines()[-1])
+        return r["event"], r["id"]
+
+
+class TestTextsAndWiring(unittest.TestCase):
+    def source(self):
+        with open(os.path.join(HERE, "bot.py"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_spec(self):
+        spec = sn.tool_spec()
+        self.assertEqual((spec["name"], spec["properties"], spec["required"]), (sn.TOOL, {}, []))
+
+    def test_no_word_of_the_mechanism(self):
+        for text in (sn.DESCRIPTION, sn.NOT_TOLD, sn.AFTER_NOON, sn.EMPTY):
+            for word in ("satélite", "cérebro", "modelo", "ferramenta", "servidor", "wikipédia"):
+                self.assertNotIn(word, text.lower())
+
+    def test_a_routine_can_have_it_as_a_step(self):
+        self.assertNotIn(sn.TOOL, vs.FORBIDDEN_STEP_TOOLS)
+        skill = {"steps": [{"tool": vs.VOLUME_TOOL, "args": {"numero": 7}}, {"tool": sn.TOOL, "args": {}},
+                           {"tool": vs.VOLUME_TOOL, "args": {"numero": 6}}]}
+        plan = vs.run_plan(skill, {sn.TOOL})
+        self.assertEqual([(p["run"], p["when"]) for p in plan], [(True, "now"), (True, "now"), (True, "after_reply")])
+
+    def test_wiring(self):
+        text = self.source()
+        ast.parse(text)
+        self.assertIn("standard.append(SOMETHING_NEW_FUNCTION)", text)
+        self.assertIn("llm.register_function(sn.TOOL, takeover_session.tool(tell_something_new))", text)
+        self.assertIn("vs.run_plan(skill, nomes_mcp | {sn.TOOL},", text)
+        step = text.index('if step["tool"] == sn.TOOL:')
+        self.assertLess(step, text.index('return False, "Home Assistant indisponível"', step))
+        self.assertIn("SomethingNewObserver(teller,", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
