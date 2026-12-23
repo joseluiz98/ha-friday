@@ -321,6 +321,9 @@ def test_source_versions_are_compared_not_binary_versions(tmp_path, fixed, expec
     ("3.0.14-1+rpt1+deb13u1", "3.0.15-1+rpt1", "3.0.14-1+deb13u1", []),
     ("1:3.0.13-1+rpt1", "1:3.0.14-1+rpt1", "3.0.14-1", ["CVE-2024-0101"]),   # the rebuild raised the epoch
     ("3.0.13-1", "1:3.0.14-1+rpt1", "3.0.14-1", ["CVE-2024-0101"]),
+    # dpkg puts +rpt1 above +deb13u1: the fix is seen only when the suffix leaves, also from the middle
+    ("3.0.14-1+rpt1", "3.0.15-1", "3.0.14-1+deb13u1", ["CVE-2024-0101"]),
+    ("3.0.14-1+rpt1+deb12u1", "3.0.15-1", "3.0.14-1+deb13u1", ["CVE-2024-0101"]),
 ])
 def test_raspberry_pi_rebuild_versions(tmp_path, old, new, fixed, expected):
     f, _ = flaws(tmp_path, {TRACKER: blob(tracker_doc(openssl={"CVE-2024-0101": fixed})),
@@ -360,7 +363,7 @@ def test_stops_asking_after_three_failures_until_refresh(tmp_path, caplog):
         f.classify(UPDATE)
     assert len(osv_calls(web)) == 3
     assert len(caplog.records) == 1
-    assert "5 flaw" in caplog.records[0].getMessage()
+    assert "at least 5 flaw" in caplog.records[0].getMessage()
     f.refresh({"openssl"})
     f.classify(UPDATE)
     assert len(osv_calls(web)) == 6

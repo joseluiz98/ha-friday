@@ -167,8 +167,8 @@ class Flaws:
         if self._failures >= OSV_FAILURES:
             if not self._stop_logged:
                 self._stop_logged = True
-                log.warning("system_ota flaws: OSV not read; stops asking until the next refresh, %d flaw(s) have "
-                            "no severity yet", len(self._unanswered))
+                log.warning("system_ota flaws: OSV not read; stops asking until the next refresh, at least "
+                            "%d flaw(s) have no severity yet", len(self._unanswered))
         elif len(self._unanswered) > before:
             log.warning("system_ota flaws: OSV answer not read for %d fixed flaw(s); asked again later",
                         len(self._unanswered) - before)
