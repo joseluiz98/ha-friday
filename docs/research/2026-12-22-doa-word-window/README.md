@@ -11,5 +11,4 @@ Raw research and the first notes on the wake direction window and the release on
 
 The result for the current code is in [docs/how-it-works/direction-of-arrival.md](../../how-it-works/direction-of-arrival.md).
 
-The derived numbers and replay scripts of 22/12 (the 99 wake words, the voice replay, the 30 s board check) are not in this repository.
-Their storage place is not recorded here.
+The 99 wake words are a test fixture with invented times (`satellite/program/fixtures/wake_polls.json`). The replay scripts of 22/12 are not in this repository. Derived numbers are on the VM in `/srv/nobackup/tmp-cache/doa/20261222/` (no audio, no transcripts).

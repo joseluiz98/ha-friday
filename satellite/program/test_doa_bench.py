@@ -1,4 +1,4 @@
-"""Banco de mesa do feixe travado na palavra (spec 2026-12-22, tarefa 6): 31 situações da sala.
+"""Banco de mesa do feixe travado na palavra (spec 2026-12-22, tarefa 6): 32 situações da sala.
 
 Roda o programa real (`Satelite`) com eventos. O `doa.ler_continuo` real lê uma placa simulada a cada 80 ms do relógio
 simulado. Nenhuma regra é chamada direto, e nenhum resultado é forçado. Estado privado que o banco escreve: só o da

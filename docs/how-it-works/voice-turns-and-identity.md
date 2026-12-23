@@ -211,7 +211,7 @@ Rules for the first turn: a turn that is not in a quiet room never makes an anch
 The anchor comes from the first turn of the conversation. The wake word alone never makes one.
 
 - A person with only the anchor (step 5) keeps the conversation going. The turns are answered as before.
-- That caller does not release the beam. The server sends no `caller_voice` for an anchor match (§3.2; direction §5).
+- That person does not release the beam. The server sends no `caller_voice` for an anchor match (§3.2; direction §5).
 - A second known voice in a follow-up turn still reaches the assistant as a turn, as before. Only the beam rule uses the caller.
 
 **How the value 0.25 was chosen** (VM, 16/12, ECAPA, the 04/12 guided set).
@@ -239,7 +239,7 @@ message. The satellite uses that message to release the beam ([direction §5](di
 The wire format of the message is in [protocol.md, Turn protocol](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages).
 
 - **Who is the caller.** The best window of the first turn that has an enrolled identity, at or over the turn's gate threshold.
-  A first turn with no scored window, or with no enrolled person in it, gives no caller. Then no turn of the conversation releases the beam.
+  A first turn with no scored window, or with no enrolled person in it, gives no caller. Then no turn of the conversation releases the beam. A first turn that was cut and restarted also gives no caller.
 - **When the server sends `caller_voice`.** All of these must be true:
   - the turn is a follow-up turn, not the first turn;
   - a window of the turn has the identity of the caller;
@@ -255,8 +255,8 @@ The wire format of the message is in [protocol.md, Turn protocol](../protocol.md
   With the current voice model (19/12 to 22/12), 36 follow-up turns had an identified person. The name changed in 19, and the person changed in 0.
   The voice conditions were true in 25 of the 36. The replay cannot tell if one of these turns was the TV.
 - **No filter drops another known voice** (owner, 22/12). The identity changes only the beam rule.
-- **Replay of the release rule** (MK2 records, current voice model, in sample): the voice conditions are true for 13 of 16 caller turns.
-  They are true for 1 of 9 TV turns. The research note also gives 8 of 16 for the rule of today.
+- **Replay of the voice conditions** (MK2 records, current voice model, in sample): the voice conditions are true for 13 of 16 caller turns.
+  They are true for 1 of 9 TV turns. Without the identity merge, the same conditions are true for 8 of 16.
   A release also needs the direction rule ([direction §5](direction-of-arrival.md#5-release-when-the-caller-moves)).
 
 ## 4. AutoVoice Learning

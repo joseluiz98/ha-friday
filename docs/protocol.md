@@ -179,7 +179,7 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
   `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`. (`pi_fallback` is only a gateway log value: the
   Pi already closed that turn.)
 - **Caller voice** (gateway to satellite, from 22/12): `{"evento": "caller_voice", "turn_id": n, "turn_ended": b}`.
-  `turn_id` is the Pi's turn id. The gateway sends it at most once for each `turn_id` in a conversation. A cut turn
+  `turn_id` is the Pi's turn id. The message means that the person who opened the conversation speaks again in that turn. The gateway sends it at most once for each `turn_id` in a conversation. A cut turn
   can open a second segment with the same id; it counts as the same turn. It never sends it for the `turn_id` of the
   first turn. `turn_ended` is `true` when the Pi had already stopped that turn. An old satellite ignores it.
   When the gateway sends it: [voice turns and identity §3.2](how-it-works/voice-turns-and-identity.md#32-identity-of-the-caller).

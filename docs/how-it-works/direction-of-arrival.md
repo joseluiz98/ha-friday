@@ -30,7 +30,7 @@ and [docs/research/2026-12-22-doa-word-window/](../research/2026-12-22-doa-word-
 | Listen direction (θL) | The direction that the satellite learns from the wake directions of the last 7 days. At idle the fixed beams point there. |
 | TV direction | `tv_azimuth_deg`. The direction of the TV. The owner types it, or the satellite learns it ("Learn TV direction"). |
 | TV sector | ±30° around the TV direction. |
-| Re-aim | Beam A moves to the direction of a wake word that cuts her answer. The re-aim after her answer is out (§5). |
+| Re-aim | Beam A moves to the direction of a wake word that cuts her answer. She does not re-aim after her answer now (§5). |
 | `turn_direction` | The journal line of one confirmed turn: its result and numbers. §8. |
 
 ## 1. Wake direction
@@ -114,7 +114,7 @@ How a release happens:
 
 1. The server sends `caller_voice` when the caller speaks again in a follow-up turn
    ([conditions](voice-turns-and-identity.md#32-identity-of-the-caller); [format](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages)).
-2. The satellite judges the turn that has the id in the message. No other turn. It judges a turn once. The one exception is step 5.
+2. The satellite judges the turn that has the id in the message. No other turn. It judges a turn once. The one exception is step 5. A caller who moves after this judgment is released only at a later turn.
 3. The satellite reads the free-beam readings of that turn. If the turn is open, it takes the last 3.0 s before now.
    If the turn ended, it takes the last 3.0 s of speech, without the pause.
 4. It releases only if all are true:
@@ -183,7 +183,7 @@ Poll list (`poll_log`):
 - `poll_log` of `wake_direction` holds the polls of the last 1.5 s before the lock attempt. The word window (§1) is between the two values of `window_ms`.
 - `poll_log` of a `two_beam_reaim` holds the polls of the last 1.5 s before the word that cut her answer.
   The list ends when the program handles the word.
-- Each poll is `[ms, deg, energy]`. `ms` is the time from the lock attempt (0 or negative). `deg` is the free-beam direction. `energy` is the free-beam speech energy.
+- Each poll is `[ms, deg, energy]`. `ms` is the time from the end of the list (0 or negative). For `wake_direction`, that is the lock attempt. For `two_beam_reaim`, it is when the program handles the word. For `turn_direction`, it is the judgment. `deg` is the free-beam direction. `energy` is the free-beam speech energy.
 - A poll with energy 0 is listed. It is not a reading.
 - `deg` is `null` if the board gave no direction. `energy` has 3 significant digits.
 - The list has about 9 polls for the word window. It holds numbers only, no audio.
