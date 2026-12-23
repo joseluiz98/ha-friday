@@ -1,7 +1,7 @@
 # Announcements in sync on all satellites
 
 Date: 2026-12-23. Size: project (server image, voice gateway, satellite program, one house step).
-Status: approach C and the busy-satellite rule decided by the owner on 23/12; this document waits for the owner's approval.
+Status: approach C and the busy-satellite rule decided by the owner on 23/12; design approved by the owner on 23/12.
 Extends `2026-11-20-satellite-announcements-design.md`. What this document does not name stays as it is there.
 Marks: **[owner]** = decided by the owner. **[call]** = decided by the designer, for the owner to check.
 
