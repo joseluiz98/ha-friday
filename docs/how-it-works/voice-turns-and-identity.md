@@ -220,6 +220,10 @@ The floor during a beam lock (**Done** in the code, branch `docs/doa-word-window
   In 9 conversations locked for 8 s or more, the median change was -7.6 dB. In 5 of them the floor went from above -50 dBFS to below it.
   In 23 conversations with no lock or a shorter one, the median change was -0.3 dB.
 
+Limits:
+
+- A TV that starts during a lock is read about 10 dB low. The room can then look quiet until about 24 s after the release.
+
 The anchor comes from the first turn of the conversation. The wake word alone never makes one.
 
 - A person with only the anchor (step 5) keeps the conversation going. The turns are answered as before.

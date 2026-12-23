@@ -76,7 +76,9 @@ Limits:
 - In two-beam mode the "Beam lock" switch has no effect ([settings](../satellite-settings.md#two-beam-listening-two_beam_listening-and-six-related-keys)).
 - A wrong lock in two-beam mode stays until a confirmed turn from another place releases it (§5).
   It also ends at the 90 s ceiling, or when the conversation ends.
-- If a write of the release fails, the satellite remembers it. When the conversation closes, it writes the release registers again. A new lock clears this memory.
+- If a write of the release fails, the satellite remembers it and writes the board again. A new lock clears this memory.
+  With the listen beam on, the idle routing writes it. If not, the satellite writes it at the next close.
+  With the listen beam off, channel 1 can stay on the fixed beam until then.
 - With the TV on, TV speech entered follow-up turns in 40% of unlocked conversations with too few readings (19 of 47). It entered in 16% of locked conversations (4 of 25).
 - Source: VoiceAnchor actions, MK2, 06/12 to 22/12, p = 0.04. This is not a controlled test: locked conversations can be easier.
 
@@ -217,16 +219,20 @@ Summary of a conversation with no lock (`pi_unlocked`, 17/12):
    6. Movement, TV off and TV on. The owner starts in one place and goes on from two other places.
       With the TV off, `turn_direction` gives `moved` after a turn of 3 s or more in 4 of 6 moves or more. She answers each turn.
    7. False releases (`moved` on a caller who did not move): 10% or less. This needs 30 or more confirmed turns.
+      They come from item 5 (two or more follow-ups in each call) and from daily use with the caller on the sofa.
    8. No new learned voice (`voz_N`) comes from the TV in the 10 days.
+      The owner listens to the clips of a new voice and says if it is the TV.
 
    Stop rule:
 
-   - Item 1 fails → accept one reading in the word window, and measure again.
+   - Item 1 fails → accept one reading in the word window (§1 asks for 2 or more), and measure again.
    - Item 2 has fewer than 40 conversations → the alpha continues.
      Item 2 fails alone → the lock did not help. Keep the direction for θL and tell the owner.
    - Item 3 is under 88% → label the conversations with no request and compare locked with unlocked. The owner decides.
      It is not an automatic rollback, because the old difference was not controlled.
    - Item 4 fails → roll back.
    - Item 6 or item 7 fails → take the release out and keep the rest.
+   - Item 7 has fewer than 30 confirmed turns → the alpha continues.
+   - Item 8 fails → delete that learned voice. Find why its turns passed as a quiet room. Do not promote before the fix.
 3. **Ideas kept out of this work.** Two fixed beams at idle, and the re-aim on a confirmed voice, are not built.
    See [evolution/doa-beam-lock-rebuild.md](../evolution/doa-beam-lock-rebuild.md).

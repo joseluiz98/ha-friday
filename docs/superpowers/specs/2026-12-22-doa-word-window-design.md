@@ -149,17 +149,19 @@ Revised on 22/12 after the final review. The owner confirms it with the pull req
    report right, wrong and no decision for the ring. The only known result on known positions is 14 right, 8 wrong and 10 with no decision, at 2 polls a second.
 6. Movement, TV off and TV on: the owner starts on the sofa and goes on from the door and from the corridor. `turn_direction` gives `moved` after a turn of
    3 s or more in 4 of 6 moves or more with the TV off. The assistant answers each turn.
-7. False releases: `moved` in 10 % or less of the confirmed turns of callers who did not move (sofa, TV on, item 5). This item needs 30 or more confirmed turns.
-8. No new learned voice (`voz_N`) comes from the TV in the 10 days.
+7. False releases: `moved` in 10 % or less of the confirmed turns of callers who did not move (sofa, TV on). This item needs 30 or more confirmed turns: the turns of item 5
+   (two or more follow-ups in each call) and the turns of daily use with the caller on the sofa.
+8. No new learned voice (`voz_N`) comes from the TV in the 10 days. The owner listens to the clips of a new voice and says if it is the TV.
 
 Stop rule:
 
-- Item 1 fails → accept one reading in the word window (the fallback of part 1), and measure again.
+- Item 1 fails → accept one reading in the word window (part 2 of the design asks for 2 or more), and measure again.
 - Item 2 has fewer than 40 TV-on conversations → the alpha goes on. Item 2 fails alone → the lock did not help. Keep the direction for θL and tell the owner.
 - Item 3 is under 88 % → label the conversations with no request, compare locked with unlocked, and the owner decides. It is not an automatic rollback, because the old difference was not controlled.
 - Item 4 fails → roll back.
 - Item 6 fails → take the release out and keep the rest.
-- Item 7 fails → take the release out and keep the rest.
+- Item 7 fails → take the release out and keep the rest. Fewer than 30 confirmed turns → the alpha goes on.
+- Item 8 fails → delete that learned voice, find why its turns passed as a quiet room, and do not promote before the fix.
 
 ## Out of this work, with the reason
 
