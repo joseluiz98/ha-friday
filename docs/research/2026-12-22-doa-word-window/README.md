@@ -11,4 +11,5 @@ Raw research and the first notes on the wake direction window and the release on
 
 The result for the current code is in [docs/how-it-works/direction-of-arrival.md](../../how-it-works/direction-of-arrival.md).
 
-The analysis scripts are not in this repository.
+The derived numbers and replay scripts of 22/12 (the 99 wake words, the voice replay, the 30 s board check) are not in this repository.
+Their storage place is not recorded here.

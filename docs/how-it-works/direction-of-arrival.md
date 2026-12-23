@@ -3,7 +3,7 @@
 This page tells every part of the satellite that uses the direction of sound (owner, 17/12). The parts are wake
 direction, beam lock, release, listen direction, two-beam listening, TV direction and re-aim. The room report also has direction data.
 
-Status: after v0.5.1. The new code of §1, §5 and §8 is in branch `docs/doa-word-window`. It is not in a release.
+Status: after v0.5.1. The new code of §1, §2, §3, §5 and §8 is in branch `docs/doa-word-window`. It is not in a release.
 Last change: 22/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.
 Code: `satellite/program/doa.py`, `satellite/program/friday_satelite.py`, `satellite/program/xvf_link.py`,
@@ -45,18 +45,21 @@ and [docs/research/2026-12-22-doa-word-window/](../research/2026-12-22-doa-word-
 5. It locks only if there are 2 readings or more, and the mean resultant length is 0.8 or more.
 6. If not, it does not lock. Reason: "Better no lock than a lock on the TV" (owner, 17/11).
 
-Why the word window is 0.70 s: the word is about two polls wide. Speech energy is in 57% of the polls from 0.6 s to
-0.9 s before the decision. It is in 10–29% of the polls outside that time. (Logs of 99 wake words, MK2, 18/12 to 22/12.)
-The old rule took the readings of the last 1.5 s and locked only with 3 readings. That rule locked 28% of 99 wake words
-(MK2, 18/12 to 22/12). Before that, it locked 36% of 343 (MK2, 04/12 to 17/12).
+Why the word window is 0.70 s: in logs with about 6 polls a second, the word was about two polls wide. Speech energy is
+in 57% of the polls from 0.6 s to 0.9 s before the decision. It is in 10–29% of the polls outside that time.
+(Logs of 99 wake words, MK2, 18/12 to 22/12.)
+The old rule took the readings of the last 1.5 s. It locked only with 3 readings or more, and 70% of them within 30° of
+their mean. That rule locked 28% of 99 wake words (MK2, 18/12 to 22/12). Before that, it locked 36% of 343 (MK2, 04/12 to 17/12).
 
-Measured on the MK2, 22/12, read only, 30 s, with the program running: 12.4 readings a second, 0 failures, longest gap 0.10 s.
+Measured on the MK2, 22/12, read only, 30 s, with the program running: 12.4 polls a second, 0 failures, longest gap 0.10 s.
 
 Limits:
 
 - A loud TV during the word can give readings that agree on the TV. Then the lock goes to the TV.
 - The free beam is sensitive by design. It also catches noise.
-- Replay of the same 99 wake words: the new rule decides 90% of them. This is a replay of the logs, not a production result.
+- Replay of the same 99 wake words, with the logs at about 6 polls a second. With a minimum of 1 reading, the new rule decides 90 of them.
+  The code needs a minimum of 2. With the minimum of 2, the same logs give 48 of 99.
+- The rate at 12.5 polls a second is not measured. A model with a uniform burst estimates about 79%. The spec's estimate was 80–90%.
   The alpha test in §9 item 2 measures it.
 
 ## 2. Beam lock and release
@@ -70,15 +73,16 @@ Limits:
 
 - In two-beam mode a lock lasts the whole conversation, unless the caller moves. MK2 measured: median 10.4 s, 90th percentile 25.4 s, maximum 136 s.
 - In two-beam mode the "Beam lock" switch has no effect ([settings](../satellite-settings.md#two-beam-listening-two_beam_listening-and-six-related-keys)).
-- A wrong lock in two-beam mode stays until a confirmed turn from another place releases it (§5), or until the conversation ends.
-- With the TV on, TV speech entered follow-up turns in 40% of unlocked conversations with too few readings. It entered in 16% of locked conversations.
+- A wrong lock in two-beam mode stays until a confirmed turn from another place releases it (§5).
+  It also ends at the 90 s ceiling, or when the conversation ends.
+- With the TV on, TV speech entered follow-up turns in 40% of unlocked conversations with too few readings (19 of 47). It entered in 16% of locked conversations (4 of 25).
 - Source: VoiceAnchor actions, MK2, 06/12 to 22/12, p = 0.04. This is not a controlled test: locked conversations can be easier.
 
 ## 3. Listen direction (θL)
 
 **Done.** At idle the two fixed beams point at θL.
 
-- θL comes from the wake directions of the last 7 days. The learning rule does not change. It uses the wake direction of §1, so it gets more samples.
+- θL comes from the wake directions of the last 7 days. The learning rule does not change. In the branch, it uses the wake direction of §1. More samples are expected, not measured.
 - At idle the focused beams show θL, not the caller. Only the free beam is evidence of the caller at the wake word.
 - When θL moves, the satellite sends the event `listen_beam_moved`. This is the notice "listen direction moved".
 - MK2 measured (07/12 to 17/12): locked callers were a median of 39° from θL. 56% were more than 30° from θL. θL moved from 185° to 155° in one week.
@@ -98,21 +102,21 @@ Limits:
 
 ## 5. Release when the caller moves
 
-**Done in the code.** The satellite releases the beam when the caller speaks from another place. The re-aim after her
-answer is out. This is in branch `docs/doa-word-window` and not in a release.
+**Done in the code.** The satellite releases the beam when the caller speaks from another place. This is in branch
+`docs/doa-word-window` and not in a release. She does not re-aim after her answer now.
 
 The satellite releases. It does not re-aim. Reason: a wrong release gives the state of most conversations today. A
 wrong re-aim locks on the TV.
 
+It works only in two-beam mode, with a locked beam (`friday_satelite.py`, `_conferir_fala`). Nothing happens without a lock.
+
 How a release happens:
 
-1. The server sends `caller_voice` for a turn of the caller. The message format is in [protocol.md, Turn protocol](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages).
-   The server sends it only for a follow-up turn, when all are true:
-   - the first turn identified an enrolled person;
-   - a window of this turn is the same person;
-   - its score is 0.05 or more over the gate threshold.
-2. The satellite judges the turn that has the id in the message. No other turn.
-3. The satellite reads the beam readings of that turn: its last 3.0 s, without the pause that ended it.
+1. The server sends `caller_voice` when the caller speaks again in a follow-up turn
+   ([conditions](voice-turns-and-identity.md#32-identity-of-the-caller); [format](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages)).
+2. The satellite judges the turn that has the id in the message. No other turn. It judges a turn once. The one exception is step 5.
+3. The satellite reads the free-beam readings of that turn. If the turn is open, it takes the last 3.0 s before now.
+   If the turn ended, it takes the last 3.0 s of speech, without the pause.
 4. It releases only if all are true:
    - 5 readings or more;
    - 1.0 s or more between the first and the last reading;
@@ -126,7 +130,8 @@ Rules:
 
 - Release only with the confirmed voice of the caller (owner, 22/12). No release for another known voice, for a match with the conversation anchor only, for a learned voice, or when the first turn identified nobody.
 - Time to release: the voice check needs about 3 s of speech, or the end of a shorter turn. A turn under 1.5 s never releases.
-- "Friday" said over her answer moves beam A to the new place, as before. If this conversation had a lock, and a release took it, "Friday" locks again on the new place.
+- "Friday" said over her answer moves beam A only if its direction is 30° or more from beam A. The TV sector never counts for it.
+  If this conversation had a lock, and a release took it, "Friday" locks again on the new place. That lock writes no `two_beam_reaim` line.
 - A new lock after a release starts the lock data of the summary again. The `turn_direction` line keeps the record of the release.
 - An old server sends no `caller_voice`. The lock stays. An old satellite ignores the message.
 
@@ -134,11 +139,13 @@ Limits:
 
 - The turn said during the move still uses the old beam.
 - A TV that is louder than the caller during all the turn can release the beam without need. The conversation goes on with no lock, as most do today.
-- A speech window whose score comes after the end of its turn is not checked.
+- If a window already let the turn through, the server does not use a score that comes after the satellite stops the turn. It does not score the part after the last full window.
+  If no window has let the turn through yet, the server waits for the score. After 1 s, a window fails open ([voice turns §3](voice-turns-and-identity.md#3-voiceanchor-vm)).
 - An open turn with a pause in progress also counts the sound of the pause.
 - The summary keeps the data of the last lock only.
 - A move is rare: 1 of 10 measurable conversations of 15 s or more moved more than 45° (MK2, 26/11 to 01/12).
-- Replay of the records of the current model, in sample: the rule releases for 13 of 16 caller turns and 1 of 9 TV turns.
+- The voice replay of the release is in [voice turns §3.2](voice-turns-and-identity.md#32-identity-of-the-caller).
+  The direction rule of this section is a separate step; a release needs both.
 
 Tests (simulated): `satellite/program/test_doa_bench.py` runs the real program against a simulated board and room. It has 32 scenarios:
 quiet room, TV, move, late verdict, USB failure and each wake word. All 32 pass. The bench does not measure the MK2.
@@ -168,18 +175,20 @@ quiet room, TV, move, late verdict, USB failure and each wake word. All 32 pass.
 | `wake_direction` | Polls of the word window (`n_polls`), readings (`n_free`), mean of the readings (`free_mean_deg`), resultant length (`resultant`), direction of the decision (`free_deg`, `null` with fewer than 2 readings or a resultant below 0.8), locked direction (`locked_deg`), time of the word (`word_ms`), window limits (`window_ms`), read failures and `poll_log`. |
 | `two_beam_config` | Mode on or off, TV direction, `why_not`. Each start. |
 | `two_beam_reaim` | Old and new direction of beam A, number of polls, the list of polls (`poll_log`) and `cause`. |
-| `turn_direction` | One line for each confirmed turn of a locked conversation: `result` (`moved`, `near`, `mixed`, `scattered` or `few_readings`), `turn_id`, `to_deg`, `off_deg`, `resultant`, `n`, `span_ms`, `far` (share of readings more than 45° from the beam), `beam_a_deg` and `poll_log` (the last 40 polls of the turn). Numbers only. |
+| `turn_direction` | One line each time the satellite judges a confirmed turn while the beam is locked. A turn can have two lines (step 5 of §5). It has `result` (`moved`, `near`, `mixed`, `scattered` or `few_readings`), `turn_id`, `to_deg`, `off_deg`, `resultant`, `n`, `span_ms`, `far` (share of readings more than 45° from the beam), `beam_a_deg` and `poll_log` (the last 40 polls of the turn). Numbers only. |
 | `two_beam_summary` | Lock time (`lock_s`) and release reason at the end of a conversation. |
 
 Poll list (`poll_log`):
 
-- `poll_log` of `wake_direction` holds the polls of the last 1.5 s before the decision. The word window (§1) is the part from −700 ms to 0.
+- `poll_log` of `wake_direction` holds the polls of the last 1.5 s before the lock attempt. The word window (§1) is between the two values of `window_ms`.
 - `poll_log` of a `two_beam_reaim` holds the polls of the last 1.5 s before the word that cut her answer.
-- Each poll is `[ms, deg, energy]`. `ms` is the time from the decision (0 or negative). `deg` is the free-beam direction. `energy` is the free-beam speech energy.
+  The list ends when the program handles the word.
+- Each poll is `[ms, deg, energy]`. `ms` is the time from the lock attempt (0 or negative). `deg` is the free-beam direction. `energy` is the free-beam speech energy.
 - A poll with energy 0 is listed. It is not a reading.
 - `deg` is `null` if the board gave no direction. `energy` has 3 significant digits.
 - The list has about 9 polls for the word window. It holds numbers only, no audio.
-- `free_mean_deg` is the circular mean of all readings of the window. It is `null` with no reading.
+- `free_mean_deg` is the energy-weighted circular mean of all readings of the window. It is `null` with no reading.
+- In `two_beam_reaim`, `polls` is 0 for a wake word.
 
 Summary of a conversation with no lock (`pi_unlocked`, 17/12):
 
@@ -192,10 +201,11 @@ Summary of a conversation with no lock (`pi_unlocked`, 17/12):
    The proposal, the lock on θL (branch `feat/doa-lock-fallback`) and the open points are in
    [evolution/doa-beam-lock-rebuild.md](../evolution/doa-beam-lock-rebuild.md).
 2. **Alpha test of the word window and the release on the MK2, 10 days.** Not run. Criteria:
+   - Movement, TV off and TV on. The owner starts in one place and goes on from two other places. With the TV off, `turn_direction` gives `moved` after a turn of 3 s or more in 4 of 6 moves or more. She answers each turn.
    - Lock in 75% or more of the wake words (`wake_direction.locked_deg`).
    - TV speech in follow-up turns of TV-on conversations: 25% or less (before: 40% unlocked, 16% locked).
    - Conversations that get an answer: 88% or more (before: 91% unlocked, 81% locked, 04/12 to 17/12).
-   - `captura_taxa` 0.98 or more.
+   - `captura_taxa` 0.98 or more, and no new USB error.
    - False releases (`moved` on a caller who did not move): 10% or less.
    - Live test, owner in the room, TV on: 15 calls from three places. The ring points to the correct side in 11 of 15 or more.
 

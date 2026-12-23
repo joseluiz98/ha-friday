@@ -210,7 +210,7 @@ Rules for the first turn: a turn that is not in a quiet room never makes an anch
 
 The anchor comes from the first turn of the conversation. The wake word alone never makes one.
 
-- A caller with only the anchor (step 5) keeps the conversation going. The turns are answered as before.
+- A person with only the anchor (step 5) keeps the conversation going. The turns are answered as before.
 - That caller does not release the beam. The server sends no `caller_voice` for an anchor match (§3.2; direction §5).
 - A second known voice in a follow-up turn still reaches the assistant as a turn, as before. Only the beam rule uses the caller.
 
@@ -236,17 +236,28 @@ The anchor comes from the first turn of the conversation. The wake word alone ne
 
 **Done in the code.** The identity says which enrolled person is the caller. The server uses it for the `caller_voice`
 message. The satellite uses that message to release the beam ([direction §5](direction-of-arrival.md#5-release-when-the-caller-moves)).
-The message format is in [protocol.md, Turn protocol](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages).
+The wire format of the message is in [protocol.md, Turn protocol](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages).
 
 - **Who is the caller.** The best window of the first turn that has an enrolled identity, at or over the turn's gate threshold.
-  No enrolled person in the first turn means no caller. Then no turn of the conversation releases the beam.
+  A first turn with no scored window, or with no enrolled person in it, gives no caller. Then no turn of the conversation releases the beam.
+- **When the server sends `caller_voice`.** All of these must be true:
+  - the turn is a follow-up turn, not the first turn;
+  - a window of the turn has the identity of the caller;
+  - its score is at least the turn's gate threshold plus 0.05;
+  - the message goes at most once for each turn id, and a cut turn with the same id counts as one turn.
+  A match with the conversation anchor or with a learned voice never sends it.
 - **Two enrolments of one person** are one identity when their vectors have cosine **0.70** or more (owner, 22/12).
   Groups join through a common member. The scores and what VoiceAnchor accepts do not change.
-- **Two enrolments of one person stay on purpose** (owner, 22/12). They give a second chance to match.
-  Different people reached 0.57 at most in the offline corpus of the spec (58 people).
+  Two enrolments of one person stay on purpose (owner, 22/12): they give a second chance to match.
+  The 0.70 value is the owner's. Different people reached 0.57 at most in the offline corpus of the spec (58 people).
+- **Reason for the merge.** Replay of the branch's `identities` on the MK2 records, read only, 22/12. Since 08/12, 141 follow-up turns
+  had an identified person. The profile name changed in 65 of them, and the person changed in 0.
+  With the current voice model (19/12 to 22/12), 36 follow-up turns had an identified person. The name changed in 19, and the person changed in 0.
+  The voice conditions were true in 25 of the 36. The replay cannot tell if one of these turns was the TV.
 - **No filter drops another known voice** (owner, 22/12). The identity changes only the beam rule.
-- Reason: in December, almost half of the follow-up turns changed the person name. The cause was the two enrolments of one person, not a second person.
-- A learned voice (4.2) and the conversation anchor never have an identity. They never send `caller_voice`.
+- **Replay of the release rule** (MK2 records, current voice model, in sample): the voice conditions are true for 13 of 16 caller turns.
+  They are true for 1 of 9 TV turns. The research note also gives 8 of 16 for the rule of today.
+  A release also needs the direction rule ([direction §5](direction-of-arrival.md#5-release-when-the-caller-moves)).
 
 ## 4. AutoVoice Learning
 

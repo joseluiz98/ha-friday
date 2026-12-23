@@ -179,12 +179,11 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
   `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`. (`pi_fallback` is only a gateway log value: the
   Pi already closed that turn.)
 - **Caller voice** (gateway to satellite, from 22/12): `{"evento": "caller_voice", "turn_id": n, "turn_ended": b}`.
-  `turn_id` is the Pi's turn id. It means the person who opened the conversation speaks again in that turn. The
-  gateway sends it at most once for each `turn_id` in a conversation (a cut turn can open a second segment with the same
-  id; it counts as the same turn), when a window of the turn has the identity of the best window of the first turn and
-  a score of at least the turn's gate threshold plus 0.05. It never sends it for the `turn_id` of the first turn. A match with the conversation reference or with a
-  learned voice never sends it, and neither does the first turn. `turn_ended` is `true` when the Pi had already stopped that turn.
-  The satellite releases the beam when that turn came from another place ([direction of arrival](how-it-works/direction-of-arrival.md)). An old satellite ignores it.
+  `turn_id` is the Pi's turn id. The gateway sends it at most once for each `turn_id` in a conversation. A cut turn
+  can open a second segment with the same id; it counts as the same turn. It never sends it for the `turn_id` of the
+  first turn. `turn_ended` is `true` when the Pi had already stopped that turn. An old satellite ignores it.
+  When the gateway sends it: [voice turns and identity §3.2](how-it-works/voice-turns-and-identity.md#32-identity-of-the-caller).
+  What the satellite does with it: [direction of arrival §5](how-it-works/direction-of-arrival.md#5-release-when-the-caller-moves).
 - **Pi side (satellite program).**
   - *Offer.* The offer carries `turn_proposals: 1` when a person opened the conversation (wake word or green button;
     not a delivery, timer or presentation), it is not whispered and `only_wake_word_interrupts` is on. Nothing else
