@@ -25,7 +25,7 @@ def _status(**over):
 
 def _item(**over):
     d = {"name": "dpkg-repack", "version": "1.0+deb12u1", "sha256": "b" * 64, "size": 1234,
-         "url": "/v1/system/file/2027.01.06.2/dpkg-repack_1.0_all.deb"}
+         "url": "/v1/system/file/" + "b" * 64}
     d.update(over)
     return d
 
@@ -238,3 +238,90 @@ def test_offer_limits_reason_and_notes():
     assert len(out["reason"]) == c.FREE_TEXT_MAX
     assert len(out["notes"]) == c.NOTES_MAX
     assert all(len(n) == c.FREE_TEXT_MAX for n in out["notes"])
+
+
+# --- fix round 1: exact matches, dots-only ids, limits, URL that names the hash --------------------
+
+@pytest.mark.parametrize("field, make", [
+    ("set", lambda: c.parse_status(_status(set="2027.01.06.2\n"))),
+    ("packages_sha256", lambda: c.parse_status(_status(packages_sha256="a" * 64 + "\n"))),
+    ("sat_id", lambda: c.parse_status(_status(sat_id="sat-test-1\n"))),
+    ("id", lambda: c.parse_report(_report(id="rep-1\n"))),
+    ("set", lambda: c.parse_report(_report(set="2027.01.06.2\n"))),
+    ("set", lambda: c.parse_offer(_offer(set="2027.01.06.2\n"))),
+    ("latest", lambda: c.parse_offer(_offer(latest="2027.01.06.2\n"))),
+    ("name", lambda: c.parse_offer(_offer(install=[_item(name="dpkg-repack\n")]))),
+    ("version", lambda: c.parse_offer(_offer(install=[_item(version="1.0\n")]))),
+    ("remove", lambda: c.parse_offer(_offer(remove=["dpkg\n"]))),
+])
+def test_a_trailing_newline_is_refused(field, make):
+    with pytest.raises(ValueError, match=field):
+        make()
+
+
+@pytest.mark.parametrize("value", [".", "...", "..."])
+def test_a_satellite_id_of_dots_only_is_refused(value):
+    with pytest.raises(ValueError, match="sat_id"):
+        c.parse_status(_status(sat_id=value))
+    with pytest.raises(ValueError, match="sat_id"):
+        c.parse_report(_report(sat_id=value))
+
+
+def test_a_name_of_128_characters_is_kept_and_129_is_refused():
+    ok = "a" * 128
+    assert c.parse_offer(_offer(install=[_item(name=ok)]))["install"][0]["name"] == ok
+    with pytest.raises(ValueError, match="name"):
+        c.parse_offer(_offer(install=[_item(name="a" * 129)]))
+
+
+def test_a_version_of_128_characters_is_kept_and_129_is_refused():
+    ok = "1" * 128
+    assert c.parse_offer(_offer(install=[_item(version=ok)]))["install"][0]["version"] == ok
+    with pytest.raises(ValueError, match="version"):
+        c.parse_offer(_offer(install=[_item(version="1" * 129)]))
+
+
+def test_an_install_list_of_2000_is_kept_and_2001_is_refused():
+    assert len(c.parse_offer(_offer(install=[_item()] * 2000))["install"]) == 2000
+    with pytest.raises(ValueError, match="install"):
+        c.parse_offer(_offer(install=[_item()] * 2001))
+
+
+def test_a_remove_list_of_2000_is_kept_and_2001_is_refused():
+    assert len(c.parse_offer(_offer(remove=["dpkg"] * 2000))["remove"]) == 2000
+    with pytest.raises(ValueError, match="remove"):
+        c.parse_offer(_offer(remove=["dpkg"] * 2001))
+
+
+def test_a_size_of_2_gib_is_kept_and_more_is_refused():
+    two_gib = 2 * 1024 ** 3
+    assert c.parse_offer(_offer(install=[_item(size=two_gib)]))["install"][0]["size"] == two_gib
+    with pytest.raises(ValueError, match="size"):
+        c.parse_offer(_offer(install=[_item(size=two_gib + 1)]))
+
+
+def test_the_url_must_be_the_file_route_with_the_hash_of_the_item():
+    sha = "c" * 64
+    item = _item(sha256=sha, url="/v1/system/file/" + sha)
+    assert c.parse_offer(_offer(install=[item]))["install"][0]["url"] == "/v1/system/file/" + sha
+
+
+def test_the_url_may_name_the_satellite_in_its_query():
+    sha = "c" * 64
+    url = "/v1/system/file/" + sha + "?sat_id=sat-test-1"
+    assert c.parse_offer(_offer(install=[_item(sha256=sha, url=url)]))["install"][0]["url"] == url
+
+
+@pytest.mark.parametrize("url", [
+    "/v1/system/file/" + "d" * 64,                      # the hash of another file
+    "/v1/system/file/" + "C" * 64,                      # upper case hex
+    "/v1/system/file/" + "b" * 64 + "/extra",           # a path under the hash
+    "/v1/system/file/" + "b" * 64 + "?sat_id=...",      # dots-only satellite in the query
+    "/v1/system/file/" + "b" * 64 + "?sat_id=a b",      # a space
+    "/v1/system/file/" + "b" * 64 + "\n",              # trailing newline
+    "/v1/system/file/%2e%2e/" + "b" * 64,               # encoded dots
+    "/v1/system/file/" + "b" * 64 + "?x=1",             # another query key
+])
+def test_a_url_outside_the_exact_form_is_refused(url):
+    with pytest.raises(ValueError, match="url"):
+        c.parse_offer(_offer(install=[_item(url=url)]))

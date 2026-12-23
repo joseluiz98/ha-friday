@@ -2,6 +2,8 @@
 
 Each test feeds the rules with the VM clock in seconds; no test reads a real clock.
 """
+import pytest
+
 from friday_server_agent.system_ota import proof as pr
 from friday_agent_core import system_ota as c
 
@@ -155,3 +157,67 @@ def test_split_keeps_a_package_with_its_dependency():
     assert ("libA" in first) == ("libB" in first)
     assert sorted(first + second) == ["libA", "libB", "libC", "libD"]
     assert first and second
+
+
+# --- fix round 1 -----------------------------------------------------------------------------------
+
+def test_a_stopped_set_never_reaches_stable_even_when_complete_or_promoted():
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": pr.Proof(stopped=True, healthy_s=48 * H)},
+                         set(), NOW) is None
+    promoted = pr.Proof(stopped=True, promoted=True, healthy_s=48 * H)
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": promoted}, set(), NOW) is None
+
+
+def test_a_resumed_set_reaches_stable_again():
+    resumed = pr.Proof(stopped=False, healthy_s=48 * H)
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": resumed}, set(), NOW) == "2027.01.06"
+
+
+def test_a_stopped_complete_older_set_is_still_held_with_a_failure():
+    sets = ["2027.01.06", "2027.01.07"]
+    proofs = {"2027.01.06": pr.Proof(stopped=True, healthy_s=48 * H),
+              "2027.01.07": pr.Proof(started_at=0, healthy_s=H)}
+    assert pr.suspects(["2027.01.07"], proofs, sets) == ["2027.01.06", "2027.01.07"]
+
+
+def test_a_failed_set_never_reaches_stable_even_when_complete_or_promoted():
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": pr.Proof(failed=True, healthy_s=48 * H)},
+                         set(), NOW) is None
+    promoted = pr.Proof(failed=True, promoted=True)
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": promoted}, set(), NOW) is None
+
+
+def test_the_proof_counts_while_one_alpha_is_healthy_and_another_is_sick():
+    # alpha_ok is "at least one alpha satellite is on and healthy on this set now", over all alphas.
+    states = {"sat-sick": "sick", "sat-ok": "ok"}
+    p = pr.Proof()
+    for k in range(0, 2 * H + 1, 300):
+        p = pr.tick(p, any(s == "ok" for s in states.values()), k)
+    assert p.healthy_s == 2 * H
+
+
+def test_the_proof_pauses_when_no_alpha_is_healthy():
+    p = pr.Proof()
+    for k in range(0, 2 * H + 1, 300):
+        p = pr.tick(p, any(s == "ok" for s in {"sat-sick": "sick", "sat-off": "off"}.values()), k)
+    assert p.healthy_s == 0
+
+
+def test_an_unknown_channel_is_refused():
+    with pytest.raises(ValueError, match="channel"):
+        pr.target_for("beta", ["2027.01.06"], {}, set(), NOW)
+
+
+def test_a_day_old_installation_no_longer_counts():
+    # exactly 24 h old: out of the window; 1 s younger: still in it
+    assert pr.may_install([NOW - c.DAY_S, NOW - c.DAY_S + 1], NOW, severe=False) is True
+    assert pr.may_install([NOW - c.DAY_S, NOW - c.DAY_S + 1, NOW - c.DAY_S + 2], NOW, severe=False) is False
+    assert pr.may_install([NOW - c.DAY_S, NOW - 3600], NOW, severe=False) is True
+
+
+def test_a_split_of_one_package_cannot_divide():
+    assert pr.split(["libA"], {}) == (["libA"], [])
+
+
+def test_a_split_of_tied_packages_cannot_divide():
+    assert pr.split(["libA", "libB"], {"libA": {"libB"}}) == (["libA", "libB"], [])

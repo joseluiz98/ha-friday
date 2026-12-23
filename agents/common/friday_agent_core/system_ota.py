@@ -38,6 +38,9 @@ BOOT_PACKAGES: tuple[str, ...] = (
 
 FREE_TEXT_MAX = 200                # longer free text is cut, not refused
 NOTES_MAX = 20                     # notes beyond this count are dropped
+FIELD_MAX = 128                    # longer package names and versions are refused, not cut
+LIST_MAX = 2000                    # longer install and remove lists are refused, not cut
+SIZE_MAX = 2 * 1024 ** 3           # a file over 2 GiB is refused
 FILE_URL_PREFIX = "/v1/system/file/"
 
 CHANNELS = ("alpha", "stable")
@@ -45,12 +48,14 @@ RESULTS = ("installed", "went_back", "failed", "refused")
 ACTIONS = ("none", "install", "go_back")
 KINDS = ("set", "bootstrap")
 
-_SET = re.compile(r"^\d{4}\.\d{2}\.\d{2}(\.\d+)?$", re.ASCII)
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
-_PACKAGE = re.compile(r"^[a-z0-9][a-z0-9+.-]+(:[a-z0-9]+)?$")
-_VERSION = re.compile(r"^[A-Za-z0-9.+~:-]+$")
-_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
-_URL = re.compile(r"^[A-Za-z0-9._~+:/%-]+$")
+# Every pattern is used with fullmatch: `$` would also accept a newline at the end.
+_SET = re.compile(r"\d{4}\.\d{2}\.\d{2}(\.\d+)?", re.ASCII)
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.-]+(:[a-z0-9]+)?")
+_VERSION = re.compile(r"[A-Za-z0-9.+~:-]+")
+_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+# The file route: the hash of the file, and optionally the satellite it is for. Nothing else is allowed.
+_FILE_URL = re.compile(re.escape(FILE_URL_PREFIX) + r"([0-9a-f]{64})(?:\?sat_id=([A-Za-z0-9_.:-]{1,64}))?")
 
 
 def next_number(day: date, existing: list[str]) -> str:
@@ -68,7 +73,7 @@ def next_number(day: date, existing: list[str]) -> str:
 
 def number_key(s: str) -> tuple[int, int, int, int]:
     """A sortable key of a set number. The date without a suffix sorts before .1."""
-    if not isinstance(s, str) or not _SET.match(s):
+    if not isinstance(s, str) or not _SET.fullmatch(s):
         raise ValueError(f"bad set number: {s!r}")
     parts = s.split(".")
     suffix = int(parts[3]) if len(parts) == 4 else 0
@@ -98,8 +103,16 @@ def _text(value, field: str, *, required: bool = True) -> str | None:
 def _pattern(value, field: str, pattern: re.Pattern, *, nullable: bool = False) -> str | None:
     if value is None and nullable:
         return None
-    if not isinstance(value, str) or not pattern.match(value):
+    if not isinstance(value, str) or len(value) > FIELD_MAX or not pattern.fullmatch(value):
         raise ValueError(f"{field}: bad value")
+    return value
+
+
+def _ident(value, field: str) -> str:
+    """A satellite or report id: the pattern, and not made of dots only (a path part such as '..')."""
+    value = _pattern(value, field, _ID)
+    if set(value) <= {"."}:
+        raise ValueError(f"{field}: dots only")
     return value
 
 
@@ -117,16 +130,26 @@ def _flag(value, field: str) -> bool:
     return value
 
 
-def _count(value, field: str) -> int:
+def _count(value, field: str, max_value: int | None = None) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{field}: not a count of 0 or more")
+    if max_value is not None and value > max_value:
+        raise ValueError(f"{field}: over the limit")
+    return value
+
+
+def _list(value, field: str, max_items: int | None = None) -> list:
+    if not isinstance(value, list):
+        raise ValueError(f"{field}: not a list")
+    if max_items is not None and len(value) > max_items:
+        raise ValueError(f"{field}: more than {max_items} entries")
     return value
 
 
 def parse_status(d) -> dict:
     """What a satellite sends about itself on each report."""
     return {
-        "sat_id": _pattern(_need(d, "sat_id"), "sat_id", _ID),
+        "sat_id": _ident(_need(d, "sat_id"), "sat_id"),
         "channel": _choice(_need(d, "channel"), "channel", CHANNELS),
         "set": _pattern(_need(d, "set"), "set", _SET, nullable=True),
         "packages_sha256": _pattern(_need(d, "packages_sha256"), "packages_sha256", _SHA256),
@@ -141,8 +164,8 @@ def parse_status(d) -> dict:
 def parse_report(d) -> dict:
     """What a satellite sends after an installation step ends, with its result."""
     return {
-        "id": _pattern(_need(d, "id"), "id", _ID),
-        "sat_id": _pattern(_need(d, "sat_id"), "sat_id", _ID),
+        "id": _ident(_need(d, "id"), "id"),
+        "sat_id": _ident(_need(d, "sat_id"), "sat_id"),
         "set": _pattern(_need(d, "set"), "set", _SET, nullable=True),
         "part": _choice(_need(d, "part"), "part", ("packages",)),
         "result": _choice(_need(d, "result"), "result", RESULTS),
@@ -152,14 +175,18 @@ def parse_report(d) -> dict:
 
 
 def _parse_item(d) -> dict:
-    url = _text(_need(d, "url"), "url")
-    if not url.startswith(FILE_URL_PREFIX) or ".." in url or not _URL.match(url):
-        raise ValueError("url: not a file route of the VM")
+    sha = _pattern(_need(d, "sha256"), "sha256", _SHA256)
+    url = _need(d, "url")
+    match = _FILE_URL.fullmatch(url) if isinstance(url, str) else None
+    if match is None or match.group(1) != sha:
+        raise ValueError("url: not the file route of this item")
+    if match.group(2) is not None:
+        _ident(match.group(2), "url")
     return {
         "name": _pattern(_need(d, "name"), "name", _PACKAGE),
         "version": _pattern(_need(d, "version"), "version", _VERSION),
-        "sha256": _pattern(_need(d, "sha256"), "sha256", _SHA256),
-        "size": _count(_need(d, "size"), "size"),
+        "sha256": sha,
+        "size": _count(_need(d, "size"), "size", SIZE_MAX),
         "url": url,
     }
 
@@ -171,13 +198,9 @@ def parse_offer(d) -> dict:
     kind = _choice(_need(d, "kind"), "kind", KINDS, nullable=True)
     if action != "none" and (set_number is None or kind is None):
         raise ValueError("set: an installation or a way back needs a set and its kind")
-    install = _need(d, "install")
-    remove = _need(d, "remove")
-    if not isinstance(install, list) or not isinstance(remove, list):
-        raise ValueError("install: not a list")
-    notes = _need(d, "notes")
-    if not isinstance(notes, list):
-        raise ValueError("notes: not a list")
+    install = _list(_need(d, "install"), "install", LIST_MAX)
+    remove = _list(_need(d, "remove"), "remove", LIST_MAX)
+    notes = _list(_need(d, "notes"), "notes")
     return {
         "action": action,
         "set": set_number,

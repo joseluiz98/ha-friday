@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from friday_agent_core.system_ota import (
-    ALPHA_SEEN_S, DAILY_LIMIT, DAY_S, PROOF_GAP_S, PROOF_S, PROOF_SEVERE_S,
+    ALPHA_SEEN_S, CHANNELS, DAILY_LIMIT, DAY_S, PROOF_GAP_S, PROOF_S, PROOF_SEVERE_S,
 )
 
 
@@ -24,9 +24,11 @@ class Proof:
 
 
 def tick(p: Proof, alpha_ok: bool, now: float) -> Proof:
-    """Records one report. Only the time between two healthy reports at most PROOF_GAP_S apart counts.
+    """Records one report on a set. Only the time between two healthy reports at most PROOF_GAP_S apart counts.
 
-    A report that is not healthy breaks the chain, so the healthy time after it starts again from zero.
+    `alpha_ok` means: at least one alpha satellite is on and healthy on this set now, worked out by the caller over
+    all the alpha satellites. It is not the health of the one satellite that reports. A report that is not healthy
+    breaks the chain, so the healthy time after it starts again from zero.
     """
     if not alpha_ok:
         return replace(p, last_ok_at=None)
@@ -42,8 +44,9 @@ def complete(p: Proof) -> bool:
 
 
 def _in_proof(n: str, proofs: dict[str, Proof]) -> bool:
+    """A set still waiting for its proof, or stopped: a stopped set is never stable, so it counts as in proof."""
     p = proofs.get(n)
-    return p is not None and not complete(p) and not p.promoted
+    return p is not None and (p.stopped or (not complete(p) and not p.promoted))
 
 
 def alphas(devices: dict[str, dict], now: float) -> list[str]:
@@ -56,8 +59,13 @@ def target_for(channel: str, sets: list[str], proofs: dict[str, Proof], held: se
     """The newest set this device may get on `channel`; `sets` is oldest first.
 
     alpha: any set that is not held, failed or stopped. It needs no proof.
-    stable: a set with a complete proof or promoted by hand, not held. A stopped set waits while it is in proof.
+    stable: a set with a complete proof or promoted by hand, not held, failed or stopped. A stop holds until resumed.
+
+    The caller compares the result with number_key. A satellite keeps what it has: a target below its own set does not
+    move it down; only an explicit go back does. `now` is kept for the signature the plan fixes; no rule reads it here.
     """
+    if channel not in CHANNELS:
+        raise ValueError(f"channel: {channel!r} is not one of {', '.join(CHANNELS)}")
     for n in reversed(sets):
         if n in held:
             continue
@@ -66,12 +74,9 @@ def target_for(channel: str, sets: list[str], proofs: dict[str, Proof], held: se
             if p is not None and (p.failed or p.stopped):
                 continue
             return n
-        if channel == "stable":
-            if p is None or not (complete(p) or p.promoted):
-                continue
-            if p.stopped and not complete(p):
-                continue
-            return n
+        if p is None or p.failed or p.stopped or not (complete(p) or p.promoted):
+            continue
+        return n
     return None
 
 
@@ -92,7 +97,10 @@ def suspects(failed: list[str], proofs: dict[str, Proof], sets: list[str]) -> li
 
 
 def split(packages: list[str], deps: dict[str, set[str]]) -> tuple[list[str], list[str]]:
-    """Two groups of about the same size. A package stays in the group of what it needs (within the list)."""
+    """Two groups of about the same size. A package stays in the group of what it needs (within the list).
+
+    The second group is empty when the set cannot be divided: one package, or packages that all depend on each other.
+    """
     names = sorted(set(packages))
     parent = {n: n for n in names}
 
@@ -117,7 +125,10 @@ def split(packages: list[str], deps: dict[str, set[str]]) -> tuple[list[str], li
 
 
 def may_install(history: list[float], now: float, severe: bool) -> bool:
-    """True when a satellite may start one more installation now. A severe set ignores the daily limit."""
+    """True when a satellite may start one more installation now. A severe set ignores the daily limit.
+
+    The window is 24 h back from `now`: an installation exactly 24 h old no longer counts.
+    """
     if severe:
         return True
     recent = [t for t in history if now - t < DAY_S]
