@@ -31,7 +31,8 @@ The owner's idea dates from 05/11/2026: updates that the satellite finds and ins
 
 ### Anti-goals (it fails even if it works technically)
 
-- A stable satellite gets a set that no alpha satellite proved.
+- A stable satellite gets a set before its proof in alpha. Two exceptions, shown in HA: a package that only that
+  satellite has, and the first satellite of a new hardware model. No alpha can prove these.
 - A satellite is out of service in the middle of its use.
 - An update changes how she hears or answers, and nobody decided it.
 - Updates stop, and nobody is told.
@@ -98,8 +99,8 @@ Each item has a **mode** in the inventory:
 5. **Proof.** 48 h healthy, or 24 h for a severe flaw.
 6. **Stable.** Each stable satellite installs the newest set with a complete proof, at its own safe moment.
 
-One number covers satellites and server. A target sees a new version only when something of **that** target changed.
-**[call]**
+One number covers satellites and server. A target sees a new version only when something of **that** target changed. A
+failure on the server does not hold the satellite parts of the same number, and the reverse is also true. **[call]**
 
 ### 5.1 Cadence
 
@@ -129,8 +130,28 @@ One number covers satellites and server. A target sees a new version only when s
 - A satellite that the VM has not seen for 7 days does not count as alpha. An old record must not look like a tester.
   **[call]**
 
-The proof of a set starts when the first alpha satellite is healthy on it. A newer set does not restart the time of an
-older one. If a set fails while an older one is still in proof, both wait until the VM knows which one is guilty.
+### 5.3 Proof
+
+- It starts when the first alpha satellite is healthy on the set. A newer set does not restart the time of an older
+  one.
+- Only the time with an alpha satellite on and healthy counts. A satellite that is off proves nothing. (The OTA counts
+  all the time since the start.) **[call]**
+- **The health is checked during all the proof**, not only after the installation. A fault that stays after a restart
+  of the program, with network and server working, makes the set fail and go back. If the fault is still there after
+  that, the set is not guilty and returns to the proof. **[call]**
+- If a set fails while an older one is still in proof, both wait until the VM knows which one is guilty.
+- **Scope of a failure.** In alpha: held for all. On a stable satellite: held for that satellite only, with a Telegram.
+  Tries to find the guilty package run on alpha satellites only: each try takes a real room out of service. **[call]**
+- **Server.** There is one server, so its own healthy time is its proof. With no satellite in alpha it waits for the
+  button, as the others do.
+- **Release and set together.** A stable satellite can have a release that is older than the release of the alpha one.
+  The VM tests the set with each release in use (§6), and the health check of the satellite decides.
+
+### 5.4 Stop and go back
+
+- **Stop the promotion.** The OTA has a switch that stops the promotion of a version in alpha. A set in proof gets the
+  same control. It is for a fault that no check sees, for example "she hears worse". **[call: the OTA has it]**
+- **Go back by hand.** Open question (§19).
 
 ## 6. Tests on the VM
 
@@ -158,7 +179,8 @@ A satellite installs only after **30 min without use**: no conversation, music, 
 stream. It also does not start:
 
 - with a reminder or an alarm due in the next hour;
-- while an OTA is waiting to install (the OTA goes first) or while the server changes;
+- when an OTA can install at this same moment (the OTA goes first), or while the server changes. An OTA that is stopped
+  (tries finished, or held by the VM) does not block the System OTA;
 - with low voltage now, or without space for the files of the way back.
 
 The proof time of an OTA alpha does not block the System OTA: with frequent releases it would never run. **[call]**
@@ -183,8 +205,9 @@ time + the installed versions are the versions of the set. Time limit: 3 min aft
 - The satellite gets the files from the VM on the OTA port, with its own token. The routes are new: update protocol v1
   does not change. The set carries a sha256 for each file.
 - **Way back:** before the change, the files of the installed versions are already on the card. The satellite can go
-  back without a network. When the VM cannot find the file of an installed version, that package has no way back: HA
-  shows it.
+  back without a network. When the VM cannot find the file of an installed version, the satellite makes it from the
+  installed files (`dpkg-repack`). When this fails too, the package is held: nothing installs by itself without a way
+  back. **[call]** Stage 1 must prove `dpkg-repack` on a Pi.
 - Configuration files changed by us or by the owner stay.
 - A set that changes a base library or `systemd` ends with a reboot. Other sets restart only our programs.
 - The timers of `apt` on the satellite stop. Only the System OTA installs by itself.
@@ -195,12 +218,18 @@ time + the installed versions are the versions of the set. Time limit: 3 min aft
 
 - The libraries leave the folder of the release and get their own folder, one for each version of the list. A link of
   the release points to it. Way back = the link points to the previous folder.
+- **When a release and the set disagree, the set wins.** The lock file of a release is what CI tested. The satellite
+  and the server use the version of the set. The version of the lock is used only for a library that the set does not
+  have, or when the release declares a minimum that the set does not reach. A release that cannot work with a newer
+  version declares the limit. Thus an OTA never undoes a fix of the System OTA. The same rule applies to the server
+  image. **[call]**
 - **A release that needs a new library:** the VM builds the folder (approved set + the new library) before it offers
   the release. The satellite gets the folder first and activates the release after it. A failure keeps the current
   release.
 - The OTA that goes back also goes back to the folder that it used.
-- The lock files of the repository stay as the base for CI and for a release. A script updates them once for each
-  release, by pull request. The VM does not write to GitHub for this.
+- The lock files of the repository stay as the base for CI. A script updates them once for each release, by pull
+  request. It reads **only public sources**, never the sets of the VM: the repository must not show what a house runs.
+  The VM does not write to GitHub for this.
 
 ### 8.3 `boot`
 
@@ -223,20 +252,22 @@ A rehearsal on a **spare card** proves all this before a satellite of the house 
 
 ### 8.4 `board` (XVF3800)
 
-Only by the button. The satellite refuses it with low voltage. Order: save the parameters and keep the file of the
-current firmware, write the new one (same variant), check the version, the microphone and the parameters. A failure
-writes the old file again. The way back was rehearsed on 17/11. If the board does not answer, its recovery mode needs a
-person.
+Only by the button, and with its **own** `update` entity (`Board firmware`). The `System` button never writes the
+board. The satellite refuses it with low voltage. Order: save the parameters and keep the file of the current firmware,
+write the new one (same variant), check the version, the microphone and the parameters. A failure writes the old file
+again. The way back was rehearsed on 17/11. If the board does not answer, its recovery mode needs a person.
 
 ## 9. Server
 
 1. The VM builds a new image: same release, new packages and libraries. OpenClaw, Pipecat and the other `ota` items
    keep their versions.
 2. It waits for 30 min without a conversation on any satellite and without work of the brain.
-3. It takes the Proxmox snapshot, as the OTA does before a heavy change (owner, 10/11).
+3. It takes the Proxmox snapshot, as the OTA does before a heavy change (owner, 10/11). As in the OTA, the change does
+   not start when the snapshot is not possible, and Telegram tells it.
 4. It changes the image and proves the health with the check of the OTA for the container.
 5. **Failure:** it goes back to the previous image. No database migrated, so the VM does not need to go back, and the
-   conversations of that time stay. The snapshot is only for the case where this fails too.
+   conversations of that time stay. The snapshot is only for the case where this fails too. The OTA uses the reverse
+   order today (`server_install.py`: snapshot first), so this path is new.
 
 The audio job images are built again and checked with a fixed test clip. The agent of the VM changes last, as in the
 OTA.
@@ -251,14 +282,16 @@ audio board when only one needs it. It does **not** hold the versions of a house
 
 Three locks keep it true **[owner: mandatory]**:
 
-1. **One door.** The satellite image, the server image and the System OTA install only what the inventory declares.
+1. **One door.** The satellite image, the server image and our installers bring only what the inventory declares.
+   Packages that a person installed by hand are not ours: the System OTA only updates them (§8.1).
 2. **CI.** A check reads the image scripts, Dockerfiles, install scripts, migrations, lock files and the vault
    manifest. An item without a complete declaration fails the pull request. `docs/review-checklist.md` gets a line for
    it.
 3. **On the satellite.** Once a day the VM compares what is installed with the inventory. HA shows a required item that
    is missing (the next set installs it) and an item that nobody declared.
 
-Declared does not mean automatic: the mode decides.
+Declared does not mean automatic: the mode decides. The inventory has the **direct** items only. What a direct item
+brings with it has the same mode, and each set records it with its exact version. **[call]**
 
 The first version declares what is outside the control today: Sendspin, openWakeWord base models, Silero VAD,
 `xvf_host.py`.
@@ -353,7 +386,9 @@ when a setting changes its meaning.
   each step; no network on the way back; file of the way back missing; OTA waiting; low voltage; reminder in the next
   hour.
 - **Python with OTA:** release with a new library, release that goes back, two satellites on different releases.
-- **Server:** image that does not build, health that fails, previous image missing.
+- **Proof:** alpha off for part of the time, fault after 30 h, fault that stays after going back, promotion stopped.
+- **Server:** image that does not build, health that fails, previous image missing, snapshot not possible, OTA after a
+  System OTA (the fixes stay).
 - **Inventory:** the CI check fails for a new `apt`, `pip`, `curl` or binary without a declaration.
 - **Repository:** the sweep finds no version list of a house.
 
@@ -372,4 +407,11 @@ when a setting changes its meaning.
   configuration was tried on 23/12 with real satellites, and it works.
 - The libraries that need a reboot; the exact rule for "critical" in §5.1; the public sources of flaws.
 - How the independent light program reaches each board.
+- How the image of a set is named. Today `server_install.py` reads the installed release from the tag of the image.
 - What to reuse from `ota/` in both agents. The times of §8 and §12, inside the intent above.
+
+## 19. Open question for the owner
+
+**Go back by hand.** The OTA has no button in HA for this. Proposal: a `Go back` button for each target. It installs
+the previous set again and holds the set that went back, for all, until a newer one exists. Reason: some faults pass
+each check ("she hears worse"), and after the promotion the switch of §5.4 is too late.
