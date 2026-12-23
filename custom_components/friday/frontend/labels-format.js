@@ -172,7 +172,6 @@ export class ListenBatch {
   get current() { return this.done ? null : this.clips[this.index]; }
   get progressText() { return `${Math.min(this.index + 1, this.clips.length)}/${this.clips.length}`; }
   get canSave() { return !this.done && answersComplete(this.answers); }
-  get summaryText() { return `${this.saved} de ${this.clips.length} trechos rotulados.`; }
 
   answer(key, value) { this.answers[key] = value; }
 

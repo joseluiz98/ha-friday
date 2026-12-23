@@ -67,8 +67,13 @@ async def _async_register_card(hass: HomeAssistant) -> None:
     from homeassistant.loader import async_get_integration
 
     version = (await async_get_integration(hass, DOMAIN)).version
-    await hass.http.async_register_static_paths(
-        [StaticPathConfig(CARD_URL, str(Path(__file__).parent / "frontend"), False)])
+    folder = str(Path(__file__).parent / "frontend")
+    # The versioned path is registered first: the plain prefix would otherwise answer it with a 404. The pages load
+    # from the versioned path; the cards keep the plain one.
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(f"{CARD_URL}/{version}", folder, False),
+        StaticPathConfig(CARD_URL, folder, False),
+    ])
     if "frontend_extra_module_url" not in hass.data:
         return  # frontend not loaded (e.g. headless): the card is simply unavailable
     for card in ("friday-activations-card", "friday-ota-card"):

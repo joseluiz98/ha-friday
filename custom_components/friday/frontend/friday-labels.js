@@ -260,7 +260,7 @@ class FridayLabels extends HTMLElement {
       this._clips = await this._hass.callWS(msg);
     } catch (err) {
       this._clips = [];
-      this._error = errorText(err, this._t);
+      this._error = err; // translated when drawn, so a language change applies
     }
     if (this._selected && !this._clips.some((c) => c.id === this._selected.id)) await this._select(null);
     else this._render();
@@ -304,7 +304,7 @@ class FridayLabels extends HTMLElement {
     } catch (err) {
       if (!stillCurrent() || token !== this._audioToken) return;
       this._audioState = "error";
-      this._error = errorText(err, this._t);
+      this._error = err; // translated when drawn, so a language change applies
       this._render();
     }
   }
@@ -371,13 +371,13 @@ class FridayLabels extends HTMLElement {
       saved.labelled = true;
       this._saving = false;
       const next = nextUnlabelled(this._clips, saved.id);
-      this._note = this._t("saved");
+      this._note = "saved"; // a key: translated when drawn
       this._scrollPending = true;
       if (next) await this._select(next, true); // draws the next clip once: a second draw would cut its audio
       else this._render();
     } catch (err) {
       this._saving = false;
-      this._error = errorText(err, this._t);
+      this._error = err; // translated when drawn, so a language change applies
       this._render();
     }
   }
@@ -400,7 +400,7 @@ class FridayLabels extends HTMLElement {
     try {
       this._batch = new ListenBatch(await this._hass.callWS(ListenBatch.request(this._kind)));
     } catch (err) {
-      this._error = errorText(err, this._t);
+      this._error = err; // translated when drawn, so a language change applies
       this._render();
       return;
     }
@@ -433,7 +433,7 @@ class FridayLabels extends HTMLElement {
       await this._showBatchClip();
     } catch (err) {
       this._saving = false;
-      this._error = errorText(err, this._t);
+      this._error = err; // translated when drawn, so a language change applies
       this._render();
     }
   }
@@ -486,9 +486,12 @@ class FridayLabels extends HTMLElement {
     return `<span class="kind" data-kind="${esc(clip.kind)}"><i class="dot"></i>${esc(kindLabel(clip.kind, this._t))}</span>`;
   }
 
+  // The error of the last action, in the language of the page now (the error keeps its code, not its text).
+  _errorText() { return this._error ? errorText(this._error, this._t) : ""; }
+
   _statusHtml() {
-    if (this._error) return `<div class="status err" role="alert">${esc(this._error)}</div>`;
-    return `<div class="status" role="status">${esc(this._note)}</div>`;
+    if (this._error) return `<div class="status err" role="alert">${esc(this._errorText())}</div>`;
+    return `<div class="status" role="status">${esc(this._note ? this._t(this._note) : "")}</div>`;
   }
 
   // The clip card of the list view.
@@ -507,13 +510,13 @@ class FridayLabels extends HTMLElement {
     const b = this._batch;
     if (b.empty) {
       return `<div class="card"><div class="empty"><b>${esc(this._t("nothing_title"))}</b>${esc(this._t(this._kind ? "nothing_body_kind" : "nothing_body"))}
-        ${this._error ? `<div class="err">${esc(this._error)}</div>` : ""}<br><button class="cta" id="back">${esc(this._t("back"))}</button></div></div>`;
+        ${this._error ? `<div class="err">${esc(this._errorText())}</div>` : ""}<br><button class="cta" id="back">${esc(this._t("back"))}</button></div></div>`;
     }
     if (b.done) {
       const skipped = b.skipped ? this._t(b.skipped > 1 ? "done_skipped_many" : "done_skipped_one", { n: b.skipped }) : "";
       return `<div class="card"><div class="summary"><span class="big">${esc(this._t("done_of", { saved: b.saved, total: b.clips.length }))}</span>
         <p>${esc(this._t("done_labelled"))}${esc(skipped)}.</p>
-        ${this._error ? `<div class="status err" role="alert">${esc(this._error)}</div>` : ""}
+        ${this._error ? `<div class="status err" role="alert">${esc(this._errorText())}</div>` : ""}
         <div class="btns"><button class="cta" id="more">${esc(this._t("more"))}</button><button class="ghost" id="back">${esc(this._t("back"))}</button></div></div></div>`;
     }
     const clip = b.current;
@@ -533,7 +536,7 @@ class FridayLabels extends HTMLElement {
         <i class="dot"></i><span><span class="when">${esc(clipTitle(c, this._hass?.language))}</span><span class="sub">${esc(kindLabel(c.kind, this._t))}</span></span>
         <span class="len">${c.labelled ? `<span class="done" title="${esc(this._t("labelled"))}" aria-label="${esc(this._t("labelled"))}">&#10003;</span>` : ""}${typeof c.seconds === "number" ? esc(secondsText(c.seconds, this._hass?.language)) : ""}</span></button>`).join("");
     }
-    if (this._error) return `<div class="empty err"><b>${esc(this._t("list_failed"))}</b>${esc(this._error)}</div>`;
+    if (this._error) return `<div class="empty err"><b>${esc(this._t("list_failed"))}</b>${esc(this._errorText())}</div>`;
     if (this._clips.length) {
       return `<div class="empty"><b>${esc(this._t("all_labelled_title"))}</b>${esc(this._t("all_labelled_body"))}</div>`;
     }

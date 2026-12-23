@@ -93,7 +93,6 @@ test("saved moves on with clean answers; skip moves on and saves nothing", () =>
   assert.equal(b.saved, 1); assert.equal(b.skipped, 1); assert.equal(b.current.id, "3");
   b.skip();
   assert.equal(b.done, true); assert.equal(b.current, null);
-  assert.equal(b.summaryText, "1 de 3 trechos rotulados.");
 });
 
 test("a short or empty batch", () => {

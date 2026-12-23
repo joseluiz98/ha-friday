@@ -18,7 +18,7 @@ Plan and all choices: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-iden
 | Kind | The source of a clip: `activation`, `near_miss`, `barred`, `gate` or `session` (§1). |
 | Label | The four answers of one person for one clip, saved as one line on the VM. |
 | Context | The 30 s of audio that the satellite keeps next to an activation or a barred clip (`contexto_<clip>.wav`). |
-| Round | "Escute e pontue": 10 random clips without a label, one at a time. |
+| Round | "Listen and score" (Escute e pontue): 10 random clips without a label, one at a time. |
 
 ## 1. Clips
 
@@ -49,42 +49,42 @@ Plan and all choices: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-iden
 - When the system language changes, the sidebar title changes at once. No restart is needed.
 - The address (`friday-labels`) and the websocket commands do not change.
 
-1. Select a kind, or all kinds. The switch "só sem rótulo" shows only clips without a label. It is on at the start.
+1. Select a kind, or all kinds. The switch "only unlabelled" (só sem rótulo) shows only clips without a label. It is on at the start.
 2. Play the clip. Click the waveform, or use the arrow keys, to move in the clip.
-3. For an activation or a barred clip, "Ouvir mais (15 s)" plays the last 15 s of the context. "Contexto" plays all 30 s.
+3. For an activation or a barred clip, "Listen longer (15 s)" (Ouvir mais (15 s)) plays the last 15 s of the context. "Context" (Contexto) plays all 30 s.
    The wake word is near the end of the context. The request after the word is only in the clip.
-4. Answer the four questions. Each question has "Não sei".
-5. Click "Salvar". The page then opens the next clip without a label.
+4. Answer the four questions. Each question has "Not sure" (Não sei).
+5. Click "Save" (Salvar). The page then opens the next clip without a label.
    It scrolls back to the top, so the player of the new clip is in view.
 
 The four questions:
 
 | Question | Answers |
 |---|---|
-| Who spoke | Dono da casa, Outro morador, Visita, TV ou outro aparelho, Ninguém (só ruído), Não sei |
-| Was it for her | Sim, Não, Não sei |
-| Was the wake word said | Sim, Não, Não sei |
-| Did the request arrive whole | Inteiro, Cortou o começo, Cortou o final, Veio com TV junto, Não sei |
+| Who spoke | Home owner (Dono da casa), Another resident (Outro morador), Visitor (Visita), TV or other device (TV ou outro aparelho), Nobody, only noise (Ninguém, só ruído), Not sure (Não sei) |
+| Was it for her | Yes (Sim), No (Não), Not sure (Não sei) |
+| Was the wake word said | Yes (Sim), No (Não), Not sure (Não sei) |
+| Did the request arrive whole | Complete (Inteiro), Start cut off (Cortou o começo), End cut off (Cortou o final), Came with TV audio (Veio com TV junto), Not sure (Não sei) |
 
 Rules:
 
-- "Salvar" needs all four answers.
+- "Save" (Salvar) needs all four answers.
 - A person can label a clip again. The newest line counts.
 - The page sends no name. Home Assistant adds the name of the administrator who saved.
 - The audio comes inside the websocket message, not from an address. A clip over 12 MB is refused.
 - The page works on a phone held upright, in the light and in the dark theme.
 
-## 3. "Escute e pontue" (round of 10)
+## 3. "Listen and score" (Escute e pontue), round of 10
 
 **Done** (Task 16b, v0.5.0; owner request, 17/12).
 
 1. The VM draws 10 clips without a label, at random, from the kind of the filter.
 2. The page shows one clip at a time, with its kind, date and time. It shows no file path and no satellite id.
-3. "Salvar e próxima" is off until the four questions have an answer. It saves only on the click.
-4. "Pular" saves nothing. A skipped clip can come back in the next round.
-5. After a save, and after "Pular", the page scrolls back to the top of the next clip.
-   On a phone held upright, the four questions push "Salvar" far below the player. The scroll puts the player in view again.
-6. After the last clip, the page shows how many clips got a label, with "Mais 10" and "Voltar".
+3. "Save and next" (Salvar e próxima) is off until the four questions have an answer. It saves only on the click.
+4. "Skip" (Pular) saves nothing. A skipped clip can come back in the next round.
+5. After a save, and after "Skip" (Pular), the page scrolls back to the top of the next clip.
+   On a phone held upright, the four questions push "Save" (Salvar) far below the player. The scroll puts the player in view again.
+6. After the last clip, the page shows how many clips got a label, with "10 more" (Mais 10) and "Back" (Voltar).
 
 - The draw is the same for all clips. A kind with more clips shows more often when the filter is "all".
 - If a save fails, the clip and its answers stay on the screen with the error. The page does not scroll.

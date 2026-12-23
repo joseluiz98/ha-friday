@@ -40,7 +40,8 @@ async def _register(hass: HomeAssistant, *, page: str, url_path: str, webcompone
         hass,
         frontend_url_path=url_path,
         webcomponent_name=webcomponent,
-        module_url=f"{STATIC_URL}/{script}?v={version}",
+        # the version is in the path: the imports of the module are relative, so they follow it (a cached old one stays old)
+        module_url=f"{STATIC_URL}/{version}/{script}",
         sidebar_title=page_title(page, hass.config.language),
         sidebar_icon=icon,
         require_admin=True,
