@@ -2127,6 +2127,9 @@ async def bot(runner_args: RunnerArguments):
         if sessao_turnos:
             await sessao_turnos.on_gate(veredito, fim)
 
+    async def avisar_quem_chamou(turn_id, turno_acabou):
+        await avisar_pi(sm.msg_caller_voice(turn_id, turno_acabou))  # 22/12: quem abriu a conversa fala de novo
+
     def ao_registrar_portao(rec, n):
         """Um turno decidido pelo portão de voz: vai para o registro do Jarvis; o id da ativação só no 1º."""
         aid = sm.activation_id(corpo) if n == 1 else None
@@ -2142,6 +2145,7 @@ async def bot(runner_args: RunnerArguments):
     portao = vg.PortaoDeVoz(satelite_id, vg.cliente_pontuar, vg.cliente_refinar, ao_registrar_portao,
                             guarda_audio, vg.reportar_fail_open, sessao=sessao,
                             avisar=avisar_portao,
+                            voz_de_quem_chamou=avisar_quem_chamou,
                             # Task 12: the room report of the Pi's first turn; None without the protocol = no reference
                             sala_do_primeiro=lambda: sessao_turnos.final_room(1) if sessao_turnos else None,
                             # Task 13: the Pi's turn id of each gate turn (its room report decides learned voices)

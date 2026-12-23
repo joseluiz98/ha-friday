@@ -908,3 +908,9 @@ def turn_proposals(body) -> bool:
 def msg_turn_decision(turn_id: int, source: str) -> dict:
     """VM → Pi: the caller's turn `turn_id` ended (`source` = what decided it)."""
     return {"evento": "turn_decision", "turn_id": int(turn_id), "decision": "end", "source": str(source)}
+
+
+def msg_caller_voice(turn_id: int, turn_ended: bool) -> dict:
+    """22/12: VM → Pi: the person who opened the conversation speaks again in gate turn `turn_id` (the Pi's turn id).
+    `turn_ended` = the Pi had already stopped that turn."""
+    return {"evento": "caller_voice", "turn_id": int(turn_id), "turn_ended": bool(turn_ended)}

@@ -359,6 +359,10 @@ class TestDecisorTurno(unittest.TestCase):
 
 # ---- PortaoDeVoz: frames, com pontuar falso (futuros que o teste libera) -------------------------
 
+_PELO_NOME = object()  # Pontuar.responde: the identity is the best profile's name, as the agent sends it
+_SEM_CHAVE = object()  # Pontuar.responde: the answer has no `identity` key (an agent from before Task 10)
+
+
 class Pontuar:
     """pontuar falso: cada chamada fica pendente até o teste responder pelo número da chamada."""
 
@@ -372,12 +376,15 @@ class Pontuar:
         self.futuros[n] = asyncio.get_running_loop().create_future()
         return await self.futuros[n]
 
-    def responde(self, n, score, best="ana", threshold=0.47, available=True, vector=None, person=None):
+    def responde(self, n, score, best="ana", threshold=0.47, available=True, vector=None, person=None,
+                 identity=_PELO_NOME):
         r = {"available": available, "score": score, "best": best, "threshold": threshold}
         if vector is not None:
             r["vector"] = vector
         if person is not None:
             r["person"] = person
+        if identity is not _SEM_CHAVE:  # 22/12: the identity of the best profile (None for a learned voice or the reference)
+            r["identity"] = best if identity is _PELO_NOME else identity
         self.futuros[n].set_result(r)
 
     def falha(self, n):
@@ -462,8 +469,9 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         vg._INDISP.clear()
 
     async def montar(self, pontuar=None, reportar=None, prazo_s=1.0, guarda=None, registros=None,
-                     refinar=None, indisp_ttl_s=60.0, avisar=None, turno_da_pi=None):
+                     refinar=None, indisp_ttl_s=60.0, avisar=None, turno_da_pi=None, voz_de_quem_chamou=None):
         self.sala = None  # the room report of the first turn, as the bot gives it (None = no report)
+        self.de_quem_abriu = []  # 22/12: (Pi turn id, turn_ended) of each caller_voice message
         self.pontuar = pontuar or Pontuar()
         self.reportar = reportar or Reporta()
         self.guarda = guarda or Guarda()
@@ -479,11 +487,14 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
             self.avisos.append(veredito)
             self.depois_do_stop.append(turno_acabou)
 
+        async def voz_falsa(turn_id, turn_ended):
+            self.de_quem_abriu.append((turn_id, turn_ended))
+
         portao = PortaoDeVoz(SAT, self.pontuar, refinar or refinar_falso,
                              lambda rec, n: self.registros.append((n, rec)), self.guarda, self.reportar,
                              sessao="sessao-a", prazo_s=prazo_s, indisponivel_ttl_s=indisp_ttl_s,
                              avisar=avisar or avisar_falso, sala_do_primeiro=lambda: self.sala,
-                             turno_da_pi=turno_da_pi)
+                             turno_da_pi=turno_da_pi, voz_de_quem_chamou=voz_de_quem_chamou or voz_falsa)
         await portao.setup(FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(),
                                                pipeline_worker=None))
         saida = []
@@ -1385,6 +1396,380 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((corpo["sat_id"], corpo["conversation"], corpo["day"], corpo["room"]),
                          (SAT, "voz-1", "2026-12-17", "Living Room"))
         self.assertEqual(len(corpo["turns"]), 1)
+
+
+    # ---- 22/12: caller_voice, the person who opened the conversation speaks again ---------------------------------
+    # The first turn is the opening: its best window (score at or over the threshold, with an identity) names the
+    # caller. A follow-up window of that identity at the threshold plus 0.05 sends one message for the turn.
+
+    async def _primeiro_de(self, g, identidade="ana", score=0.60, **kw):
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, score, threshold=0.25, identity=identidade, **kw)
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+
+    async def _seguimento_de(self, g, segundos=3.0):
+        n = len(self.pontuar.pedidos)  # the pontuar call of the turn's first window
+        await self.fala(g)
+        await self.quadro(g, entrada(segundos))
+        await self.pontuar.espera(n + 1)
+        return n
+
+    async def test_caller_voice_when_the_caller_speaks_again_once_per_turn(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        await self._seguimento_de(g, 4.6)
+        await self.pontuar.espera(3)
+        self.pontuar.responde(1, 0.40, threshold=0.25)
+        self.pontuar.responde(2, 0.40, threshold=0.25)  # a second window of the same turn: no second message
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+
+    async def test_caller_voice_turn_ended_when_the_verdict_comes_after_the_stop(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        await self.para(g)                      # the Pi stopped before the verdict
+        await asyncio.sleep(0.01)
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, True)])
+
+    async def test_caller_voice_matches_the_identity_not_the_profile_name(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25, best="ana_2", identity="ana")
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+
+    async def test_caller_voice_at_the_margin_is_sent_and_below_it_is_not(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        antes = len(self.saida)
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.29, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])  # the turn is still accepted
+        pi[0] = 3
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.30, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(3, False)])
+
+    async def test_caller_voice_on_the_second_window_when_the_first_is_under_the_margin(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        await self._seguimento_de(g, 4.6)
+        await self.pontuar.espera(3)
+        self.pontuar.responde(1, 0.27, threshold=0.25)  # accepted, but under the margin
+        self.pontuar.responde(2, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+
+    async def test_caller_voice_not_sent_for_another_person(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.60, threshold=0.25, best="bruno")
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+
+    async def test_caller_voice_names_the_best_window_of_the_first_turn(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self.fala(g)
+        await self.quadro(g, entrada(4.6))      # windows 0 and 1
+        await self.pontuar.espera(2)
+        self.pontuar.responde(0, 0.40, threshold=0.25, best="ana", identity="ana")
+        self.pontuar.responde(1, 0.60, threshold=0.25, best="bruno", identity="bruno")
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25, best="ana", identity="ana")
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])  # the caller is bruno: an ana window is not the caller
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        pi[0] = 3
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25, best="bruno", identity="bruno")
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(3, False)])
+
+    async def test_caller_voice_none_for_the_conversation_anchor(self):
+        g = await self.montar()
+        self.sala = self.QUIETA                 # set after montar, which clears the room report
+        await self._primeiro_de(g, vector=[1.0, 0.0])
+        n = await self._seguimento_de(g)
+        self.assertNotEqual(self.pontuar.referencias[n], (None, None))  # the reference was sent
+        antes = len(self.saida)
+        self.pontuar.responde(n, 0.40, threshold=0.25, person="conversation", identity=None)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+
+    async def test_caller_voice_none_when_nobody_opened_the_first_turn(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_sem_voz_conhecida(g, [1.0, 0.0])  # best window 0.10, under the threshold
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.60, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+
+    async def test_caller_voice_none_for_the_first_turn_itself(self):
+        g = await self.montar(turno_da_pi=lambda: 1)
+        await self._primeiro_de(g)
+        self.assertEqual(self.de_quem_abriu, [])
+
+    async def test_caller_voice_none_without_identity_in_the_answer(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25, identity=_SEM_CHAVE)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+
+    async def test_caller_voice_none_on_fail_open(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.falha(n)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+
+    async def test_caller_voice_none_for_a_short_turn(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        await self.fala(g)
+        await self.quadro(g, entrada(1.0))
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+
+    async def test_caller_voice_none_for_a_dropped_turn(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.10, threshold=0.25)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.registros[-1][1]["action"], "dropped")
+        self.assertEqual(self.de_quem_abriu, [])
+
+    async def test_caller_voice_none_after_reset_turn_before_the_verdict(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        await g.reset_turn()
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+
+    async def test_caller_voice_none_without_a_turn_id(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = None
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+
+    async def test_caller_voice_callback_that_raises_does_not_stop_the_audio(self):
+        async def quebrado(turn_id, turn_ended):
+            raise RuntimeError("data channel gone")
+
+        from loguru import logger
+        avisos = []
+        sink = logger.add(lambda m: avisos.append(str(m)), level="WARNING")
+        try:
+            pi = [1]
+            g = await self.montar(turno_da_pi=lambda: pi[0], voz_de_quem_chamou=quebrado)
+            await self._primeiro_de(g)
+            pi[0] = 2
+            antes = len(self.saida)
+            n = await self._seguimento_de(g)
+            self.pontuar.responde(n, 0.40, threshold=0.25)
+            await asyncio.sleep(0.01)
+        finally:
+            logger.remove(sink)
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+        self.assertTrue(any("aviso de quem chamou falhou (turno 2)" in m for m in avisos), avisos)
+
+    # ---- fix round 1: one message per Pi turn id, across gate segments ------------------------------------------
+
+    async def _audio_do_segmento(self, g, segundos=3.0):
+        """Audio of a segment the Pi opened again with the same turn id (no speech_started in between)."""
+        n = len(self.pontuar.pedidos)
+        await self.quadro(g, entrada(segundos))
+        await self.pontuar.espera(n + 1)
+        return n
+
+    async def _corta_o_turno(self, g):
+        """The open turn holds window 0 (3.0 s). 3.0 s more score windows 1 and 2 under the threshold: cut at 6.0 s."""
+        n = len(self.pontuar.pedidos)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(n + 2)
+        self.pontuar.responde(n, 0.10, threshold=0.25)
+        self.pontuar.responde(n + 1, 0.10, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.registros[-1][1]["action"], "trimmed")
+
+    async def test_caller_voice_once_per_turn_id_when_a_trimmed_turn_gets_a_segment(self):  # (a) and (c)
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.27, threshold=0.25)  # accepted, under the margin: no message
+        await asyncio.sleep(0.01)
+        await self._corta_o_turno(g)            # the Pi still holds turn 2
+        self.assertEqual(self.de_quem_abriu, [])
+        m = await self._audio_do_segmento(g)    # a second segment of turn 2
+        self.pontuar.responde(m, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        pi[0] = 3                               # (c) the next turn id: one more message
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False), (3, False)])
+
+    async def test_caller_voice_not_again_for_the_same_turn_id_after_its_message(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)   # the message of turn 2
+        await asyncio.sleep(0.01)
+        await self._corta_o_turno(g)
+        m = await self._audio_do_segmento(g)    # a segment of turn 2 again, ana 0.40
+        self.pontuar.responde(m, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+
+    async def test_caller_voice_never_for_the_turn_id_of_the_first_turn(self):  # (b) and (c)
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.27, threshold=0.25, identity="ana")  # the caller, under the margin
+        await asyncio.sleep(0.01)
+        await self._corta_o_turno(g)            # the first turn is cut while the Pi still holds turn 1
+        m = await self._audio_do_segmento(g)    # a segment of turn 1 with ana 0.40
+        self.pontuar.responde(m, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        pi[0] = 2                               # (c) the next turn id: one message
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+
+    async def test_caller_voice_again_in_a_new_conversation_with_the_same_turn_id(self):  # (d)
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        primeira = list(self.de_quem_abriu)
+        pi[0] = 1                               # a new conversation: its own gate, the Pi numbers from 1 again
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25)
+        await asyncio.sleep(0.01)
+        self.assertEqual(primeira, [(2, False)])
+        self.assertEqual(self.de_quem_abriu, [(2, False)])
+
+    # ---- fix round 1: the anchor with an identity, and malformed identities -----------------------------------
+
+    async def test_caller_voice_none_for_the_conversation_anchor_even_with_an_identity(self):
+        g = await self.montar()
+        self.sala = self.QUIETA
+        await self._primeiro_de(g, vector=[1.0, 0.0])
+        n = await self._seguimento_de(g)
+        self.assertNotEqual(self.pontuar.referencias[n], (None, None))
+        antes = len(self.saida)
+        self.pontuar.responde(n, 0.40, threshold=0.25, person="conversation", identity="ana")
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.de_quem_abriu, [])
+        self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+
+    async def test_caller_voice_none_for_a_malformed_identity(self):
+        for identidade in (7, ["ana"], ""):
+            with self.subTest(identidade=identidade):
+                pi = [1]
+                g = await self.montar(turno_da_pi=lambda: pi[0])
+                await self._primeiro_de(g)
+                pi[0] = 2
+                antes = len(self.saida)
+                n = await self._seguimento_de(g)
+                self.pontuar.responde(n, 0.40, threshold=0.25, identity=identidade)
+                await asyncio.sleep(0.01)
+                self.assertEqual(self.de_quem_abriu, [])
+                self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
+
+    async def _registros_do_cenario(self, identidade):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        await self._primeiro_de(g, identidade=identidade)
+        pi[0] = 2
+        n = await self._seguimento_de(g)
+        self.pontuar.responde(n, 0.40, threshold=0.25, identity=identidade)
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        # extraLatencyMs comes from the real clock: compared without it
+        return [(n, {k: v for k, v in rec.items() if k != "extraLatencyMs"}) for n, rec in self.registros]
+
+    async def test_caller_voice_leaves_the_turn_records_as_they_were(self):
+        com = await self._registros_do_cenario("ana")
+        sem = await self._registros_do_cenario(_SEM_CHAVE)
+        self.assertEqual(com, sem)
+        self.assertEqual(len(com), 2)
 
 
 class TestGuardaAudio(unittest.TestCase):

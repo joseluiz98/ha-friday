@@ -1149,7 +1149,7 @@ class TestNotasDoModeloNoRegistro(unittest.TestCase):
             fus.fundir(0, fs.notas_simples({nome: _F32(0.912)}), 0.9)
             sat = types.SimpleNamespace(
                 _fusao_ativa=lambda: fus, _escuta_real=lambda: True, _direcao_livre_graus=lambda agora: None,
-                feixe=types.SimpleNamespace(theta_deg=185.0), cfg={"listen_gain_db": 11.0})
+                _captured_at=None, feixe=types.SimpleNamespace(theta_deg=185.0), cfg={"listen_gain_db": 11.0})
             campos = fs.Satelite._campos_feixe(sat, nome, 0.5, "abc")
             self.assertIs(type(campos["peak_auto"]), float)
             linha = fs.registro_palavra.linha("ativou", 0.9, 0.9, extra=campos)
@@ -1752,6 +1752,18 @@ class LinkFalso:
         return None
 
 
+class _RelogioDeTeste:
+    """O relógio de `friday_satelite` no teste: `monotonic` é o do teste; o resto é o `time` real."""
+    def __init__(self, agora):
+        self.agora = agora
+
+    def monotonic(self):
+        return self.agora
+
+    def __getattr__(self, nome):
+        return getattr(time, nome)
+
+
 class TestXvf3800(Base):
     @staticmethod
     def _linhas(texto):
@@ -1824,7 +1836,6 @@ class TestXvf3800Trava(TestXvf3800):
         s = self._novo_satelite_xvf()
         agora = fs.time.monotonic()
         for dt in (0.6, 0.4, 0.2):
-            s.doa_dir.alimentar(agora - dt, fs.math.radians(graus))
             s.doa_livre.alimentar(agora - dt, fs.math.radians(graus))
         self.link.escritas.clear()
         return s
@@ -1859,21 +1870,19 @@ class TestXvf3800Trava(TestXvf3800):
         self.assertIsNone(self.s.doa_regra)
         self.s._travar_na_palavra()  # não faz nada no Jabra
 
-    async def test_wake_word_locks_on_the_free_beam_when_the_processed_doa_is_parked(self):
+    async def test_wake_word_locks_on_the_free_beam(self):
         s = self._novo_satelite_xvf()
         agora = fs.time.monotonic()
-        for dt in (0.8, 0.6, 0.4, 0.2):
-            s.doa_dir.alimentar(agora - dt, fs.math.radians(359.7))   # parked on the previous lock (01/12)
+        for dt in (0.6, 0.45, 0.3, 0.15):  # inside the word window (-0.70 s to 0.0 s)
             s.doa_livre.alimentar(agora - dt, fs.math.radians(178))   # where the caller is
         linhas = self._imprimindo(lambda: s._travar_na_palavra())
         self.assertAlmostEqual(s.anel._dir_fixa, 178, delta=1)
         log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
         self.assertAlmostEqual(log["free_deg"], 178, delta=1)
-        self.assertAlmostEqual(log["processed_deg"], 359.7, delta=1)
+        self.assertNotIn("processed_deg", log)
         self.assertAlmostEqual(log["locked_deg"], 178, delta=1)
         self.assertEqual(log["n_free"], 4)
         self.assertIn("n_polls", log)
-        self.assertIn("n_free_2s", log)
         self.assertIn("read_failures", log)
         self.assertEqual(log["read_failures"], 0)
 
@@ -1886,8 +1895,8 @@ class TestXvf3800Trava(TestXvf3800):
         linhas = self._imprimindo(lambda: s._travar_na_palavra())
         log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
         self.assertEqual(log["n_free"], 2)
-        self.assertIsNone(log["free_deg"])  # fewer than 3 readings: no decision ...
-        self.assertAlmostEqual(log["free_mean_deg"], 105.0, delta=0.1)  # ... but the mean of the two is logged
+        self.assertAlmostEqual(log["free_deg"], 109.8, delta=0.1)  # two readings decide; the 2.0 energy weighs most
+        self.assertAlmostEqual(log["free_mean_deg"], 109.8, delta=0.1)
         self.assertEqual([p[1:] for p in log["poll_log"]], [[10.0, 0.0], [100.0, 0.0432], [110.0, 2.0]])
         offsets = [p[0] for p in log["poll_log"]]
         self.assertTrue(all(-1500 <= o <= 0 for o in offsets) and offsets == sorted(offsets))
@@ -1904,15 +1913,100 @@ class TestXvf3800Trava(TestXvf3800):
 
     async def test_no_free_beam_speech_means_no_lock_and_no_ring_direction(self):
         s = self._novo_satelite_xvf()
-        agora = fs.time.monotonic()
-        for dt in (0.6, 0.4, 0.2):
-            s.doa_dir.alimentar(agora - dt, fs.math.radians(45))
         self.link.escritas.clear()
         linhas = self._imprimindo(lambda: s._travar_na_palavra())
         self.assertNotIn(("AEC_FIXEDBEAMSONOFF", [1]), self.link.escritas)
         self.assertIsNone(s.anel._dir_fixa)
         log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
         self.assertEqual((log["n_free"], log["free_deg"], log["locked_deg"]), (0, None, None))
+
+
+    async def test_the_lock_uses_the_time_of_the_word_not_of_the_connection(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt, graus, energia in ((0.65, 178, 1.0), (0.55, 178, 1.0), (0.15, 100, 9.0), (0.05, 100, 9.0)):
+            rad = fs.math.radians(graus)
+            s.doa_livre.alimentar(agora - dt, rad, bruto=(rad, energia))
+        linhas = self._imprimindo(lambda: s._travar_na_palavra(valor={"captured_at": agora - 0.35}))
+        self.assertAlmostEqual(s.anel._dir_fixa, 178, delta=1)
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertAlmostEqual(log["word_ms"], -350, delta=5)
+
+    async def test_an_old_word_time_is_not_used(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (0.3, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))
+        linhas = self._imprimindo(lambda: s._travar_na_palavra(valor={"captured_at": agora - 5}))
+        self.assertAlmostEqual(s.anel._dir_fixa, 178, delta=1)
+        log = next(l["wake_direction"] for l in linhas if "wake_direction" in l)
+        self.assertAlmostEqual(log["word_ms"], 0, delta=20)
+
+    async def test_the_word_value_keeps_the_capture_time(self):
+        s = self._novo_satelite_xvf()
+        s._captured_at = 123.0
+        for palavra in ("friday", "sexta_feira"):
+            with self.subTest(palavra=palavra):
+                self.assertEqual(s._valor_palavra(False, palavra, 0.9)["captured_at"], 123.0)
+
+    async def test_the_word_time_must_be_a_finite_number_up_to_3_seconds_old(self):
+        agora = 100.0
+        self.assertEqual(fs.Satelite._instante_da_palavra({"captured_at": 99.7}, agora), 99.7)
+        self.assertEqual(fs.Satelite._instante_da_palavra({"captured_at": 97.0}, agora), 97.0)  # 3.0 s: the edge counts
+        for valor in ({"captured_at": 96.9}, {"captured_at": 100.5}, {"captured_at": None},
+                      {"captured_at": "99.7"}, {"captured_at": True}, {"captured_at": float("nan")},
+                      {"captured_at": float("inf")}, {}, 99.7, None):
+            with self.subTest(valor=valor):
+                self.assertEqual(fs.Satelite._instante_da_palavra(valor, agora), agora)
+
+    async def test_a_second_word_cannot_change_the_time_of_the_first(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt, graus, energia in ((0.9, 178, 1.0), (0.8, 178, 1.0), (0.3, 100, 9.0), (0.1, 100, 9.0)):
+            rad = fs.math.radians(graus)
+            s.doa_livre.alimentar(agora - dt, rad, bruto=(rad, energia))
+        s._captured_at = agora - 0.35
+        primeira = s._valor_palavra(False, "friday", 0.9)
+        s._captured_at = agora - 0.02  # a second word, heard later, while the first one is still going
+        segunda = s._valor_palavra(False, "friday", 0.8)
+        self.assertEqual(primeira["captured_at"], agora - 0.35)
+        self.assertEqual(segunda["captured_at"], agora - 0.02)
+        s._travar_na_palavra(valor=primeira)
+        self.assertAlmostEqual(s.anel._dir_fixa, 178, delta=1)
+
+    async def test_the_listen_direction_uses_the_same_window(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (1.2, 1.1):  # the window of the word, from the capture time
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))
+        for dt in (0.3, 0.2):  # the connection's window: another speaker
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(40))
+        s._captured_at = agora - 1.0
+        self.assertAlmostEqual(s._direcao_livre_graus(s._captured_at), 178, delta=1)
+        s.doa_livre._amostras.clear()
+        s.doa_livre.alimentar(agora - 1.1, fs.math.radians(178))  # one reading only: no direction
+        self.assertIsNone(s._direcao_livre_graus(s._captured_at))
+
+    async def test_the_listen_log_of_a_word_uses_its_capture_time(self):
+        s = self._novo_satelite_xvf()
+        agora = fs.time.monotonic()
+        for dt in (1.2, 1.1):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(178))
+        for dt in (0.3, 0.2):
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(40))
+        s._captured_at = agora - 1.0
+        fake = types.SimpleNamespace(picos=lambda _a: {"auto": {}, "listen": {}}, feixe_do_disparo=lambda _p, _l: "auto")
+        with mock.patch.object(s, "_fusao_ativa", return_value=fake), \
+                mock.patch.object(s, "_escuta_real", return_value=False), \
+                mock.patch.object(s, "feixe", types.SimpleNamespace(theta_deg=None)):
+            campos = s._campos_feixe("friday", 0.5)
+        self.assertAlmostEqual(campos["free_deg"], 178, delta=1)
+
+
+    async def test_caller_voice_on_the_jabra_does_nothing(self):
+        self.assertIsNone(self.s.doa_trava)
+        self.s.evento("caller_voice", {"turn_id": 1, "turn_ended": False})
+        self.assertEqual(self.link.escritas, [])
 
 
 class TestDoisFeixesLigacao(TestXvf3800):
@@ -1929,7 +2023,6 @@ class TestDoisFeixesLigacao(TestXvf3800):
         if graus is not None:
             agora = fs.time.monotonic()
             for dt in (0.6, 0.4, 0.2):
-                s.doa_dir.alimentar(agora - dt, fs.math.radians(graus))
                 s.doa_livre.alimentar(agora - dt, fs.math.radians(graus))
         return s
 
@@ -1993,6 +2086,24 @@ class TestDoisFeixesLigacao(TestXvf3800):
             self.assertEqual(F.mensagens[-1][1]["by"], "pause")
             self.assertFalse(s.janela_pi.aberta)
             self.assertIsNone(s._fim_payload)
+
+    async def test_a_word_that_waited_for_a_go_verdict_locks_with_the_time_of_the_word(self):
+        import contextlib, io
+        rel = self._relogio(100.0)
+        s = self._satelite(graus=None)
+        self._leituras(s, 45, 99.4, 99.6)  # before the word: the direction of the word
+        self._leituras(s, 250, 99.7, 99.8)  # after the word (the time of the word is 99.65)
+        s.disputa = DisputaFalsa(outros=1, veredito="go")
+        valor = dict(self.PALAVRA, score=0.83, voice_dbfs=-31.5, captured_at=99.65)
+        with mock.patch.object(s.doa_regra, "palavra", wraps=s.doa_regra.palavra) as palavra, \
+                contextlib.redirect_stdout(io.StringIO()):
+            s.evento("palavra", valor)
+            await asyncio.sleep(0)
+            s.disputa.liberar.set()
+            await asyncio.sleep(0.01)
+        self.assertEqual(palavra.call_args.kwargs["em"], 99.65)
+        self.assertTrue(s.doa_trava.travado)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 45, delta=1)
 
     def _history_of(self, steps):
         """Runs `steps(s)` on a two-beam satellite with a wake direction waiting for the history; the commits made."""
@@ -2068,6 +2179,57 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertAlmostEqual(dados["beam_t_deg"], 200, delta=1)
         self.assertEqual(s.ouvido.det.estatisticas()["frames"]["caller"], 0)  # reset after each stop
 
+    async def test_a_caller_turn_renews_the_ceiling_of_a_locked_conversation(self):
+        s, _ = self._conversa()
+        relogio = [0.0]
+        s.doa_trava._relogio = lambda: relogio[0]
+        s.doa_trava.renovar()  # the ceiling starts at 0 s on the fake clock
+        relogio[0] = 80.0
+        s.evento("fala_comecou")  # a turn of the caller at 80 s renews the 90 s ceiling
+        relogio[0] = 150.0  # 70 s after the renewal, 150 s after the start
+        s.doa_trava.tique()
+        self.assertTrue(s.doa_trava.travado)
+        relogio[0] = 171.0  # 91 s after the renewal
+        s.doa_trava.tique()
+        self.assertFalse(s.doa_trava.travado)
+
+    async def test_the_word_time_reaches_the_connect_action_and_the_lock(self):
+        s = self._satelite()
+        agora = fs.time.monotonic()
+        with mock.patch.object(s, "_travar_na_palavra", wraps=s._travar_na_palavra) as travar:
+            s.evento("palavra", dict(self.PALAVRA, captured_at=agora - 0.35))
+        self.assertEqual(travar.call_args.kwargs["valor"]["captured_at"], agora - 0.35)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 45, delta=1)
+
+    async def test_the_capture_time_stays_out_of_the_server_offer_and_the_journal(self):
+        import contextlib, io
+        s = self._satelite()
+        agora = fs.time.monotonic()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            s.evento("palavra", dict(self.PALAVRA, captured_at=agora - 0.35))
+            s.evento("conectou")
+        self.assertIn("pi_turns", F.conexoes[-1].dados)  # the connection went out with the two-beam payload
+        self.assertNotIn("captured_at", json.dumps(F.conexoes[-1].dados))
+        self.assertNotIn("captured_at", buf.getvalue())
+
+    async def test_the_capture_time_is_dropped_by_the_payload_builder(self):
+        import configuracao
+        dados = configuracao.dados_conexao("sat", {"comodo": "sala"}, {"wake_word": "friday", "captured_at": 12.5})
+        self.assertNotIn("captured_at", dados)
+        self.assertEqual(dados["wake_word"], "friday")
+
+    async def test_wake_word_inside_the_conversation_uses_the_time_of_the_word(self):
+        s, _ = self._conversa()
+        s.evento("ela_comecou")  # her answer: the word said over it
+        agora = fs.time.monotonic()
+        s.doa_livre._amostras.clear()
+        for dt in (0.95, 0.85):  # before the connection's window, inside the word's
+            s.doa_livre.alimentar(agora - dt, fs.math.radians(300))
+        linhas = self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA, captured_at=agora - 0.8)))
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 300, delta=1)
+        self.assertEqual(next(l["two_beam_reaim"]["cause"] for l in linhas if "two_beam_reaim" in l), "wake_word")
+
     async def test_whisper_conversation_still_sends_empty_payloads(self):
         s = self._satelite()
         s.evento("palavra", {"whisper": True, "wake_word": "friday"})
@@ -2112,22 +2274,35 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertEqual(chaves, {"two_beam_mode", "two_beam_summary"})  # never per-frame lines
         self.assertFalse(s.dois_feixes or s.doa_trava.travado)
 
-    async def test_reaim_runs_between_the_answer_and_the_next_speech(self):
+    async def test_the_beam_stays_after_her_answer(self):
         s, _ = self._conversa()
-        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")  # the first answer ends: fim_da_resposta
-        self.assertTrue(s._reaim_ativo)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")  # the first answer ends
         self.link.escritas.clear()
-        t = fs.time.monotonic()
-        for dt in (0.3, 0.2, 0.1, 0.0):
-            s.reaponta.alimentar(t - dt, fs.math.radians(120), 2.0)
-        linhas = self._imprimindo(lambda: s._ciclo_doa(t))
-        await asyncio.sleep(0)
-        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 120, delta=1)
+
+        class Cinco:  # five polls: the free beam at 120 degrees, with energy
+            def read_bounded(self, nome):
+                return [0.0, 0.0, 2.0, 0.0] if nome == "AEC_SPENERGY_VALUES" else [0.0, 0.0, fs.math.radians(120), 0.0]
+
+        class Parar:
+            def __init__(self): self.n = 5
+            def wait(self, _):
+                self.n -= 1
+                return self.n < 0
+
+        agora = fs.time.monotonic()
+        linhas = self._imprimindo(lambda: fs.doa.ler_continuo(Cinco(), s.doa_livre, Parar(), relogio=lambda: agora,
+                                                             energia=s.energia, ativo=s._escuta_dois_feixes))
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 45, delta=1)
         self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_t), 200, delta=1)  # the TV beam stays
-        self.assertFalse(s._reaim_ativo)
-        s._reaim_ativo = True
-        s.evento("fala_comecou")  # the window closes at the next speech, and the lock is re-armed
-        self.assertFalse(s._reaim_ativo)
+        self.assertFalse([l for l in linhas if "two_beam_reaim" in l])
+        self.assertFalse([e for e in self.link.escritas if e[0] == "AEC_FIXEDBEAMSAZIMUTH_VALUES"])
+        import contextlib, io
+        s._agir("fim_da_resposta", None)  # the first answer ends: the two-beam lock is kept
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.tique()  # the program's tick, with the free beam at 120 degrees in its buffer
+        self.assertTrue(s.doa_trava.travado)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 45, delta=1)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_t), 200, delta=1)
 
     async def test_wake_word_inside_the_conversation_reaims_beam_a_without_reconnecting(self):
         s, _ = self._conversa()
@@ -2142,22 +2317,9 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 300, delta=1)
         self.assertEqual(next(l["two_beam_reaim"]["cause"] for l in linhas if "two_beam_reaim" in l), "wake_word")
 
-    async def test_reaim_lines_carry_the_polls_that_backed_them(self):
+    async def test_word_reaim_line_carries_the_free_beam_polls(self):
         s, _ = self._conversa()
-        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
-        t = fs.time.monotonic()
-        for dt in (0.3, 0.2, 0.1, 0.0):
-            s.reaponta.alimentar(t - dt, fs.math.radians(120), 2.0)
-        import contextlib, io
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            s._ciclo_doa(t)
-            await asyncio.sleep(0)  # the re-aim runs on the loop, after the poll thread decided
-        ev = next(l["two_beam_reaim"] for l in self._linhas(buf.getvalue()) if "two_beam_reaim" in l)
-        self.assertEqual((ev["cause"], ev["polls"]), ("follow_up", 4))
-        self.assertEqual(ev["poll_log"], [[-300, 120.0, 2.0], [-200, 120.0, 2.0], [-100, 120.0, 2.0], [0, 120.0, 2.0]])
-        # the word said over her answer: the log is the free beam's window
-        s.evento("ela_comecou")
+        s.evento("ela_comecou")  # her answer: the word said over it
         agora = fs.time.monotonic()
         s.doa_livre._amostras.clear(); s.doa_livre._polls.clear()
         for dt in (0.6, 0.4, 0.2):
@@ -2188,13 +2350,12 @@ class TestDoisFeixesLigacao(TestXvf3800):
                        if "two_beam_summary" in l)
         self.assertEqual((segundo["lock_s"], segundo["release"]), (0.0, None))
 
-    async def test_wake_word_reaim_ignores_the_processed_doa_and_a_direction_near_beam_a(self):
+    async def test_wake_word_reaim_ignores_a_direction_near_beam_a(self):
         s, _ = self._conversa()  # beam A at 45
         s.evento("ela_comecou")
         agora = fs.time.monotonic()
-        s.doa_dir._amostras.clear(); s.doa_livre._amostras.clear()
+        s.doa_livre._amostras.clear()
         for dt in (0.6, 0.4, 0.2):
-            s.doa_dir.alimentar(agora - dt, fs.math.radians(300))   # processed DoA: never the source of a re-aim
             s.doa_livre.alimentar(agora - dt, fs.math.radians(60))  # free beam within 30 degrees of beam A
         linhas = self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
         self.assertFalse([l for l in linhas if "two_beam_reaim" in l])  # no log line, no write
@@ -2248,14 +2409,6 @@ class TestDoisFeixesLigacao(TestXvf3800):
         self.assertEqual(resumo["turns"], 2)  # the word's turn at connect, then this one
         self.assertEqual(sum(resumo["by"].values()), 2)
 
-    async def test_follow_up_reaim_is_dropped_when_the_turn_began_meanwhile(self):
-        s, _ = self._conversa()
-        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
-        self.assertTrue(s._reaim_ativo)
-        s.evento("fala_comecou")  # the caller's turn begins before the posted re-aim runs
-        s._reapontar(fs.math.radians(120), 3, "follow_up")
-        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 45, delta=1)
-
     async def test_summary_lock_time_ends_at_the_ceiling_release(self):
         s, _ = self._conversa()
         s.doa_trava.soltar("ceiling90")
@@ -2263,6 +2416,326 @@ class TestDoisFeixesLigacao(TestXvf3800):
         linhas = self._imprimindo(lambda: s.evento("botao", "vermelho"))
         resumo = next(l["two_beam_summary"] for l in linhas if "two_beam_summary" in l)
         self.assertEqual((resumo["lock_s"], resumo["release"]), (5.0, "ceiling90"))
+
+
+    # ---- soltar quando quem chamou fala de outro lugar (22/12, spec parte 4)
+    def _relogio(self, agora):
+        rel = _RelogioDeTeste(agora)
+        p = mock.patch.object(fs, "time", rel)
+        p.start()
+        self.addCleanup(p.stop)
+        return rel
+
+    def _leituras(self, s, graus, ini, fim, passo=0.1):
+        """Leituras do feixe livre a cada `passo` s, de `ini` a `fim` (os dois inclusive), em `graus`."""
+        for k in range(round((fim - ini) / passo) + 1):
+            s.doa_livre.alimentar(round(ini + k * passo, 6), fs.math.radians(graus))
+
+    def _soltou_pela_voz_dela(self, s, rel):
+        """A primeira resposta dela termina; quem chamou fala de novo (turno 2) de 150 graus; o servidor avisa. Devolve as linhas."""
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 150, 102.0, 104.0)
+        rel.agora = 104.0
+        s.evento("fala_parou")
+        return self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+
+    async def test_caller_who_moves_releases_the_beam_and_keeps_the_conversation(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self.link.escritas.clear()
+        linhas = self._soltou_pela_voz_dela(s, rel)
+        self.assertFalse(s.doa_trava.travado)
+        self.assertEqual(s.doa_trava.motivo_soltura, "caller_moved")
+        self.assertIn(("AEC_FIXEDBEAMSONOFF", [0]), self.link.escritas)
+        self.assertIsNone(s.anel._dir_fixa)  # the ring points nowhere
+        self.assertIsNotNone(s.conexao)  # the conversation is still open
+        self.assertTrue(s.dois_feixes)
+        r = next(l["turn_direction"] for l in linhas if "turn_direction" in l)
+        self.assertEqual((r["turn_id"], r["result"]), (2, "moved"))
+        self.assertAlmostEqual(r["beam_a_deg"], 45.0, delta=0.5)
+
+    async def test_caller_speaking_from_the_beam_does_not_release(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self.link.escritas.clear()
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 60, 102.0, 104.0)
+        rel.agora = 104.0
+        s.evento("fala_parou")
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertTrue(s.doa_trava.travado)
+        self.assertFalse([e for e in self.link.escritas if e[0] == "AEC_FIXEDBEAMSONOFF"])
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "near")
+
+    async def test_a_turn_with_few_readings_is_judged_again_when_it_closes(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 150, 102.0, 102.3)  # four readings: too few while the turn is open
+        rel.agora = 102.3
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": False}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "few_readings")
+        self.assertTrue(s.doa_trava.travado)
+        self._leituras(s, 150, 102.4, 104.0)
+        rel.agora = 104.0
+        linhas = self._imprimindo(lambda: s.evento("fala_parou"))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+
+    async def test_the_answer_closes_the_mic_while_the_caller_speaks_and_the_verdict_is_at_once(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 150, 102.0, 103.0)
+        rel.agora = 103.0
+        s.evento("ela_comecou")  # over the caller: the mic closes and the window with it
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": False}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+
+    async def test_the_server_ends_the_turn_before_the_pi_and_the_verdict_waits_for_fim_decidido(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 150, 102.0, 104.0)
+        rel.agora = 104.0
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertFalse([l for l in linhas if "turn_direction" in l])
+        self.assertTrue(s.doa_trava.travado)  # turn still open here: judged when the end arrives
+        linhas = self._imprimindo(lambda: s.evento("fim_decidido", "model"))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+
+    async def test_sound_at_200_degrees_during_her_answer_is_not_the_callers_turn(self):
+        """The TV (20 readings, 200 degrees) is louder in count than the caller (13 readings, 45 degrees, 1.2 s) and
+        comes during her answer, before the turn opens. A window that starts at her answer gives a mix, not `near`."""
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        rel.agora = 101.0
+        s.evento("ela_comecou")
+        self._leituras(s, 200, 100.5, 101.45, passo=0.05)  # 20 readings of the TV during her answer
+        s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 45, 102.0, 103.2)  # 13 readings over 1.2 s
+        rel.agora = 103.2
+        s.evento("fala_parou")
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "near")
+        self.assertTrue(s.doa_trava.travado)
+
+    async def test_the_pause_that_ended_the_turn_is_not_part_of_it(self):
+        """Wiring (22/12): the turn ends the pause before the decision. 2 s of TV after the caller are not the caller."""
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 45, 102.0, 104.0)  # the caller
+        self._leituras(s, 150, 104.1, 106.0)  # 2 s of TV in the pause
+        rel.agora = 106.0
+        s.evento("caller_voice", {"turn_id": 2, "turn_ended": True})  # the server knows the end: pending
+        s._pausa_fim = 2.0  # the capture thread's value for this decision
+        linhas = self._imprimindo(lambda: s.evento("fim_decidido", "model"))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "near")
+        self.assertTrue(s.doa_trava.travado)
+
+    async def test_a_new_conversation_starts_with_no_turns_of_the_old_one(self):
+        """Turn ids start again in each conversation (turn 2 in both). The second turn 2 is judged with its own readings."""
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 102.0
+        s.evento("fala_comecou")
+        self._leituras(s, 45, 102.0, 104.0)
+        rel.agora = 104.0
+        s.evento("fala_parou")
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "near")
+        s.evento("botao", "vermelho")  # the first conversation ends
+        rel.agora = 200.0
+        self._leituras(s, 45, 199.4, 199.8)  # the word of the second conversation, at 45 degrees
+        s.evento("palavra", dict(self.PALAVRA))
+        s.evento("conectou")
+        self.assertTrue(s.doa_trava.travado)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        rel.agora = 202.0
+        s.evento("fala_comecou")  # turn 2 again
+        self._leituras(s, 150, 202.0, 204.0)
+        rel.agora = 204.0
+        s.evento("fala_parou")
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+
+    async def test_a_word_over_her_answer_does_not_lock_a_conversation_that_never_locked(self):
+        """pi_unlocked (no lock at connect): the word over her answer goes through `_reapontar` and must not lock."""
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=None)
+        self.assertFalse(s.doa_trava.travado)
+        rel.agora = 105.0
+        s.evento("ela_comecou")
+        self._leituras(s, 300, 104.4, 104.8)
+        self.link.escritas.clear()
+        self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
+        self.assertFalse(s.doa_trava.travado)
+        self.assertEqual([e for e in self.link.escritas if e[0] == "AEC_FIXEDBEAMSONOFF"], [])
+        self.assertIsNone(s.anel._dir_fixa)
+
+    async def test_a_turn_start_clears_a_stale_pause(self):
+        s, _ = self._conversa(graus=45)
+        s.evento("ela_comecou"); s.evento("resposta_completa"); s.evento("ela_parou")
+        s._pausa_fim = 2.0  # left over from an earlier stop
+        self._imprimindo(lambda: s.evento("fala_comecou"))
+        self.assertIn("speech_started", [m[0] for m in F.mensagens])
+        self.assertEqual(s._pausa_fim, 0.0)
+
+    async def test_a_word_after_the_release_locks_on_the_new_place(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self._soltou_pela_voz_dela(s, rel)
+        self.assertFalse(s.doa_trava.travado)
+        rel.agora = 105.0
+        s.evento("ela_comecou")  # her answer again: the word said over it
+        self._leituras(s, 300, 104.4, 104.8)
+        self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
+        self.assertTrue(s.doa_trava.travado)
+        self.assertAlmostEqual(fs.math.degrees(s.doa_trava.theta_a), 300, delta=1)
+        self.assertAlmostEqual(s.anel._dir_fixa, 300, delta=1)
+
+    async def test_a_conversation_that_never_locked_does_nothing(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=None)  # no direction: the Pi drives the turns, without a lock
+        self.assertTrue(s.dois_feixes)
+        self.assertFalse(s.doa_trava.travado)
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 1, "turn_ended": False}))
+        self.assertEqual(self.link.escritas, [])
+        self.assertFalse([l for l in linhas if "turn_direction" in l])
+
+    async def test_an_unknown_turn_or_a_released_beam_writes_and_prints_nothing(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 9, "turn_ended": False}))
+        self.assertEqual((self.link.escritas, [l for l in linhas if "turn_direction" in l]), ([], []))
+        self._soltou_pela_voz_dela(s, rel)
+        self.link.escritas.clear()
+        linhas = self._imprimindo(lambda: s.evento("caller_voice", {"turn_id": 2, "turn_ended": True}))
+        self.assertEqual((self.link.escritas, [l for l in linhas if "turn_direction" in l]), ([], []))
+
+    async def test_the_summary_says_the_release_was_the_callers(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        self._soltou_pela_voz_dela(s, rel)
+        linhas = self._imprimindo(lambda: s.evento("botao", "vermelho"))
+        resumo = next(l["two_beam_summary"] for l in linhas if "two_beam_summary" in l)
+        self.assertEqual(resumo["release"], "caller_moved")
+
+    async def test_the_maestro_never_gets_caller_voice(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        with mock.patch.object(s.maestro, "evento", wraps=s.maestro.evento) as evento:
+            s._de_fora("caller_voice", {"turn_id": 2, "turn_ended": False})
+        self.assertNotIn("caller_voice", [c.args[0] for c in evento.call_args_list])
+
+
+    async def test_caller_voice_moved_with_failing_writes_keeps_the_program_and_the_conversation(self):
+        rel = self._relogio(100.0)
+        s, _ = self._conversa(graus=45)
+        with mock.patch.object(self.link, "write", return_value=False):
+            linhas = self._soltou_pela_voz_dela(s, rel)
+        self.assertEqual(next(l["turn_direction"]["result"] for l in linhas if "turn_direction" in l), "moved")
+        self.assertFalse(s.doa_trava.travado)
+        self.assertIsNotNone(s.conexao)
+        self.assertTrue(s.dois_feixes)
+        self.link.escritas.clear()
+        self._imprimindo(lambda: s.evento("botao", "vermelho"))  # the close writes the release again
+        self.assertIn(("AEC_FIXEDBEAMSONOFF", [0]), self.link.escritas)
+        self.assertIn(("AUDIO_MGR_OP_L", [8, 0]), self.link.escritas)
+
+    async def test_a_one_beam_conversation_writes_a_failed_release_again_when_it_closes(self):
+        s = self._satelite()
+        s.cfg["two_beam_listening"] = False
+        self._imprimindo(lambda: (s.evento("palavra", dict(self.PALAVRA)), s.evento("conectou")))
+        self.assertTrue(s.doa_trava.travado)
+        with mock.patch.object(self.link, "write", return_value=False):
+            self._imprimindo(lambda: s._agir("fim_da_resposta", None))
+        self.assertFalse(s.doa_trava.travado)
+        self.link.escritas.clear()
+        self._imprimindo(lambda: s.evento("tique"))
+        self.assertNotIn(("AUDIO_MGR_OP_L", [8, 0]), self.link.escritas)  # not at each event: at the close
+        self._imprimindo(lambda: s.evento("botao", "vermelho"))
+        self.assertEqual(s.maestro.estado, "parada")
+        self.assertEqual(self.link.escritas.count(("AUDIO_MGR_OP_L", [8, 0])), 1)
+        self.link.escritas.clear()
+        self._imprimindo(lambda: s.evento("tique"))
+        self.assertEqual(self.link.escritas, [])
+
+
+    async def test_a_close_that_fails_again_is_not_retried_at_each_tick(self):
+        s = self._satelite()
+        s.cfg["two_beam_listening"] = False
+        self._imprimindo(lambda: (s.evento("palavra", dict(self.PALAVRA)), s.evento("conectou")))
+        self.assertTrue(s.doa_trava.travado)
+        escritas = []
+        with mock.patch.object(self.link, "write", side_effect=lambda n, v: escritas.append(n) or False):
+            self._imprimindo(lambda: s._agir("fim_da_resposta", None))
+            self._imprimindo(lambda: s.evento("botao", "vermelho"))  # the close: the retry fails too
+            self.assertEqual(s.maestro.estado, "parada")
+            self.assertTrue(s.doa_trava.soltura_pendente)
+            escritas.clear()
+            linhas = []
+            with mock.patch.object(s.doa_trava, "_log", linhas.append):
+                self._imprimindo(lambda: [s.evento("tique") for _ in range(5)])
+        self.assertNotIn("AUDIO_MGR_OP_L", escritas)
+        self.assertEqual(linhas, [])
+
+    async def test_the_idle_routing_ends_a_failed_release_so_the_listen_beam_stays(self):
+        s = self._satelite()
+        placa, falhar = {}, set()  # the fake board keeps OP_L; a register in `falhar` fails one time
+
+        def write(nome, valores):
+            self.link.escritas.append((nome, list(valores)))
+            if nome in falhar:
+                falhar.discard(nome)
+                return False
+            placa[nome] = list(valores)
+            return True
+
+        for patch in (mock.patch.object(self.link, "write", write), mock.patch.object(self.link, "read", placa.get),
+                      mock.patch.object(fs.ouvinte_mod, "Ouvinte"),
+                      mock.patch.object(fs.placa.MixerXvf, "escrever"),  # no `amixer` of the host
+                      mock.patch.object(fs.Satelite, "_duracao_wav", staticmethod(lambda c: 0.02))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        s.feixe.aprendeu({"theta_deg": 120.0, "samples": 20}, time.time())
+        s._ultimo_aprender = fs.time.monotonic()
+        self._imprimindo(lambda: (s.evento("palavra", dict(self.PALAVRA)), s.evento("conectou")))
+        self.assertTrue(s.doa_trava.travado)
+        falhar.update({"AEC_FIXEDBEAMSONOFF", "AUDIO_MGR_OP_L"})  # the release at the close
+        self._imprimindo(lambda: s.evento("botao", "vermelho"))
+        self.assertEqual((s.maestro.estado, falhar, s._roteado), ("parada", set(), 120.0))
+        self.assertEqual(placa["AUDIO_MGR_OP_L"], [6, 0])  # the idle routing wrote the board
+        self.link.escritas.clear()
+        os.makedirs(fs.ANUNCIOS, exist_ok=True)
+        _wav(os.path.join(fs.ANUNCIOS, "abcd1234.wav"))
+        self._imprimindo(lambda: s.anuncio("abcd1234"))
+        self.assertEqual(s.maestro.estado, "anuncio")
+        await s._anuncio_tarefa
+        self.assertEqual(s.maestro.estado, "parada")
+        self.assertEqual([n for n, _ in self.link.escritas if n.startswith(("AEC_FIXEDBEAMS", "AUDIO_MGR_OP"))], [])
+        self.assertEqual(placa["AEC_FIXEDBEAMSONOFF"], [1])
 
 
 class TestQuietRoom(TestXvf3800):
@@ -2413,13 +2886,33 @@ class TestQuietRoom(TestXvf3800):
         self.assertEqual([l for l in lines if "end_vad" in l], [{"end_vad": "failed", "error": "RuntimeError"}])
         self.assertEqual(vad.calls, ["reset"])
 
+    def _piso_locked(self, s):
+        with mock.patch.object(s.room_floor, "feed") as feed:
+            s._alimentar_piso(self.PCM)
+        return feed.call_args
+
+    async def test_the_floor_is_told_that_the_beam_is_locked(self):
+        s = self._satelite()
+        self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=False))
+        self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
+        self.assertTrue(s.doa_trava.travado)
+        self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=True))
+
+    async def test_the_floor_on_the_jabra_is_never_locked(self):
+        self.p_placa.stop()
+        self.p_placa = mock.patch.object(fs.placa, "ler_placa", return_value="jabra")
+        self.p_placa.start()
+        s = fs.Satelite(asyncio.get_running_loop())
+        self.assertIsNone(s.doa_trava)
+        self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=False))
+
     async def test_capture_loop_wiring(self):
         import inspect
         source = inspect.getsource(fs.Satelite.captura)
         body = source.split("while True:", 1)[1]
         self.assertIn("vad_end = end_vad.create(VAD,", source.split("while True:", 1)[0])  # Silero 6.2 or today's VAD
-        self.assertIn("self.room_floor.feed(pcm)", body)
-        self.assertLess(body.index("self.recentes.append(pcm)"), body.index("self.room_floor.feed(pcm)"))
+        self.assertIn("self._alimentar_piso(pcm)", body)
+        self.assertLess(body.index("self.recentes.append(pcm)"), body.index("self._alimentar_piso(pcm)"))
         self.assertIn("dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())", body)
         self.assertIn('and not calculou and self.cfg.get("whisper_min_ratio_db") is not None', body)
         self.assertIn("prob_fala = self._end_speech_prob(voz, pcm, vad_end)", body)

@@ -1042,3 +1042,4 @@ class TestTurnProtocol(unittest.TestCase):
         self.assertEqual(sm.MSG_TURN_PROTOCOL, {"evento": "turn_protocol", "version": 1})
         self.assertEqual(sm.msg_turn_decision(3, "model"),
                          {"evento": "turn_decision", "turn_id": 3, "decision": "end", "source": "model"})
+        self.assertEqual(sm.msg_caller_voice(3, True), {"evento": "caller_voice", "turn_id": 3, "turn_ended": True})

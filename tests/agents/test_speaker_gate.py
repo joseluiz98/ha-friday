@@ -4,6 +4,7 @@ The extractor is always a fake, so the tests never load the real model.
 """
 import base64
 import json
+import math
 import struct
 import sys
 import wave
@@ -1061,3 +1062,114 @@ async def test_score_answers_within_its_deadline_while_collects_flood_the_agent(
         return await c.post("/v1/speaker_gate/collect", json=body)
 
     assert await _score_time_during(env, collect, n=16, delay=0.05) < 0.25  # 16 requests x 6 slow windows
+
+
+# ---- one identity for the enrolments of the same person (Task 10, owner 22/12) ---------------------------------------
+
+def _at(cos: float) -> list:
+    """A unit vector at cosine `cos` from [1, 0]."""
+    return [cos, math.sqrt(1 - cos * cos)]
+
+
+def test_same_person_threshold_is_070():
+    assert sg.SAME_PERSON_COS == 0.70
+
+
+def test_identities_two_enrolments_at_084_are_one_person():
+    assert sg.identities({"ana_2": {"vector": [1.0, 0.0]}, "ana": {"vector": _at(0.84)}}) == {"ana": "ana", "ana_2": "ana"}
+
+
+def test_identities_at_069_are_two_people():
+    assert sg.identities({"ana": {"vector": [1.0, 0.0]}, "ana_2": {"vector": _at(0.69)}}) == {"ana": "ana", "ana_2": "ana_2"}
+
+
+def test_identities_exactly_070_is_one_person():
+    assert sg.identities({"ana": {"vector": [1.0, 0.0]}, "ana_2": {"vector": _at(0.70)}}) == {"ana": "ana", "ana_2": "ana"}
+
+
+def test_identities_join_through_a_common_member():
+    # A-C is 0.5 (60 degrees); B is 0.8 from each of them. Not a pair of 0.8: a chain through B.
+    a = [1.0, 0.0, 0.0]
+    c = [0.5, math.sqrt(3) / 2, 0.0]
+    y = (0.8 - 0.5 * 0.8) * 2 / math.sqrt(3)  # B.C = 0.8
+    b = [0.8, y, math.sqrt(1 - 0.64 - y * y)]
+    ids = sg.identities({"ana": {"vector": a}, "ana_2": {"vector": c}, "bruno": {"vector": b}})
+    dot = lambda u, v: sum(x * z for x, z in zip(u, v))
+    assert dot(a, c) == pytest.approx(0.5) and dot(a, b) == pytest.approx(0.8) and dot(b, c) == pytest.approx(0.8)
+    assert ids == {"ana": "ana", "ana_2": "ana", "bruno": "ana"}
+
+
+def test_identity_compares_the_enrolment_not_its_growth():
+    # Two enrolments at 0.50 are two people. The growth of both moves their effective profiles to 0.87, over 0.70,
+    # but the identity compares the enrolment vectors only (owner, 22/12).
+    growth = {"sum": [100.0, 100 * math.sqrt(3)], "w": 2.0, "n": 20}
+    ana = {"vector": [1.0, 0.0], "online": dict(growth)}
+    ana_2 = {"vector": _at(0.50), "online": dict(growth)}
+    enrolment = sg._exact_cos(ana["vector"], ana_2["vector"])
+    assert enrolment == pytest.approx(0.50) and enrolment < 0.70
+    effective = sg._cos(sg._effective(ana), sg._effective(ana_2))
+    assert effective == pytest.approx(0.866, abs=1e-3) and effective >= 0.70
+    assert sg.identities({"ana": ana, "ana_2": ana_2}) == {"ana": "ana", "ana_2": "ana_2"}
+
+
+def test_identities_vectors_of_different_length_never_join():
+    assert sg.identities({"ana": {"vector": [1.0, 0.0]}, "ana_2": {"vector": [1.0, 0.0, 0.0]}}) == {"ana": "ana", "ana_2": "ana_2"}
+
+
+def test_identities_one_profile_is_its_own_identity():
+    assert sg.identities({"ana_2": {"vector": [1.0, 0.0]}}) == {"ana_2": "ana_2"}
+
+
+def test_identities_none_is_empty():
+    assert sg.identities({}) == {}
+
+
+def test_identities_never_raise_on_zero_or_invalid_vectors():
+    profiles = {"ana": {"vector": [1.0, 0.0]}, "bia": {"vector": [0.0, 0.0]}, "cris": {"vector": None},
+                "dani": {"vector": ["x", 1.0]}, "elo": {"vector": [float("nan"), 1.0]}}
+    assert sg.identities(profiles) == {"ana": "ana", "bia": "bia", "cris": "cris", "dani": "dani", "elo": "elo"}
+
+
+def test_score_identity_is_the_group_of_the_second_enrolment(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    _profile(env, "ana_2", _at(0.84))
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(2, 3.0))  # window [0, 1]: ana 0.0, ana_2 0.5426
+    assert r["best"] == "ana_2" and r["person"] == "ana_2"
+    assert r["score"] == pytest.approx(math.sqrt(1 - 0.84 ** 2)) and r["scores"]["ana"] == pytest.approx(0.0)
+    assert r["threshold"] == 0.25 and r["vector"] == pytest.approx([0.0, 1.0])
+    assert r["identity"] == "ana" and type(r["identity"]) is str
+
+
+def test_score_identity_is_none_when_a_learned_voice_wins(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [0.0, 1.0])
+    _profile(env, "ana_2", [0.0, 1.0])
+    lv_dir = env / "learned" / SAT
+    lv_dir.mkdir(parents=True)
+    (lv_dir / "voz_1.json").write_text(json.dumps({"vector": [1.0, 0.0]}))
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(1, 3.0))  # window [1, 0]: voz_1 1.0, the enrolments 0.0
+    assert r["best"] == "voz_1" and r["person"] == "voz_1" and r["identity"] is None
+
+
+def test_score_identity_is_none_when_the_reference_accepts(env):
+    (env / "m.onnx").write_bytes(b"x")
+    _profile(env, "ana", [1.0, 0.0])
+    _profile(env, "ana_2", [0.84, -math.sqrt(1 - 0.84 ** 2)])
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0), reference=[0.0, 1.0], reference_threshold=0.42)
+    assert r["best"] == "ana" and r["person"] == "conversation" and r["identity"] is None
+
+
+def test_score_identity_is_none_without_a_profile_or_a_model(env):
+    assert sg.SpeakerGate(_fake).score(SAT, _pcm(1)) == {"available": False}
+    (env / "m.onnx").write_bytes(b"x")
+    r = sg.SpeakerGate(_fake).score(SAT, _pcm(9, 3.0))
+    assert r["best"] is None and r["identity"] is None
+
+
+async def test_score_route_sends_the_identity(env):
+    _profile(env, "ana", [1.0, 0.0])
+    _profile(env, "ana_2", _at(0.84))
+    async with await _client(env) as c:
+        data = await (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(2, 3.0)))).json()
+    assert data["person"] == "ana_2" and data["identity"] == "ana"

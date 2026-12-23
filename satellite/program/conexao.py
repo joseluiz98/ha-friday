@@ -41,6 +41,10 @@ def traduzir_rtvi(msg: dict):
             return ("comando", d)
         if d.get("evento") == "turn_protocol":  # spec 2026-12-14: o servidor aceitou o protocolo de turnos
             return ("turn_protocol", d.get("version"))
+        if d.get("evento") == "caller_voice":  # 22/12: quem abriu a conversa fala de novo (o turno `turn_id`)
+            t = d.get("turn_id")
+            if isinstance(t, int) and not isinstance(t, bool) and t >= 1:
+                return ("caller_voice", {"turn_id": t, "turn_ended": d.get("turn_ended") is True})
         if d.get("evento") == "turn_decision":  # o servidor fechou o turno `turn_id` (a Pi encerra a fala dele)
             t = d.get("turn_id")
             if d.get("decision") == "end" and isinstance(t, int) and not isinstance(t, bool) and t >= 1:

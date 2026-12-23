@@ -306,6 +306,7 @@ def dados_conexao(sid: str, cfg: dict, extras: dict = None, turn_proposals: bool
         dados.update(extras)
         if dados.get("pi_turns") is not True:  # só vai quando verdadeiro (two-beam: a Pi decide os turnos)
             dados.pop("pi_turns", None)
+    dados.pop("captured_at", None)  # a hora da captura é da trava, não do servidor
     if cfg.get("comodo"):
         dados["comodo"] = cfg["comodo"]
     if cfg.get("nao_perturbe"):
