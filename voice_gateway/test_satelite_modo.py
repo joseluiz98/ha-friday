@@ -965,6 +965,26 @@ class TestAlarmesTocando(unittest.TestCase):
         self.assertIn("parar_timers", sm.DESCRICAO_CANCELAR_TIMER)
 
 
+class TestRoomCommandTexts(unittest.TestCase):
+    TEXTS = ("P_COMODO", "P_CASA_TODA", "D_SAY_IN_ROOM", "P_ROOM", "P_MESSAGE")
+
+    def test_context_names_the_other_rooms(self):
+        before = sm.contexto_satelite("sat-7f3a2c", "Sala")
+        self.assertEqual(sm.contexto_satelite("sat-7f3a2c", "Sala", other_rooms=[]), before)
+        self.assertEqual(sm.contexto_satelite("sat-7f3a2c", "Sala", other_rooms=["Escritório", "Quarto"]),
+                         before + " Você também está em outros cômodos: Escritório, Quarto. "
+                                  "Volume, timers, não perturbe e recados podem valer para eles.")
+
+    def test_new_texts_are_facts(self):
+        fact = sm.contexto_satelite("sat-1", other_rooms=["Sala"])[len(sm.contexto_satelite("sat-1")):]
+        for text in [getattr(sm, n) for n in self.TEXTS] + [fact]:
+            for word in ("satélite", "cérebro", "modelo", "ferramenta", "servidor"):
+                self.assertNotIn(word, text.lower())
+
+    def test_say_in_room_is_not_a_house_command(self):
+        self.assertFalse(sm.e_comando_da_casa("say_in_room"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

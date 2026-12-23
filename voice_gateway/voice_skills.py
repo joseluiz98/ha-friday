@@ -117,6 +117,11 @@ def _tipo_ok(valor, tipo):
     return isinstance(valor, _TIPOS[tipo])
 
 
+def _volume_of_a_room(tool, args):
+    """A routine sets the volume of the room where it runs."""
+    return tool == VOLUME_TOOL and bool(args.get("comodo"))
+
+
 def validate(candidate, schemas, inv):
     erros = []
     if not isinstance(candidate, dict):
@@ -166,6 +171,8 @@ def validate(candidate, schemas, inv):
             tipo = props[k].get("type") if isinstance(props[k], dict) else None
             if tipo and not _tipo_ok(v, tipo):
                 erros.append(pre + f"argumento '{k}' de {tool} deveria ser {tipo}")
+        if _volume_of_a_room(tool, args):
+            erros.append(pre + "o passo de volume não leva cômodo: vale onde a habilidade rodar")
         if "__" in tool:  # ferramentas do MCP do HA: alvo resolvido contra o inventário exposto ao Assist
             n = args.get("name")
             if isinstance(n, str) and n.casefold() not in inv.names:
@@ -320,7 +327,8 @@ def record_call(calls, seen, call_id, tool, args, result, error=None):
 
 
 def demonstration_block(calls):
-    boas = [c for c in calls if c.get("ok") and c.get("tool") not in FORBIDDEN_STEP_TOOLS][-DEMO_MAX_CALLS:]
+    boas = [c for c in calls if c.get("ok") and c.get("tool") not in FORBIDDEN_STEP_TOOLS
+            and not _volume_of_a_room(c.get("tool"), c.get("args", {}))][-DEMO_MAX_CALLS:]
 
     def montar(lista):
         return ("\n\n[chamadas de ferramenta que deram certo nesta conversa, em ordem: "

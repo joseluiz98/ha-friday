@@ -87,5 +87,21 @@ class TestLoad(unittest.TestCase):
         self.assertEqual(r.delivered, ["A", "N"])
 
 
+class TestReminderRule(unittest.TestCase):
+    def test_a_reminder_carries_the_rule_one_time_whatever_the_view_holds(self):
+        line = "- " + vd.REMINDER_RULE
+        for context in ("", vd.pv.contexto(["A"]), vd.pv.contexto(["A", vd.REMINDER_RULE])):
+            out = vd.with_reminder_rule(context)
+            self.assertEqual(out.count(line), 1)
+            self.assertTrue(out.startswith(context) if context else out.startswith("Prefer"))
+
+    def test_only_a_reminder_gets_it(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py"), encoding="utf-8") as f:
+            bot = f.read()
+        self.assertEqual(bot.count("with_reminder_rule"), 1)
+        self.assertIn('    if entrega and entrega.tipo == "lembrete":\n'
+                      "        preferencias = vd.with_reminder_rule(preferencias)\n", bot)
+
+
 if __name__ == "__main__":
     unittest.main()

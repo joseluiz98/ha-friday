@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 import urllib.error
@@ -134,29 +135,60 @@ def _http_error(code, corpo=b"erro"):
 
 
 class TestCallGemini(unittest.TestCase):
+    @staticmethod
+    def _tier(req):
+        return json.loads(req.data).get("service_tier", "standard")
+
     def test_call_gemini_repete_503_e_desiste(self):
         chamadas, dormiu = [], []
 
         def urlopen(req, timeout=None):
-            chamadas.append(req)
+            chamadas.append(self._tier(req))
             raise _http_error(503, b"high demand SEGREDO")
 
         with self.assertRaises(rl.LucidCallError) as cm:
             rl.call_gemini({"a": 1}, "SEGREDO", urlopen=urlopen, sleep=dormiu.append)
-        self.assertEqual(len(chamadas), 3)
-        self.assertEqual(dormiu, [10, 20])
+        self.assertEqual(chamadas, ["flex", "flex", "standard", "standard", "standard"])
+        self.assertEqual(dormiu, [60, 10, 10, 20])
         self.assertNotIn("SEGREDO", str(cm.exception))
         self.assertIn("503", str(cm.exception))
 
-    def test_call_gemini_400_nao_repete(self):
-        dormiu = []
+    def test_call_gemini_400_so_tenta_uma_vez_em_cada_fila(self):
+        # a model without Flex may answer 400: the standard queue still gets its call, and a real 400 stops there
+        chamadas, dormiu = [], []
 
         def urlopen(req, timeout=None):
+            chamadas.append(self._tier(req))
             raise _http_error(400)
 
         with self.assertRaises(rl.LucidCallError):
             rl.call_gemini({}, "SEGREDO", urlopen=urlopen, sleep=dormiu.append)
+        self.assertEqual(chamadas, ["flex", "standard"])
         self.assertEqual(dormiu, [])
+
+    def test_call_gemini_flex_sem_resposta_cai_na_fila_normal(self):
+        for erro in (TimeoutError("timed out"), urllib.error.URLError("reset")):
+            chamadas = []
+
+            def urlopen(req, timeout=None):
+                chamadas.append((self._tier(req), timeout))
+                if len(chamadas) == 1:
+                    raise erro
+                return _Resp(b'{"ok": 1}')
+
+            self.assertEqual(rl.call_gemini({}, "k", urlopen=urlopen, sleep=lambda s: None), {"ok": 1})
+            self.assertEqual(chamadas, [("flex", 900), ("standard", 600)])
+
+    def test_call_gemini_nao_muda_o_corpo_recebido(self):
+        corpo = {"x": 1}
+        rl.call_gemini(corpo, "k", urlopen=lambda req, timeout=None: _Resp(b"{}"), sleep=lambda s: None)
+        self.assertEqual(corpo, {"x": 1})
+
+    def test_as_noites_cheias_cabem_no_prazo_do_servico(self):
+        # worst night: 3 pending days, each with one Flex call that never answers and then a slow standard call
+        unidade = (Path(rl.__file__).resolve().parents[1] / "systemd" / "friday-lucid-dreaming.service").read_text()
+        prazo = int(re.search(r"^TimeoutStartSec=(\d+)$", unidade, re.M).group(1))
+        self.assertGreaterEqual(prazo, 3 * (rl.FLEX_TIMEOUT_S + rl.STANDARD_TIMEOUT_S))
 
     def test_call_gemini_manda_chave_no_cabecalho(self):
         vistos = []
@@ -171,7 +203,8 @@ class TestCallGemini(unittest.TestCase):
         self.assertEqual(req.get_header("X-goog-api-key"), "SEGREDO")
         self.assertNotIn("SEGREDO", req.full_url)
         self.assertIn("gemini-3.8-flash:generateContent", req.full_url)
-        self.assertEqual(timeout, 600)
+        self.assertEqual(self._tier(req), "flex")
+        self.assertEqual(timeout, 900)
 
     def test_call_gemini_503_e_depois_sucesso(self):
         estado = {"n": 0}
@@ -183,6 +216,19 @@ class TestCallGemini(unittest.TestCase):
             return _Resp(b"{}")
 
         self.assertEqual(rl.call_gemini({}, "k", urlopen=urlopen, sleep=lambda s: None), {})
+
+
+class TestCustoDaFila(unittest.TestCase):
+    USO = {"promptTokenCount": 10000, "candidatesTokenCount": 500, "thoughtsTokenCount": 500}
+
+    def test_flex_custa_a_metade(self):
+        cheio = rl.usage_cost(self.USO)
+        self.assertAlmostEqual(cheio, 0.01125)
+        self.assertAlmostEqual(rl.usage_cost({**self.USO, "serviceTier": "flex"}), cheio / 2)
+
+    def test_so_o_que_o_google_cobrou_como_flex_tem_desconto(self):
+        for fila in ("standard", "unspecified", None):
+            self.assertAlmostEqual(rl.usage_cost({**self.USO, "serviceTier": fila}), 0.01125)
 
 
 class TestFatos(unittest.TestCase):
@@ -485,7 +531,7 @@ class TestRecordUsage(unittest.TestCase):
     def test_record_usage_appends_lucid_line(self):
         os.environ["FRIDAY_COST_STATE"] = self._tmp.name
         rl.record_usage({"promptTokenCount": 1000, "cachedContentTokenCount": 400, "candidatesTokenCount": 50,
-                         "thoughtsTokenCount": 70}, "2026-10-23", "2026-10-24T00:30:00")
+                         "thoughtsTokenCount": 70, "serviceTier": "flex"}, "2026-10-23", "2026-10-24T00:30:00")
         files = list((Path(self._tmp.name) / "usage").glob("*.ndjson"))
         self.assertEqual(len(files), 1)
         r = json.loads(files[0].read_text().splitlines()[0])
@@ -494,6 +540,7 @@ class TestRecordUsage(unittest.TestCase):
         self.assertEqual(r["id"], "lucid:2026-10-23:2026-10-24T00:30:00")
         t = r["tokens"]
         self.assertEqual((t["input_text"], t["cache_read_text"], t["output_text"], t["reasoning"]), (600, 400, 50, 70))
+        self.assertEqual(r["service_tier"], "flex")
 
     def test_record_usage_never_raises(self):
         blocker = Path(self._tmp.name) / "blocker"
