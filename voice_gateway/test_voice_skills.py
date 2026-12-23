@@ -321,7 +321,7 @@ class TestRunResultsDetail(unittest.TestCase):
 
     def test_description_of_the_tool(self):
         self.assertTrue(vs.DESC_RUN_SKILL.endswith(
-            "Passos de ferramentas da própria voz voltam como não executados, menos os de volume."))
+            "Passos de ferramentas da própria voz voltam como não executados, menos os de volume e o algo novo."))
 
 
 class TestDeferredVolume(unittest.TestCase):
@@ -525,7 +525,7 @@ class TestExecucao(unittest.TestCase):
         res = vs.run_results(plano, {0: (True, "ok"), 2: (False, "boom" * 200)}, "Modo Leitura")
         self.assertEqual([s["status"] for s in res["steps"]], ["ok", "not_run", "failed"])
         self.assertEqual(res["steps"][1]["detail"],
-                         "ferramenta da própria voz; o run_skill executa as do Home Assistant e as de volume")
+                         "ferramenta da própria voz; o run_skill executa as do Home Assistant, as de volume e o algo novo")
         self.assertEqual(res["steps"][2]["detail"], "boom" * 200)
         self.assertEqual(res["skill"], "Modo Leitura")
 

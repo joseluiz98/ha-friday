@@ -11,7 +11,7 @@ Spec: house document `2026-10-23-gemini-cost-instrumentation-design.md` (not in 
 | Name | Meaning |
 |---|---|
 | Invoice | The billing data that Google exports to BigQuery: cost in BRL for each day and each item. |
-| Usage records | Our own list of model calls, with tokens and no cost. Each call has a source: `voice`, `brain` or `lucid`. |
+| Usage records | Our own list of model calls, with tokens and no cost. Each call has a source: `voice`, `brain` or `lucid`. The night text of the good morning is inside `lucid`. |
 | Closed day | A day 3 or more days before today, with its invoice. Google can still correct a newer day. |
 | Open day | Today, the two days before it, and any day with no invoice. |
 | Others (`outros`) | The part of the invoice with no usage record: embeddings, generated speech and other models. Before 24/10/2026 it also holds the voice. |

@@ -23,6 +23,7 @@ from pipecat.frames.frames import (
     Frame,
     InputTextRawFrame,
     InterimTranscriptionFrame,
+    InterruptionFrame,
     LLMMessagesAppendFrame,
     LLMRunFrame,
     TranscriptionFrame,
@@ -66,6 +67,7 @@ import timer_voz as tvz
 import parar_timers as pt
 import reminders
 import reminders_client
+import something_new as sn
 import rooms
 from arbitration import Arbiter, load_offsets
 import takeover as to
@@ -949,6 +951,7 @@ class GuardedMCPClient(MCPClient):
 
 # Spec 2026-12-22: reminders in the scheduler of OpenClaw, with no turn of the brain.
 REMINDER_FUNCTIONS = [FunctionSchema(**spec) for spec in reminders.tool_specs()]
+SOMETHING_NEW_FUNCTION = FunctionSchema(**sn.tool_spec())  # spec 2026-12-22: written at night, told by the voice
 
 
 async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, skill_tools: bool = False,
@@ -965,6 +968,7 @@ async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, 
     if TELEGRAM_JOSE:  # a reminder also goes to Telegram
         standard[0] = _brain_function(mv.without_reminders(brain_desc or mv.BRAIN_DESCRIPTION_DEFAULT))
         standard += REMINDER_FUNCTIONS
+    standard.append(SOMETHING_NEW_FUNCTION)
     if apresentacao:
         standard += [DEFINIR_COMODO_FUNCTION]
     if skill_tools:
@@ -1219,6 +1223,23 @@ class DeferredVolumeObserver(BaseObserver):
             self._deferred.voice_started()
         elif isinstance(data.frame, BotStoppedSpeakingFrame):
             self._apply(self._deferred.voice_stopped())
+
+
+class SomethingNewObserver(BaseObserver):
+    """Follows her words to know when the person heard an item (something_new.Teller). `heard` gets the ids and cannot
+    block. First pass of each frame only; nothing counts after another satellite took the conversation."""
+
+    def __init__(self, teller: sn.Teller, heard, superseded):
+        super().__init__()
+        self._teller, self._heard, self._superseded = teller, heard, superseded
+
+    async def on_push_frame(self, data: FramePushed):
+        if data.first_push and isinstance(data.frame, InterruptionFrame):
+            self._teller.cut()
+        elif data.first_push and isinstance(data.frame, TTSTextFrame) and data.frame.text and not self._superseded():
+            ids = self._teller.said(data.frame.text)
+            if ids:
+                self._heard(ids)
 
 
 class ChamadasObserver(BaseObserver):
@@ -1724,6 +1745,30 @@ async def bot(runner_args: RunnerArguments):
                 return s, lista
         return None, lista
 
+    teller = sn.Teller()
+
+    async def something_new():
+        """One item for this conversation, or {"erro": …}. The files are read in a thread."""
+        try:
+            result = await asyncio.to_thread(teller.give)
+        except Exception:
+            logger.exception(f"[{sessao}] {sn.TOOL}: falha ao ler ou anotar")
+            result = {"erro": sn.EMPTY}
+        logger.info(f"[{sessao}] {sn.TOOL} -> {'item' if 'algo_novo' in result else 'nenhum item'}")
+        return result
+
+    async def _note_told(ids):
+        try:
+            await asyncio.to_thread(teller.note_told, ids)
+            logger.info(f"[{sessao}] {sn.TOOL}: contado {ids}")
+        except Exception:
+            logger.exception(f"[{sessao}] {sn.TOOL}: falha ao anotar o que foi contado")
+
+    async def tell_something_new(params: FunctionCallParams):
+        await params.result_callback(await something_new())
+
+    llm.register_function(sn.TOOL, takeover_session.tool(tell_something_new))
+
     async def read_skill(params: FunctionCallParams):
         skill, lista = _achar_habilidade(params.arguments.get("id"))
         if skill is None:
@@ -1742,10 +1787,15 @@ async def bot(runner_args: RunnerArguments):
         if asked is not None:  # o volume pedido agora também substitui um que ainda esperava o fim da fala
             volume_set[0] = True  # e vale para o resto da conversa; nesta execução quem manda é o `volume=`
             deferred_volume.clear()
-        plano = vs.run_plan(skill, nomes_mcp, volume=asked, volume_already_set=volume_set[0],
+        plano = vs.run_plan(skill, nomes_mcp | {sn.TOOL}, volume=asked, volume_already_set=volume_set[0],
                             can_set_volume=eh_satelite)
 
         async def call_mcp(step):
+            if step["tool"] == sn.TOOL:
+                if takeover_session.superseded:  # does not pass the guard of the tools
+                    return False, to.NOT_RUN_TEXT
+                r = await something_new()
+                return "erro" not in r, json.dumps(r, ensure_ascii=False)
             if mcp is None:
                 return False, "Home Assistant indisponível"
             try:
@@ -2194,7 +2244,9 @@ async def bot(runner_args: RunnerArguments):
         # enable_usage_metrics: o log passa a mostrar os tokens de cada fala, com o áudio separado.
         params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
         idle_timeout_secs=IDLE_TIMEOUT_SECS,
-        observers=[RegistroObserver(turnos, sem_resposta.respondeu if sem_resposta else None), UsageObserver(ab, sessao, arm, satelite_id if eh_satelite else None, settings_kwargs["model"]), ChamadasObserver(chamadas)]
+        observers=[RegistroObserver(turnos, sem_resposta.respondeu if sem_resposta else None), UsageObserver(ab, sessao, arm, satelite_id if eh_satelite else None, settings_kwargs["model"]), ChamadasObserver(chamadas),
+                   SomethingNewObserver(teller, lambda ids: _manter(asyncio.create_task(_note_told(ids))),
+                                        lambda: takeover_session.superseded)]
                   + ([EntregaObserver(entrega.id)] if entrega else [])
                   + ([SinaisDoSatelite(avisar_pi, contador_pi)] if eh_satelite else [])
                   + ([DeferredVolumeObserver(deferred_volume, apply_deferred_volume_later)] if eh_satelite else [])

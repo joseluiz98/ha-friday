@@ -135,6 +135,8 @@ class OfficialTest(unittest.TestCase):
                 ("Generate_content text input token count gemini 3.8 flash", "gemini-3.8-flash"),
                 ("Generate_content text input token count for gemini 3 flash", "unmapped"),
                 ("Generate content input token count gemini 3.8 flash image", "unmapped"),
+                ("Generate content output token count gemini 3.1 pro text", "gemini-3.1-pro-preview"),
+                ("Generate content output token count gemini 3 pro text", "unmapped"),
                 ("Generate content output token count gemini 3.8 flash tts audio", "unmapped"),
                 ("Generate content output token count gemini 3.6 flash text", "unmapped"),
                 ("EmbedContent input token count for gemini-embedding-2 text", "unmapped"), (None, "unmapped")):
