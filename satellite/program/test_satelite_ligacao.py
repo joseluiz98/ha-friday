@@ -2715,6 +2715,7 @@ class TestDoisFeixesLigacao(TestXvf3800):
 
         for patch in (mock.patch.object(self.link, "write", write), mock.patch.object(self.link, "read", placa.get),
                       mock.patch.object(fs.ouvinte_mod, "Ouvinte"),
+                      mock.patch.object(fs.placa.MixerXvf, "escrever"),  # no `amixer` of the host
                       mock.patch.object(fs.Satelite, "_duracao_wav", staticmethod(lambda c: 0.02))):
             patch.start()
             self.addCleanup(patch.stop)
