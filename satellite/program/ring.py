@@ -4,15 +4,15 @@ Estados (contrato): off, listen (conversa; com `direction` mostra a direção), 
 think (cérebro), speak, dnd, alarm,
 setup, updating, error (erro momentâneo), muted, net_error (erro persistente), update_pending (update achado e não
 instalado).
-Composição (spec 2026-11-16-ring-state-priority): o anel guarda CAMADAS (a luz do maestro, os comandos de fora) e dois
-sinais próprios (o erro momentâneo, o servidor fora do ar) mais o update pendente, e desenha o de maior prioridade
+Composição (spec 2026-11-16-ring-state-priority): o anel guarda CAMADAS (a luz do maestro, os comandos de fora) e três
+sinais próprios (o erro momentâneo, o servidor fora do ar, o sistema que falhou) mais o update pendente, e desenha o de maior prioridade
 (`PRIORIDADE`); o MUDO é um indicador à parte, por cima de qualquer base, nos dois aparelhos. `muted` como estado só
 existe na prévia (um estado por vez, sem composição).
 Duas classes de erro (spec 2026-12-01), decididas na camada comum; o driver só desenha:
 - momentâneo (`flash_error`; `show("error")`, de agentes antigos, é o mesmo): dura ERROR_TRANSIENT_S em qualquer placa.
   Só o próprio timer, `preview` ou `close` o encerram; um novo recomeça a contagem. Nunca fica numa camada.
-- persistente (`set_server_down`, base `net_error`; a camada `net_error` do maestro segue valendo): sem timer, sai só
-  quando quem a ligou desliga.
+- persistente (`set_server_down` e `set_system_error`, base `net_error`; a camada `net_error` do maestro segue
+  valendo): sem timer, sai só quando quem a ligou desliga. Com as duas causas, só apaga quando as duas desligam.
 O programa nunca cai por causa do anel: falha de driver vira NullRing/registro.
 Módulo puro: usb/vendor só são importados dentro de `default_xvf_transport` / `default_usb_find`."""
 import contextlib, io, math, os, sys, threading
@@ -117,6 +117,7 @@ class RingState:
         self.pendente = False
         self.transient = False
         self.server_down = False
+        self.system_error = False  # spec 2026-12-23 §12: a System OTA left the satellite unable to work
 
     def set_layer(self, nome: str, state) -> None:
         if state is not None and state not in ESTADOS:
@@ -135,11 +136,14 @@ class RingState:
     def set_server_down(self, on: bool) -> None:
         self.server_down = bool(on)
 
+    def set_system_error(self, on: bool) -> None:
+        self.system_error = bool(on)
+
     def resolve(self) -> tuple:
         cand = [v for v in self._camadas.values() if v in PRIORIDADE]
         if self.transient:
             cand.append("error")
-        if self.server_down:
+        if self.server_down or self.system_error:
             cand.append("net_error")
         if self.pendente:
             cand.append("update_pending")
@@ -179,6 +183,10 @@ class _Composto:
     def pendente(self):
         return self._estado.pendente
 
+    @property
+    def system_error(self):
+        return self._estado.system_error
+
     def _validar(self, state):
         if state not in ESTADOS:
             raise ValueError(f"estado de anel desconhecido: {state}")
@@ -212,6 +220,10 @@ class _Composto:
     def set_server_down(self, on: bool) -> None:
         """Falha persistente: sem timer; só quem ligou desliga."""
         self._mudar(lambda: self._estado.set_server_down(on))
+
+    def set_system_error(self, on: bool) -> None:
+        """The second cause of the persistent error: a failed System OTA (the agent's `system_error`)."""
+        self._mudar(lambda: self._estado.set_system_error(on))
 
     def _fim_do_erro(self):
         if self._transient_timer is not None:
@@ -307,6 +319,7 @@ class RingDriver:
     def close(self) -> None: ...
     def flash_error(self, hold_s: float = ERROR_TRANSIENT_S) -> None: ...  # erro momentâneo; novo bipe recomeça
     def set_server_down(self, on: bool) -> None: ...  # falha persistente do servidor, sem timer
+    def set_system_error(self, on: bool) -> None: ...  # falha persistente do sistema (System OTA), sem timer
     def set_held(self, on: bool) -> None: ...  # retém as escritas (mudo do botão do Jabra); soltar redesenha
     def preview(self, state) -> None: ...  # prévia de um estado cru; None volta
 

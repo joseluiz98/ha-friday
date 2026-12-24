@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: after v0.5.1. The new code of §3.2 is in branch `docs/doa-word-window`. It is not in a release. Last change: 22/12/2026.
+Status: after v0.5.1. The new code of §3.2 is in branch `docs/doa-word-window`. It is not in a release. §7 is in branch `feat/system-ota-packages`. Last change: 23/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
@@ -25,7 +25,7 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 | Guided enrolment | The voice learning program. The person speaks when the satellite tells them to. |
 | AutoVoice Learning | All automatic learning of voices: profile growth and learned voices (owner name, 15/12). |
 | Learned voice | A profile that the system makes from an unknown voice, with no guided enrolment. |
-| Quiet room | The room report of the turn shows a floor of −50 dBFS or lower, and no music. A turn with no report is not quiet. The off-beam energy is not used yet (§7, item 1). During a beam lock the floor has its own rule ([direction §2.1](direction-of-arrival.md#21-room-floor-during-a-lock)). |
+| Quiet room | The room report of the turn shows a floor of −50 dBFS or lower, and no music. A turn with no report is not quiet. The off-beam energy is not used yet (§8, item 1). During a beam lock the floor has its own rule ([direction §2.1](direction-of-arrival.md#21-room-floor-during-a-lock)). |
 | Conversation anchor | Old name: conversation reference (owner, 16/12). The code says `reference`. The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. It does not make the caller (§3.2). |
 | Caller | The enrolled person that the first turn of the conversation identified (§3.2). The satellite releases the beam for this person only. |
 | Identity | The person behind one or more enrolments. Two enrolments of one person are one identity (§3.2). |
@@ -407,7 +407,21 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 | Gateway line `turn [<session>] id=<n> source=<s> prob=<p\|-> call_ms=<ms\|-> silence_s=<x\|-> delay_ms=<ms\|->` | One line for each end of turn (§1). `source` is the reason. `delay_ms` = the silence that the Pi saw at the latest candidate, plus the time since it arrived. A value with no candidate is `-`. |
 | `/srv/friday/state/voice-decisions/decisions.ndjson` | The decision log (§4.4). |
 
-## 7. Open items
+## 7. No new conversation during an update
+
+**Done in the code.** While an update installs, a satellite opens no conversation. The update starts the program again.
+This rule applies to each update that shows the update light: the program update and the System OTA.
+
+- The rule applies to each wake word, and to the green button of the MK1.
+- The Pi scores no wake word. It records no activation, no missed word and no refused word.
+- The satellite sends no arbitration notice. Thus another satellite that hears the word can answer.
+- Timers, alarms and reminders still ring. The wake word does not stop them during this time. The button of the MK1 does.
+- The rule ends when the update light goes off, or when the program starts again.
+- **Time limit: 45 min** after the first start of the update light. Reason: a lost "off" message must not leave her deaf.
+  A repeated "on" message does not start the time again.
+- The program writes one line when the rule starts: `{"wake_words_off": "updating"}`.
+
+## 8. Open items
 
 1. **The TV level of the off-beam energy is not set** (`OFFBEAM_TV_DB` in `voice_gate.py`). The quiet room uses only the floor and the music flag.
    The room report has the off-beam energy only since v0.5.0, so no log has it yet. Task 13 must set the level from the first logs.

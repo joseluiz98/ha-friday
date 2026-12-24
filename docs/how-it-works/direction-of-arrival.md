@@ -199,7 +199,7 @@ Limits:
 **Done.** The Pi sends a room report with each turn ([voice document §3.1](voice-turns-and-identity.md#31-conversation-anchor)). It holds the off-beam energy: the speech energy that does not come from the locked beam.
 
 - The VM uses the room report for "quiet room" ([voice document, Names](voice-turns-and-identity.md#names)).
-- The VM does not use the off-beam energy yet: its TV level is not set ([voice document, Open items](voice-turns-and-identity.md#7-open-items)).
+- The VM does not use the off-beam energy yet: its TV level is not set ([voice document, Open items](voice-turns-and-identity.md#8-open-items)).
 
 ## 8. Logs
 

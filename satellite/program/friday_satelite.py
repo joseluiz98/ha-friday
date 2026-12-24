@@ -302,6 +302,7 @@ class Satelite:
         agora = time.time()
         return self._com_escuta(dict(self.maestro.publico(), volume=self.volume.posicao, volume_pct=self.volume.normal,
                     update_pendente=bool(self.anel.pendente),
+                    system_error=bool(self.anel.system_error),  # friday-error-light leaves the ring alone then
                     palavras=self._modos_palavras(),  # spec 2026-10-24: {nome: modo}, para o futuro sensor do HA
                     palavras_carregadas=sorted(self.palavras_carregadas()),  # saúde do OTA (spec 2026-11-10 §6.9)
                     captura_taxa=None if self.taxa_captura.atual() is None else round(self.taxa_captura.atual(), 3),
@@ -1047,7 +1048,7 @@ class Satelite:
 
     def _efeitos_provisionamento(self, efeitos, resposta):
         """Efeitos em tupla de `comandos.executar` (play_phrases, ring, wake_word_test, open_presentation, set_area,
-        server_down, anel_flash).
+        server_down, system_error, anel_flash).
         Devolve a resposta, corrigida se o maestro recusou (ex.: mudo)."""
         for ef in efeitos:
             if not isinstance(ef, tuple):
@@ -1057,6 +1058,10 @@ class Satelite:
                 self._tocar_frases(arg)
             elif nome == "anel":
                 self.anel.show(arg)
+                antes = self.maestro.updating_block
+                self.maestro.updating(arg == "updating", time.monotonic())
+                if self.maestro.updating_block and not antes:
+                    print(json.dumps({"wake_words_off": "updating"}), flush=True)
             elif nome == "anel_previa":  # botão de prévia: um estado por vez, sem composição; None volta
                 self.anel.preview(arg)
             elif nome == "update_pendente":
@@ -1068,6 +1073,8 @@ class Satelite:
                 if arg != self._server_down_visto:
                     self._server_down_visto = arg
                     print(json.dumps({"server_down": arg}), flush=True)
+            elif nome == "system_error":
+                self.anel.set_system_error(arg)
             elif nome == "contagem":
                 self._contagem(*arg)
             elif nome == "timers_parar":
@@ -2391,7 +2398,8 @@ class Satelite:
             # 06/10: com o microfone aberto a palavra é ignorada; pular a inferência libera CPU para a voz dela
             # (a falta dela dava "underrun" e voz robótica). Ao voltar, zera o modelo para não pegar o salto.
             # Durante a aprendizagem a palavra também é ignorada.
-            if self.microfone_aberto or cad:
+            # While an update installs, no word is scored: nothing opens and nothing is recorded as missed or refused.
+            if self.microfone_aberto or cad or self.maestro.updating_block:
                 pulou = True
             else:
                 if pulou:

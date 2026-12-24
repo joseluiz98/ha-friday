@@ -650,6 +650,19 @@ class TestErrorClasses(unittest.TestCase):
             r.set_server_down(False)
             self.assertEqual(r._estado.resolve()[0], "off")
 
+    def test_two_causes_need_both_off(self):  # spec 2026-12-23 §12: server down and a System OTA that left it sick
+        for i in range(3):
+            for first, second in (("set_server_down", "set_system_error"), ("set_system_error", "set_server_down")):
+                drivers, _, _ = self.make()
+                r = drivers[i]
+                r.show_maestro("off")
+                getattr(r, first)(True)
+                getattr(r, second)(True)
+                getattr(r, first)(False)
+                self.assertEqual(r._estado.resolve()[0], "net_error")
+                getattr(r, second)(False)
+                self.assertEqual(r._estado.resolve()[0], "off")
+
     def test_xvf_pulses_again_when_net_error_comes_back_after_a_transient(self):
         timers, t = [], Falso()
         r = ring.Xvf3800Ring(t, timer_factory=lambda a, f: TimerFalso(a, f, timers))

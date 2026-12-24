@@ -124,6 +124,12 @@ def executar(cmd: dict, ctl, timers, agora: float, vozes=None, sons_dir=None, es
                 raise ValueError("parametro_invalido")
             r = {"on": ligado}
             efeitos.append(("server_down", ligado))
+        elif acao == "system_error":  # the agent: the last System OTA failed; the red light stays until on=False
+            ligado = cmd.get("on")
+            if not isinstance(ligado, bool):
+                raise ValueError("parametro_invalido")
+            r = {"on": ligado}
+            efeitos.append(("system_error", ligado))
         elif acao == "timers_parar":  # 24/11: a ferramenta `parar_timers` do bot; quem para é o maestro (efeito)
             nome = cmd.get("nome")
             if nome is not None and not isinstance(nome, str):
