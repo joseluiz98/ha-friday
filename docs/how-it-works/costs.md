@@ -1,4 +1,4 @@
-# Model costs (Gemini and Claude)
+# Model costs (LLMs and Voice Models)
 
 This page tells where the cost figures come from, how the report divides them, and what Home Assistant shows.
 
