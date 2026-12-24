@@ -697,6 +697,19 @@ def test_a_start_that_finds_health_back_turns_failed_into_went_back(env):
     prepare(env, number="2027.01.07")  # nothing holds new installations back
 
 
+def test_a_start_finishes_a_failed_dpkg_and_then_looks(env):
+    """Unplug and plug in is the way out of a red light, so a start tries to repair."""
+    failed_by_health(env)
+    (env["tmp"] / "after_change.json").unlink()
+    d = json.loads((env["tmp"] / "db.json").read_text())
+    d["alpha-lib"]["status"] = "iF "
+    (env["tmp"] / "db.json").write_text(json.dumps(d))
+    n = len(changes(env))
+    assert helper(env, "recover", detached=True).returncode == 0
+    assert state(env)["state"] == "went_back" and db(env) == BEFORE, state(env)
+    assert [c["cmd"] for c in changes(env)[n:]] == ["dpkg"]
+
+
 @pytest.mark.parametrize("why", ["program", "versions", "audit"])
 def test_a_start_keeps_failed_when_something_is_still_wrong_and_changes_nothing(env, why):
     failed_by_health(env)
@@ -706,11 +719,13 @@ def test_a_start_keeps_failed_when_something_is_still_wrong_and_changes_nothing(
         if why == "versions":
             d["alpha-lib"]["version"] = "1.1-1"
         else:
-            d["broken"] = {"version": "1", "status": "iF "}
+            d["broken"] = {"version": "1", "status": "iHR"}  # `dpkg --configure` leaves it
         (env["tmp"] / "db.json").write_text(json.dumps(d))
     n, before = len(changes(env)), state(env)
     assert helper(env, "recover", detached=True).returncode == 0
-    assert state(env) == before and len(changes(env)) == n
+    assert state(env) == before
+    # the only thing a start does to a failed one is to finish what is unpacked
+    assert [c["args"][:2] for c in changes(env)[n:]] == ([["--configure", "-a"]] if why == "audit" else [])
 
 
 # ------------------------------------------------------------------------------------------- small ones

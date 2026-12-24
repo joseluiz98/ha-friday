@@ -16,9 +16,12 @@ caller), so it may run code as root; the checks below are robustness against mis
 The outcome is in /var/lib/friday/system-ota.json (0644): {"set","previous","state","step","error","at","before"},
 state = installing | installed | went_back | refused | failed. `refused`: nothing on the system changed. `failed`:
 something changed and could not be put back, or the program does not work after it; nothing new starts until a person
-has looked, or a later start finds the old versions back and the program working (`went_back`). `set` is the set of the last attempt and `previous` the one installed before it; `last` is the set that
-go-back undoes, and a refused attempt keeps it. A `bootstrap` (it only brings the tool for the way back) is never
-`last`: the set of the same number comes right after it. `at` is for people only: the clock of a Pi can be wrong. Exit codes:
+has looked, or a later start finds the old versions back and the program working (`went_back`). Such a start first
+finishes what is unpacked (`dpkg --configure -a`: no apt, no other version) when the audit is not clean or the saved
+step is `apt` or `return`. `set` is the set of the last attempt and `previous` the one installed before it; `last` is
+the set that go-back undoes, and a refused attempt keeps it. A `bootstrap` (it only brings the tool for the way back)
+is never `last`: the set of the same number comes right after it. `at` is for people only: the clock of a Pi can be
+wrong. Exit codes:
 0 ok, 2 refused/failed.
 Files: /var/lib/friday/system/<set>/{plan.json,new/*.deb,back/*.deb,back/back.json,conf/}.
 The FRIDAY_* variables exist for tests only: sudo's env_reset drops them in production.
@@ -759,7 +762,7 @@ def refuse_go_back(e):
 
 def look_again(st):
     """A `failed` one at a later start: the old versions are back, dpkg is clean and the program works, so it went
-    back after all (spec §12: the light goes off by itself). It only looks: nothing is installed or removed."""
+    back after all (spec §12: the light goes off by itself). The look itself changes nothing."""
     if st.get("before") and healthy(st["before"], HEALTH_AFTER_BOOT_S, network=False)[0]:
         save(st, state="went_back", step="")
 
@@ -779,13 +782,14 @@ def recover(detached):
         return detach(["recover"]) if st.get("state") in ("installing", "failed") or audit() else 0
     with update_lock(wait=True):
         st = read_json(STATE)
-        if st.get("state") == "failed":  # a person looks at it: not even dpkg is repaired
-            look_again(st)
-            return 0
-        # after a cut in apt, dpkg may have only its journal pending, which --audit does not show
+        # after a cut in apt, dpkg may have only its journal pending, which --audit does not show. A `failed` one is
+        # repaired too: unplugging the satellite is the way out of a red light, so a start must try
         if audit() or st.get("step") in ("apt", "return"):
             say("repairing dpkg")
             configure()
+        if st.get("state") == "failed":
+            look_again(st)
+            return 0
         if st.get("state") != "installing":
             return 0
         step = st.get("step")
