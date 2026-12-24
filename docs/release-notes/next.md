@@ -65,6 +65,7 @@ None.
 - On a satellite that goes back to v0.5.1, the timers of `apt` stay off.
 - An old failed set that is not one of the 10 newest cannot be promoted on the page.
 - A file capability that a person set by hand is lost by a way back.
+- After a way back over a new `ca-certificates`, two old root certificates stay off. The version of the package is the old one.
 - One time a day, the satellite reads its package list for about 1 second. A phrase in that second can miss its voice score.
 
 ## House side

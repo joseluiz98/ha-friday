@@ -140,7 +140,7 @@ An alpha satellite is gone when the VM did not see it for 7 days, or when it is 
 Its failures still keep those versions from the stable satellites. It does not stop another alpha satellite in a search.
 
 **A package with no way back.** Before an installation, the satellite makes a copy of each version that it replaces.
-If it cannot copy one package, it installs nothing. Then:
+If the card is full, §7 applies. If it cannot copy one package for another reason, it installs nothing. Then:
 
 - The VM holds that package alone, for all satellites, and closes a set without it. This is not a failure of a version.
 - The VM tries the package again after 7 days.
@@ -236,3 +236,4 @@ After 1 hour, these reboots can occur again, also when the installation did not 
 7. **Network that fails during an installation.** A satellite with no network for 15 minutes makes the set guilty.
    Telegram sends the urgent message, also when the satellite works.
 8. **File capabilities.** A way back loses a file capability that a person set by hand.
+9. **Root certificates.** A new `ca-certificates` can turn off old root certificates. A way back does not turn them on again.
