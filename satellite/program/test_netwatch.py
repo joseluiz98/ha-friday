@@ -224,7 +224,8 @@ class PassoTest(Base):
 
     def test_an_installation_skips_like_a_conversation_but_not_for_ever(self):
         # 24/12: a reboot in the middle of apt or of an OTA leaves half an installation
-        for name, state in (("system-ota.json", "installing"), ("ota.json", "activating")):
+        for name, state in (("system-ota.json", "installing"), ("system-ota-python.json", "installing"),
+                            ("ota.json", "activating")):
             with self.subTest(name):
                 shutil.rmtree(os.path.dirname(self.state_path), ignore_errors=True)
                 json.dump({"state": state, "at": self.t[0]}, open(os.path.join(self.d, name), "w"))

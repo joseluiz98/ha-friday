@@ -12,7 +12,7 @@ has() { $SUDO test -e "$MNT$1" || bad "missing $1"; }
 echo "-- files"
 if $SUDO test -L "$MNT/opt/friday/current"; then  # versioned layout (OTA, plan 2026-11-10 Task 12)
   C=/opt/friday/current; PROG=$C/program; PY=$C/venv/bin/python; AGENT=$C/agent
-  for f in $C/.complete $C/manifest.json $C/venv/bin/python /usr/local/sbin/friday-ota-apply /usr/local/sbin/friday-system-apply /usr/local/sbin/friday-error-light /var/lib/friday/migrations.json; do
+  for f in $C/.complete $C/manifest.json $C/venv/bin/python /usr/local/sbin/friday-ota-apply /usr/local/sbin/friday-system-apply /usr/local/sbin/friday-system-python /usr/local/sbin/friday-error-light /var/lib/friday/migrations.json; do
     has "$f"; done
   # the announcement player comes in the release package (program/bin, 0644; the program copies it with 0755)
   $SUDO test -s "$MNT$PROG/bin/friday-announce-player" || bad "announcement player missing or empty ($PROG/bin)"
@@ -20,6 +20,7 @@ if $SUDO test -L "$MNT/opt/friday/current"; then  # versioned layout (OTA, plan 
   $SUDO grep -q "/opt/friday/current/venv/bin/python" "$MNT/etc/systemd/system/friday-satelite.service" || bad "program unit not on current"
   $SUDO grep -q "friday-ota-apply" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-ota-apply"
   $SUDO grep -q "friday-system-apply" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-system-apply"
+  $SUDO grep -q "friday-system-python" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-system-python"
   $SUDO test -L "$MNT/etc/systemd/system/multi-user.target.wants/friday-system-recover.service" || bad "friday-system-recover.service not enabled"
   $SUDO test -e "$MNT/home/jose/satelite/friday_satelite.py" && bad "code in ~/satelite (data only on the versioned layout)"
 else
