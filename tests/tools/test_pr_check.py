@@ -13,22 +13,11 @@ All green.
 
 ## Known limits
 None known.
-
-## Text for the next release notes
-
-**Behaviour changes**
-
-- She does it.
-
-**House side:** None.
-
-## Promotion gate
-
-- [ ] Ask for it. Pass: the log line says `ok`.
-- [x] Ask again.
-  Pass: nothing changes.
 """
-TOOL = {"voice_gateway/x.py": ["+    name=1", "+    description='x'"]}
+NOTES = {"docs/release-notes/next.md": ["+- **She does it.** (#1)", "+- [ ] Ask for it. Pass: the log line says `ok`.",
+                                        "+- [x] Ask again.", "+  Pass: nothing changes.", "+", "+## All changes"]}
+CODE = {"voice_gateway/x.py": ["+    name=1", "+    description='x'"]}
+TOOL = {**CODE, **NOTES}
 PAGE = {"docs/how-it-works/x.md": "# X\n\nStatus: after v1.0.0 (branch `b`). Last change: 01/01/2026.\n"}
 
 
@@ -41,9 +30,8 @@ def test_a_complete_description_passes():
 
 
 def test_each_missing_section_is_reported():
-    for title in ("What she already knows", "Tests", "Known limits", "Text for the next release notes", "Promotion gate"):
+    for title in ("What she already knows", "Tests", "Known limits"):
         assert len(run(GOOD.replace(f"## {title}\n", ""))) >= 1, title
-    assert run(GOOD.replace("**House side:** None.", "")) == ['no "House side" section']
 
 
 def test_an_empty_section_counts_as_missing():
@@ -51,8 +39,17 @@ def test_an_empty_section_counts_as_missing():
 
 
 def test_a_gate_item_needs_what_counts_as_a_pass():
-    out = run(GOOD.replace("  Pass: nothing changes.", ""))
+    bad = {"docs/release-notes/next.md": ["+- [ ] Ask again.", "+", "+Later text. Pass: ok."]}
+    out = run(changes={**CODE, **bad})
     assert len(out) == 1 and "Ask again" in out[0]
+
+
+def test_a_product_change_writes_its_release_notes_in_the_same_pr():
+    assert ["next.md" in x for x in run(changes=CODE)] == [True]
+    assert run(changes={**CODE, "docs/release-notes/v1.2.3.md": ["+- **She does it.**"]}) == []  # the last PR of a release
+    assert run(GOOD + "\nNo release note: same results.", changes=CODE) == []
+    assert len(run(GOOD + "\nNo release note:\n\nMore text.", changes=CODE)) == 1
+    assert len(run(changes={**CODE, "docs/release-notes/next.md": ["-- old line"]})) == 1
 
 
 def test_a_released_version_in_the_status_is_wrong():
@@ -75,17 +72,7 @@ def test_house_names_in_the_description_and_in_the_diff():
 
 def test_the_empty_template_fails_in_every_section():
     template = (Path(__file__).resolve().parents[2] / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
-    assert len([x for x in run(template) if x.startswith('no "')]) == 6
-
-
-def test_the_gate_is_read_as_people_write_it():
-    gate = "## Promotion gate\n\n"
-    base = GOOD[:GOOD.index(gate)] + gate
-    assert run(base + "* [X] Ask. Pass: ok.\n") == []
-    assert run(base + "None: no part of the product changes.\n") == []
-    assert len(run(base + "None of these were run yet.\n")) == 1
-    assert len(run(base + "- [ ] Ask.\n\nLater text. Pass: ok.\n")) == 1
-    assert run(base + "### At home\n\n- [ ] Ask. Pass: ok.\n") == []
+    assert len([x for x in run(template) if x.startswith('no "')]) == 3
 
 
 def test_code_blocks_do_not_end_a_section():

@@ -8,13 +8,5 @@ the same job, routines that use a tool: what you found and what you did. No hous
 
 ## Known limits
 
-## Text for the next release notes
-
-**Behaviour changes**
-
-**House side:**
-<!-- "None." or the steps outside the release. -->
-
-## Promotion gate
-
-- [ ] What to do. Pass: where to look, and what counts.
+<!-- The release notes, the house side and the promotion gate go in docs/release-notes/next.md, in this PR
+(docs/releasing.md). Nothing for the notes: write "No release note: " and the reason. -->
