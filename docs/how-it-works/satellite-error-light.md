@@ -2,7 +2,7 @@
 
 This page tells when a satellite shows its error light, what the light looks like, and when it goes off.
 
-Status: v0.5.1 (branch `feat/system-ota-packages`). It is not in a release. Last change: 23/12/2026.
+Status: v0.5.1 (branch `feat/system-ota-packages`). It is not in a release. Last change: 24/12/2026.
 Code: `satellite/program/ring.py`, `agents/satellite/friday_satellite_agent/server_watch.py`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-error-light`,
 `agents/satellite/friday-system-apply`.
@@ -26,10 +26,13 @@ Spec: `docs/superpowers/specs/2026-12-23-system-ota-design.md` §12.
 |---|---|---|
 | Server down | The agent cannot reach the VM 3 times in a row, one time each 60 s. She also says it one time. | The first check that reaches the VM. |
 | No network | The satellite has no network for 2 minutes. | The network comes back. |
-| System OTA failed | The result of the last installation is `failed`. The agent tells the program every 120 s. | A later installation ends as `installed` or `went_back`. |
+| System OTA failed | The result of the last installation is `failed` and the satellite is not well. The agent looks every 120 s. | The satellite is well again. |
 
 - A System OTA that goes back to the old packages, and works, shows no light. Reason: a satellite that works shows no error.
 - A System OTA that changes nothing (`refused`) shows no light.
+- "Well" means: the program answers, a wake word is loaded, the network is there and the microphone is at real time.
+- At each start, the satellite looks again at a `failed` result. It does not install or remove anything.
+- The result becomes `went_back` if the old packages are back, `dpkg` is clean and the program works.
 - The agent repeats the message, so a program that starts again gets the light again.
 
 ## 2. The look
@@ -62,6 +65,6 @@ A conversation, an alarm and an update have priority over the error light.
 
 ## 4. Open items
 
-1. **The light can stay on a satellite that works.** After `failed`, no new installation starts until a person looks.
-   The light goes off only with a later result. The spec says that it goes off when the health comes back.
+1. **A `failed` result can stay on a satellite that works.** The light is off, but no new installation starts.
+   A start of the satellite changes the result only if the old packages are back. If not, a person must look.
 2. **Jabra and a program that runs but does not answer.** It can hold the microphone. Then the script writes no light.

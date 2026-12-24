@@ -16,7 +16,7 @@ caller), so it may run code as root; the checks below are robustness against mis
 The outcome is in /var/lib/friday/system-ota.json (0644): {"set","previous","state","step","error","at","before"},
 state = installing | installed | went_back | refused | failed. `refused`: nothing on the system changed. `failed`:
 something changed and could not be put back, or the program does not work after it; nothing new starts until a person
-has looked. `set` is the set of the last attempt and `previous` the one installed before it; `last` is the set that
+has looked, or a later start finds the old versions back and the program working (`went_back`). `set` is the set of the last attempt and `previous` the one installed before it; `last` is the set that
 go-back undoes, and a refused attempt keeps it. A `bootstrap` (it only brings the tool for the way back) is never
 `last`: the set of the same number comes right after it. `at` is for people only: the clock of a Pi can be wrong. Exit codes:
 0 ok, 2 refused/failed.
@@ -464,6 +464,11 @@ def restore_conffiles(number):
         os.replace(f"{R}{path}.friday-new", R + path)
 
 
+def untouched(before):
+    """True only when nothing is different: a new package is really absent, not even half there."""
+    return all(status(n)[1] in "nc" if v is None else installed(n) == v for n, v in before.items())
+
+
 def matches(want):
     return all(installed(n) == v for n, v in want.items()) and not audit()
 
@@ -699,7 +704,7 @@ def apply(st, plan):
         said = err.read()
     print(said, end="", file=sys.stderr, flush=True)
     if rc != 0:
-        if any(m in said for m in LOCKED) and all(installed(n) == v for n, v in st["before"].items()):
+        if any(m in said for m in LOCKED) and untouched(st["before"]):
             save(st, state="refused", step="apt", error="dpkg is in use")  # somebody else's apt: not ours to repair
             return 2
         configure()
@@ -729,21 +734,39 @@ def go_back(detached):
         with update_lock():
             st = target()
             if detached:
-                save_conffiles(st["set"], [n for n, v in st["before"].items() if v is not None])
+                try:
+                    save_conffiles(st["set"], [n for n, v in st["before"].items() if v is not None])
+                except Exception as e:  # noqa: BLE001 - nothing has changed yet
+                    raise Refused("back", type(e).__name__) from None
                 return guarded(st, lambda: way_back(st, "go-back"))
     except Refused as e:
-        old = read_json(STATE)
-        last = old.get("last") or {}
-        # the caller was told ok and waits for a result; `previous` keeps naming the set that stays installed
-        if detached and e.step == "lock" and last and old.get("state") not in ("installing", "failed"):
-            save({"set": last["set"], "previous": last["set"], "last": last, "before": {}},
-                 state="refused", step=e.step, error=e.error)
+        if detached:
+            refuse_go_back(e)
         raise
     return detach(["go-back"])
 
 
+def refuse_go_back(e):
+    """The caller was told ok and waits for a result. It knows the go-back by the installed set, which stays."""
+    old = read_json(STATE)
+    if old.get("state") in ("installing", "failed"):  # another one's pending state, or a real failure: they stay
+        return
+    last = old.get("last") or {}
+    number = last.get("set") or old.get("previous")
+    save({"set": number, "previous": number, "last": old.get("last"), "before": {}},
+         state="refused", step=e.step, error=e.error)
+
+
+def look_again(st):
+    """A `failed` one at a later start: the old versions are back, dpkg is clean and the program works, so it went
+    back after all (spec §12: the light goes off by itself). It only looks: nothing is installed or removed."""
+    if st.get("before") and healthy(st["before"], HEALTH_AFTER_BOOT_S, network=False)[0]:
+        save(st, state="went_back", step="")
+
+
 def recover(detached):
-    """An installation that a reboot or a power cut stopped. The unit calls it at every start."""
+    """An installation that a reboot or a power cut stopped, or a second look at a failed one. The unit calls it at
+    every start."""
     st = read_json(STATE)
     if not detached:
         if run(["systemctl", "is-active", "-q", UNIT]).returncode == 0:
@@ -753,9 +776,12 @@ def recover(detached):
         # The start of the satellite waits for this unit, so nothing here may wait: a postinst that `dpkg
         # --configure` runs and that starts a later unit would wait for a job that waits for this one. The repair and
         # the health check (up to 10 min) go to the detached unit.
-        return detach(["recover"]) if st.get("state") == "installing" or audit() else 0
+        return detach(["recover"]) if st.get("state") in ("installing", "failed") or audit() else 0
     with update_lock(wait=True):
         st = read_json(STATE)
+        if st.get("state") == "failed":  # a person looks at it: not even dpkg is repaired
+            look_again(st)
+            return 0
         # after a cut in apt, dpkg may have only its journal pending, which --audit does not show
         if audit() or st.get("step") in ("apt", "return"):
             say("repairing dpkg")

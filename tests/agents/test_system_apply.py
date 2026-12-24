@@ -110,6 +110,13 @@ elif name == "apt-get":
     if broken - {deb(f)["Package"] for f in files}:
         print("E: The package needs to be reinstalled, but I can't find an archive for it.", file=sys.stderr)
         sys.exit(100)
+    if flag("locked_after_unpack") and not back:  # it says it never got the lock, but a new package is half there
+        with open(T + "/locked_after_unpack") as f:
+            db["new-tool"] = {"version": "2.0", "status": f.read()}
+        os.unlink(T + "/locked_after_unpack")
+        save(db)
+        print("E: Could not get lock /var/lib/dpkg/lock", file=sys.stderr)
+        sys.exit(100)
     if flag("apt_locked"):
         print("E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend)", file=sys.stderr)
         sys.exit(100)
@@ -635,6 +642,75 @@ def test_apt_that_never_gets_the_lock_is_a_refusal(env):
     assert r.returncode == 2 and (s["state"], s["step"], s["error"]) == ("refused", "apt", "dpkg is in use"), s
     assert db(env) == BEFORE and [c["cmd"] for c in changes(env)] == ["apt-get"]
     assert not any(c["args"][:1] == ["restart"] for c in calls(env, "systemctl"))
+
+
+@pytest.mark.parametrize("status", ["iHR", "iU "])
+def test_refused_after_apt_only_when_it_is_true(env, status):
+    (env["tmp"] / "locked_after_unpack").write_text(status)
+    install(env)
+    assert (state(env)["state"], db(env)) == ("went_back", BEFORE), state(env)
+
+
+# ------------------------------------------------------------------------------------- the caller was told ok
+@pytest.mark.parametrize("how", ["low_voltage", "no_files"])
+def test_a_detached_go_back_that_is_refused_writes_a_result(env, how):
+    install(env)
+    if how == "low_voltage":
+        (env["tmp"] / "low_voltage").touch()
+    else:
+        (env["root"] / f"var/lib/friday/system/{SET}/back/old-thing.deb").rename(env["tmp"] / "kept.deb")
+    at = state(env)["at"]
+    assert helper(env, "go-back", detached=True).returncode == 2
+    s = state(env)
+    assert (s["state"], s["step"], s["set"], s["previous"]) == ("refused", "check", SET, SET) and s["at"] != at, s
+    assert s["error"] and s["last"]["set"] == SET and db(env) == AFTER
+
+
+def test_a_detached_go_back_with_nothing_to_undo_writes_a_result(env):
+    old = "2027.01.05"
+    prepare(env, install=(("alpha-lib", "1.0-2"),), remove=(), number=old)
+    assert helper(env, "install", old, detached=True).returncode == 0
+    assert install(env).returncode == 0
+    assert helper(env, "go-back", detached=True).returncode == 0
+    assert helper(env, "go-back", detached=True).returncode == 2
+    s = state(env)
+    assert (s["state"], s["set"], s["previous"]) == ("refused", old, old), s
+
+
+# ------------------------------------------------------------------------------------- a failed one looks again
+def failed_by_health(env):
+    (env["tmp"] / "after_change.json").write_text(json.dumps({"palavras_carregadas": []}))
+    install(env)
+    assert state(env)["state"] == "failed"
+
+
+def test_a_start_that_finds_health_back_turns_failed_into_went_back(env):
+    failed_by_health(env)
+    (env["tmp"] / "after_change.json").unlink()
+    n = len(changes(env))
+    assert helper(env, "recover").returncode == 0  # what the unit runs: it only detaches
+    for _ in range(200):
+        if state(env)["state"] != "failed":
+            break
+        time.sleep(0.05)
+    assert state(env)["state"] == "went_back" and len(changes(env)) == n, state(env)
+    prepare(env, number="2027.01.07")  # nothing holds new installations back
+
+
+@pytest.mark.parametrize("why", ["program", "versions", "audit"])
+def test_a_start_keeps_failed_when_something_is_still_wrong_and_changes_nothing(env, why):
+    failed_by_health(env)
+    if why != "program":
+        (env["tmp"] / "after_change.json").unlink()
+        d = json.loads((env["tmp"] / "db.json").read_text())
+        if why == "versions":
+            d["alpha-lib"]["version"] = "1.1-1"
+        else:
+            d["broken"] = {"version": "1", "status": "iF "}
+        (env["tmp"] / "db.json").write_text(json.dumps(d))
+    n, before = len(changes(env)), state(env)
+    assert helper(env, "recover", detached=True).returncode == 0
+    assert state(env) == before and len(changes(env)) == n
 
 
 # ------------------------------------------------------------------------------------------- small ones

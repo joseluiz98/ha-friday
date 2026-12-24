@@ -267,6 +267,8 @@ class SystemOtaClient:
         if fresh and state in FINAL:
             stage, error = str(res.get("step") or ""), str(res.get("error") or "")
         elif state == "installing" or self._clock() - self._since < ota.ACTIVATE_DEADLINE_S:
+            if state == "installing":
+                await self._recover_once(a)
             return  # an installation has no time limit
         else:  # the helper writes before it changes anything
             state, stage, error = "refused", "check", "lost"
@@ -278,6 +280,18 @@ class SystemOtaClient:
             self._pressed = True  # nothing started: the press still stands
         self.data.pop("activating", None)
         await self._finished(a["what"], a["set"], state, stage, error)
+
+    async def _recover_once(self, a: dict) -> None:
+        """Stuck past the deadline: the helper's unit may have died without a restart of the satellite. One call for
+        each installation; the helper does nothing while its unit runs."""
+        if a.get("recovered") or self._clock() - self._since < ota.ACTIVATE_DEADLINE_S:
+            return
+        a["recovered"] = True
+        self._save()  # before the helper: it may restart this agent
+        try:
+            await self._helper(["recover"])
+        except Exception as err:  # noqa: BLE001 - the next start of the satellite recovers it
+            LOG.warning("System OTA recover failed: %s", type(err).__name__)
 
     async def _finished(self, what: str, number: str, result: str, stage: str, error: str) -> None:
         await self._ring_off()  # before the report: a VM that is away would hold the light on
@@ -298,13 +312,35 @@ class SystemOtaClient:
         While the OTA installs, `updating` is its own."""
         if not self.ota.data.get("activating"):
             await self.ota._ring({"acao": "ring", "state": "off"})
+            if self.data.pop("updating_lit", None):
+                self._save()
+
+    async def _updating_light(self) -> None:
+        """Said at each step while the helper installs or proves: a program that restarted has lost it, and a repeat
+        does not move its time limit. An installation that this agent did not start gets its `off` here too."""
+        if self._result().get("state") == "installing":
+            await self.ota._ring({"acao": "ring", "state": "updating"})
+            if not self.data.get("updating_lit"):
+                self.data["updating_lit"] = True
+                self._save()
+        elif self.data.get("updating_lit") and not self.data.get("activating"):  # else _collect ends it
+            await self._ring_off()
 
     async def _red_light(self) -> None:
-        """Spec §12: the program shows the error light while the last installation `failed`. Said at each step, so
-        that a program that restarted gets it again. `refused` and `went_back` never turn it on."""
+        """Spec §12: the program shows the error light while the last installation `failed` and the satellite is not
+        well. Said at each step, so that a program that restarted gets it again. `refused` and `went_back` never turn
+        it on."""
         state = self._result().get("state")
-        if state in ("failed", "installed", "went_back"):
-            await self.ota._ring({"acao": "system_error", "on": state == "failed"})
+        if state == "failed":
+            on = health_of(await self.ota._status(music=True)) != "ok"
+            if not self.data.get("red_light"):
+                self.data["red_light"] = True  # a result that a person removes must still put it out
+                self._save()
+            await self.ota._ring({"acao": "system_error", "on": on})
+        elif state in ("installed", "went_back") or (state is None and self.data.get("red_light")):
+            await self.ota._ring({"acao": "system_error", "on": False})
+            if self.data.pop("red_light", None):
+                self._save()
 
     # ---------------------------------------------------------------- the package list
     def _path(self, path: str) -> str:
@@ -517,7 +553,8 @@ class SystemOtaClient:
         self.data["latest"], self.data["notes"] = latest, notes
 
     async def step(self) -> None:
-        await self._red_light()  # first: it needs no VM
+        await self._red_light()  # first: the lights need no VM
+        await self._updating_light()
         if not self.ota.has_credentials() or not os.path.exists(self.helper_path):
             return
         shown = self.entity_state()
@@ -572,8 +609,7 @@ class SystemOtaClient:
 
     async def startup(self) -> None:
         """The helper's own unit finishes what a reboot stopped. Here only the ring and HA show it."""
-        if self._result().get("state") == "installing":  # the saved intention alone says nothing about the helper
-            await self.ota._ring({"acao": "ring", "state": "updating"})
+        await self._updating_light()  # the saved intention alone says nothing about the helper
         if self._installing():
             await self._changed()
 

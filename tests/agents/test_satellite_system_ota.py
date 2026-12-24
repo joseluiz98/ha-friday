@@ -29,6 +29,7 @@ SET = "2026.01.05"
 IDLE = {"estado": "parada", "timers": [], "alarme": None, "musica": False, "pendentes": 0, "fila_entregas": 0,
         "ultima_abertura": 100, "update_pendente": False, "palavras_carregadas": ["friday"], "captura_taxa": 1.0,
         "captura_idade_s": 1.0}
+SICK = {**IDLE, "captura_taxa": 0.5}
 
 
 def none_offer(reason="up_to_date", latest=None):
@@ -536,6 +537,24 @@ async def test_while_installing_it_keeps_reporting_and_shows_the_ring(tmp_path):
     assert w.c.request_install() == {"ok": False, "error": "in_progress"}
 
 
+async def test_an_installation_stuck_past_the_deadline_gets_one_recover(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    await w.c.step()
+    w.result("installing", at=2.0)
+    await w.c.step()
+    assert "recover" not in w.helper.verbs()
+    w.now += ota.ACTIVATE_DEADLINE_S
+    await w.c.step()
+    w.now += ota.ACTIVATE_DEADLINE_S
+    await w.c.step()
+    assert w.helper.verbs().count("recover") == 1
+    w.c = w.client()  # a restart of the agent: the same installation, no second call
+    await w.c.step()
+    w.now += ota.ACTIVATE_DEADLINE_S
+    await w.c.step()
+    assert w.helper.verbs().count("recover") == 1 and not w.http.reports
+
+
 async def test_an_old_result_of_the_same_set_is_not_reported(tmp_path):
     w = World(tmp_path, offer(manual=True))
     w.result("refused", at=7.0)
@@ -1038,7 +1057,7 @@ def lights(w):
 
 
 async def test_a_failed_installation_turns_the_red_light_on_at_each_poll(tmp_path):
-    w = World(tmp_path)
+    w = World(tmp_path, status=SICK)
     w.result("failed")
     await w.c.step()
     await w.c.step()  # again: the program may have restarted and lost it
@@ -1055,7 +1074,7 @@ async def test_went_back_never_turns_the_light_on(tmp_path, state):
 
 @pytest.mark.parametrize("later", ["installed", "went_back"])
 async def test_a_later_result_that_works_turns_the_light_off(tmp_path, later):
-    w = World(tmp_path)
+    w = World(tmp_path, status=SICK)
     w.result("failed")
     await w.c.step()
     w.result(later, at=2.0)
@@ -1064,7 +1083,7 @@ async def test_a_later_result_that_works_turns_the_light_off(tmp_path, later):
 
 
 async def test_the_light_does_not_need_the_vm(tmp_path):
-    w = World(tmp_path)
+    w = World(tmp_path, status=SICK)
     w.http.down = True
     w.result("failed")
     await w.client().step()  # a new process of the agent reads the same result
@@ -1075,3 +1094,61 @@ async def test_no_result_says_nothing_to_the_light(tmp_path):
     w = World(tmp_path)
     await w.c.step()
     assert lights(w) == []
+
+
+async def test_failed_but_healthy_shows_no_light_until_it_is_sick_again(tmp_path):
+    w = World(tmp_path, status=SICK)
+    w.result("failed")
+    await w.c.step()
+    w.program.st = dict(IDLE)  # the owner plugged the microphone in again
+    await w.c.step()
+    w.program.st = dict(SICK)
+    await w.c.step()
+    assert lights(w) == [True, False, True]
+
+
+async def test_the_light_goes_off_when_the_failed_result_is_gone(tmp_path):
+    w = World(tmp_path, status=SICK)
+    w.result("failed")
+    await w.c.step()
+    (tmp_path / "result.json").unlink()  # a person cleared it
+    w.c = w.client()
+    await w.c.step()
+    await w.c.step()
+    assert lights(w) == [True, False]
+
+
+# ------------------------------------------------------------------------------------------- the light of an update
+def rings(w):
+    return [c["state"] for c in w.program.commands if c.get("acao") == "ring"]
+
+
+async def test_updating_is_said_again_while_the_installation_runs(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    await w.c.step()
+    w.result("installing", at=2.0)
+    w.program.commands.clear()  # the program restarted and lost it
+    await w.c.step()
+    await w.c.step()
+    assert rings(w) == ["updating", "updating"]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_an_installation_that_is_not_ours_ends_with_one_off(tmp_path, restart):
+    w = World(tmp_path, none_offer())
+    w.result("installing")  # a go-back run by hand
+    await w.c.startup()
+    await w.c.step()
+    assert rings(w)[-1] == "updating"
+    w.result("went_back", at=2.0)
+    if restart:
+        w.c = w.client()
+    w.ota.data["activating"] = {"tag": "v9.9.9"}  # the normal OTA installs: the light is its own
+    w.program.commands.clear()
+    await w.c._updating_light()
+    assert rings(w) == []
+    w.ota.data.pop("activating")
+    await w.c.step()
+    await w.c.step()
+    assert rings(w) == ["off"]
+
