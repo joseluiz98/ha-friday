@@ -165,6 +165,22 @@ def test_voice_pending_once_and_rearmed_on_growth(env):
     assert [k for k, _ in _group(16)["notices"]] == ["voice_pending"]   # armed again by the growth
 
 
+def test_two_pending_voices_of_one_satellite_are_two_subjects(env, tmp_path):
+    from friday_agent_core.notices import Outbox
+    for c in ("c1", "c2"):
+        _collect(c, _day(0), [A, A])
+    for c in ("d1", "d2"):
+        _collect(c, _day(0), [B, B])
+    _group(0)
+    notices = _group(7)["notices"]
+    assert [k for k, _ in notices] == ["voice_pending"] * 2
+    o = Outbox(str(tmp_path / "o.json"), clock=lambda: 1_000_000.0)
+    for kind, data in notices:
+        o.add(kind, data)
+    [n] = o.due()
+    assert n["subjects"] == 2
+
+
 def test_learned_profile_survives_enroll_pass(env, tmp_path):
     _feed_voice(A, convs=3, days=2)
     _group(2)

@@ -121,7 +121,7 @@ class TestVozes(unittest.TestCase):
             v.aprovar("bia", "Bia", self._pasta(v, "bia", agora), {"aceitas": 9}, agora)
             self._pasta(v, "bia", agora + datetime.timedelta(days=1))
             self._pasta(v, "bia", agora + datetime.timedelta(days=2))
-            v.guardar_copia("bia")  # the copy of a save that the restart cut goes too
+            os.makedirs(os.path.join(d, "bia", "anterior.tmp"))  # a copy that the restart cut goes too
             self.assertEqual(v.limpar_novos(), ["Bia", "Inês"])
             self.assertEqual(sorted(os.listdir(os.path.join(d, "bia"))), ["atual", "cadastro.json"])
             self.assertEqual(v.limpar_novos(), [])

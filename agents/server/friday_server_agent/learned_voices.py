@@ -367,7 +367,8 @@ def _pending(before, now_groups: list, now: float, onde: str, notices: list) -> 
             stalled = False
         if stalled and not entry["notified"]:
             notices.append(("voice_pending", {"device": onde, "windows": g["windows"],
-                                              "conversations": g["conversations"], "since": _dm(entry["grown"])}))
+                                              "conversations": g["conversations"], "since": _dm(entry["grown"]),
+                                              "group": len(out) + 1}))
             entry["notified"] = True
         out.append(entry)
     return out

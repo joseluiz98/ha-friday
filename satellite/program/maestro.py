@@ -536,7 +536,8 @@ class Maestro:
         if nome == "tique":
             if self._recado_fim is not None and agora >= self._recado_fim:
                 # parou = quando ela de fato parou: os prazos contam dali
-                return self._reabrir(self._recado_fim - RECADO_PAUSA_S) + self._tique(agora)
+                return self._reabrir(self._ela_parou_em if self._lembrete else self._recado_fim - RECADO_PAUSA_S) \
+                    + self._tique(agora)
             return self._tique(agora)
         if nome == "nao_perturbe_inicial":  # arranque da Pi: aplica o estado gravado, sem som
             self.nao_perturbe = bool(valor)
@@ -697,12 +698,8 @@ class Maestro:
             if self._recado and e in ABERTO and self.mudo is False:  # só a palavra ativa corta o recado
                 self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
                 self._lembrete = False  # a person talked to her: from here it is a normal conversation
-                self._cut_her(agora)
-                herdada = []
-                if self._dirige() and self._detector_falando and not self._alguem_falando:
-                    # two-beam: "Friday, <request>" in one breath cuts her with the speech already running
-                    self._alguem_falando, self._fala_desde = True, agora
-                    herdada = [("avisar_bot", "speech_started")]
+                # "Friday, <request>" in one breath cuts her with the speech already running
+                herdada = [("avisar_bot", "speech_started")] if self._cut_her(agora) and self._dirige() else []
                 return [("parar_fala", None), ("microfone", True), ("luz", "ouvindo")] + herdada \
                     + [("fim_da_resposta", None)]
             if self.mudo is not False or e in ABERTO:
@@ -887,11 +884,17 @@ class Maestro:
         return []
 
     def _cut_her(self, agora):
-        """The word or the green button cuts her. While she speaks, her `ela_parou` comes later and arms the wait; in a
-        pause none will come, so the wait starts here."""
+        """The word or the green button cuts her. True when the person was already speaking: that speech counts from now.
+        While she speaks, her `ela_parou` comes later and arms the wait; in a pause none will come, so the wait starts
+        here, or at the end of the speech that runs."""
         self._cut = self._ela_falando
+        herdada = self._detector_falando and not self._alguem_falando
+        if herdada:
+            self._alguem_falando, self._fala_desde = True, agora
         if not self._ela_falando:
-            self._prazo, self._silence_ref = ("continuacao", agora + self.a.continuacao_s), ("continuacao", agora)
+            self._prazo = None if self._alguem_falando else ("continuacao", agora + self.a.continuacao_s)
+            self._silence_ref = ("continuacao", agora)
+        return herdada
 
     def _verde_no_protocolo(self, agora):
         """Botão verde numa conversa que fala o protocolo de turnos (spec 2026-12-14 parte 4, owner D5): ele nunca fecha a
@@ -900,11 +903,8 @@ class Maestro:
             # interrompe como a palavra (`parar_fala` corta o som e o resto da fala dela): o turno de quem chamou abre
             # com id novo, aberto "por botão" (o programa marca a abertura); se ninguém falar, a espera de sempre fecha
             self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
-            self._cut_her(agora)
-            herdada = []
-            if self._detector_falando and not self._alguem_falando:  # "Friday... " já falando: o turno começa na hora
-                self._alguem_falando, self._fala_desde = True, agora
-                herdada = [("avisar_bot", "speech_started")]
+            # "Friday... " já falando: o turno começa na hora
+            herdada = [("avisar_bot", "speech_started")] if self._cut_her(agora) else []
             return [("parar_fala", "green"), ("microfone", True), ("luz", "ouvindo")] + herdada \
                 + [("fim_da_resposta", None)]
         if self._alguem_falando and not self._mic_fechado:

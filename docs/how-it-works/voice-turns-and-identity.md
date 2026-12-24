@@ -46,6 +46,7 @@ Other rules:
 - **Grace: 3.0 s** (owner, 15/12). After the wake word, the system waits 3.0 s for the request to start.
   - Speech counts only from the wake word end + 0.3 s. Two speech frames (160 ms) start the request.
   - If no request starts in 3.0 s, the turn ends as an empty wake. An empty wake does not count as the first request.
+    This is also true when the Pi reaches its silence limit just before the 3.0 s.
   - During the grace, the Pi silence limit is 3.0 s. After the request starts, it is 2.0 s again.
   - Reason: a person can pause 2.4 s after "Friday" (dialogue 104). 5 s was rejected as premature (owner, 15/12).
 - **Green button (MK1 only; the MK2 has no buttons):** while the caller speaks, the VM ends the turn at once (`green`). The conversation stays open.
@@ -110,7 +111,8 @@ Result of a voice learning:
 - If the Pi cannot save the result, all files go back: verifier, recordings, enrolment and settings.
 - The result names each enrolled person who did not teach an approved word. F.R.I.D.A.Y. can stop hearing that person on that word.
 - For the first verifier of a word, if there is no name to give, the result says that other users must teach their voice too.
-- A restart during a voice learning deletes the recording. After the start, the person receives the "not learned" result.
+- A restart during a voice learning deletes the recording. If the result was being saved, the previous files come back.
+  After the start, the person receives the "not learned" result.
 
 Conditions:
 
@@ -183,7 +185,7 @@ Which turns it does not drop:
 
 How it treats the audio of a follow-up:
 
-- It drops the audio when 6 s have no accepted window. It keeps the last 1.5 s for the next part, because a sentence can start there.
+- It drops the audio when 6 s have no accepted window.
 - If the score of a later window arrives first, it removes nothing from the start.
 
 Each failure of VoiceAnchor and each recovery makes a notice. The server agent sends one notice of each type per hour at most.

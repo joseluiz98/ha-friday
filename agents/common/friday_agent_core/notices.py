@@ -39,7 +39,7 @@ KINDS = (
 _LOG = logging.getLogger(__name__)
 
 # what a notice is about: two notices of a kind merge only when all of these are equal
-_SUBJECT = ("device", "word", "name", "person", "process")
+_SUBJECT = ("device", "word", "name", "person", "process", "group")
 
 
 def _subject(data: dict) -> tuple:

@@ -124,6 +124,8 @@ class TurnSession:
         elif kind == "speech_stopped":
             if tid == self._turn and isinstance(data.get("room"), dict):
                 self.room = self._rooms[tid] = data["room"]
+            if self._on_empty is not None and self.arbiter.nothing_said(tid):
+                self._on_empty(tid)  # the Pi's own limit came just before the end of the grace
             await self._run(self.arbiter.on_hard_end(tid, "pi_fallback"))
 
     def final_room(self, turn_id: int):

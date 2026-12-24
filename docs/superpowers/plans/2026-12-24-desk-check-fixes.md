@@ -77,7 +77,6 @@ house document (`2026-12-22-piloto-teste-de-mesa/validacao/`, not in this reposi
 | D4 | The closing volume cancels a volume that a person changed by hand. | The satellite skips it. |
 | D5 | A step that does not run makes the volume change early. | Only steps that run count. |
 | D6 | After a claim "only for the log", two satellites answer. | The claim opens a closed round. |
-| D7 | The discard at 6 s removes the start of a sentence. **Owner.** | The last 1.5 s stay for the next segment. |
 | D8 | A second failure of the voice check in a conversation gives no notice. **Owner.** | Each failure and each recovery gives one. The limit of one per hour stays. |
 | D9 | A score that arrives out of order removes 1 s. | No trim while an earlier window waits. |
 
@@ -87,6 +86,8 @@ house document (`2026-12-22-piloto-teste-de-mesa/validacao/`, not in this reposi
 |---|---|
 | Limit at exactly -50 dBFS, 15 s closing without an answer, satellite with an alarm, feed process without a notice, #112 items 6, 8 and 11 | Written decisions. |
 | Cough before the request | The turn protocol counts it as speech. It needs a different rule. |
+| The discard at 6 s removes the start of a sentence (it was D7) | The desk check of this package showed that the change had no effect with the turn protocol: the drop ends the turn of the Pi, so the audio that was kept never joins the next turn. It needs its own design. |
+| Two satellites answer when the "log only" claim comes while a round is open | An existing rule and its test keep that claim out of an open round. |
 | Locked beam lowers the word of the satellite by about 10 dB in a dispute | Measure first. |
 | Lost listening direction without a notice; refused attempts in the recordings; word without an introduction | No effect today, or nothing for the owner to do. |
 | Patience of a word in the nightly score on the VM | No effect today: that word has no score there. |

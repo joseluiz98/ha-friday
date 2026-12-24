@@ -319,6 +319,31 @@ class TestAprendizagemInterrompida(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(os.path.exists(pasta) or os.path.exists(orfao) or os.path.exists(troca))
         self.assertTrue(os.path.exists(bom))
 
+    async def test_a_restart_while_the_result_is_saved_puts_the_old_one_back(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        vozes = fs.cadastro.Vozes(os.path.join(t.name, "vozes"))
+        dia = fs.datetime.datetime
+        for n in (1, 2):
+            pasta = vozes.pasta_nova("bia", dia(2026, 12, n))
+            os.makedirs(pasta)
+            open(os.path.join(pasta, f"{n}.wav"), "w").close()
+            if n == 1:
+                vozes.aprovar("bia", "Bia", pasta, {"aceitas": 9}, dia(2026, 12, 1))
+        verificador = os.path.join(t.name, "friday_verificador.pkl")
+        for c, texto in ((verificador, "novo"), (verificador + ".anterior", "antigo")):
+            with open(c, "w") as f:
+                f.write(texto)
+        vozes.guardar_copia("bia")
+        fs.shutil.rmtree(os.path.join(vozes.raiz, "bia", "atual"))  # the power goes here, inside `aprovar`
+        with mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
+            nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
+        self.assertEqual(nomes, ["Bia"])
+        self.assertEqual(os.listdir(os.path.join(vozes.raiz, "bia", "atual")), ["1.wav"])
+        self.assertEqual(sorted(os.listdir(os.path.join(vozes.raiz, "bia"))), ["atual", "cadastro.json"])
+        with open(verificador) as f:
+            self.assertEqual(f.read(), "antigo")
+        self.assertFalse(os.path.exists(verificador + ".anterior"))
+
     async def _avisar(self, respostas, esperas=(0, 0, 0, 0)):
         corpos = []
 

@@ -220,6 +220,19 @@ class TestEmptyWake(unittest.IsolatedAsyncioTestCase):
         await h.settle()
         self.assertEqual(h.events[:2], [("empty", 1), ("stopped",)])
 
+    async def test_the_limit_of_the_pi_inside_the_grace_is_empty_too(self):
+        """Silence from the first moment: the Pi stops at 2.9 s, before the 3.0 s of the grace."""
+        for spoke, expected in ((False, [("empty", 1), ("stopped",)]), (True, [("stopped",)])):
+            with self.subTest(spoke=spoke):
+                h = Harness()
+                h.s._on_empty = lambda tid: h.events.append(("empty", tid))
+                await h.s.on_message("speech_started", {"turn_id": 1, "opened_by": "wake"})
+                await h.s.on_message("end_candidate", cand(silence_s=0.72, since_open_s=2.9, spoke=spoke))
+                await h.settle()
+                await h.s.on_message("speech_stopped", {"turn_id": 1})
+                await h.settle()
+                self.assertEqual([e for e in h.events if e[0] in ("empty", "stopped")], expected)
+
     async def test_an_end_with_speech_is_not_empty(self):
         h = Harness()
         h.s._on_empty = lambda tid: h.events.append(("empty", tid))

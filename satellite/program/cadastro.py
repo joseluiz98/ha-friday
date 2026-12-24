@@ -220,32 +220,50 @@ class Vozes:
         _gravar_json(os.path.join(self.raiz, ident, "cadastro.json"), ficha)
 
     def guardar_copia(self, ident):
-        """Antes de `aprovar`: <id>/anterior fica com a ficha e as gravações de hoje (links, sem gastar o cartão)."""
+        """Antes de `aprovar`: <id>/anterior fica com a ficha e as gravações de hoje (links, sem gastar o cartão). O nome
+        `anterior` só existe com a cópia completa, e só até o resultado estar todo gravado."""
         base = os.path.join(self.raiz, ident)
-        copia = os.path.join(base, "anterior")
         self.largar_copia(ident)
+        copia = os.path.join(base, "anterior.tmp")
         os.makedirs(copia)
         if os.path.isdir(os.path.join(base, "atual")):
             shutil.copytree(os.path.join(base, "atual"), os.path.join(copia, "atual"), copy_function=os.link)
         if os.path.isfile(os.path.join(base, "cadastro.json")):
             os.link(os.path.join(base, "cadastro.json"), os.path.join(copia, "cadastro.json"))
+        os.rename(copia, os.path.join(base, "anterior"))
 
     def voltar_copia(self, ident):
-        """A ficha e as gravações voltam ao que eram em `guardar_copia`."""
+        """A ficha e as gravações voltam ao que eram em `guardar_copia`. Um corte no meio pode repetir: a ficha da cópia
+        só sai com ela, e diz se a pessoa já existia."""
         base = os.path.join(self.raiz, ident)
         copia = os.path.join(base, "anterior")
-        shutil.rmtree(os.path.join(base, "atual"), ignore_errors=True)
+        ficha, antiga = os.path.join(base, "cadastro.json"), os.path.join(copia, "cadastro.json")
+        if os.path.isdir(os.path.join(copia, "atual")) or not os.path.isfile(antiga):
+            shutil.rmtree(os.path.join(base, "atual"), ignore_errors=True)
         if os.path.isdir(os.path.join(copia, "atual")):
             os.rename(os.path.join(copia, "atual"), os.path.join(base, "atual"))
-        ficha = os.path.join(base, "cadastro.json")
-        if os.path.isfile(os.path.join(copia, "cadastro.json")):
-            os.replace(os.path.join(copia, "cadastro.json"), ficha)
+        if os.path.isfile(antiga):
+            shutil.copyfile(antiga, ficha + ".tmp")
+            os.replace(ficha + ".tmp", ficha)
         elif os.path.isfile(ficha):
             os.remove(ficha)
         self.largar_copia(ident)
 
     def largar_copia(self, ident):
-        shutil.rmtree(os.path.join(self.raiz, ident, "anterior"), ignore_errors=True)
+        copia = os.path.join(self.raiz, ident, "anterior")
+        shutil.rmtree(copia + ".tmp", ignore_errors=True)
+        if os.path.isdir(copia):  # o nome sai de uma vez: meia cópia nunca parece uma para voltar
+            os.rename(copia, copia + ".tmp")
+            shutil.rmtree(copia + ".tmp", ignore_errors=True)
+
+    def voltar_cortadas(self):
+        """Na partida: um reinício cortou a gravação de um resultado. Volta tudo e devolve o nome das pessoas."""
+        nomes = []
+        for d in self._pessoas():
+            if os.path.isdir(os.path.join(self.raiz, d, "anterior")):
+                nomes.append((self._ficha(d) or {}).get("nome") or d.replace("_", " ").title()[:20])
+                self.voltar_copia(d)
+        return nomes
 
     @staticmethod
     def _marcas_de(pasta):
@@ -310,7 +328,7 @@ class Vozes:
         nomes = []
         for d in self._pessoas():
             base = os.path.join(self.raiz, d)
-            self.largar_copia(d)  # de uma gravação de resultado que o reinício cortou
+            self.largar_copia(d)  # uma cópia que não chegou a ficar completa
             novas = sorted(x for x in os.listdir(base) if x.startswith("novo_"))
             if not novas:
                 continue

@@ -927,6 +927,16 @@ class TestContinuacaoEstiloAlexa(unittest.TestCase):
             self.assertNotIn(("desconectar", None), self.m.evento("tique", 10.4))
             self.assertEqual(registro(self.m.evento("tique", 10.6))["como_fechou"], "silencio", green)
 
+    def test_a_request_that_runs_through_the_cut_in_a_pause_is_not_closed(self):
+        """A delivery or an old connection (no turn protocol): "Friday, <long request>" in a pause of her speech."""
+        self.abrir(only_wake_word_interrupts=True)
+        self.m.evento("ela_parou", 5.0)
+        self.m.evento("fala_comecou", 5.4)
+        self.m.evento("palavra", 6.0)
+        self.assertNotIn(("desconectar", None), self.m.evento("tique", 16.0))
+        self.m.evento("fala_parou", 17.0)
+        self.assertIsNotNone(self.m._prazo)
+
     def test_sem_musica_abre_a_janela(self):
         self.abrir()
         self.m.evento("musica", 4.2, False)
