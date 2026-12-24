@@ -69,7 +69,7 @@ def make_mirror(send=None):
         if item.get("kind") not in TELEGRAM_KINDS:
             return
         text = str(item["message"])
-        if (item.get("count") or 1) > 1:
+        if (item.get("count") or 1) > 1 and item.get("subjects", 1) == 1:  # several subjects say themselves
             text += f" ({item['count']} vezes na última hora)"
         await send(text)
 

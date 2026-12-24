@@ -2,8 +2,8 @@
 
 A notice is a sentence the owner must hear about something the house did on its own. Each one is written to disk at
 once, sent when the link to Home Assistant is up, and replayed after a reconnect. Notices of the same kind that
-arrive within `min_gap_s` of the last one sent merge into a single pending notice (count adds up, data is the latest,
-first_at is kept). Notices older than `max_age_s` are dropped. Never logs notice contents.
+arrive within `min_gap_s` of the last one sent go out as a single notice with the sentence of each subject (a
+satellite, a word, a voice, a process): the same subject merges (count adds up, data is the latest, first_at is kept). Notices older than `max_age_s` are dropped. Never logs notice contents.
 """
 
 from __future__ import annotations
@@ -37,6 +37,13 @@ KINDS = (
 )
 
 _LOG = logging.getLogger(__name__)
+
+# what a notice is about: two notices of a kind merge only when all of these are equal
+_SUBJECT = ("device", "word", "name", "person", "process")
+
+
+def _subject(data: dict) -> tuple:
+    return tuple(data.get(k) for k in _SUBJECT)
 
 
 def _sujeito(data: dict) -> str:
@@ -181,6 +188,10 @@ def _voz(name) -> str:
     return str(name or "sem nome").replace("_", " ")
 
 
+def _last_at(item: dict) -> float:
+    return item.get("last_at", item["first_at"])
+
+
 def _parse(raw: Any) -> tuple[list[dict], dict[str, float]]:
     """Validate the on-disk shape. Raises ValueError on anything unexpected."""
     if not isinstance(raw, dict):
@@ -227,9 +238,10 @@ class Outbox:
         self._prune(now)
         for item in self._pending:
             # merge only into a pending notice no consumer has been handed yet; a handed-out one may be mid-send
-            if item["kind"] == kind and not item.get("handed"):
+            if item["kind"] == kind and not item.get("handed") and _subject(item["data"]) == _subject(data):
                 item["count"] += 1
                 item["data"] = dict(data)
+                item["last_at"] = now
                 break
         else:
             self._pending.append(
@@ -249,22 +261,29 @@ class Outbox:
         if now is None:
             now = self._clock()
         changed = self._prune(now)
-        out = []
+        ready: dict[str, list[dict]] = {}
         for item in self._pending:
             last = self._sent.get(item["kind"])
-            if last is not None and now < last + self._min_gap_s:
-                continue
-            if not item.get("handed"):
-                item["handed"] = True  # stays pending until sent(); an unacknowledged one is handed out again
-                changed = True
+            if last is None or now >= last + self._min_gap_s:
+                ready.setdefault(item["kind"], []).append(item)
+        out = []
+        for kind, items in ready.items():  # one notice of a kind, whatever the number of subjects
+            batch = items[0]["id"]
+            for item in items:
+                if not item.get("handed") or item.get("batch") != batch:
+                    item["handed"] = True  # stays pending until sent(); an unacknowledged one is handed out again
+                    item["batch"] = batch
+                    changed = True
+            latest = max(reversed(items), key=_last_at)
             out.append(
                 {
-                    "id": item["id"],
-                    "kind": item["kind"],
-                    "data": dict(item["data"]),
-                    "count": item["count"],
-                    "first_at": item["first_at"],
-                    "message": texto(item["kind"], item["data"]),
+                    "id": batch,
+                    "kind": kind,
+                    "data": dict(latest["data"]),
+                    "count": sum(i["count"] for i in items),
+                    "subjects": len(items),
+                    "first_at": min(i["first_at"] for i in items),
+                    "message": " ".join(texto(kind, i["data"]) for i in items),
                 }
             )
         if changed:
@@ -277,7 +296,7 @@ class Outbox:
         now = self._clock()
         keep = []
         for item in self._pending:
-            if item["id"] in wanted:
+            if item["id"] in wanted or item.get("batch") in wanted:
                 self._sent[item["kind"]] = now
             else:
                 keep.append(item)

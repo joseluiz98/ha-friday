@@ -320,3 +320,46 @@ def test_texto_wake_threshold_brake_and_not_judged():
     assert texto("wake_threshold_not_judged", SAMPLE["wake_threshold_not_judged"]) == (
         "O satélite não ajusta sozinho o limiar da palavra Sexta-feira: ainda não sei reconhecer essa palavra no som "
         "da sala, então o limiar fica como está.")
+
+
+def test_two_subjects_of_a_kind_are_both_said(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    growth, wake = {"process": "profile_growth", "days": 4}, {"process": "wake_threshold", "days": 5}
+    o.add("voice_process_stale", growth)
+    o.add("voice_process_stale", wake)
+    [n] = o.due(t[0])
+    assert n["message"] == texto("voice_process_stale", growth) + " " + texto("voice_process_stale", wake)
+    assert n["count"] == 2 and n["subjects"] == 2 and n["data"] == wake
+    o.sent([n["id"]])
+    t[0] += 3601
+    assert o.due(t[0]) == []
+
+
+def test_two_words_of_one_satellite_are_both_said_and_the_same_one_is_summed(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    base = {"device": "satélite do estúdio", "old": 0.5}
+    o.add("wake_threshold_changed", {**base, "word": "Alfa", "new": 0.4})
+    o.add("wake_threshold_changed", {**base, "word": "Beta", "new": 0.3})
+    t[0] += 1
+    o.add("wake_threshold_changed", {**base, "word": "Alfa", "new": 0.2})
+    [n] = o.due(t[0])
+    assert n["count"] == 3 and n["subjects"] == 2
+    assert n["message"].count("palavra Alfa de 0,5 para 0,2") == 1 and "palavra Beta" in n["message"]
+    assert n["data"]["word"] == "Alfa"  # the latest occurrence
+
+
+def test_a_joined_notice_that_was_not_acknowledged_comes_back_whole(tmp_path):
+    path = str(tmp_path / "o.json")
+    t, clock = _clock()
+    o = Outbox(path, clock=clock)
+    o.add("voice_merged", {"name": "voz_1", "person": "Ana"})
+    o.add("voice_merged", {"name": "voz_2", "person": "Bia"})
+    [x] = o.due(t[0])
+    again = Outbox(path, clock=clock)
+    [y] = again.due(t[0])
+    assert (y["id"], y["message"]) == (x["id"], x["message"])
+    again.sent([y["id"]])
+    t[0] += 3601
+    assert Outbox(path, clock=clock).due(t[0]) == []
