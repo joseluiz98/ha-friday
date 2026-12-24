@@ -1,4 +1,4 @@
-"""Copy the brain's (OpenClaw) Gemini usage from its SQLite (read-only) into the usage ledger."""
+"""Copy the brain's (OpenClaw) Gemini and Claude usage from its SQLite (read-only) into the usage ledger."""
 import glob
 import json
 import sqlite3
@@ -10,6 +10,7 @@ import ledger
 
 DEFAULT_GLOB = "/srv/friday/home/.openclaw/agents/*/agent/openclaw-agent.sqlite"
 CURSOR_FILE = "brain_cursor.json"
+PROVIDERS = ("google", "anthropic")  # the ones that send us an invoice
 
 
 def classify(session_key):
@@ -34,6 +35,17 @@ def _decode(event_json, event_zstd):
         return json.loads(event_json)
     import zstandard
     return json.loads(zstandard.ZstdDecompressor().decompress(event_zstd).decode("utf-8"))
+
+
+def _tokens(provider, u):
+    n = lambda k: int(u.get(k) or 0)  # noqa: E731
+    out = {"input_text": n("input"), "cache_read_text": n("cacheRead"), "output_text": n("output")}
+    if provider == "anthropic":  # a cache write has its own price; cacheWrite already contains the 1 h part
+        out["cache_write_1h"] = min(n("cacheWrite1h"), n("cacheWrite"))
+        out["cache_write_5m"] = n("cacheWrite") - out["cache_write_1h"]
+    else:
+        out["input_text"] += n("cacheWrite")
+    return out
 
 
 def _agent_of(path):
@@ -77,15 +89,13 @@ def collect(db_glob=DEFAULT_GLOB, state_dir=ledger.STATE_DIR):
                 continue
             m = e.get("message") or {}
             u = m.get("usage")
-            if m.get("role") != "assistant" or m.get("provider") != "google" or not u:
+            if m.get("role") != "assistant" or m.get("provider") not in PROVIDERS or not u:
                 continue
             ts = datetime.fromtimestamp(m["timestamp"] / 1000, tz=timezone.utc)
             sk = session_key or ""
             records.append(ledger.make_record(
                 ts, f"brain:{agent}:{e['id']}", "brain", classify(sk), m.get("model", ""), sk, None,
-                {"input_text": int(u.get("input", 0)) + int(u.get("cacheWrite", 0)),
-                 "cache_read_text": int(u.get("cacheRead", 0)),
-                 "output_text": int(u.get("output", 0))}))
+                _tokens(m["provider"], u)))
         ledger.append(records, state_dir)
         cursors[path] = last
         state_dir.mkdir(parents=True, exist_ok=True)
