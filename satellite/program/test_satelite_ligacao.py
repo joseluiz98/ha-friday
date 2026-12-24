@@ -310,18 +310,20 @@ class TestAprendizagemInterrompida(unittest.IsolatedAsyncioTestCase):
         pasta = vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 1))
         os.makedirs(pasta)
         orfao, bom = os.path.join(t.name, ".verificador-friday-x.pkl"), os.path.join(t.name, "friday_verificador.pkl")
-        for c in (orfao, bom):
+        troca = bom + ".anterior"  # a change that the restart cut
+        for c in (orfao, bom, troca):
             open(c, "w").close()
         with mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
             nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
         self.assertEqual(nomes, ["Bia"])
-        self.assertFalse(os.path.exists(pasta) or os.path.exists(orfao))
+        self.assertFalse(os.path.exists(pasta) or os.path.exists(orfao) or os.path.exists(troca))
         self.assertTrue(os.path.exists(bom))
 
     async def _avisar(self, respostas, esperas=(0, 0, 0, 0)):
         corpos = []
 
-        async def avisar_bot(corpo):
+        async def avisar_bot(corpo, prazo_s):
+            self.assertGreaterEqual(prazo_s, 120)  # a slow answer is not a lost one: no second message
             corpos.append(corpo)
             return respostas.pop(0)
 

@@ -310,6 +310,7 @@ class Vozes:
         nomes = []
         for d in self._pessoas():
             base = os.path.join(self.raiz, d)
+            self.largar_copia(d)  # de uma gravação de resultado que o reinício cortou
             novas = sorted(x for x in os.listdir(base) if x.startswith("novo_"))
             if not novas:
                 continue

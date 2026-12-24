@@ -1130,7 +1130,7 @@ class Satelite:
             self.alto.tocar_wav(caminho)
             await asyncio.sleep(volta)
 
-    async def _avisar_bot(self, corpo):
+    async def _avisar_bot(self, corpo, prazo_s=15):
         """POST /satellite_alert (Telegram do dono; cadastro_voz também vira entrega falada). Sem o add-on, fica só
         no journal."""
         corpo = dict(corpo, satelite_id=self.sid)
@@ -1138,7 +1138,7 @@ class Satelite:
             async with aiohttp.ClientSession() as s:
                 async with s.post(f"{self.cfg['endereco_friday']}/satellite_alert", json=corpo, ssl=False,
                                   headers={"Authorization": f"Bearer {self.cfg['senha_porta_local']}"},
-                                  timeout=aiohttp.ClientTimeout(total=15)) as r:
+                                  timeout=aiohttp.ClientTimeout(total=prazo_s, sock_connect=10)) as r:
                     resultado = r.status
         except Exception as e:
             resultado = type(e).__name__
@@ -1148,7 +1148,9 @@ class Satelite:
     def _limpar_aprendizagem_interrompida(self):
         """Na partida: gravação ou treino que um reinício cortou. Devolve o nome de quem precisa ficar sabendo."""
         nomes = self.vozes.limpar_novos()  # Review Focus 4
-        for orfao in glob.glob(os.path.join(pw.MODELOS, ".verificador-*.pkl")):  # do treino que não terminou
+        # do treino que não terminou, e a cópia de uma troca que um reinício cortou
+        for orfao in glob.glob(os.path.join(pw.MODELOS, ".verificador-*.pkl")) + \
+                glob.glob(os.path.join(pw.MODELOS, "*.anterior")):
             try:
                 os.remove(orfao)
             except OSError:
@@ -1164,7 +1166,9 @@ class Satelite:
                      "motivo": "reiniciei antes de terminar de aprender; é só pedir de novo"}
             for espera in esperas:
                 await asyncio.sleep(espera)
-                resultado = await self._avisar_bot(corpo)
+                # the server answers only after it sent the message, slowly right after a power cut: giving up early and
+                # asking again would tell the person twice
+                resultado = await self._avisar_bot(corpo, prazo_s=180)
                 if isinstance(resultado, int) and resultado < 500:
                     break
 

@@ -411,7 +411,8 @@ def _quem_falta(aprovadas) -> str:
             por_nomes.setdefault(nomes, []).append(i["palavra"])
         elif i.get("primeira") is True:
             sem_nomes.append(i["palavra"])
-    frases = [f" Atenção: com {_e(p)} posso deixar de ouvir {_e(n)}; falta eu aprender a voz com essa palavra."
+    frases = [f" Atenção: com {_e(p)} posso deixar de ouvir {_e(n)}; falta eu aprender a voz com "
+              + ("essa palavra." if len(p) == 1 else "essas palavras.")
               for n, p in por_nomes.items()]
     if sem_nomes:
         frases.append(f" Quem mais usa {_e(sem_nomes)} precisa me pedir para aprender a voz também.")

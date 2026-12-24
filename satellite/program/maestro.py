@@ -891,7 +891,7 @@ class Maestro:
         pause none will come, so the wait starts here."""
         self._cut = self._ela_falando
         if not self._ela_falando:
-            self._prazo = ("continuacao", agora + self.a.continuacao_s)
+            self._prazo, self._silence_ref = ("continuacao", agora + self.a.continuacao_s), ("continuacao", agora)
 
     def _verde_no_protocolo(self, agora):
         """Botão verde numa conversa que fala o protocolo de turnos (spec 2026-12-14 parte 4, owner D5): ele nunca fecha a

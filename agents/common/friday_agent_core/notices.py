@@ -371,8 +371,9 @@ async def drain(core, outbox: Outbox, also: Callable[[dict], Any] | None = None)
             for item in outbox.due():
                 if not core.connected():
                     break
-                await core.push_event("notice", item["kind"],
-                                      {**item["data"], "message": item["message"], "count": item["count"]})
+                # the house adds "(N times in the last hour)" to a count above 1: several subjects say themselves
+                count = item["count"] if item["subjects"] == 1 else 1
+                await core.push_event("notice", item["kind"], {**item["data"], "message": item["message"], "count": count})
                 sent.append(item["id"])
                 if also is not None:
                     try:

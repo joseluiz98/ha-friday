@@ -425,6 +425,11 @@ class TestAvisoCadastro(unittest.TestCase):
         for interno in ("satélite", "cérebro", "modelo", "verificador", "servidor", "trein"):
             self.assertNotIn(interno, t.lower())
 
+    def test_duas_palavras_com_a_mesma_pessoa_vao_no_plural(self):
+        itens = [{"palavra": p, "aprovado": True, "numeros": {}, "sem": ["Ana"]} for p in ("Friday", "Sexta-feira")]
+        t = cc.texto_aviso(self.corpo(itens, True), {})
+        self.assertIn("com Friday e Sexta-feira posso deixar de ouvir Ana; falta eu aprender a voz com essas palavras.", t)
+
     def test_na_primeira_vez_sem_nomes_avisa_quem_mais_usa_a_palavra(self):
         itens = [{"palavra": p, "aprovado": True, "numeros": {}, "sem": [], "primeira": True}
                  for p in ("Friday", "Sexta-feira")]

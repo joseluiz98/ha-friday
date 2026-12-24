@@ -419,6 +419,12 @@ class TestStepsThatDoNotRun(unittest.TestCase):
         skill = {"steps": [ha(), vol(numero=2), {"tool": "alternar_nao_perturbe", "args": {}}]}
         self.assertEqual(whens(vs.run_plan(skill, MCP)), ["now", "after_reply", "now"])
 
+    def test_a_step_that_does_not_run_still_comes_before_the_closing_volume(self):
+        timer = {"tool": "criar_timer", "args": {}}
+        self.assertEqual(whens(vs.run_plan({"steps": [timer, vol(numero=2)]}, MCP)), ["now", "after_reply"])
+        self.assertEqual(whens(vs.run_plan({"steps": [vol(numero=8), timer, vol(numero=3)]}, MCP)),
+                         ["now", "now", "after_reply"])
+
     def test_only_volume_runs_so_it_applies_at_once(self):
         skill = {"steps": [vol(numero=2), {"tool": "alternar_nao_perturbe", "args": {}}]}
         self.assertEqual(whens(vs.run_plan(skill, MCP)), ["now", "now"])

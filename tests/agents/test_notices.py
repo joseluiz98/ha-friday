@@ -303,6 +303,27 @@ async def test_two_concurrent_drains_push_each_notice_exactly_once(tmp_path):
     assert a + b == 2
 
 
+async def test_the_push_counts_repeats_and_not_subjects(tmp_path):
+    from friday_agent_core import notices as nt
+
+    class Core:
+        pushed = []
+
+        def connected(self):
+            return True
+
+        async def push_event(self, key, kind, data):
+            self.pushed.append((kind, data["count"]))
+
+    ob = Outbox(str(tmp_path / "n.json"), clock=lambda: 1_000_000.0)
+    for word in ("Alfa", "Beta"):
+        ob.add("wake_threshold_changed", {"word": word, "old": 0.3, "new": 0.4})
+    for _ in range(2):
+        ob.add("routing_fallback", {"device": "Estúdio"})
+    await nt.drain(Core(), ob)
+    assert sorted(Core.pushed) == [("routing_fallback", 2), ("wake_threshold_changed", 1)]
+
+
 def test_voice_process_stale_text_is_plain_first_person():
     t = texto("voice_process_stale", {"process": "profile_growth", "days": 4})
     assert t == "Há 4 dias não registro o aprendizado das vozes que já conheço; acho que algo parou."
