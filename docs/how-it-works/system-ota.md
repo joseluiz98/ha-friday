@@ -77,6 +77,8 @@ A satellite starts by itself only when all of these are true:
 
 Before the installation, the satellite downloads the files and makes the way back. It does this at low priority, and it
 still hears the wake words. If the installed packages change after that, it makes the way back again when it installs.
+After this work, the satellite asks the server again before it starts. A new reminder or a stop thus counts.
+If a reboot cuts this work, the satellite tries again later, with longer waits.
 
 Limit for each day:
 
@@ -231,3 +233,6 @@ After 1 hour, these reboots can occur again, also when the installation did not 
    `Install` does nothing until the server is new again.
 6. **Satellite that goes back to v0.5.1.** The timers of `apt` stay off, and no System OTA runs.
    A link of the service `friday-system-recover` stays. It does no harm.
+7. **Network that fails during an installation.** A satellite with no network for 15 minutes makes the set guilty.
+   Telegram sends the urgent message, also when the satellite works.
+8. **File capabilities.** A way back loses a file capability that a person set by hand.
