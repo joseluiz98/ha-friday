@@ -5,10 +5,11 @@ the wrong time after a power cut) never reach these rules.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from friday_agent_core.system_ota import (
-    ALPHA_SEEN_S, CHANNELS, DAILY_LIMIT, DAY_S, PROOF_GAP_S, PROOF_S, PROOF_SEVERE_S,
+    ALPHA_SEEN_S, CHANNELS, DAILY_LIMIT, DAY_S, PROOF_GAP_S, PROOF_S, PROOF_SEVERE_S, number_key,
 )
 
 
@@ -43,10 +44,26 @@ def complete(p: Proof) -> bool:
     return p.healthy_s >= (PROOF_SEVERE_S if p.severe else PROOF_S)
 
 
+def proven(p: Proof) -> bool:
+    """By its time, or by the owner. Whether it may go to stable also depends on `failed` and `stopped`."""
+    return complete(p) or p.promoted
+
+
+def paused(proofs: dict[str, Proof], names: Callable[[str], set[str]]) -> dict[str, str]:
+    """{set: the stopped set that pauses it}. A stop holds the promotion of its changes: no set from that one on that
+    holds one of these packages goes to stable, or the next set would carry the fault there. `names(set)` = packages."""
+    out: dict[str, str] = {}
+    for stop in (s for s, p in proofs.items() if p.stopped):
+        for n in proofs:
+            if n == stop or number_key(n) > number_key(stop) and names(n) & names(stop):
+                out.setdefault(n, stop)
+    return out
+
+
 def _in_proof(n: str, proofs: dict[str, Proof]) -> bool:
     """A set still waiting for its proof, or stopped: a stopped set is never stable, so it counts as in proof."""
     p = proofs.get(n)
-    return p is not None and (p.stopped or (not complete(p) and not p.promoted))
+    return p is not None and (p.stopped or not proven(p))
 
 
 def alphas(devices: dict[str, dict], now: float) -> list[str]:
@@ -55,14 +72,14 @@ def alphas(devices: dict[str, dict], now: float) -> list[str]:
                   if d.get("channel") == "alpha" and now - d["last_seen"] <= ALPHA_SEEN_S)
 
 
-def target_for(channel: str, sets: list[str], proofs: dict[str, Proof], held: set[str], now: float) -> str | None:
+def target_for(channel: str, sets: list[str], proofs: dict[str, Proof], held: set[str]) -> str | None:
     """The newest set this device may get on `channel`; `sets` is oldest first.
 
     alpha: any set that is not held, failed or stopped. It needs no proof.
     stable: a set with a complete proof or promoted by hand, not held, failed or stopped. A stop holds until resumed.
 
     The caller compares the result with number_key. A satellite keeps what it has: a target below its own set does not
-    move it down; only an explicit go back does. `now` is kept for the signature the plan fixes; no rule reads it here.
+    move it down; only an explicit go back does.
     """
     if channel not in CHANNELS:
         raise ValueError(f"channel: {channel!r} is not one of {', '.join(CHANNELS)}")
@@ -74,7 +91,7 @@ def target_for(channel: str, sets: list[str], proofs: dict[str, Proof], held: se
             if p is not None and (p.failed or p.stopped):
                 continue
             return n
-        if p is None or p.failed or p.stopped or not (complete(p) or p.promoted):
+        if p is None or p.failed or p.stopped or not proven(p):
             continue
         return n
     return None

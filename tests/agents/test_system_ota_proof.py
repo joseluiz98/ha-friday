@@ -78,9 +78,9 @@ NOW = 100 * D
 def test_stable_gets_the_newest_complete_proof():
     done = pr.Proof(healthy_s=48 * H)
     part = pr.Proof(healthy_s=10 * H)
-    assert pr.target_for("stable", SETS, {"2027.01.05": done, "2027.01.06": part}, set(), NOW) == "2027.01.05"
+    assert pr.target_for("stable", SETS, {"2027.01.05": done, "2027.01.06": part}, set()) == "2027.01.05"
     assert pr.target_for("stable", SETS, {"2027.01.05": done, "2027.01.06": pr.Proof(healthy_s=48 * H)},
-                         set(), NOW) == "2027.01.06"
+                         set()) == "2027.01.06"
 
 
 def test_two_alphas_both_get_it_at_once():
@@ -88,20 +88,20 @@ def test_two_alphas_both_get_it_at_once():
                "sat-b": {"channel": "alpha", "last_seen": NOW - H},
                "sat-c": {"channel": "stable", "last_seen": NOW}}
     assert pr.alphas(devices, NOW) == ["sat-a", "sat-b"]
-    assert pr.target_for("alpha", SETS, {}, set(), NOW) == "2027.01.07"
+    assert pr.target_for("alpha", SETS, {}, set()) == "2027.01.07"
 
 
 def test_alpha_takes_the_newest_not_held_failed_or_stopped():
     proofs = {"2027.01.07": pr.Proof(failed=True), "2027.01.06": pr.Proof(stopped=True)}
-    assert pr.target_for("alpha", SETS, proofs, set(), NOW) == "2027.01.05"
-    assert pr.target_for("alpha", SETS, {}, {"2027.01.07"}, NOW) == "2027.01.06"
+    assert pr.target_for("alpha", SETS, proofs, set()) == "2027.01.05"
+    assert pr.target_for("alpha", SETS, {}, {"2027.01.07"}) == "2027.01.06"
 
 
 def test_no_alpha_waits_until_promoted():
     proofs = {"2027.01.07": pr.Proof(healthy_s=10 * H)}
-    assert pr.target_for("stable", SETS, proofs, set(), NOW) is None
+    assert pr.target_for("stable", SETS, proofs, set()) is None
     proofs["2027.01.07"] = pr.Proof(healthy_s=10 * H, promoted=True)
-    assert pr.target_for("stable", SETS, proofs, set(), NOW) == "2027.01.07"
+    assert pr.target_for("stable", SETS, proofs, set()) == "2027.01.07"
 
 
 def test_record_not_seen_for_7_days_is_not_an_alpha():
@@ -112,15 +112,15 @@ def test_record_not_seen_for_7_days_is_not_an_alpha():
 
 def test_held_set_is_never_a_target():
     proofs = {"2027.01.07": pr.Proof(promoted=True), "2027.01.06": pr.Proof(promoted=True)}
-    assert pr.target_for("stable", SETS, proofs, {"2027.01.07"}, NOW) == "2027.01.06"
+    assert pr.target_for("stable", SETS, proofs, {"2027.01.07"}) == "2027.01.06"
 
 
 def test_stopped_set_never_reaches_stable():
     p, _ = feed(pr.Proof(stopped=True), 0, 10 * H, True)
     assert not pr.complete(p)
-    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": p}, set(), NOW) is None
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": p}, set()) is None
     promoted = pr.Proof(stopped=True, promoted=True, healthy_s=10 * H)
-    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": promoted}, set(), NOW) is None
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": promoted}, set()) is None
 
 
 # --- failures ------------------------------------------------------------------------------------
@@ -131,7 +131,7 @@ def test_failure_during_two_proofs_holds_both():
               "2027.01.07": pr.Proof(started_at=5 * H, healthy_s=5 * H)}
     guilty = pr.suspects(["2027.01.07"], proofs, sets)
     assert guilty == ["2027.01.06", "2027.01.07"]
-    assert pr.target_for("alpha", sets, proofs, set(guilty), NOW) is None
+    assert pr.target_for("alpha", sets, proofs, set(guilty)) is None
 
 
 def test_failure_does_not_hold_a_complete_older_set():
@@ -163,14 +163,14 @@ def test_split_keeps_a_package_with_its_dependency():
 
 def test_a_stopped_set_never_reaches_stable_even_when_complete_or_promoted():
     assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": pr.Proof(stopped=True, healthy_s=48 * H)},
-                         set(), NOW) is None
+                         set()) is None
     promoted = pr.Proof(stopped=True, promoted=True, healthy_s=48 * H)
-    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": promoted}, set(), NOW) is None
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": promoted}, set()) is None
 
 
 def test_a_resumed_set_reaches_stable_again():
     resumed = pr.Proof(stopped=False, healthy_s=48 * H)
-    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": resumed}, set(), NOW) == "2027.01.06"
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": resumed}, set()) == "2027.01.06"
 
 
 def test_a_stopped_complete_older_set_is_still_held_with_a_failure():
@@ -182,9 +182,9 @@ def test_a_stopped_complete_older_set_is_still_held_with_a_failure():
 
 def test_a_failed_set_never_reaches_stable_even_when_complete_or_promoted():
     assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": pr.Proof(failed=True, healthy_s=48 * H)},
-                         set(), NOW) is None
+                         set()) is None
     promoted = pr.Proof(failed=True, promoted=True)
-    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": promoted}, set(), NOW) is None
+    assert pr.target_for("stable", ["2027.01.06"], {"2027.01.06": promoted}, set()) is None
 
 
 def test_the_proof_counts_while_one_alpha_is_healthy_and_another_is_sick():
@@ -205,7 +205,7 @@ def test_the_proof_pauses_when_no_alpha_is_healthy():
 
 def test_an_unknown_channel_is_refused():
     with pytest.raises(ValueError, match="channel"):
-        pr.target_for("beta", ["2027.01.06"], {}, set(), NOW)
+        pr.target_for("beta", ["2027.01.06"], {}, set())
 
 
 def test_a_day_old_installation_no_longer_counts():
@@ -221,3 +221,12 @@ def test_a_split_of_one_package_cannot_divide():
 
 def test_a_split_of_tied_packages_cannot_divide():
     assert pr.split(["libA", "libB"], {"libA": {"libB"}}) == (["libA", "libB"], [])
+
+
+def test_a_stop_pauses_itself_and_the_newer_sets_with_one_of_its_packages():
+    packages = {"2027.01.05": {"libA"}, "2027.01.06": {"libA", "libB"}, "2027.01.07": {"libB", "libC"},
+                "2027.01.08": {"libC"}}
+    proofs = {n: pr.Proof(promoted=True, stopped=n == "2027.01.06") for n in packages}
+    paused = pr.paused(proofs, packages.get)
+    assert paused == {"2027.01.06": "2027.01.06", "2027.01.07": "2027.01.06"}
+    assert pr.target_for("stable", ["2027.01.05", "2027.01.06", "2027.01.07"], proofs, set(paused)) == "2027.01.05"

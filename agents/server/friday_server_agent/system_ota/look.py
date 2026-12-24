@@ -1,0 +1,322 @@
+"""The cycles of the System OTA: look() reads the sources and closes sets, watch() does what happens by time alone
+(spec 2026-12-23 §5, §12, §13.3)."""
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+from datetime import date
+
+from friday_agent_core.system_ota import DAY_S, HELD_S, NO_ANSWER_S, next_number
+
+from ..ota import notify as nt
+from . import packages as pk
+from . import proof as pr
+from . import suspects
+from .rules import HEALTHY
+
+LOG = logging.getLogger("friday_server_agent.system_ota")
+STABLE_RELEASE_URL = "http://deb.debian.org/debian/dists/stable/Release"
+DEBIAN_EVERY_S = 24 * 3600
+ALPHA_AWAY_S = DAY_S                # an alpha that is off this long does not try a group: the updates go on without it
+_OUR_PATH = re.compile(r"file:\S+|(?<![\w:/.-])/[\w.+~-]+/\S*")   # a path of the VM; not a part of an address
+
+
+def _source_names(status: str) -> set[str]:
+    """The source packages of a dpkg status: `Source:` where it differs from the binary name."""
+    names = set()
+    for block in status.split("\n\n"):
+        found = dict(re.findall(r"^(Package|Source): (\S+)", block, re.MULTILINE))
+        if found:
+            names.add(found.get("Source") or found.get("Package"))
+    return names
+
+
+def _depends(stanza: str) -> list[str]:
+    found = re.search(r"^Depends: (.*)$", stanza, re.MULTILINE)
+    return sorted({re.split(r"[ :(]", p.strip())[0] for p in re.split(r"[,|]", found.group(1))}) if found else []
+
+
+def _note(errors: dict[str, str], line: str) -> None:
+    """Keeps one error for each source: the text before the first ': ' names it, and the rest changes with each try."""
+    line = _OUR_PATH.sub("(file)", line)[:200]
+    errors[line.split(": ")[0]] = line
+
+
+class SystemOtaLook:
+    def look(self, full: bool = False) -> None:
+        """Reads the sources of the satellites and closes a set when something changed. Slow; one at a time, and not
+        while an OTA installation or an image build runs. `full` also reads the Debian release again now."""
+        with self._work:
+            if not self._busy(None):
+                self._look(full)
+        self.watch()
+
+    def _look(self, full: bool) -> None:
+        with self.store.lock:
+            seen = {s: dict(d) for s, d in self._seen().items() if d["snapshot_sha"] and not d["stale"]}
+        snaps, errors = {}, {}
+        for sat_id in seen:
+            try:
+                snaps[sat_id], errors[sat_id] = self._snapshot(sat_id), {}
+            except (OSError, ValueError) as err:
+                LOG.warning("System OTA: package list of %s unreadable: %s", sat_id, type(err).__name__)
+        readable = self._refresh(snaps, errors)
+        self._debian(snaps, full)
+        self._close(readable, seen, errors)
+        with self.store.lock:
+            now, known = self._clock(), self.store.data["source_errors"]
+            for sat_id, lines in errors.items():
+                before = known.get(sat_id, {})
+                known[sat_id] = {source: {"since": before.get(source, {}).get("since", now), "text": text}
+                                 for source, text in lines.items()}
+            self._end_holds()
+            self.store.save()
+        self._clean()
+
+    def _refresh(self, snaps, errors) -> dict[str, pk.Snapshot]:
+        """One apt update for each different source setup. Gives the satellites whose sources could be read."""
+        lines: dict[str, list[str]] = {}
+        failed = set()
+        for sat_id, snap in snaps.items():
+            setup = repr((sorted(snap.sources.items()), sorted(snap.keyrings.items())))
+            if setup not in lines:
+                try:
+                    lines[setup] = self.apt.refresh(snap)
+                except (pk.AptError, OSError) as err:
+                    lines[setup] = [str(err) if isinstance(err, pk.AptError) else f"apt: {type(err).__name__}"]
+                    failed.add(setup)
+            for line in lines[setup]:
+                _note(errors[sat_id], line)
+        return {s: snap for s, snap in snaps.items()
+                if repr((sorted(snap.sources.items()), sorted(snap.keyrings.items()))) not in failed}
+
+    def _candidates(self, snaps, devices, errors, left_out: set[str]) -> dict[str, list]:
+        """sat_id -> what apt offers it, without `left_out` and without the versions that failed. A satellite that
+        fails is noted and left out."""
+        out = {}
+        for sat_id, snap in snaps.items():
+            required = list(self._required(devices[sat_id]["board"]))
+            try:
+                found = self.apt.candidates(snap, left_out, required)
+                with self.store.lock:
+                    bad = {c.name for c in found if self._held_back(c.name, c.new)}
+                if bad:
+                    found = self.apt.candidates(snap, left_out | bad, required)
+                    with self.store.lock:
+                        found = [c for c in found if not self._held_back(c.name, c.new)]
+            except (pk.AptError, OSError) as err:
+                _note(errors[sat_id], f"apt: {err}")
+                continue
+            out[sat_id] = found
+        return out
+
+    # ---- closing a set
+
+    def _mark(self) -> str:
+        """What a new set depends on. A report can change it while apt or a download runs."""
+        search = self.store.data["search"] or {}
+        return repr(([search.get(k) for k in ("queue", "group", "set")],
+                     {n: h["version"] for n, h in self.store.data["held"].items()},
+                     [n for n, p in self._proofs().items() if p.failed]))
+
+    def _close(self, snaps, devices, errors) -> None:
+        with self.store.lock:
+            if self._judging():    # its set would close again under a new number
+                return
+            mark, search = self._mark(), self.store.data["search"]
+            numbers, proofs = self.store.numbers(), self._proofs()
+            newest = next((n for n in reversed(numbers) if not proofs[n].failed), None)
+            known = self.store.record(newest)["index"] if newest else {}
+            open_try = bool(search and search["set"])
+            group = set(search["group"] or search["queue"][0]) if search else set()
+            pins = {trying: suspects.pins(search, trying) for trying in (True, False)}
+            now = self._clock()
+            alphas = [s for s, d in self._seen().items() if d["channel"] == "alpha" and d["health"] == HEALTHY
+                      and now - d["last_seen"] <= ALPHA_AWAY_S]
+            if search and alphas and not any(s in devices for s in alphas):
+                return             # its new package list comes with the next status: that is not a missing alpha
+        ready = [s for s in alphas if s in snaps]
+        trying = bool(search and ready)
+        found = self._candidates(snaps, devices, errors, pins[trying])
+        if trying and not any(s in found for s in ready):
+            trying = False
+            found = self._candidates(snaps, devices, errors, pins[trying])
+
+        def union() -> list:      # all of them: freeze joins the sources of one file
+            return [c for cands in found.values() for c in cands]
+
+        new = [c for c in union() if c.new not in known.get(c.name, [])]
+        if trying:
+            if not open_try and not group & {c.name for c in union()}:   # every satellite has this group already
+                with self.store.lock:
+                    if self._mark() == mark:
+                        self._save_search(suspects.passed(search))
+                        self.store.save()
+                self._wake()
+                return
+            self._read_flaws(union(), snaps)
+            severe = {c.name for c in new if self.flaws.classify(c)[1]}
+            if open_try and not severe:
+                return
+            # a try has its group and what cannot wait; what is only new waits for the end of the search
+            wanted = group | severe
+            while more := {n for c in union() if c.name in wanted for n in _depends(c.stanza)} - wanted:
+                wanted |= more
+            waits = {c.name for c in new} - wanted
+            if waits:
+                only = self._candidates(snaps, devices, errors, pins[True] | waits)
+                if open_try or group & {c.name for cands in only.values() for c in cands}:   # else the group needs them
+                    found = only
+            group |= {c.name for c in union() if c.new not in known.get(c.name, [])}
+        elif not new:
+            return
+        record = self._freeze(union(), snaps, errors, numbers) if union() else None
+        if not record:
+            return
+        with self.store.lock:
+            if self._mark() != mark:
+                shutil.rmtree(self.store.set_dir(record["number"]), ignore_errors=True)
+                self._wake()
+                return
+            self.store.write_record(record)
+            self._set_proof(record["number"], severe=record["severe"])
+            if trying:
+                suspects.opened(search, record["number"], group)
+                self._save_search(search)
+            elif open_try:           # the alphas move on to this set: the group has to be tried again
+                suspects.reopen(search)
+            self.store.event(sat_id=None, set=record["number"], result="closed",
+                             trigger="search" if trying else "auto")
+            self.store.save()
+
+    def _read_flaws(self, union, snaps) -> None:
+        self.flaws.refresh({c.source for c in union}.union(*(_source_names(s.status) for s in snaps.values())))
+
+    def _freeze(self, union, snaps, errors, numbers) -> dict | None:
+        """Downloads the files and writes the frozen index. Gives the record of the set, or None."""
+        now = self._clock()
+        number = next_number(date.fromtimestamp(now), numbers)
+        set_dir = self.store.set_dir(number)
+        shutil.rmtree(set_dir, ignore_errors=True)   # left by a restart in the middle
+        try:
+            reasons = dict(pk.freeze(union, self.store.pool, set_dir, self._fetch) or [])
+        except (pk.PoolError, OSError) as err:
+            shutil.rmtree(set_dir, ignore_errors=True)
+            for sat_errors in errors.values():
+                _note(sat_errors, f"download: {err}")
+            return None
+        self._read_flaws(union, snaps)
+        record = {"number": number, "closed_at": now, "severe": False, "severe_items": [], "changes": [], "index": {},
+                  "depends": {},
+                  "blocked": [{"name": n, "reason": _OUR_PATH.sub("(file)", why)}
+                              for n, why in sorted(reasons.items())]}
+        for c in sorted(union, key=lambda c: (c.name, c.new)):
+            versions = record["index"].setdefault(c.name, [])   # dropped ones too: they close no second set
+            if c.new in versions:    # the same change on a second satellite
+                continue
+            versions.append(c.new)
+            if c.name in reasons:
+                continue
+            security, severe, cves = self.flaws.classify(c)
+            if severe:
+                record["severe"] = True
+                record["severe_items"] += cves or [c.name]
+            record["depends"][c.name] = _depends(c.stanza)
+            record["changes"].append({"name": c.name, "old": c.old, "new": c.new, "security": security, "cves": cves})
+        if not record["changes"]:
+            shutil.rmtree(set_dir, ignore_errors=True)
+            return None
+        return record
+
+    # ---- a new Debian, old files
+
+    def _debian(self, snaps, full: bool) -> None:
+        """A new Debian is only told: the change needs a new card."""
+        now = self._clock()
+        with self.store.lock:
+            if not full and now - self.store.data["debian_at"] < DEBIAN_EVERY_S:
+                return
+        installed = set()
+        for snap in snaps.values():
+            text = "\n".join(snap.sources.values())
+            for match in re.finditer(r"(?m)^(?:deb\s.*?debian\.org\S*\s+|Suites:\s*)([a-z]+)", text):
+                installed.add(match.group(1))
+        if not installed:
+            return
+        try:
+            release = self._page(STABLE_RELEASE_URL).decode("utf-8", "replace")
+        except OSError as err:
+            LOG.warning("System OTA: Debian release not read: %s", type(err).__name__)
+            return
+        found = re.search(r"(?m)^Codename: ([a-z]+)$", release)
+        with self.store.lock:
+            self.store.data["debian_at"] = now
+            if not found or found.group(1) in installed | {"stable"}:
+                self.store.data["debian"] = None
+            elif self.store.data["debian"] is None or self.store.data["debian"]["codename"] != found.group(1):
+                self.store.data["debian"] = {"codename": found.group(1), "since": now}
+                self._tell(nt.format_system_new_debian(found.group(1)))
+            self.store.save()
+
+    def _clean(self) -> None:
+        """Keeps the files of what each satellite has, had or is offered (also one that is away), and of the sets from
+        the newest one that stable can have now."""
+        with self.store.lock:
+            numbers, proofs = self.store.numbers(), self._proofs()
+            barred = set(self._paused(proofs)) | set(self.store.data["held_sets"])
+            keep = set()
+            for sat_id, d in self.store.data["devices"].items():
+                keep |= {d["set"], d["previous"], self._target(sat_id, d, numbers), (d["offered"] or {}).get("set")}
+            for n in reversed(numbers):
+                if not proofs[n].failed or n in self._judging():
+                    keep.add(n)
+                    if pr.proven(proofs[n]) and not proofs[n].failed and n not in barred:
+                        break
+        self.store.clean({n for n in keep if n})
+
+    # ---- the short cycle
+
+    def watch(self) -> None:
+        """What happens by time alone, and the Telegram queue. Call every minute."""
+        now = self._clock()
+        with self.store.lock:
+            data = self.store.data
+            for sat_id, d in self._seen().items():
+                reboot = d["reboot"]
+                if reboot and not reboot["told"] and now - d["last_seen"] > NO_ANSWER_S:
+                    reboot["told"] = True
+                    d["broken"] = True
+                    self._tell(nt.format_system_no_answer(reboot["set"], self._name(sat_id)), urgent=True)
+            self._judge_late()
+            for name in sorted(self._held_names()):
+                held = data["held"][name]
+                if not held["told"] and now - held["since"] >= HELD_S:
+                    held["told"] = True
+                    self._tell(nt.format_system_held(name, held["reason"]))
+            self._severe_without_alpha()
+            self.store.save()
+        with self._sending:       # two flushes of one queue would send a message two times
+            with self.store.lock:
+                todo = list(self.store.data["pushes"])
+            left = list(todo)
+            self.notifier.flush(left)
+            with self.store.lock:
+                added = [p for p in self.store.data["pushes"] if not any(p is o for o in todo)]
+                self.store.data["pushes"] = left + added
+                self.store.save()
+
+    def _severe_without_alpha(self) -> None:
+        """One message for each case, not for each set that has it. An alpha satellite ends the cases."""
+        data, seen = self.store.data, self._seen()
+        if pr.alphas(data["devices"], self._clock()):
+            data["told"] = []
+            return
+        proofs = self._proofs()
+        newest = next((n for n in reversed(proofs) if not proofs[n].failed), None)
+        if not newest or pr.proven(proofs[newest]) or not any(self._changes_here(s, newest) for s in seen):
+            return
+        items = self.store.record(newest)["severe_items"]
+        if set(items) - set(data["told"]):
+            data["told"] = sorted({*data["told"], *items})
+            self._tell(nt.format_system_severe_no_alpha(newest))

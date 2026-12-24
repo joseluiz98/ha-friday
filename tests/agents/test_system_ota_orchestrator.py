@@ -134,8 +134,12 @@ class World:
     def __init__(self, tmp):
         self.now, self.sent, self.auto, self.reminder, self.busy = NOON, [], True, None, set()
         self.rooms, self.debian = dict(ROOMS), "trixie"
-        self.apt, self.flaws = Apt(), Flaws()
-        self.store = SystemStore(str(tmp / "state"), str(tmp / "files"), clock=lambda: self.now)
+        self.apt, self.flaws, self.tmp = Apt(), Flaws(), tmp
+        self.start()
+
+    def start(self):
+        """The agent starts, or starts again from what is on disk."""
+        self.store = SystemStore(str(self.tmp / "state"), str(self.tmp / "files"), clock=lambda: self.now)
         run = lambda cmd, **kw: (self.sent.append(cmd[-1]), type("R", (), {"returncode": 0})())[1]
         self.ota = orc.SystemOta(
             self.store, self.apt, self.flaws, nt.Notifier("1", run=run, clock=lambda: self.now, tz=SP),
@@ -172,7 +176,10 @@ class World:
         self.ota.watch()
 
     def held(self):
-        return set(self.store.data["held"])
+        return {n for n, h in self.store.data["held"].items() if not h.get("over")}
+
+    def failed(self, number):
+        return self.store.data["proofs"][number]["failed"]
 
 
 @pytest.fixture
@@ -322,12 +329,6 @@ def test_ota_ready_goes_first(world):
     world.busy = {"sat-alpha"}
     assert alpha.status()["reason"] == "ota"
     world.busy = set()
-    assert alpha.status()["action"] == "install"
-
-
-def test_stopped_ota_does_not_block(world):
-    """`ota_busy` is False for an OTA that is stopped (the wiring decides); the offer then goes out."""
-    alpha, _, _ = pair(world)
     assert alpha.status()["action"] == "install"
 
 
@@ -822,9 +823,10 @@ def test_view_has_the_agreed_keys(world):
     view = world.ota.view()
     assert set(view) == {"targets", "sets", "history", "audit", "notices"}
     assert set(view["targets"][0]) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held",
-                                       "can_go_back"}
+                                       "can_go_back", "health", "reason", "blocked"}
     assert view["targets"][0]["proof"] == {"done_s": 0, "total_s": 48 * HOUR}
-    assert set(view["sets"][0]) == {"number", "closed_at", "state", "severe", "changes", "waiting", "blocked", "held"}
+    assert set(view["sets"][0]) == {"number", "closed_at", "state", "severe", "changes", "waiting", "blocked", "held",
+                                    "stopped_by"}
     assert view["sets"][0]["changes"] == [{"name": "tool", "old": "1.0", "new": "2.0", "security": True, "cves": []}]
     assert set(view["audit"]["sat-alpha"]) == {"undeclared", "by_hand", "missing"}
     assert set(view["history"][0]) == {"at", "sat_id", "set", "part", "result", "stage", "error", "trigger"}

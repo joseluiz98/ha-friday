@@ -89,8 +89,15 @@ def format_system_held(items: str, reason: str) -> str:
     return f"F.R.I.D.A.Y.: {items} está retido há 14 dias nas atualizações do sistema. Motivo: {reason}."
 
 
-def format_system_gave_up(items: str) -> str:
-    return f"F.R.I.D.A.Y.: depois de 6 tentativas, {items} ficou retido nas atualizações do sistema."
+def format_system_gave_up(items: str, room: str | None = None) -> str:
+    where = f" em {room}" if room else ""
+    return f"F.R.I.D.A.Y.: depois de 6 tentativas, {items} ficou retido{where} nas atualizações do sistema."
+
+
+def format_system_stays(number: str, room: str, error: str) -> str:
+    """The owner asked for the way back, and the satellite could not start it."""
+    return (f"F.R.I.D.A.Y.: {room} não conseguiu voltar atrás da atualização do sistema {number} ({error}) e "
+            "continua com ela.")
 
 
 def format_system_new_debian(codename: str) -> str:

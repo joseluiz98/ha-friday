@@ -4,35 +4,53 @@ from __future__ import annotations
 
 import json
 
-from friday_agent_core.system_ota import HELD_S, NO_SAFE_MOMENT_S, PROOF_S, PROOF_SEVERE_S, number_key
+from friday_agent_core.system_ota import DAY_S, HELD_S, NO_SAFE_MOMENT_S, PROOF_S, PROOF_SEVERE_S, number_key
 
 from .. import satellite_names
 from . import proof as pr
+from . import suspects
+from .look import _OUR_PATH
 
 SOURCE_ERROR_AFTER_S = 24 * 3600    # a source that fails this long is shown
 STATES = ("error", "held", "no_alpha", "waiting", "in_proof", "current")   # worst first
+SEARCH_STUCK_S = 3 * DAY_S          # a search for the guilty package that does not move
 REFUSED_TOLD = 3                    # this many refusals in a row are a notice
 
 
 class SystemOtaView:
     def _state(self, sat_id: str, d: dict, numbers: list[str]) -> str:
+        """The first of STATES that applies. A change that this satellite still lacks is never `current`."""
         data, proofs = self.store.data, self._proofs()
         if d["broken"]:
             return "error"
-        if d["held_sets"] or d["blocked"] or data["held"]:
+        ahead = [n for n in numbers if (not d["set"] or number_key(n) > number_key(d["set"]))
+                 and self._changes_here(sat_id, n)]
+        target = self._target(sat_id, d, numbers)
+        newest = ahead[-1] if ahead else None
+        barred = set(data["held_sets"]) | {n for n, p in proofs.items() if p.stopped}
+        if d["channel"] == "stable":
+            barred |= set(self._paused(proofs))
+        if d["held_sets"] or d["blocked"] or newest in barred or any(
+                self._lacks(sat_id, n, data["held"][n]["version"]) for n in self._held_names()):
             return "held"
-        newer = [n for n in numbers if not proofs[n].failed and n not in data["held_sets"]
-                 and (not d["set"] or number_key(n) > number_key(d["set"]))]
-        target = self._target(d, numbers)
-        unproven = bool(newer) and target != newer[-1]
-        if d["channel"] == "stable" and unproven and not pr.alphas(data["devices"], self._clock()):
+        judging = self._judging()
+        if newest and d["channel"] == "stable" and target != newest and not proofs[newest].failed \
+                and not pr.alphas(data["devices"], self._clock()):
             return "no_alpha"
         if target or d["go_back"]:
             return "waiting"
-        proof = proofs.get(d["set"])
-        if unproven or (d["channel"] == "alpha" and proof and not (pr.complete(proof) or proof.promoted)):
+        if newest and proofs[newest].failed and newest not in judging:
+            return "held"        # its packages are suspects, or wait for the next look
+        if newest or self._proving(sat_id, d, proofs):
             return "in_proof"
         return "current"
+
+    def _proving(self, sat_id: str, d: dict, proofs: dict) -> str | None:
+        """The newest set that this alpha proves now."""
+        if d["channel"] != "alpha":
+            return None
+        return next((n for n in reversed(proofs) if not proofs[n].failed and not pr.proven(proofs[n])
+                     and (d["set"] == n or not self._changes_here(sat_id, n))), None)
 
     def overall(self) -> str:
         with self.store.lock:
@@ -49,9 +67,9 @@ class SystemOtaView:
 
         seen = self._seen()
         for sat_id, lines in data["source_errors"].items():
-            for line, since in lines.items():
-                if sat_id in seen and now - since >= SOURCE_ERROR_AFTER_S:
-                    add("source_error", sat_id, line, since)
+            for error in lines.values():
+                if sat_id in seen and now - error["since"] >= SOURCE_ERROR_AFTER_S:
+                    add("source_error", sat_id, error["text"], error["since"])
         if data["debian"]:
             add("new_debian", None, data["debian"]["codename"], data["debian"]["since"])
         for sat_id, d in seen.items():
@@ -64,41 +82,49 @@ class SystemOtaView:
                     o["installed_count"] for s, o in data["devices"].items()
                     if s != sat_id and (o["model"], o["board"]) == model):
                 add("first_of_model", sat_id, " / ".join(m for m in model if m), None)
-        for name, held in data["held"].items():
+        for name in sorted(self._held_names()):
+            held = data["held"][name]
             if now - held["since"] >= HELD_S:
                 add("held_14_days", None, name, held["since"])
+        search = data["search"]
+        if search and now - search["since"] >= SEARCH_STUCK_S:
+            add("search_stuck", None, ", ".join(sorted(suspects.names(search))), search["since"])
         return out
 
     def view(self) -> dict:
         with self.store.lock:
             data, numbers, proofs = self.store.data, self.store.numbers(), self._proofs()
+            paused, held = self._paused(proofs), self._held_names()
             targets, audit = [], {}
             for sat_id, d in sorted(self._seen().items()):
                 state = self._state(sat_id, d, numbers)
-                shown = d["set"] if d["channel"] == "alpha" else next(
-                    (n for n in reversed(numbers) if not proofs[n].failed), None)
+                shown = self._proving(sat_id, d, proofs) if d["channel"] == "alpha" else next(
+                    (n for n in reversed(numbers) if not proofs[n].failed and self._changes_here(sat_id, n)), None)
                 proof = proofs.get(shown)
-                running = state in ("in_proof", "no_alpha") and proof and not (pr.complete(proof) or proof.promoted)
+                running = state in ("in_proof", "no_alpha") and proof and not pr.proven(proof)
+                stops = {paused[n] for n in paused if d["channel"] == "stable" and self._changes_here(sat_id, n)}
                 targets.append({
                     "sat_id": sat_id, "name": satellite_names.name_by_user(sat_id) or sat_id,
                     "room": self._room(sat_id), "channel": d["channel"], "set": d["set"], "state": state,
                     "proof": {"done_s": int(proof.healthy_s),
                               "total_s": PROOF_SEVERE_S if proof.severe else PROOF_S} if running else None,
-                    "held": sorted(set(d["held_sets"]) | self._held_names()),
-                    "can_go_back": self._can_go_back(d)})
+                    "held": sorted(set(d["held_sets"]) | held | stops),
+                    "can_go_back": self._can_go_back(d), "health": d["health"], "reason": d["reason"],
+                    "blocked": _OUR_PATH.sub("(file)", d["blocked"]) if d["blocked"] else None})
                 if d["audit"]:
                     audit[sat_id] = d["audit"]
             sets = []
             for n in reversed(numbers[-10:]):
                 record, proof = self.store.record(n), proofs[n]
-                state = ("failed" if proof.failed else "stopped" if proof.stopped else "held"
-                         if n in data["held_sets"] else "stable" if pr.complete(proof) or proof.promoted
+                state = ("failed" if proof.failed else "stopped" if n in paused else "held"
+                         if n in data["held_sets"] else "stable" if pr.proven(proof)
                          else "in_proof" if proof.started_at else "waiting")
                 sets.append({
                     "number": n, "closed_at": record["closed_at"], "state": state, "severe": record["severe"],
                     "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
-                    "held": [{"name": c["name"], **data["held"][c["name"]]} for c in record["changes"]
-                             if c["name"] in data["held"]]})
+                    "stopped_by": paused.get(n),
+                    "held": [{"name": name, **{k: data["held"][name][k] for k in ("version", "since", "reason")}}
+                             for name in sorted(self._names_of(n) & held)]})
             history = [{k: e.get(k) for k in ("at", "sat_id", "set", "part", "result", "stage", "error", "trigger")}
                        for e in reversed(self.store.events())]
             return json.loads(json.dumps({"targets": targets, "sets": sets, "history": history, "audit": audit,

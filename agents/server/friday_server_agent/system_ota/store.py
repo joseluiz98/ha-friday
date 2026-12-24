@@ -19,6 +19,7 @@ from ..ota.store import _write_json
 ROOT = "/srv/friday/state/system-ota"
 FILES = "/var/lib/friday-system-ota"
 EVENTS_SHOWN = 200
+EVENTS_READ = 256 * 1024            # the end of the file, enough for that many lines
 LOG = logging.getLogger("friday_server_agent.system_ota")
 
 
@@ -32,6 +33,8 @@ class SystemStore:
         self.root, self.files, self._clock = root, files, clock
         self.pool = os.path.join(files, "pool")
         self.lock = threading.RLock()
+        self._numbers: list[str] | None = None
+        self._records: dict[str, dict] = {}   # a record never changes; do not change what record() gives
         self.data = self._load()
 
     def _load(self) -> dict:
@@ -40,10 +43,16 @@ class SystemStore:
         try:
             with open(path, encoding="utf-8") as f:
                 raw = json.load(f)
-            data.update({k: v for k, v in raw.items() if k in data})
+            for key, empty in _empty().items():
+                value = raw.get(key, empty)
+                if value is not None and not isinstance(value, dict if empty is None else type(empty)) \
+                        and key != "debian_at":
+                    raise ValueError(key)
+                data[key] = value if value is not None else empty
         except FileNotFoundError:
             pass
         except (OSError, ValueError, AttributeError):   # keep the bad file for a person; start clean
+            data = _empty()
             backup = f"{path}.corrupt-{int(self._clock())}"
             try:
                 os.replace(path, backup)
@@ -59,19 +68,24 @@ class SystemStore:
     # - set records -
 
     def numbers(self) -> list[str]:
-        """The numbers of all sets, oldest first."""
-        try:
-            names = os.listdir(os.path.join(self.root, "sets"))
-        except FileNotFoundError:
-            return []
-        return sorted((n[:-5] for n in names if n.endswith(".json")), key=number_key)
+        """The numbers of all sets, oldest first. Only this class adds one, so the folder is read once."""
+        if self._numbers is None:
+            try:
+                names = os.listdir(os.path.join(self.root, "sets"))
+            except FileNotFoundError:
+                names = []
+            self._numbers = sorted((n[:-5] for n in names if n.endswith(".json")), key=number_key)
+        return list(self._numbers)
 
     def record(self, number: str) -> dict:
-        with open(os.path.join(self.root, "sets", f"{number}.json"), encoding="utf-8") as f:
-            return json.load(f)
+        if number not in self._records:
+            with open(os.path.join(self.root, "sets", f"{number}.json"), encoding="utf-8") as f:
+                self._records[number] = json.load(f)
+        return self._records[number]
 
     def write_record(self, record: dict) -> None:
         _write_json(os.path.join(self.root, "sets", f"{record['number']}.json"), record)
+        self._numbers = None
 
     # - events -
 
@@ -85,10 +99,13 @@ class SystemStore:
             LOG.warning("System OTA event log failed: %s", type(err).__name__)
 
     def events(self) -> list[dict]:
-        """The newest events, oldest first."""
+        """The newest events, oldest first. The file grows for ever: only its end is read."""
         try:
-            with open(os.path.join(self.root, "events.ndjson"), encoding="utf-8") as f:
-                lines = f.readlines()[-EVENTS_SHOWN:]
+            with open(os.path.join(self.root, "events.ndjson"), "rb") as f:
+                start = max(0, f.seek(0, os.SEEK_END) - EVENTS_READ)
+                f.seek(start)
+                lines = f.read().decode("utf-8", "replace").split("\n")
+            lines = [line for line in lines[1 if start else 0:] if line][-EVENTS_SHOWN:]   # the first one is cut
         except OSError:
             return []
         out = []
