@@ -99,7 +99,8 @@ The stream has the chime of the gateway. The installer of the gateway takes it f
 | No start within 4 s of the ready answer | The satellite plays its own file. |
 | The stream stops before its end | The satellite goes back to rest. It does not repeat. |
 | The player does not report the end | After chime, speech and 5 s more, the satellite stops the player for 5 s and goes back to rest. |
-| A second announcement for two or more players, while a stream plays | The gateway answers `na_fila` at once. It sends the second one after the first ends. After 5 minutes from the request, it expires. |
+| A second announcement for two or more players, while a stream plays | The gateway answers `na_fila` at once. It sends the second one 1 s after the first ends. After 5 minutes from the request, it expires. |
+| The same announcement arrives again after it ended, or was cut, silenced or expired | The satellite does not play it again and does not keep its file. It answers `na_fila`, or `calado` for a silenced one. |
 | A satellite answers ready after the start | It waits 4 s and plays its own file. |
 | A satellite answers after the 18 s | A first send that still runs keeps its mark. A later retry has no mark, and the satellite plays at once. |
 | A satellite has no player (older program, or a player that does not run) | It gets the request without the mark and plays its own file at once. |
@@ -114,8 +115,12 @@ The stream has the chime of the gateway. The installer of the gateway takes it f
 - The gateway gets the pairing token from the local port of the satellite, with the password of that satellite.
 - The token ties the player to its satellite. The gateway does not use the name of a player for this.
 - The gateway does not pair a player that no satellite reports.
+- A first pairing can fail: no token, no answer or a malformed token. While the player stays connected, the gateway tries again.
+- The first wait is 15 s. Each wait doubles, up to 10 minutes.
+- After a request for tokens that matches no player, the next request waits 10 s. Otherwise the minimum is 2 s.
 - The token is never in a log.
 - The gateway keeps its identity and its pairings in a private folder of its state.
+- If one of these files is not readable, the gateway keeps it as `<name>.bad`. It starts without it and pairs again.
 - If the player stops, the program starts it again. The wait grows from 1 s to 60 s. The program continues to work.
 - The release package of the satellite carries the player. An older release has none, and the satellite plays its own file.
 - If the announcement server does not start, the voice starts all the same. Announcements then use own files.
@@ -128,8 +133,11 @@ The stream has the chime of the gateway. The installer of the gateway takes it f
 |---|---|
 | Gateway, start of a stream | 8 s. |
 | Gateway, one stream in turn | Length of chime and speech, plus 5 s. Then the next announcement does not wait. |
+| Gateway, pause between two streams | 1 s. The satellite is in the announcement until its player reports the end. |
 | Satellite, wait for the start | 4 s. |
 | Satellite, wait for the end | Length of its chime and speech, plus 5 s. |
+| Satellite, player stopped for an own file | Length of its chime and speech, plus 1 s. |
+| Satellite, memory of ended announcements | The last 20. |
 | Satellite, wait in the queue | 5 minutes from the request. |
 
 ## 7. Logs
@@ -164,8 +172,11 @@ The stream has the chime of the gateway. The installer of the gateway takes it f
 **Done.** The code works as follows in these cases.
 
 - A satellite that was busy plays alone, not in step with the others.
-- After a cut, a satellite takes no part in a stream for 5 s. After an own file, for the length of the file plus 5 s.
+- After a cut, a satellite takes no part in a stream for 5 s. After an own file, for the length of the file plus 1 s.
   With two satellites, an announcement in that time uses own files and is not in step.
+- For 3 to 7 s after a gateway restart, there is no stream. An announcement in that time uses own files.
+- A message for one room does not wait for the queue of announcements for the house.
+- A very long new text can use most of the 18 s for its speech. A slow satellite then starts alone.
 - The music of a ready satellite can go down about 2 s before the chime, when another satellite answers slowly.
 - With two or more satellites online, the announcement continues while the house selects the satellite. The satellite waits up to 0.3 s.
 - The last 0.3 s in the sound card can play after a cut. This value is from the spec and is not measured.

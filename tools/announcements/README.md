@@ -17,6 +17,8 @@ It does not prove that a person hears the two rooms in sync. It does not run the
 
 ## How to run
 
+Do not run it during a conversation.
+
     FRIDAY_TEST_VM=user@vm SATELLITES="user@satellite-a user@satellite-b" tools/announcements/silent_check.sh
 
 You need:

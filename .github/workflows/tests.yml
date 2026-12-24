@@ -62,7 +62,7 @@ jobs:
         with:
           python-version: "3.13"
       # tests that need pipecat or the production brain workspace skip here and run on the VM (scripts/test-all.sh)
-      - run: pip install numpy loguru aiohttp fastapi "aiosendspin[server]==14.0.0"
+      - run: pip install numpy loguru aiohttp fastapi "aiosendspin[server]==14.0.0" cpace==0.1.0 mashumaro==3.23 noiseprotocol==0.3.1 zeroconf==0.154.1
       - run: cd voice_gateway && python -m unittest -q
 
   sweep:
