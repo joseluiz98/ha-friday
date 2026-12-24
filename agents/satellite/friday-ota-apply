@@ -493,9 +493,9 @@ def recover(detached=False):
     st = read_state()
     if st.get("state") != "activating":
         return 0
-    if run(["systemctl", "is-active", "-q", UNIT]).returncode == 0:
-        return 0  # the activation is still running
-    if not detached:
+    if not detached:  # only here: the detached process runs inside UNIT, so the unit is always active for it
+        if run(["systemctl", "is-active", "-q", UNIT]).returncode == 0:
+            return 0  # the activation is still running
         return _detach(["recover"])
     st = read_state()
     if st.get("state") != "activating":

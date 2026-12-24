@@ -66,7 +66,9 @@ def env(tmp_path):
     fake.mkdir()
     log = tmp_path / "calls.log"
     for name, body in {
-        "systemctl": f'echo "systemctl $*" >> {log}; case "$*" in *friday-ota-activate*) exit 3 ;; esac; '
+        # like systemd: the activation unit is active for the process that runs inside it
+        "systemctl": f'echo "systemctl $*" >> {log}; case "$*" in *friday-ota-activate*) '
+                     '[ -n "$FRIDAY_OTA_DETACHED" ] && exit 0; exit 3 ;; esac; '
                      f'case "$*" in restart*) [ -f {tmp_path}/drop_snapshots ] && '
                      f'rm -rf {tmp_path}/root/var/lib/friday/ota/system-backup ;; esac; exit 0',
         "udevadm": f'echo "udevadm $*" >> {log}; exit 0',
@@ -304,6 +306,22 @@ def test_recover_rolls_back_an_activation_cut_by_a_reboot(env):
     s = state(env)
     assert (s["state"], s["stage"]) == ("rolled_back", "interrupted") and current(env) == "releases/v0.1.0"
     assert helper(env, "recover", detached=True).returncode == 0 and state(env)["state"] == "rolled_back"
+
+
+def test_recover_from_the_agent_start_does_the_work_in_its_own_unit(env):
+    installed_current(env)
+    staged(env, "v0.2.0")
+    os.remove(env["root"] / "opt/friday/current")
+    os.symlink("releases/v0.2.0", env["root"] / "opt/friday/current")
+    (env["root"] / "var/lib/friday/ota.json").write_text(json.dumps(
+        {"tag": "v0.2.0", "previous": "v0.1.0", "state": "activating", "at": 1}))
+    assert helper(env, "recover").returncode == 0  # not detached: as the agent calls it
+    for _ in range(100):
+        if state(env)["state"] != "activating":
+            break
+        time.sleep(0.1)
+    assert (state(env)["state"], state(env)["stage"]) == ("rolled_back", "interrupted")
+    assert current(env) == "releases/v0.1.0"
 
 
 def test_rollback_writes_the_state_before_restarting(env):
