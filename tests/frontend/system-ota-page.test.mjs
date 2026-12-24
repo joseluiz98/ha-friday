@@ -281,3 +281,11 @@ test("a second request is drawn under the title with its own button", async () =
   // Promote under another title is not repeated in the set either
   assert.equal(promotes(await page({ ...none, targets: [target({ state: "error" }), second({ state: "no_alpha" })] })), 1);
 });
+
+test("a satellite without an answer is on the page with the time", async () => {
+  const p = await page(view({ targets: [target({ away: true, last_seen: NOW }), second()] }), { language: "en" });
+  assert.match(p.text(), /System OTA\s+Oficina gives no answer/);
+  assert.match(p.text(), /Oficina No answer/);
+  assert.match(p.text(), /No answer since Jan 08/);
+  assert.doesNotMatch(p.text(), /Everything is up to date|Nothing waits for you/);
+});

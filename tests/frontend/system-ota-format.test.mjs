@@ -223,31 +223,35 @@ const NOTICES = {
 const QUIET_TONE = { held: "held", waiting: "proof", in_proof: "proof", current: "ok" };
 const either = (a, b) => (a === true || b === true ? true : a === null || b === null ? null : false);
 
-function expected(state, reason, kind) {
-  const own = WAITS[reason][state];
+function expected(state, reason, kind, away) {
+  // no answer: its health and voice are old news, and nobody can tell whether a person must do something
+  const own = away && !(WAITS[reason][state] === true && !["unhealthy", "voice_off"].includes(reason) || ["error", "no_alpha"].includes(state))
+    ? null : WAITS[reason][state];
   const waits = either(own, NOTICES[kind]);
   let tone = state === "error" ? "error" : waits === true ? "you" : QUIET_TONE[state];
+  if (away && waits !== true) return { waits, tone: "idle" };
   if (waits !== true && ["owner", "fault"].includes(reason) && state !== "current") tone = "proof";   // it goes back
   if (tone === "ok" && (kind === "source_error" || waits === null)) tone = "idle";
   return { waits, tone };
 }
 
-test("the table: state x reason x notice -> tone and whether something waits, alone and beside a healthy satellite", () => {
+test("the table: state x reason x notice x away -> tone and whether something waits, alone and beside a healthy satellite", () => {
   let n = 0;
-  for (const state of STATES) for (const reason of Object.keys(WAITS)) for (const kind of Object.keys(NOTICES)) {
-    const one = target({ state, reason: reason === "null" ? null : reason });
+  for (const state of STATES) for (const reason of Object.keys(WAITS)) for (const kind of Object.keys(NOTICES)) for (const away of [undefined, false, true]) {
+    const one = target({ state, reason: reason === "null" ? null : reason, ...(away === undefined ? {} : { away, last_seen: NOW }) });
     const ok = second();
     const notices = kind === "none" ? [] : [notice(kind)];
     for (const targets of [[one], [one, ok], [ok, one]]) for (const [language, t] of BOTH) {
-      const v = verdict(view({ targets, notices }), t);
-      const label = `${state} / ${reason} / ${kind} / ${targets.length} / ${language}`;
-      assert.deepEqual({ waits: v.waits, tone: v.tone }, expected(state, reason, kind), label);
+      const v = verdict(view({ targets, notices }), t, language);
+      const label = `${state} / ${reason} / ${kind} / ${away} / ${targets.length} / ${language}`;
+      assert.deepEqual({ waits: v.waits, tone: v.tone }, expected(state, reason, kind, away), label);
+      if (away) assert.notEqual(v.title, t("verdict.current"), label);
       assert.equal(v.body.includes(t("nothing_waits")), v.waits === false, label);
       readable(`${v.title} ${v.body} ${v.more.map((m) => m.title + m.body).join(" ")}`, label);
       n += 1;
     }
   }
-  assert.equal(n, STATES.length * Object.keys(WAITS).length * Object.keys(NOTICES).length * 6);
+  assert.equal(n, STATES.length * Object.keys(WAITS).length * Object.keys(NOTICES).length * 6 * 3);
 });
 
 test("the reasons and notices of the table are the ones of the server", () => {
@@ -335,4 +339,40 @@ test("the row of a satellite agrees with the top", () => {
   assert.deepEqual([row({ state: "waiting", reason: "voice_off" }).word, row({ state: "waiting", reason: "voice_off" }).tone], ["Voz desligada", "you"]);
   const broken = row({ state: "error", health: "program not answering", reason: "unhealthy" });
   assert.deepEqual(broken.lines.map((l) => l.text), ["Sem resposta do programa do satélite."]);
+});
+
+test("a satellite that gives no answer: since when, at the top and in its row", () => {
+  const when = dateText(NOW, "pt-BR");
+  for (const over of [{ state: "current" }, { state: "waiting", reason: null }, { state: "waiting", reason: "daily_limit" },
+    { state: "in_proof", health: "no network" }, { state: "waiting", reason: "voice_off", health: "voice_off" }]) {
+    const s = target({ ...over, away: true, last_seen: NOW });
+    const v = verdict(view({ targets: [second(), s] }), PT, "pt-BR");
+    assert.equal(v.title, "Oficina não responde");
+    assert.ok(v.body.includes(when));
+    assert.match(v.body, /quando voltar/);
+    assert.match(v.body, /Confira se/);
+    const row = satelliteText(s, view(), PT, "pt-BR");
+    assert.equal(row.word, "Não responde");
+    assert.deepEqual(row.lines.map((l) => l.text), [`Sem resposta desde ${when}.`]);
+  }
+});
+
+test("no answer: a worse thing keeps the title, and what the owner asked is still told", () => {
+  const broken = target({ state: "error", away: true, last_seen: NOW });
+  const v = verdict(view({ targets: [broken] }), PT, "pt-BR");
+  assert.equal(v.tone, "error");
+  assert.equal(satelliteText(broken, view(), PT, "pt-BR").word, "Precisa de você");
+  const stop = verdict({ ...stopped(), targets: [target({ away: true, last_seen: NOW })] }, PT, "pt-BR");
+  assert.equal(stop.title, "A promoção está parada");
+  assert.ok(stop.more.some((m) => m.title === "Oficina não responde"));
+  const back = target({ state: "waiting", reason: "owner", away: true, last_seen: NOW });
+  const text = JSON.stringify([verdict(view({ targets: [back] }), PT, "pt-BR"), satelliteText(back, view(), PT, "pt-BR")]);
+  assert.match(text, /conjunto anterior quando voltar a responder/);
+  assert.doesNotMatch(text, /assim que ninguém/);
+});
+
+test("no answer without a time has no hole in its sentence", () => {
+  const s = target({ away: true });
+  readable(verdict(view({ targets: [s] }), EN, "en").body, "away");
+  assert.deepEqual(satelliteText(s, view(), EN, "en").lines.map((l) => l.text), ["No answer."]);
 });

@@ -315,7 +315,7 @@ class FridaySystemOta extends HTMLElement {
 
   _satelliteHtml(s) {
     const t = this._t;
-    const { tone, word, lines } = satelliteText(s, this._view, t);
+    const { tone, word, lines } = satelliteText(s, this._view, t, this._hass?.language);
     const place = placeOf(s.sat_id, this._view, t);
     const device = s.name && s.name !== place && s.name !== s.sat_id ? `${s.name}, ` : "";
     return `<li class="row" data-tone="${tone}">${mark(tone, 24)}<div><div class="head"><h3>${esc(place)}</h3><span class="state">${esc(word)}</span></div>
@@ -397,7 +397,7 @@ class FridaySystemOta extends HTMLElement {
   _bodyHtml() {
     const t = this._t;
     if (!this._view) return this._error ? this._verdictHtml() : `<p class="small" style="padding: 28px 0" role="status">${esc(t("loading"))}</p>`;
-    const v = verdict(this._view, t);
+    const v = verdict(this._view, t, this._hass?.language);
     const sats = list(this._view.targets);
     const satellites = sats.length ? `<section><h2>${esc(t("satellites"))}</h2><ul class="sheet">${sats.map((s) => this._satelliteHtml(s)).join("")}</ul></section>` : "";
     const left = this._noticesHtml() + satellites;

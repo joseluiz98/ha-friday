@@ -21,6 +21,9 @@ export const TEXTS = {
     "verdict.delayed": "An update is waiting", "verdict.installing": "An update is being installed",
     "verdict.back": "{place} is about to go back", "verdict.back.body": "It returns to its previous set as soon as nobody is talking to it.",
     "verdict.back.body_voice": "It returns to its previous set when you switch its voice on.",
+    "verdict.back.body_away": "It returns to its previous set when it answers again.",
+    "verdict.away_sat": "{place} gives no answer",
+    "verdict.away_sat.body": "{since} It gets the updates when it is back. Check that it is on.",
     "verdict.sick": "{place} is not working well", "verdict.sick.body": "{fault} Nothing is installed on it until that is solved.",
     "verdict.voice_off": "The voice of {place} is switched off", "verdict.voice_off.body": "Its updates wait until you switch it on.",
     "verdict.auto_off": "An update waits for you",
@@ -45,7 +48,7 @@ export const TEXTS = {
     satellites: "Satellites", "channel.alpha": "alpha: gets updates first", "channel.stable": "stable: gets updates after the proof",
     "channel.other": "unknown channel", has_set: "Has set {set}", has_no_set: "No set installed yet", some_satellite: "A satellite",
     held_here: "Held: {items}", set_name: "set {set}",
-    "state.current": "Up to date", "state.in_proof": "In proof", "state.waits_proof": "Waits for the proof", "state.waiting": "About to change", "state.back": "About to go back", "state.sick": "Not working well", "state.voice_off": "Voice off", "state.no_alpha": "Waits for you",
+    "state.current": "Up to date", "state.in_proof": "In proof", "state.waits_proof": "Waits for the proof", "state.waiting": "About to change", "state.back": "About to go back", "state.sick": "Not working well", "state.voice_off": "Voice off", "state.away": "No answer", "state.no_alpha": "Waits for you",
     "state.held": "Held", "state.stopped": "Promotion stopped", "state.error": "Needs you", "state.other": "Unknown state",
 
     "reason.up_to_date": "It has everything it needs.", "reason.not_asked": "It has not asked for this update yet. It asks the server every few minutes.", "reason.none": "Installs by itself after 30 minutes without use.",
@@ -59,6 +62,8 @@ export const TEXTS = {
     "reason.unhealthy": "It is not working well now, so nothing is installed.",
     "reason.changed": "The server is choosing the update again.", "reason.reminder": "It waits for a reminder or alarm of the next hour.",
     "reason.owner": "You told it to go back. It does so as soon as nobody is talking to it.",
+    no_answer: "No answer.", no_answer_since: "No answer since {when}.",
+    "reason.back_away": "It goes back to its previous set when it answers again.",
     "reason.back_voice": "It goes back to its previous set when you switch its voice on.",
     "reason.fault": "It had a fault with this set, and goes back by itself.", "reason.other": "The server gave a reason that this page does not know.",
 
@@ -165,6 +170,9 @@ export const TEXTS = {
     "verdict.delayed": "Uma atualização está esperando", "verdict.installing": "Uma atualização está sendo instalada",
     "verdict.back": "{place} vai voltar atrás", "verdict.back.body": "O satélite volta ao conjunto anterior assim que ninguém estiver falando com ele.",
     "verdict.back.body_voice": "O satélite volta ao conjunto anterior quando você ligar a voz dele.",
+    "verdict.back.body_away": "O satélite volta ao conjunto anterior quando voltar a responder.",
+    "verdict.away_sat": "{place} não responde",
+    "verdict.away_sat.body": "{since} As atualizações chegam quando voltar. Confira se o satélite está ligado.",
     "verdict.sick": "{place} não está funcionando bem", "verdict.sick.body": "{fault} Nada é instalado nesse satélite até isso se resolver.",
     "verdict.voice_off": "{place} está com a voz desligada", "verdict.voice_off.body": "As atualizações desse satélite esperam você ligar a voz.",
     "verdict.auto_off": "Uma atualização espera por você",
@@ -189,7 +197,7 @@ export const TEXTS = {
     satellites: "Satélites", "channel.alpha": "alpha: recebe primeiro", "channel.stable": "stable: recebe depois da prova",
     "channel.other": "canal desconhecido", has_set: "Tem o conjunto {set}", has_no_set: "Nenhum conjunto instalado ainda", some_satellite: "Um satélite",
     held_here: "Retido: {items}", set_name: "conjunto {set}",
-    "state.current": "Em dia", "state.in_proof": "Em prova", "state.waits_proof": "Espera a prova", "state.waiting": "Vai mudar", "state.back": "Vai voltar", "state.sick": "Com problema", "state.voice_off": "Voz desligada", "state.no_alpha": "Espera por você",
+    "state.current": "Em dia", "state.in_proof": "Em prova", "state.waits_proof": "Espera a prova", "state.waiting": "Vai mudar", "state.back": "Vai voltar", "state.sick": "Com problema", "state.voice_off": "Voz desligada", "state.away": "Não responde", "state.no_alpha": "Espera por você",
     "state.held": "Retido", "state.stopped": "Promoção parada", "state.error": "Precisa de você", "state.other": "Estado desconhecido",
 
     "reason.up_to_date": "Tem tudo de que precisa.", "reason.not_asked": "Ainda não perguntou por esta atualização. Ele consulta o servidor a cada poucos minutos.", "reason.none": "Instala sozinho depois de 30 minutos sem uso.",
@@ -203,6 +211,8 @@ export const TEXTS = {
     "reason.unhealthy": "Ele não está funcionando bem agora, então nada é instalado.",
     "reason.changed": "O servidor está escolhendo a atualização de novo.", "reason.reminder": "Espera passar um lembrete ou alarme da próxima hora.",
     "reason.owner": "Você mandou voltar. Ele volta assim que ninguém estiver falando com ele.",
+    no_answer: "Sem resposta.", no_answer_since: "Sem resposta desde {when}.",
+    "reason.back_away": "Volta ao conjunto anterior quando voltar a responder.",
     "reason.back_voice": "Volta ao conjunto anterior quando você ligar a voz dele.",
     "reason.fault": "Teve um problema com este conjunto e volta atrás sozinho.", "reason.other": "O servidor deu um motivo que esta página não conhece.",
 
@@ -391,18 +401,25 @@ export function changesSummary(changes, t) {
 // `reason` is what the server answered last, or why the satellite goes back. When nothing is left to install it is old.
 const pending = (target) => target.state !== "current";
 const goesBack = (target) => pending(target) && target.state !== "error" && ["owner", "fault"].includes(target.reason);
-const voiceOff = (target) => pending(target) && target.state !== "error" && (target.health === "voice_off" || target.reason === "voice_off");
+// The server tells when a satellite gives no answer (an older server does not). Its health and voice are old news then.
+const away = (target) => target.away === true;
+const voiceOff = (target) => pending(target) && !away(target) && target.state !== "error" && (target.health === "voice_off" || target.reason === "voice_off");
 
 // It does not work well, and only a person can change that: a way back can cure it, and `error` has its own text.
 const badHealth = (target) => Boolean(target.health) && !["ok", "voice_off"].includes(target.health);
-const sick = (target) => target.state !== "error" && !goesBack(target)
+const sick = (target) => target.state !== "error" && !away(target) && !goesBack(target)
   && (badHealth(target) || pending(target) && target.reason === "unhealthy");
+const awayText = (target, t, language) => {
+  const when = dateText(target.last_seen, language);
+  return when ? t("no_answer_since", { when }) : t("no_answer");
+};
 const sickText = (target, t) => (badHealth(target) ? healthText(target.health, t) : t("health.other"));
 
 // The server says "held" also for a satellite that only waits for the owner's stop, and "in_proof" also for one that
 // only waits for the proof of another.
 export function stateOf(target, view) {
   const stops = stoppedBy(view);
+  if (away(target) && target.state !== "error") return "away";
   if (goesBack(target)) return "back";
   if (target.state === "current" && sick(target)) return "sick";
   if (target.state === "waiting" && voiceOff(target)) return "voice_off";
@@ -414,7 +431,8 @@ export function stateOf(target, view) {
 // Why a satellite does not have the update yet; "" = there is nothing to say.
 function whyText(target, t) {
   const { state, reason } = target;
-  if (goesBack(target)) return t(voiceOff(target) ? "reason.back_voice" : `reason.${reason}`);
+  if (goesBack(target)) return t(away(target) ? "reason.back_away" : voiceOff(target) ? "reason.back_voice" : `reason.${reason}`);
+  if (away(target)) return "";
   if (voiceOff(target)) return t("reason.voice_off");
   if (sick(target) || !pending(target) || state === "error") return "";
   if (state === "waiting" && reason === "up_to_date") return t("reason.not_asked");   // the answer is older than the set
@@ -426,10 +444,11 @@ const TONES = { current: "ok", in_proof: "proof", waits_proof: "proof", waiting:
   held: "held", stopped: "stopped", error: "error" };
 
 // One satellite in the list: {tone, word, lines: [{text, strong}]}.
-export function satelliteText(target, view, t) {
+export function satelliteText(target, view, t, language) {
   const state = stateOf(target, view);
   const lines = [];
-  if (badHealth(target) || sick(target)) lines.push({ text: sickText(target, t), strong: true });
+  if (away(target)) lines.push({ text: awayText(target, t, language), strong: true });
+  else if (badHealth(target) || sick(target)) lines.push({ text: sickText(target, t), strong: true });
   if (target.blocked) lines.push({ text: blockedText(target.blocked, t) });
   if (!target.blocked || goesBack(target)) lines.push({ text: whyText(target, t) });
   if (list(target.held).length) lines.push({ text: heldText(target.held, t) });
@@ -493,6 +512,7 @@ function unsure(view) {
     || targets.some((s) => !STATES.includes(s.state)
       || pending(s) && s.reason && !known(`reason.${s.reason}`)
       || s.state === "waiting" && s.reason === "up_to_date"          // with automatic updates off it needs the button
+      || away(s)                                                     // nobody knows how it is
       || voiceOff(s)                                                 // one that has a request does not come here
       // "held" hides a newer set that nobody proves
       || s.state === "held" && !targets.some((a) => a.channel === "alpha") && newerOpen(s));
@@ -500,7 +520,11 @@ function unsure(view) {
 
 const backs = (view, t) => list(view?.targets).filter(goesBack).map((s) => ({
   tone: "proof", title: t("verdict.back", { place: placeOf(s.sat_id, view, t) }),
-  body: t(voiceOff(s) ? "verdict.back.body_voice" : "verdict.back.body"), action: null }));
+  body: t(away(s) ? "verdict.back.body_away" : voiceOff(s) ? "verdict.back.body_voice" : "verdict.back.body"), action: null }));
+
+const silent = (view, t, language) => list(view?.targets).filter((s) => away(s) && s.state !== "error").map((s) => ({
+  tone: "idle", title: t("verdict.away_sat", { place: placeOf(s.sat_id, view, t) }),
+  body: t("verdict.away_sat.body", { since: awayText(s, t, language) }), action: null }));
 
 function situation(view, t) {
   const targets = list(view?.targets);
@@ -527,9 +551,9 @@ function situation(view, t) {
 
 // {tone, title, body, action, proof, more, waits}. `more` = the blocks under the title. `waits` = something waits for the
 // person: true, false, or null when the page cannot tell. Only false lets it say "nothing waits for you".
-export function verdict(view, t) {
+export function verdict(view, t, language) {
   const asked = requests(view, t);
-  const going = backs(view, t);
+  const going = [...silent(view, t, language), ...backs(view, t)];
   const notices = list(view?.notices).filter((n) => NEEDS_YOU.includes(n.kind)).length;
   const [top, ...more] = [...asked, ...going, ...(asked.length || going.length ? [] : [situation(view, t)])];
   const waits = asked.length || notices ? true : unsure(view) ? null : false;
