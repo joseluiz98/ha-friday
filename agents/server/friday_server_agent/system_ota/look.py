@@ -382,14 +382,14 @@ class SystemOtaLook:
         with self.store.lock:
             data = self.store.data
             for sat_id, d in self._seen().items():
-                reboot = d["reboot"]
-                if reboot and not reboot["told"] and now - max(d["last_seen"], self._started) > NO_ANSWER_S:
+                silence = d["silence"]
+                if silence and not silence["told"] and now - max(d["last_seen"], self._started) > NO_ANSWER_S:
                     # nobody could answer a server that was off
                     if not d["go_back"]:     # a way back has its own verdict
-                        self._broke(sat_id, d, reboot["set"], reboot["kind"], "no answer")
-                    reboot["told"] = True
-                    d["broken"] = reboot["set"]
-                    self._tell(nt.format_system_no_answer(reboot["set"], self._name(sat_id)), urgent=True)
+                        self._broke(sat_id, d, silence["set"], silence["kind"], "no answer")
+                    silence["told"] = True
+                    d["broken"] = silence["set"]
+                    self._tell(nt.format_system_no_answer(silence["set"], self._name(sat_id)), urgent=True)
             self._judge_late()
             self._end_cannot_repack()
             for name, held in sorted(self._holds().items()):

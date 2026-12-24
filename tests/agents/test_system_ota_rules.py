@@ -4,6 +4,7 @@ Same world as test_system_ota_orchestrator.py: real store, rules, freeze and Not
 import http.client
 import os
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,7 +26,7 @@ def fault(world, sat, text="no network"):
     """A fault that lasts long enough for the way back; gives the offer."""
     sat.health = text
     sat.status()
-    world.now += 10 * 60
+    world.stay(10 * 60, sat)
     return sat.status()
 
 
@@ -1191,7 +1192,7 @@ def test_a_lost_report_of_a_way_back_does_not_hide_the_next_failure(world):
     fault(world, alpha)
     alpha.installed, alpha.set = dict(before), None
     alpha.status()                                     # its report never comes
-    world.now += 10 * 60
+    world.stay(10 * 60, alpha)
     alpha.status()                                     # still ill: the set is free again
     alpha.health = "ok"
     assert alpha.status()["set"] == number
@@ -1611,3 +1612,107 @@ def test_a_satellite_that_stays_silent_after_a_start_of_the_server_is_told(world
     world.now += 16 * 60
     world.ota.watch()
     assert world.failed(number) and len(texts(world, "não respondeu")) == 1
+
+
+# ---- final review, 24/12
+
+@pytest.mark.parametrize("reboot", [False, True])
+def test_silence_in_any_installation_is_told_and_keeps_the_set_from_stable(world, reboot):
+    world.apt.reboot = reboot
+    alpha, stable, number = pair(world)
+    other = world.sat("sat-other", "alpha")
+    other.apply(other.status())
+    alpha.status()
+    alpha.installing = True
+    alpha.status()
+    world.now += 16 * 60
+    world.ota.watch()
+    assert len(texts(world, "não respondeu")) == 1 and world.failed(number)
+    prove(world, other, stable, hours=8 * 24)
+    assert stable.status()["action"] == "none"
+
+
+def test_silence_in_a_way_back_names_the_set_that_it_leaves(world):
+    alpha, _, number = pair(world)
+    alpha.apply(alpha.status())
+    world.newer(libthing1="2.0")
+    newer = world.close()
+    world.busy = {"sat-alpha"}                         # the newer set is not offered
+    alpha.status()
+    world.busy = set()
+    world.ota.action("go_back", number, "sat-alpha")
+    assert alpha.status()["action"] == "go_back"
+    alpha.installing = True
+    alpha.status()
+    world.now += 16 * 60
+    world.ota.watch()
+    assert len(texts(world, number + ".")) == 1 and newer != number
+
+
+def test_a_satellite_that_was_off_had_no_fault_meanwhile(world):
+    alpha, _, _ = pair(world)
+    alpha.apply(alpha.status())
+    alpha.health = "no wake word loaded"
+    alpha.status()
+    world.now += 3 * HOUR                              # off
+    assert alpha.status()["action"] == "none"          # it starts, and is not ready yet
+    world.pass_time(9 * 60, alpha)
+    assert alpha.status()["action"] == "none"
+    world.pass_time(61, alpha)
+    assert alpha.status()["action"] == "go_back"
+
+
+def test_a_satellite_that_was_off_after_the_way_back_frees_no_set(world):
+    alpha, _, number = pair(world)
+    before = dict(alpha.installed)
+    alpha.apply(alpha.status())
+    assert fault(world, alpha)["action"] == "go_back"
+    alpha.go_back(before, None)
+    alpha.status()
+    world.now += 3 * HOUR
+    alpha.status()
+    assert world.store.data["devices"]["sat-alpha"]["go_back"]
+    alpha.health = "ok"
+    alpha.status()
+    assert world.failed(number) and world.held() == {"tool"}
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_a_bootstrap_does_not_use_up_the_press(world, auto):
+    world.auto = auto
+    alpha = world.sat(installed={"tool": "1.0", "libthing1": "1.0"})
+    world.newer(tool="2.0")
+    world.close()
+    offer = alpha.status(install_requested=True)
+    assert offer["kind"] == "bootstrap" and offer["manual"] is True
+    normal = alpha.apply(offer)
+    assert (normal["action"], normal["kind"], normal["manual"]) == ("install", "set", True)
+    alpha.apply(normal)
+    world.newer(libthing1="2.0")
+    world.close()
+    assert alpha.status()["manual"] is False
+
+
+def test_the_first_package_list_asks_for_a_look(world):
+    wakes = []
+    world.ota._wake = lambda: wakes.append(world.store.data["devices"]["sat-alpha"]["snapshot_sha"])
+    alpha = world.sat()
+    assert len(wakes) == 1 and wakes[0]                # the look can use the list now
+    alpha.installed["tool"] = "1.1"
+    alpha.status()
+    assert len(wakes) == 1
+
+
+def test_a_disk_that_is_almost_full_closes_no_set(world, monkeypatch):
+    alpha = world.sat()
+    world.newer(tool="2.0")
+    monkeypatch.setattr(pk.shutil, "disk_usage", lambda path: SimpleNamespace(free=pk.FREE_MIN))
+    assert world.close() is None and world.store.numbers() == []
+    pool = world.store.pool
+    assert not os.path.isdir(pool) or not os.listdir(pool)     # nothing was downloaded
+    world.now += 25 * HOUR
+    alpha.status()
+    assert world.close() is None
+    assert "3 GB" in notices(world, "source_error")[0]["detail"]
+    monkeypatch.undo()
+    assert world.close()

@@ -39,7 +39,8 @@ _NEW_DEVICE = {
     "channel": "stable", "set": None, "previous": None, "can_back": False, "board": None, "model": None,
     "health": HEALTHY, "installing": False, "last_seen": 0, "sha": None, "snapshot_sha": None, "unbound": False,
     "stale": False, "has_repack": True, "audit": None, "history": [], "installed_count": 0, "held_sets": [],
-    "offered": None, "earlier": [], "no_change": None, "go_back": None, "fault_since": None, "reboot": None,
+    "offered": None, "earlier": [], "no_change": None, "go_back": None, "fault_since": None,
+    "silence": None,          # what it installs or goes back from: with no answer for too long, the owner is told
     "broken": None, "blocked": None, "reason": None, "waiting_since": None, "install_requested": False,
     "pressed": False, "refused": 0, "refused_at": 0, "refused_why": "", "report_ids": [], "boot_id": None,
     "offer_open": False,      # an installation was offered, and its result is not known yet

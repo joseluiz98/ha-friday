@@ -933,3 +933,12 @@ def test_extra_records_wait_in_the_plan_while_an_official_source_fails(tmp_path,
 
     assert "addon" not in names(box.plan(snap, set_dir, set(), []).install)
     assert "tool" in names(box.plan(snap, set_dir, set(), []).install)
+
+
+def test_one_official_source_on_http_and_https_is_one_source(web, make_deb, keys, box):
+    web.publish(DEBIAN, keys["vm"], [make_deb("tool", "2.0")])
+    snap = snapshot(installed(("tool", "1.0")), sources={
+        "a.sources": deb822(DEBIAN), "b.list": f"deb {DEBIAN.replace('http:', 'https:')} stable main\n"})
+
+    assert box.refresh(snap) == []
+    assert names(box.candidates(snap, set())) == {"tool": ("1.0", "2.0")}

@@ -40,6 +40,7 @@ PACKED_MAX = 4 * 1024 * 1024
 OPEN_MAX = 16 * 1024 * 1024
 SOURCES_MAX = 32              # each source is one apt run
 APT_TIMEOUT_S = 900
+FREE_MIN = 3 * 1024 ** 3      # stays free on the disk of the VM, which can also hold her container
 STALE_BOX_S = 7 * 24 * 3600   # the lists and keys that no satellite has any more are removed
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -341,7 +342,9 @@ class AptBox:
                         errors.append(f"{label}: no key for this source")
                         continue
                     key = self._key_file(data)
-                same = seen.get((uri.rstrip("/"), suite))
+                # apt names its list files without http or https: two of them would hide each other
+                place = (uri.rstrip("/").split("://")[1] if family else uri.rstrip("/"), suite)
+                same = seen.get(place)
                 if same:   # one source in two lines; apt refuses the whole list when the keys differ
                     if same["key"] != key:
                         errors.append(f"{label}: a second key for the same source")
@@ -353,7 +356,7 @@ class AptBox:
                     lost = lost or bool(family)
                     continue
                 source = {"uri": uri, "suite": suite, "components": list(components), "key": key}
-                seen[uri.rstrip("/"), suite] = source
+                seen[place] = source
                 sources.append(source)
         sources.sort(key=lambda source: not _official(source["uri"]))
         return sources, errors, lost
@@ -753,6 +756,10 @@ def freeze(candidates: list[Candidate], pool_dir: str, set_dir: str, fetch) -> l
     files: dict[str, list[Candidate]] = {}
     for c in candidates:
         files.setdefault(c.sha256, []).append(c)
+    missing = sum(same[0].size for sha256, same in files.items()
+                  if not os.path.isfile(os.path.join(pool_dir, f"{sha256}.deb")))
+    if shutil.disk_usage(pool_dir).free - missing < FREE_MIN:
+        raise PoolError("less than 3 GB would stay free on the disk of the VM")
     index, dropped = [], []
     for sha256, same in files.items():
         same.sort(key=lambda c: not _official(c.url))

@@ -17,7 +17,7 @@ import threading
 import time
 
 from friday_agent_core import third_party
-from friday_agent_core.system_ota import REMINDER_GUARD_S, number_key, parse_report, parse_status
+from friday_agent_core.system_ota import PROOF_GAP_S, REMINDER_GUARD_S, number_key, parse_report, parse_status
 
 from ..ota import notify as nt
 from . import packages as pk
@@ -84,17 +84,24 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         sat_id = s["sat_id"]
         with self.store.lock:
             d = self._device(sat_id)
+            if now - d["last_seen"] > PROOF_GAP_S:   # nobody knows how it was meanwhile: a fault counts from now again
+                d["fault_since"] = None
+                if d["go_back"] and d["go_back"]["done_at"]:
+                    d["go_back"]["done_at"] = now
             self._moved(d, s["set"])
             d.update({k: s[k] for k in ("channel", "board", "model", "health", "installing")}, last_seen=now,
                      sha=s["packages_sha256"], boot_id=s["booted_at_boot_id"])
             if d["unbound"]:
+                first = not d["snapshot_sha"]
                 d.update(snapshot_sha=s["packages_sha256"], unbound=False)
+                if first:                      # the next look can be 6 h away
+                    self._wake()
             d["stale"] = d["snapshot_sha"] != s["packages_sha256"]
-            offered = d["offered"]
-            if s["installing"] and offered and offered["reboot"]:
-                d["reboot"] = {"set": offered["set"], "kind": offered["kind"], "told": False}
+            running = {"set": d["go_back"]["set"], "kind": "set"} if d["go_back"] else d["offered"]
+            if s["installing"] and running:
+                d["silence"] = {"set": running["set"], "kind": running["kind"], "told": False}
             elif not s["installing"]:
-                d["reboot"] = None
+                d["silence"] = None
                 if s["health"] == HEALTHY:
                     d["broken"] = None
             if s["install_requested"] and not d["pressed"]:   # the satellite repeats a press until it has an effect
@@ -287,7 +294,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             if back["why"] != "fault":
                 back["error"] = error
             return               # it ends by time (_judge_late), not by a count: what refuses it can pass
-        d.update(reboot=None, stale=True)
+        d.update(silence=None, stale=True)
         if result == "went_back":
             d["late_back"] = None
             self._is_back(d)     # the next status says if the fault is gone
@@ -301,7 +308,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         now, offered = self._clock(), self._offered(d, number)
         if result in ("went_back", "failed"):
             self._broke(sat_id, d, number, kind, error)
-        d.update(reboot=None, stale=True, offer_open=False)
+        d.update(silence=None, stale=True, offer_open=False)
         if result == "refused":     # nothing changed there: no proof, search or failure; the request stays
             found = _CANNOT_REPACK.fullmatch(error)
             if found and kind == "set" and self._note_cannot_repack(sat_id, found.group(1), offered):
@@ -310,7 +317,9 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             return
         if offered:
             offered["done"] = True
-        d.update(refused=0, install_requested=False, waiting_since=None)
+        # a bootstrap only brings a tool: the press was for the set that comes after it
+        pressed = d["install_requested"] and kind == "bootstrap" and result == "installed"
+        d.update(refused=0, install_requested=pressed, waiting_since=None)
         if kind == "set":
             d["history"] = (d["history"] + [now])[-HISTORY_KEPT:]
         if result == "installed":

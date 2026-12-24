@@ -167,12 +167,16 @@ class World:
         new = [n for n in self.store.numbers() if n not in before]
         return new[0] if new else None
 
-    def pass_time(self, seconds, *sats):
+    def stay(self, seconds, *sats):
+        """Time passes and the satellites report: a longer silence is not time of a fault or of a proof."""
         end = self.now + seconds
         while self.now < end:
             self.now = min(end, self.now + STEP)
             for sat in sats:
                 sat.status()
+
+    def pass_time(self, seconds, *sats):
+        self.stay(seconds, *sats)
         self.ota.watch()
 
     def held(self):
@@ -545,7 +549,7 @@ def test_fault_of_10_min_in_the_proof_goes_back(world):
     alpha.apply(alpha.status())
     alpha.health = "wake words"
     alpha.status()
-    world.now += 9 * 60
+    world.stay(9 * 60, alpha)
     assert alpha.status()["action"] == "none"
     world.now += 61
     offer = alpha.status()
@@ -565,11 +569,11 @@ def test_fault_that_stays_after_going_back_frees_the_set(world):
     alpha.apply(alpha.status())
     alpha.health = "no network card"
     alpha.status()
-    world.now += 10 * 60
+    world.stay(10 * 60, alpha)
     assert alpha.status()["action"] == "go_back"
     alpha.go_back(before, None)
     alpha.status()
-    world.now += 10 * 60
+    world.stay(10 * 60, alpha)
     assert alpha.status()["reason"] == "unhealthy"
     assert not world.store.data["proofs"][number]["failed"] and world.held() == set() and world.sent == []
     alpha.health = "ok"
