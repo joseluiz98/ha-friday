@@ -198,7 +198,8 @@ class TestFetchPlayers(unittest.IsolatedAsyncioTestCase):
                 return {"sat-0d1e2f": "192.0.2.9", "sat-1a2b3c": "192.0.2.10"}.get(sid)
 
         fetch = compiled("fetch_announce_players", asyncio=asyncio, aiohttp=fake_http(answers, calls),
-                         DepsAnuncio=Deps, REGISTRO_SATELITES=types.SimpleNamespace(current=lambda: SATS))
+                         DepsAnuncio=Deps, REGISTRO_SATELITES=types.SimpleNamespace(current=lambda: SATS),
+                         ANNOUNCE_PLAYER_LIMIT_S=10.0)
         self.assertEqual(await fetch(), {"sat-0a1b2c": "SP:test-a", "sat-0d1e2f": "SP:test-b"})
         self.assertEqual({(u, h["Authorization"]) for u, h, _ in calls},
                          {(url("192.0.2.15"), "Bearer " + "a" * 43), (url("192.0.2.16"), "Bearer " + "b" * 43),
@@ -219,8 +220,28 @@ class TestFetchPlayers(unittest.IsolatedAsyncioTestCase):
                 await everybody.wait()
 
         fetch = compiled("fetch_announce_players", asyncio=asyncio, aiohttp=fake_http({}, []), DepsAnuncio=Deps,
-                         REGISTRO_SATELITES=types.SimpleNamespace(current=lambda: SATS))
+                         REGISTRO_SATELITES=types.SimpleNamespace(current=lambda: SATS), ANNOUNCE_PLAYER_LIMIT_S=10.0)
         self.assertEqual(await asyncio.wait_for(fetch(), 0.5), {})
+
+    async def test_a_hanging_satellite_does_not_lose_the_answers_of_the_others(self):
+        answers = {"http://192.0.2.16:8700/announce_player": (200, {"token": "SP:test-b"})}
+
+        class Deps:
+            def __init__(self, sats):
+                self.satelites = sats
+
+            async def ip_wifi(self, sid):
+                await asyncio.Event().wait()  # Home Assistant does not answer
+
+        two = {sid: SATS[sid] for sid in ("sat-0a1b2c", "sat-0d1e2f")}
+        fetch = compiled("fetch_announce_players", asyncio=asyncio, aiohttp=fake_http(answers, []), DepsAnuncio=Deps,
+                         REGISTRO_SATELITES=types.SimpleNamespace(current=lambda: two), ANNOUNCE_PLAYER_LIMIT_S=0.05)
+        self.assertEqual(await asyncio.wait_for(fetch(), 0.5), {"sat-0d1e2f": "SP:test-b"})
+
+    def test_the_limit_of_one_satellite_is_under_the_limit_of_the_fetch(self):
+        node = next(n for n in tree().body if isinstance(n, ast.Assign)
+                    and getattr(n.targets[0], "id", None) == "ANNOUNCE_PLAYER_LIMIT_S")
+        self.assertEqual(ast.literal_eval(node.value), 10.0)
 
 
 class TestSend(unittest.IsolatedAsyncioTestCase):

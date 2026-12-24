@@ -578,6 +578,7 @@ _tarefas_timer_voz: set = set()  # referência forte: uma tarefa solta pode ser 
 ANNOUNCE_STREAM_DIR = "/srv/friday/state/announce-stream"
 ANNOUNCE_CHIME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announce_chime.wav")
 ANNOUNCE_STREAM = None  # announce_stream.AnnounceStream while the server runs
+ANNOUNCE_PLAYER_LIMIT_S = 10.0  # per satellite: the stream gives up on the whole fetch after 15 s
 
 
 @functools.cache
@@ -617,7 +618,13 @@ async def fetch_announce_players() -> dict:
                 continue
         return sid, None
 
-    answers = await asyncio.gather(*(ask(sid, sat) for sid, sat in deps.satelites.items()))
+    async def limited(sid, sat):
+        try:
+            return await asyncio.wait_for(ask(sid, sat), ANNOUNCE_PLAYER_LIMIT_S)
+        except TimeoutError:
+            return sid, None
+
+    answers = await asyncio.gather(*(limited(sid, sat) for sid, sat in deps.satelites.items()))
     return {sid: token for sid, token in answers if token}
 
 

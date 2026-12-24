@@ -497,6 +497,20 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
                     await playing
         self.assertIsNone(self.stream._done)
 
+    async def test_a_group_stop_that_hangs_does_not_keep_done_open(self):
+        await self.join(A)
+        playback = await self.stream.play([A], bytes(BYTES_PER_S // 10))
+        group = self.stream._group
+
+        async def hang():
+            await asyncio.Event().wait()
+
+        with mock.patch.object(announce_stream, "STOP_TIMEOUT_S", 0.1), mock.patch.object(group, "stop", hang):
+            async with asyncio.timeout(3):
+                await playback.done
+        self.assertEqual(len(self.errors.records), 1)
+        self.errors.records.clear()
+
     async def test_close_in_the_middle_of_a_playback_ends_it(self):
         await self.join(A)
         playback = await self.stream.play([A], bytes(10 * BYTES_PER_S))

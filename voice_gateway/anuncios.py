@@ -29,6 +29,8 @@ CACHE_VERSAO = "v2"  # v1 entries hold WAV headers played as audio (click/hiss);
 RESPOSTAS_DA_PI = ("vou_tocar", "na_fila", "calado", "expirado")
 JANELA_INICIO_S = 1.5  # depois do primeiro "pronto", quanto o stream ainda espera pelos outros
 PRONTO_VALE_S = 3.0  # o satélite espera o stream por 4 s: um "pronto" mais velho não entra
+ESPERA_PRONTO_S = 4.0  # depois disto o satélite desiste do stream e toca o arquivo dele
+MARGEM_LARGADA_S = 0.1  # quando a largada sai no fim do orçamento, a resposta ainda a registra
 ORDEM_MAX_S = 300.0  # quem esperou a vez mais que isto, contado do pedido, expira
 LARGADA_MAX_S = 8.0  # um play() preso não pode segurar a vez para sempre
 FOLGA_FIM_S = 5.0  # a vez dura no máximo a campainha, a fala e esta folga, mesmo que `done` não termine
@@ -318,7 +320,19 @@ async def _tocar_em_sincronia(deps, tarefas: dict, prontos: dict, algum_pronto: 
         with wave.open(io.BytesIO(wav), "rb") as w:
             pcm = campainha + w.readframes(w.getnframes())
         tocando = await asyncio.wait_for(deps.stream.play(ids, pcm), getattr(deps, "largada_max_s", LARGADA_MAX_S))
-        largada.set_result({"satellites": tocando.satellites, "start_delay_ms": tocando.start_delay_ms})
+        agora = deps.agora()
+        atrasados = [sid for sid in tocando.satellites if agora - prontos[sid] > ESPERA_PRONTO_S]
+        a_tempo = [sid for sid in tocando.satellites if sid not in atrasados]
+        if not a_tempo:  # todos já tocam o arquivo: ninguém ouve o stream
+            largada.set_result({"reason": "late"})
+            await asyncio.sleep(0)  # `done` cancelado antes de começar não encerraria o stream
+            tocando.done.cancel()
+            await asyncio.wait([tocando.done], timeout=getattr(deps, "folga_fim_s", FOLGA_FIM_S))
+            return
+        sync = {"satellites": a_tempo, "start_delay_ms": tocando.start_delay_ms}
+        if atrasados:
+            sync["late"] = atrasados
+        largada.set_result(sync)
         limite = len(pcm) / BYTES_POR_SEGUNDO + getattr(deps, "folga_fim_s", FOLGA_FIM_S)
         try:
             await asyncio.wait_for(asyncio.shield(tocando.done), limite)  # cancelar `done` cortaria o som
@@ -372,7 +386,15 @@ async def _primeira_rodada(deps, ids: list[str], anuncio_id: str, wav: bytes, t0
             _em_segundo_plano(_reenviar(deps, sid, anuncio_id, wav, t0, None if r is None else tarefa))
         else:
             resultado[sid] = _resposta_valida(r)
-    return resultado, await asyncio.shield(largada) if largada else {"reason": motivo}
+    if largada is None:
+        return resultado, {"reason": motivo}
+    # Um play() lento não segura a resposta além do orçamento: o campo sai depois, numa linha própria.
+    await asyncio.wait([largada], timeout=max(0.0, prazo - time.monotonic()) + MARGEM_LARGADA_S)
+    if largada.done():
+        return resultado, largada.result()
+    largada.add_done_callback(
+        lambda f: deps.registrar({"tipo": "anuncio_sync", "id": anuncio_id, "sync": f.result()}))
+    return resultado, {"reason": "pending"}
 
 
 async def _esperar_a_vez(deps, ids: list[str], anuncio_id: str, wav: bytes, t0: float) -> None:
@@ -396,7 +418,7 @@ async def _esperar_a_vez(deps, ids: list[str], anuncio_id: str, wav: bytes, t0: 
         if resposta != "reenviando":  # esses o _reenviar registra
             deps.registrar({"tipo": "anuncio_final", "id": anuncio_id, "satelite": sid, "resposta": resposta,
                             "fim_em": round(deps.agora(), 1)})
-    if sync:
+    if sync and sync != {"reason": "pending"}:  # a pendente sai do próprio _primeira_rodada
         deps.registrar({"tipo": "anuncio_sync", "id": anuncio_id, "sync": sync})
 
 

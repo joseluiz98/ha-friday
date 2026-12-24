@@ -30,6 +30,7 @@ CONNECT_TIMEOUT_S = 5.0
 PAIRING_TIMEOUT_S = 20.0
 FIRST_COMMIT_TIMEOUT_S = 5.0
 CLOSE_TIMEOUT_S = 2.0
+STOP_TIMEOUT_S = 5.0  # `done` ends after the group stops, and the next announcement waits for `done`
 FETCH_INTERVAL_S = 2.0  # any device in the network can connect, and a fetch asks every satellite
 FETCH_TIMEOUT_S = 15.0
 
@@ -324,6 +325,7 @@ class AnnounceStream:
             elif self._group is group:
                 return  # a newer playback took this group over
             try:
-                await group.stop()
+                async with asyncio.timeout(STOP_TIMEOUT_S):
+                    await group.stop()
             except Exception:
                 log.exception("announcement stream did not stop cleanly")

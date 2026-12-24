@@ -657,6 +657,77 @@ class TestStream(SyncBase):
         self.assertEqual([line["resposta"] for line in self.lines("anuncio_final")], ["vou_tocar"])
 
 
+class TestLateStart(SyncBase):
+    """play() that returns after the satellites stopped waiting (4 s after `pronto`)."""
+
+    def slow_play(self, seconds):
+        self.stopped = []
+
+        async def play(sids, pcm):
+            self.stream.plays.append((list(sids), pcm))
+            self.deps.agora_ += seconds
+
+            async def sound():
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    self.stopped.append(True)
+
+            done = asyncio.create_task(sound())
+            self.stream.dones.append(done)
+            return types.SimpleNamespace(satellites=list(sids), start_delay_ms=40, done=done)
+
+        self.stream.play = play
+
+    async def test_late_for_everybody_is_recorded_and_frees_the_turn(self):
+        self.assertEqual(an.ESPERA_PRONTO_S, 4.0)
+        self.slow_play(4.5)
+        await self.request()
+        self.assertEqual(self.sync_field(), {"reason": "late"})
+        await until(lambda: not an._ordem.locked(), limit=0.5)
+        self.assertEqual(self.stopped, [True])  # nobody hears it: the stream is stopped, not left running
+
+    async def test_late_for_one_keeps_the_turn_for_the_others(self):
+        self.deps.janela_s = 1.0
+        gate = self.gate(IP_B)
+        self.slow_play(2.0)
+        task = asyncio.create_task(self.request())
+        await until(lambda: len(self.deps.syncs) == 2)
+        await asyncio.sleep(0.02)
+        self.deps.agora_ += 2.5  # the first one is 2.5 s old when the second answers
+        gate.set()
+        await task
+        self.assertEqual(self.sync_field(), {"satellites": [B], "start_delay_ms": 40, "late": [A]})
+        self.assertTrue(an._ordem.locked())
+        self.stream.dones[0].cancel()
+        await an.aguardar_pendentes()
+        self.assertFalse(an._ordem.locked())
+
+
+class TestAnswerBudget(SyncBase):
+    async def test_the_answer_does_not_wait_for_a_slow_play(self):
+        self.deps.primeira_rodada_s = 0.1
+        go = asyncio.Event()
+        play = self.stream.play
+
+        async def slow(sids, pcm):
+            await go.wait()
+            return await play(sids, pcm)
+
+        self.stream.play = slow
+        t0 = time.monotonic()
+        r = await asyncio.wait_for(self.request(), 1.0)
+        self.assertLess(time.monotonic() - t0, 0.6)
+        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "vou_tocar"})
+        self.assertEqual(self.sync_field(), {"reason": "pending"})
+        self.assertTrue(an._ordem.locked())
+        go.set()
+        await an.aguardar_pendentes()
+        self.assertEqual([(line["id"], line["sync"]) for line in self.lines("anuncio_sync")],
+                         [(r["id"], {"satellites": [A, B], "start_delay_ms": 40})])
+        self.assertFalse(an._ordem.locked())
+
+
 class TestOrder(SyncBase):
     def setUp(self):
         super().setUp()
@@ -732,6 +803,55 @@ class TestOrder(SyncBase):
 
     async def test_turn_limit_is_chime_plus_speech_plus_5_s(self):
         self.assertEqual(an.FOLGA_FIM_S, 5.0)
+        self.deps.chime = bytes(int(0.4 * an.BYTES_POR_SEGUNDO))
+        self.deps.folga_fim_s = 0.05
+        starts, play = [], self.stream.play
+
+        async def timed(sids, pcm):
+            starts.append((time.monotonic(), len(pcm) / an.BYTES_POR_SEGUNDO))
+            return await play(sids, pcm)
+
+        self.stream.play = timed
+        with self.assertLogs(level="WARNING"):
+            await self.request("one")
+            await self.request("two")
+            await until(lambda: len(starts) == 2, limit=2.0)
+            for done in self.stream.dones:
+                done.set_result(None)
+            await an.aguardar_pendentes()
+        length = starts[0][1]
+        self.assertGreater(length, 0.4)
+        self.assertGreaterEqual(starts[1][0] - starts[0][0], length + 0.05 - 0.01)
+        self.assertLess(starts[1][0] - starts[0][0], length + 0.5)
+
+    async def test_two_waiting_announcements_keep_their_order(self):
+        ids = [(await self.request("one"))["id"], (await self.request("two"))["id"],
+               (await self.request("three"))["id"]]
+        for number in range(3):
+            await until(lambda: len(self.stream.dones) == number + 1)
+            await asyncio.sleep(0.02)
+            self.assertEqual(len(self.stream.plays), number + 1)  # one at a time
+            self.stream.dones[number].set_result(None)
+        await an.aguardar_pendentes()
+        self.assertEqual(list(dict.fromkeys(anuncio_id for _, anuncio_id, _ in self.deps.enviados)), ids)
+        self.assertEqual([line["id"] for line in self.lines("anuncio_sync")], ids[1:])
+
+    async def test_cancelled_request_keeps_the_turn_and_the_stream(self):
+        gates = [self.gate(IP_A), self.gate(IP_B)]
+        request = asyncio.create_task(self.request())
+        await until(lambda: len(self.deps.syncs) == 2)
+        request.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await request
+        self.assertTrue(an._ordem.locked())
+        for gate in gates:
+            gate.set()
+        await until(lambda: self.stream.plays)
+        self.assertEqual(self.stream.plays[0][0], [A, B])
+        self.assertTrue(an._ordem.locked())  # until the sound ends
+        await self.finish_first()
+        self.assertFalse(an._ordem.locked())
+        self.assertEqual(an._na_ordem, 0)
 
     async def test_cancelled_holder_and_waiter_release_the_turn(self):
         await self.request("one")
