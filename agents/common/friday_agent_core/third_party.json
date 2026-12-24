@@ -607,6 +607,28 @@
       "stage": 2
     },
     {
+      "name": "uv",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/uv/",
+      "mode": "ota",
+      "test": "tests/agents/test_system_ota_pypi.py in CI (another version, requirements_test.lock)",
+      "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "packaging",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/packaging/",
+      "mode": "auto",
+      "test": "tests/agents/test_system_ota_pypi.py in CI (another version, requirements_test.lock)",
+      "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
+      "board": null,
+      "stage": 2
+    },
+    {
       "name": "openclaw",
       "target": "server",
       "kind": "npm",

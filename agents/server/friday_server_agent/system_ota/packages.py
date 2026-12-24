@@ -95,6 +95,7 @@ class Candidate:
     new_source: str = ""
     old_source: str = ""   # "" when the satellite does not have it
     feed: str = ""         # the sources that hold exactly this file, as written in a set (X-Friday-Source)
+    filename: str = ""     # the name of a wheel: pip reads what it is from it
 
 
 @dataclass

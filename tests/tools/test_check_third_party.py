@@ -97,6 +97,14 @@ class CheckTests(unittest.TestCase):
         declared = [item("satellite/program/vendor/v.onnx", "file", stage=2, mode="notice")]
         self.assertEqual(self.repo({}, items=declared, vault=vault).check(), [])
 
+    def test_an_exception_without_a_reason_fails_the_check(self):
+        rules = {"schema": 1, "overrides": [{"requirement": "gone ; sys_platform == 'never'", "reason": ""}],
+                 "source_only": [{"name": "oldlib"}]}
+        r = self.repo({str(CORE / "python_exceptions.json"): json.dumps(rules)})
+        problems = "\n".join(r.check())
+        self.assertIn("gone", problems)
+        self.assertIn("oldlib", problems)
+
     def test_incomplete_item_fails(self):
         empty_source = item("curl", "apt", source="")
         no_way_back = item("curl", "apt")
