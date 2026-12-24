@@ -144,6 +144,11 @@ class PiSpeechTurns(FrameProcessor):
         self._bytes_na_janela = 0
         self._fim_pendente = None  # tarefa do prazo de segurança
 
+    @property
+    def speaking(self) -> bool:
+        """True while a turn of the Pi is open towards Gemini."""
+        return self._falando
+
     async def _emitir(self, falando: bool):
         if not falando and self._falando and self._bytes_na_janela < self._min_bytes:
             if self._fim_pendente is None:

@@ -1539,6 +1539,10 @@ async def bot(runner_args: RunnerArguments):
     if mcp is not None:  # vale para as ferramentas do HA chamadas pelo modelo e para os passos do run_skill
         mcp._call_tool_text = takeover_session.mcp_call(mcp._call_tool_text)
     estado = sp.EstadoDaConversa()
+
+    def pessoa_falando() -> bool:  # without Pi turns there is no such fact: False, and nothing waits
+        return bool(turnos_pi and turnos_pi.speaking)
+
     chamadas = []  # chamadas de ferramenta da conversa (ChamadasObserver): fonte da habilidade ensinada por demonstração
     deferred_volume = vs.DeferredVolume()  # 08/12: volume de fechamento de uma habilidade, à espera do fim da fala
     volume_set = [False]  # a pessoa pediu volume nesta conversa: o das habilidades deixa de valer
@@ -1628,7 +1632,7 @@ async def bot(runner_args: RunnerArguments):
                                                 sm.MOTIVO_NAO_PERTURBE, datetime.now().timestamp(),
                                                 whisper=turnos.whisper))
                 return
-            if not takeover_session.superseded and await sp.esperar_silencio(estado):
+            if not takeover_session.superseded and await sp.esperar_silencio(estado, falando=pessoa_falando):
                 logger.info(f"cérebro [{sessao}] resposta em segundo plano entregue na conversa")
                 await avisar_pi(sm.MSG_ENTREGANDO)
                 if eh_satelite:
@@ -1688,6 +1692,8 @@ async def bot(runner_args: RunnerArguments):
         try:
             pronta, resposta = await sp.esperar_com_janela(
                 tarefa, sm.janela_do_cerebro(eh_satelite, JANELA_SECS, JANELA_SATELITE_SECS))
+            if pronta:  # never over a person: the request stays pending on the Pi during the wait
+                await sp.esperar_fim_da_fala(pessoa_falando)
         except asyncio.CancelledError:
             # A função foi cancelada no meio da janela; o pedido continua e a resposta não se perde.
             na_janela[0] -= 1
