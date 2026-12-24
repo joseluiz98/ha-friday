@@ -288,7 +288,9 @@ class DecisorTurno:
 
     def _aceitar(self, acoes, i):
         total = len(self._buf)
-        inicio = 0 if (self._primeiro or i == 0) else max(0, i * self._hop - self._recuo)
+        # an earlier window with no score yet can hold the start of the sentence: trim nothing then
+        inteiro = self._primeiro or i == 0 or any(j < i for j in self._pendentes)
+        inicio = 0 if inteiro else max(0, i * self._hop - self._recuo)
         if inicio:
             self._descartar(acoes, self._buf[0:inicio])
         self._iniciar(acoes)

@@ -1916,6 +1916,15 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.pontuar.referencias[-1][0], [1.0, 0.0])
 
 
+class TestOutOfOrderScores(unittest.TestCase):
+    def test_no_trim_while_an_earlier_window_is_pending(self):
+        d = DecisorTurno(False, 0.47)
+        d.audio(s(4.5))                          # windows 0 and 1
+        acoes = d.nota(1, 0.60, "ana")           # the second score arrives first
+        self.assertEqual(tipos(acoes), ["iniciar", "enviar"])
+        self.assertEqual(len(acoes[1][1]), int(32000 * 4.5))
+
+
 class TestGuardaAudio(unittest.TestCase):
 
     def test_guarda_grava_wav_do_dia(self):
