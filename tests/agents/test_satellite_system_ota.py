@@ -1824,7 +1824,7 @@ async def test_a_report_that_an_old_server_refuses_holds_no_other_back(tmp_path)
     assert [r["id"] for r in w.http.reports] == ["b" * 32, "a" * 32] and not w.c.data["unsent"]
 
 
-@pytest.mark.parametrize("part,factor", [("packages", 2), ("python", 5)])
+@pytest.mark.parametrize("part,factor", [("packages", 2), ("python", 6)])
 @pytest.mark.parametrize("enough", [True, False])
 async def test_the_space_that_each_helper_needs(tmp_path, part, factor, enough):
     w = World(tmp_path, py_offer(manual=True) if part == "python" else offer(manual=True))
