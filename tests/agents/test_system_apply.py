@@ -65,7 +65,8 @@ def cut_unpack(db, flagname, package, version):
 
 with open(T + "/calls.log", "a") as f:
     f.write(json.dumps({"cmd": name, "args": args,
-                        "env": {k: os.environ.get(k) for k in ("KERNEL", "INITRAMFS", "DEBIAN_FRONTEND")}}) + "\n")
+                        "env": {k: os.environ.get(k) for k in ("KERNEL", "INITRAMFS", "DEBIAN_FRONTEND")},
+                        "nice": os.nice(0), "threads": os.environ.get("DPKG_DEB_THREADS_MAX")}) + "\n")
 
 if name == "dpkg-query":
     pkg = args[-1]
@@ -88,6 +89,12 @@ elif name == "dpkg-repack":
         print("warning: problems found processing " + pkg, file=sys.stderr)
         sys.exit(0)  # the real tool says success too
     p = load()[pkg]
+    if flag("by_hand_during_repack"):  # a person's apt replaced it meanwhile
+        os.unlink(T + "/by_hand_during_repack")
+        db = load()
+        db[pkg]["version"] = "1.0-9"
+        save(db)
+        p = db[pkg]
     with open(f"{pkg}_{p['version']}_arm64.deb", "w") as f:
         json.dump({"Package": pkg, "Version": p["version"], "Architecture": "arm64"}, f)
 elif name == "apt-get":
@@ -326,7 +333,7 @@ def test_it_works(env):
     assert db(env) == AFTER
     back = env["root"] / f"var/lib/friday/system/{SET}/back"
     assert json.loads((back / "back.json").read_text()) == {"reinstall": ["alpha-lib", "old-thing"],
-                                                           "remove": ["new-tool"]}
+                                                           "remove": ["new-tool"], "before": s["before"]}
     assert sorted(p.name for p in back.glob("*.deb")) == ["alpha-lib.deb", "old-thing.deb"]
     assert oct((env["root"] / "var/lib/friday/system-ota.json").stat().st_mode & 0o777) == "0o644"
     assert any(c["args"] == ["restart", "friday-satelite", "friday-satellite-agent"] for c in calls(env, "systemctl"))
@@ -954,9 +961,16 @@ def test_apt_that_wants_more_than_the_plan_is_refused(env):
     refused(env, "libfriend")
 
 
+def drop_back(env, number=SET):
+    """The preparation could not make the way back: `install` makes it."""
+    shutil.rmtree(env["root"] / f"var/lib/friday/system/{number}/back")
+
+
 def test_repack_failure_changes_nothing(env):
+    prepare(env)
+    drop_back(env)
     (env["tmp"] / "repack_fails_old-thing").touch()
-    r = install(env)
+    r = helper(env, "install", SET, detached=True)
     assert r.returncode == 2
     assert (state(env)["state"], state(env)["step"]) == ("refused", "back")
     assert "old-thing" in state(env)["error"] and not changes(env) and db(env) == BEFORE
@@ -981,6 +995,64 @@ def test_bootstrap_goes_back_by_removing(env):
 def test_bootstrap_never_changes_an_installed_package(env):
     prepare(env, install=(("alpha-lib", "1.1-1"),), remove=(), kind="bootstrap")
     refused(env, "bootstrap")
+
+
+# ------------------------------------------------------------------------------------------- the way back, made before
+def repacked(env):
+    return [c["args"][-1] for c in calls(env, "dpkg-repack")]
+
+
+def test_the_way_back_is_made_in_the_preparation_with_low_priority(env):
+    """Spec §7: she hears while it is made. `install` turns the wake words off."""
+    prepare(env)
+    made = calls(env, "dpkg-repack")
+    assert [c["args"][-1] for c in made] == ["alpha-lib", "old-thing"]
+    assert all(c["nice"] == 19 and c["threads"] == "1" for c in made)
+    assert not (env["root"] / "var/lib/friday/system-ota.json").exists() and not changes(env)
+    assert helper(env, "install", SET, detached=True).returncode == 0
+    assert len(repacked(env)) == 2
+    assert helper(env, "go-back", detached=True).returncode == 0 and db(env) == BEFORE
+
+
+@pytest.mark.parametrize("how", ["version", "gone", "new", "file_missing"])
+def test_a_way_back_that_does_not_fit_is_made_again(env, how):
+    prepare(env)
+    now = json.loads((env["tmp"] / "db.json").read_text())
+    if how == "version":
+        now["alpha-lib"]["version"] = "1.0-5"
+    elif how == "gone":
+        del now["old-thing"]
+    elif how == "new":
+        now["new-tool"] = {"version": "1.5", "status": "ii "}
+    else:
+        os.remove(env["root"] / f"var/lib/friday/system/{SET}/back/old-thing.deb")
+    (env["tmp"] / "db.json").write_text(json.dumps(now))
+    before = db(env)
+    assert helper(env, "install", SET, detached=True).returncode == 0, state(env)
+    assert len(repacked(env)) > 2
+    assert helper(env, "go-back", detached=True).returncode == 0 and db(env) == before
+
+
+def test_a_package_without_a_way_back_is_found_in_the_preparation(env):
+    (env["tmp"] / "repack_fails_old-thing").touch()
+    r = helper(env, "prepare", str(make_plan(env)), str(env["dl"]))
+    assert r.returncode == 2 and "refused at back: cannot repack old-thing" in r.stdout, r.stdout
+    assert not [p for p in (env["root"] / "var/lib/friday/system").iterdir()]  # nothing half made stays
+
+
+@pytest.mark.parametrize("why", ["low_voltage", "space", "by_hand_during_repack"])
+def test_what_can_pass_leaves_the_way_back_to_the_installation(env, why):
+    """The files of the set are kept: a refusal here would download them again."""
+    if why == "space":
+        env["env"]["FRIDAY_SYSTEM_FREE_BYTES"] = "1"
+    else:
+        (env["tmp"] / why).touch()
+    prepare(env)
+    base = env["root"] / f"var/lib/friday/system/{SET}"
+    assert (base / "plan.json").exists() and not (base / "back").exists() and not (base / "back.new").exists()
+    env["env"].pop("FRIDAY_SYSTEM_FREE_BYTES", None)
+    (env["tmp"] / "low_voltage").unlink(missing_ok=True)
+    assert helper(env, "install", SET, detached=True).returncode == 0, state(env)
 
 
 # ------------------------------------------------------------------------------------------- bootstrap, then its set
@@ -1031,6 +1103,7 @@ def test_go_back_is_only_for_the_last_installed_set_with_its_files(env):
 def test_a_later_attempt_that_changes_nothing_keeps_the_way_back(env, how):
     install(env)
     prepare(env, install=(("alpha-lib", "1.2-1"),), remove=(), number="2027.01.07")
+    drop_back(env, "2027.01.07")
     (env["tmp"] / how).write_text("1.2-1")
     helper(env, "install", "2027.01.07", detached=True)
     s = state(env)
@@ -1275,6 +1348,58 @@ def test_old_helper_with_the_new_release_installs_the_new_files(env):
         {"set": SET, "previous": None, "state": "installing", "step": "check", "before": {}}))
     r = helper(env, "recover", detached=True, script=root / "usr/local/sbin/friday-system-apply")
     assert r.returncode == 0 and state(env)["state"] == "refused", r.stdout + r.stderr
+
+
+def test_a_release_after_one_that_went_back_brings_its_own_helper(env):
+    """Migration 0011 is done and the helper of v0.5.1 does not know the new files: `prune` of the new release, which
+    the agent calls after an installation, puts them."""
+    root = env["root"]
+    shutil.rmtree(root / "opt/friday/current")
+    (root / "opt/friday/releases/v0.5.1").mkdir(parents=True)
+    os.symlink("releases/v0.5.1", root / "opt/friday/current")
+    old = {"extra": {"FRIDAY_OTA_DETACHED": "1"}, "script": OLD_OTA_HELPER}
+    new_files = ("friday-system-apply", "friday-error-light")
+    _release(env, "v0.9.0")
+    for name in new_files:
+        (root / "opt/friday/releases/v0.9.0/system" / name).write_text("# with a fault\n")
+    assert helper(env, "activate", "v0.9.0", **old).returncode == 0
+    assert helper(env, "rollback", **old).returncode == 0
+    _release(env, "v0.9.1")
+    shutil.copy(OTA_HELPER, root / "opt/friday/releases/v0.9.1/system/friday-ota-apply")
+    assert helper(env, "activate", "v0.9.1", **old).returncode == 0
+    sbin = root / "usr/local/sbin"
+    assert (sbin / "friday-system-apply").read_text() == "# with a fault\n"  # the old helper left it
+    lock = hold_update_lock(env)
+    child = subprocess.Popen([sys.executable, str(sbin / "friday-ota-apply"), "prune"], env=env["env"])
+    try:
+        time.sleep(1)
+        assert child.poll() is None  # never beside an installation
+    finally:
+        lock.close()
+    assert child.wait(timeout=60) == 0
+    for name in new_files:
+        assert (sbin / name).read_bytes() == (ROOT / "agents/satellite" / name).read_bytes()
+        assert (sbin / name).stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.parametrize("why", ["not_installed", "cannot_write"])
+def test_a_prune_that_cannot_put_the_files_harms_nothing(env, why):
+    root = env["root"]
+    shutil.rmtree(root / "opt/friday/current")
+    _release(env, "v0.9.1")
+    (root / "opt/friday/releases/v0.1.0").mkdir()
+    os.symlink("releases/v0.9.1", root / "opt/friday/current")
+    (root / "var/lib/friday").mkdir(parents=True, exist_ok=True)
+    result = {"tag": "v0.9.1", "previous": None, "state": "installed" if why == "cannot_write" else "rolled_back"}
+    (root / "var/lib/friday/ota.json").write_text(json.dumps(result))
+    if why == "cannot_write":
+        (root / "usr/local/sbin/friday-system-apply.new").mkdir(parents=True)  # the copy cannot be written
+    r = helper(env, "prune", script=OTA_HELPER)
+    assert (r.returncode == 0) is (why == "not_installed"), r.stdout
+    assert not (root / "usr/local/sbin/friday-system-apply").exists()
+    assert json.loads((root / "var/lib/friday/ota.json").read_text()) == result
+    assert os.readlink(root / "opt/friday/current") == "releases/v0.9.1"
+    assert not (root / "opt/friday/releases/v0.1.0").exists()  # the old releases go all the same
 
 
 def test_migration_runs_twice(env):

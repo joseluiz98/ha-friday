@@ -8,7 +8,9 @@ Trust: whoever may call this helper can install any package as root (`prepare` t
 caller), so it may run code as root; the checks below are robustness against mistakes, not a security boundary.
 
   friday-system-apply prepare <plan.json> <download-folder>   copies the files of an offer into a folder of root
-  friday-system-apply install <set>    detaches: checks, makes the way back, installs, proves health or goes back
+                                       and makes the way back, with low priority: she still hears
+  friday-system-apply install <set>    detaches: checks, installs, proves health or goes back; makes the
+                                       way back again when the one of `prepare` does not fit
   friday-system-apply go-back          detaches: goes back from the last installed set (no network)
   friday-system-apply recover          at start (friday-system-recover.service): repairs dpkg, then detaches the
                                        rest of an installation that a reboot or a power cut stopped
@@ -297,6 +299,10 @@ def prepare(plan_path, folder):
     if plan["action"] != "install" or len(set(map(bare, names))) != len(names):
         raise Refused("args", "not an installation, or a package named twice")
     arch = out(["dpkg", "--print-architecture"]).stdout.strip()
+    # spec §7: the voice comes first while this works (dpkg-deb would use every core and much memory)
+    os.nice(19)
+    run(["ionice", "-c", "3", "-p", str(os.getpid())])
+    os.environ["DPKG_DEB_THREADS_MAX"] = "1"
     with update_lock():
         st, number = read_json(STATE), plan["set"]
         check_not_failed(st)
@@ -318,6 +324,7 @@ def prepare(plan_path, folder):
                         or got.get("Architecture") not in want_arch):
                     raise Refused("args", f"{item['name']}: the file is another package, version or architecture")
             write_json(f"{new}/plan.json", plan)
+            back_ahead(new, plan)
             shutil.rmtree(f"{SETS}/{number}", ignore_errors=True)
             os.replace(new, f"{SETS}/{number}")
         except BaseException:
@@ -389,13 +396,8 @@ def check_not_failed(st):
         raise Refused("check", "the last installation failed: a person must look first")
 
 
-def check_install(number, plan):
-    if not all(os.path.isfile(f) for f in forward(number, plan)[0]):
-        raise Refused("check", "set not prepared")  # free_space removed them: the agent prepares it again
-    check_machine()
-    why = unwell()  # a satellite that is sick now would be blamed on the set, and the way back would not heal it
-    if why:
-        raise Refused("check", why)
+def check_plan(number, plan):
+    """What the way back needs: a tool to make it and room for it."""
     changed = [i["name"] for i in plan["install"] if installed(i["name"]) not in (None, i["version"])]
     leaving = [n for n in plan["remove"] if installed(n) is not None]
     if plan["kind"] == "bootstrap":
@@ -407,8 +409,19 @@ def check_install(number, plan):
     size += sum(int(query(n, "Installed-Size") or 0) * 1024 for n in changed + leaving)
     free = os.environ.get("FRIDAY_SYSTEM_FREE_BYTES")  # tests only
     free = int(free) if free else shutil.disk_usage(R or "/").free
+    free += sum(map(os.path.getsize, glob.glob(f"{SETS}/{number}/back/*.deb")))  # `size` counts these files already
     if free < 2 * size + SPACE_MARGIN:
         raise Refused("check", "no space")
+
+
+def check_install(number, plan):
+    if not all(os.path.isfile(f) for f in forward(number, plan)[0]):
+        raise Refused("check", "set not prepared")  # free_space removed them: the agent prepares it again
+    check_machine()
+    why = unwell()  # a satellite that is sick now would be blamed on the set, and the way back would not heal it
+    if why:
+        raise Refused("check", why)
+    check_plan(number, plan)
     files, removes = forward(number, plan)
     why = apt_would_exceed(files, removes, [i["name"] for i in plan["install"]], plan["remove"])
     if why:
@@ -424,12 +437,11 @@ def versions_after(plan):
     return {**{i["name"]: i["version"] for i in plan["install"]}, **{n: None for n in plan["remove"]}}
 
 
-def make_way_back(number, before, plan):
-    """The files of the installed versions, on the card, before anything changes."""
+def make_way_back(base, before, plan):
+    """The files of the installed versions, on the card, before anything changes. `base` is the folder of the set."""
     want = versions_after(plan)
     reinstall = sorted(n for n, v in before.items() if v is not None and v != want[n])
     remove = sorted(n for n, v in before.items() if v is None and want[n] is not None)
-    base = f"{SETS}/{number}"
     new = f"{base}/back.new"
     shutil.rmtree(new, ignore_errors=True)
     os.makedirs(new)
@@ -446,9 +458,35 @@ def make_way_back(number, before, plan):
             raise Refused("back", f"cannot repack {name}")
         os.replace(made[0], f"{new}/{name}.deb")
         shutil.rmtree(work)
-    write_json(f"{new}/back.json", {"reinstall": reinstall, "remove": remove})
+    write_json(f"{new}/back.json", {"reinstall": reinstall, "remove": remove, "before": before})
+    os.sync()  # a power cut must not leave the name of a file with no content behind it
     shutil.rmtree(f"{base}/back", ignore_errors=True)
     os.replace(new, f"{base}/back")
+
+
+def back_ahead(base, plan):
+    """The way back in the preparation. A package that cannot be repacked refuses the set here already. What can pass
+    (dpkg in use, low voltage, no room yet) leaves it to `install`, which looks again: the files need no new download."""
+    try:
+        check_machine()
+        check_plan(plan["set"], plan)
+    except Refused as e:
+        say(f"way back not made yet: {e.error}")
+        return
+    before = versions_before(plan)
+    try:
+        make_way_back(base, before, plan)
+    except (Refused, OSError) as e:
+        if isinstance(e, Refused) and not dpkg_busy() and not audit() and versions_before(plan) == before:
+            raise
+        shutil.rmtree(f"{base}/back.new", ignore_errors=True)
+        say(f"way back not made yet: {type(e).__name__}")  # a full card, or somebody works with apt by hand
+
+
+def way_back_fits(number, before):
+    """`prepare` made it, whole, from exactly what is installed now."""
+    back = back_files(number)
+    return back is not None and back.get("before") == before
 
 
 def back_files(number):
@@ -722,7 +760,8 @@ def install(number, detached):
                 save(st, step="check", reboot=plan.get("reboot", False), kind=plan.get("kind"))
                 check_install(number, plan)
                 save(st, step="back", before=versions_before(plan))
-                make_way_back(number, st["before"], plan)
+                if not way_back_fits(number, st["before"]):
+                    make_way_back(f"{SETS}/{number}", st["before"], plan)
                 save_conffiles(number, [n for n, v in st["before"].items() if v is not None])
             except Refused:
                 raise

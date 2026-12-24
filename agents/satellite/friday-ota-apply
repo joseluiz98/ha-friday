@@ -11,20 +11,22 @@ is the symlink /opt/friday/current. Data never lives in a release (~/modelos, ~/
                                       `current`, restarts, proves health; or switches back and restarts
   friday-ota-apply rollback           back to the previous release (manual / diagnostics; detached)
   friday-ota-apply recover            an activation cut by a reboot goes back (the agent runs it at start)
-  friday-ota-apply prune              keep only current and previous (the two good versions)
+  friday-ota-apply prune              keep only current and previous (the two good versions); the agent runs it after an
+                                      installation, and it puts the system files that an older helper did not know
 
 Trust: the package's migrations and system/ files run as root by design (spec §9), so whoever may call this helper
 may run code as root; the path checks below are robustness against mistakes, not a security boundary.
 
 The outcome of `activate` is in /var/lib/friday/ota.json (0644): {"tag","previous","state","stage","error","at"},
 state = activating | installed | rolled_back | failed. Exit codes: 0 ok, 2 refused/failed (nothing switched).
-activate, rollback and recover share /run/friday-update.lock with friday-system-apply; activate also waits for the
+activate, rollback, recover and prune share /run/friday-update.lock with friday-system-apply; activate also waits for the
 end of a system installation.
 FRIDAY_OTA_ROOT / FRIDAY_OTA_FAKE_BIN / FRIDAY_OTA_STATUS_URL / FRIDAY_OTA_HEALTH_TIMEOUT / FRIDAY_OTA_AGENT_STABLE_S
 exist for tests only: sudo's env_reset drops them in production.
 """
 import contextlib
 import fcntl
+import filecmp
 import glob
 import json
 import os
@@ -392,8 +394,7 @@ def _restore_helper(tag):
             pass
 
 
-def _install_system(release):
-    plan = _system_plan(release)
+def _install_files(plan):
     sudoers = next((src for src, dest, _m in plan if dest == SUDOERS_DEST), None)
     if sudoers:  # checked before anything is installed: a bad sudoers locks the agent out
         r = run(["visudo", "-cf", sudoers], capture_output=True)
@@ -409,6 +410,10 @@ def _install_system(release):
         except OSError:
             _remove_quietly(dest + ".new")
             raise
+
+
+def _install_system(release):
+    _install_files(_system_plan(release))
     sons = os.path.join(release, "program", "sons")  # sounds are data: merged, never deleted
     if os.path.isdir(sons):
         for root, _d, files in os.walk(sons):
@@ -656,6 +661,31 @@ def _vkey(tag):
     return tuple(int(x) for x in m.groups()) if m else (-1,)
 
 
+def _complete_system():
+    """The helper that activated this release can be older than it, with a table that does not know every file of
+    system/. A migration puts those once; after a release that went back it does not run again."""
+    st = read_state()
+    if st.get("state") != "installed" or st.get("tag") != current_tag():
+        return
+    plan = [(src, dest, mode) for src, dest, mode in _system_plan(CURRENT)
+            if not (os.path.isfile(dest) and filecmp.cmp(src, dest, shallow=False))]
+    if plan:
+        _install_files(plan)
+        run(["systemctl", "daemon-reload"])
+
+
+def prune_after_install():
+    with update_lock(wait=True):  # the activation that just ended, or a system installation
+        code = 0
+        try:
+            _complete_system()
+        except Exception as e:  # noqa: BLE001 - the release works: the next one tries again
+            say(f"system files not completed: {type(e).__name__}")
+            code = 2
+        prune()
+        return code
+
+
 def prune():
     if os.path.isdir(SNAPSHOTS):
         for t in os.listdir(SNAPSHOTS):
@@ -691,7 +721,7 @@ def main(argv):
         if argv == ["recover"]:
             return recover(detached)
         if argv == ["prune"]:
-            return prune()
+            return prune_after_install()
     except Refused as e:
         say(f"refused at {e.stage}: {e.error}")
         return 2
