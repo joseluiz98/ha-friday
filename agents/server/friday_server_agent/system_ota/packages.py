@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import glob
 import hashlib
 import itertools
 import json
+import logging
 import os
 import re
 import shutil
@@ -39,6 +41,8 @@ OPEN_MAX = 16 * 1024 * 1024
 SOURCES_MAX = 32              # each source is one apt run
 APT_TIMEOUT_S = 900
 STALE_BOX_S = 7 * 24 * 3600   # the lists and keys that no satellite has any more are removed
+
+LOG = logging.getLogger("friday_server_agent.system_ota")
 
 _LOCKS: dict[str, threading.RLock] = {}   # one for each box root: apt runs and refresh() share its folders
 
@@ -411,6 +415,7 @@ class AptBox:
                 "APT::Get::List-Cleanup": "false",    # one update for each source adds to the same lists
                 "APT::Sandbox::User": "root",         # the _apt user cannot write in our folders
                 "Acquire::Languages": "none",
+                "Acquire::GzipIndexes": "false",      # we read the list files ourselves
             }
             conf = os.path.join(tmp, "apt.conf")
             _write(conf, "".join(f'{k} "{v}";\n' for k, v in settings.items()))
@@ -432,21 +437,25 @@ class AptBox:
     def refresh(self, snap: Snapshot) -> list[str]:
         """Reads the sources of a satellite again. Returns one line for each source that gives nothing.
 
-        The lists start empty, so a source that fails now closes no set with what it said before.
+        The lists start empty, so a source that fails now closes no set with what it said before. Raises AptError
+        when an official source was read and a package list that its Release says is not empty is not there: its
+        names would be unknown, and an extra source could then replace them.
         """
         with self._lock:
             sources, errors, _ = self._sources(snap)
             box = self._box(sources)
             shutil.rmtree(box, ignore_errors=True)
             os.makedirs(box, exist_ok=True)
-            good = []
+            good, releases = [], []
             for source in sources:
+                before = set(glob.glob(f"{box}/lists/*Release"))
                 with self._apt(snap, f"{box}/lists", self._deb822(source)) as apt:
                     result = apt("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
                 if result.returncode:
                     errors.append(f"{source['uri']} {source['suite']}: {_first_error(result)}"[:300])
                 else:
                     good.append(source)
+                    releases.append(set(glob.glob(f"{box}/lists/*Release")) - before)
             with self._apt(snap, f"{box}/lists", "\n".join(self._deb822(s) for s in good)) as apt:
                 targets = apt("apt-get", "indextargets", "Created-By: Packages") if good else None
             if targets is None or not targets.returncode:
@@ -458,6 +467,14 @@ class AptBox:
                     if source and os.path.isfile(f.get("filename", "")):
                         indexes.append({"file": f["filename"], "uri": uri, "official": bool(_official(uri)),
                                         "feed": self._feed(source, f.get("component", ""))})
+                read = {tuple(i["feed"].split("|")[:3]) for i in indexes}
+                for source, release in zip(good, releases):
+                    uri = source["uri"].rstrip("/")
+                    if not _official(uri):
+                        continue
+                    filled = _filled_components(release, source)
+                    if filled is None or any((uri, source["suite"], c) not in read for c in filled):
+                        raise AptError(f"{uri} {source['suite']}: apt left no package list"[:300])
                 _write(f"{box}/meta.json", json.dumps({"sources": good, "indexes": indexes}))
             else:
                 errors.append(f"package lists: {_first_error(targets)}")
@@ -572,7 +589,12 @@ class AptBox:
                            and unquote(url).endswith("/" + f.get("filename", "?").removeprefix("./"))), None)
             if not (chosen and url.startswith(("http://", "https://"))
                     and _SHA256.fullmatch(chosen[1].get("sha256", "")) and chosen[1].get("size", "").isdigit()):
-                raise AptError(f"{name} {new}: no address, size or sha256 for its file")
+                why = f"{name} {new}: no address, size or sha256 for its file"
+                if _official(url) if url else any(index["official"] for index, _, _ in records):
+                    raise AptError(why)
+                # one poor hand-installed source must not stop the updates of the official ones
+                LOG.warning("%s %s of an extra source left out: %s", name, new, why.split(": ", 1)[1])
+                continue
             raw, f = chosen
             feeds = dict.fromkeys(index["feed"] for index, _, other in records if other.get("sha256") == f["sha256"])
             out.append(Candidate(name, old, new, f["sha256"], int(f["size"]), origin,
@@ -585,8 +607,11 @@ class AptBox:
 
     def _set_for(self, snap: Snapshot, set_dir: str) -> list[tuple[str, dict[str, str]]]:
         """The records of a set that this satellite may see: those of a source that it has, exactly. A record of an
-        extra source is also left out when an official source of the satellite offers the name."""
-        sources = self._sources(snap)[0]
+        extra source is also left out when an official source of the satellite offers the name, and all of them are
+        while an official source is missing, because its names are then unknown."""
+        sources, _, lost = self._sources(snap)
+        meta = self._meta(sources) or {"sources": [], "indexes": []}
+        lost = lost or any(_official(s["uri"]) and s not in meta["sources"] for s in sources)
         own = {self._feed(s, c) for s in sources for c in (s["components"] or [""])}
         with open(os.path.join(set_dir, "Packages"), encoding="utf-8") as f:
             records = _stanzas(f.read())
@@ -598,11 +623,11 @@ class AptBox:
                 seen.append((raw, fields, is_official))
                 if is_official:
                     official.add(fields.get("package"))
-        for index in (self._meta(sources) or {}).get("indexes", []):
+        for index in meta["indexes"]:
             if index["official"]:
                 official |= _names(index["file"])
         return [(raw, fields) for raw, fields, is_official in seen
-                if is_official or fields.get("package") not in official]
+                if is_official or not (lost or fields.get("package") in official)]
 
     @contextmanager
     def _set_apt(self, snap: Snapshot, set_dir: str, held: set[str]):
@@ -669,6 +694,22 @@ class AptBox:
         if changed:
             return Plan(missing_required=[REPACK_TOOL], blocked=f"changes:{changed[0]}")
         return self._planned(records, install, remove, snap.status)
+
+
+def _filled_components(release_files: set[str], source: dict) -> list[str] | None:
+    """The components of a source that have packages for us, as its signed Release says; None without a Release.
+    apt keeps no list file for an empty index, and the official suites have several."""
+    if not release_files:
+        return None
+    sizes = {}
+    for path in release_files:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            sizes.update((name, int(size))
+                         for size, name in re.findall(r"^ [0-9a-f]{64} +(\d+) +(\S+)\s*$", f.read(), re.MULTILINE))
+    if not source["components"]:
+        return [""] if sizes.get("Packages") else []
+    return [c for c in source["components"]
+            if sizes.get(f"{c}/binary-arm64/Packages") or sizes.get(f"{c}/binary-all/Packages")]
 
 
 # The list of Debian main is tens of MB: these two read it line by line, so the agent never holds it whole.

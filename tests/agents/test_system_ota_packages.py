@@ -4,6 +4,7 @@ Each test builds small signed repositories and serves them through a local HTTP 
 official hosts and nothing leaves the machine.
 """
 import base64
+import glob
 import gzip
 import hashlib
 import http.server
@@ -101,15 +102,16 @@ class Web:
         with open(path, "wb") as f:
             f.write(data[:max_bytes + 1])
 
-    def publish(self, base, key, debs, suite="stable", label="Debian"):
+    def publish(self, base, key, debs, suite="stable", label="Debian", sha256=True):
         """Writes (or writes again) the repository at `base` with these .deb files, signed by `key`."""
         index = ""
         for deb in debs:
             data = deb.read_bytes()
             control = subprocess.run(["dpkg-deb", "-f", str(deb)], capture_output=True, text=True, check=True).stdout
             self.files[f"{base}/pool/{deb.name}"] = data
-            index += (f"{control}Filename: pool/{deb.name}\nSize: {len(data)}\n"
-                      f"SHA256: {hashlib.sha256(data).hexdigest()}\n\n")
+            digest = (f"SHA256: {hashlib.sha256(data).hexdigest()}" if sha256
+                      else f"MD5sum: {hashlib.md5(data).hexdigest()}")
+            index += f"{control}Filename: pool/{deb.name}\nSize: {len(data)}\n{digest}\n\n"
         raw = index.encode()
         publish_time = time.strftime("%a, %d %b %Y %H:%M:%S UTC", time.gmtime())
         release = (f"Origin: Debian\nLabel: {label}\nSuite: {suite}\nCodename: {suite}\nDate: {publish_time}\n"
@@ -837,3 +839,97 @@ def test_flat_extra_source(tmp_path, web, make_deb, keys, box):
 
     assert names(found) == {"addon": ("1.0", "2.0")}
     assert names(box.plan(snap, freeze(tmp_path, web, found), set(), []).install) == names(found)
+
+
+def test_an_extra_record_without_sha256_is_left_out(tmp_path, web, make_deb, keys, box, caplog):
+    web.publish(DEBIAN, keys["vm"], [make_deb("tool", "2.0")])
+    web.publish(EXTRA, keys["extra"], [make_deb("addon", "2.0")], sha256=False)
+    snap = _with_extra(installed(("tool", "1.0"), ("addon", "1.0")), keys["extra"])
+    assert box.refresh(snap) == []
+
+    found = box.candidates(snap, set())
+
+    assert names(found) == {"tool": ("1.0", "2.0")}
+    assert [r.getMessage() for r in caplog.records if "addon" in r.getMessage()] == [
+        "addon 2.0 of an extra source left out: no address, size or sha256 for its file"]
+    assert names(box.plan(snap, freeze(tmp_path, web, found), set(), []).install) == {"tool": ("1.0", "2.0")}
+
+
+def test_an_official_record_without_sha256_raises(web, make_deb, keys, box):
+    web.publish(DEBIAN, keys["vm"], [make_deb("tool", "2.0")], sha256=False)
+    snap = snapshot(installed(("tool", "1.0")))
+    box.refresh(snap)
+
+    with pytest.raises(pk.AptError, match="sha256"):
+        box.candidates(snap, set())
+
+
+def test_package_lists_are_kept_as_plain_files(web, make_deb, keys, box):
+    web.publish(DEBIAN, keys["vm"], [make_deb("tool", "2.0")])
+    seen = []
+
+    def run(cmd, timeout):
+        with open(cmd[1].removeprefix("APT_CONFIG="), encoding="utf-8") as f:
+            seen.append(f.read())
+        return _plain(cmd, timeout)
+
+    box.run = run
+    box.refresh(snapshot(installed()))
+
+    assert seen and all('Acquire::GzipIndexes "false";' in conf for conf in seen)
+
+
+def _lose_lists(box, host):
+    """Before apt is asked for its index files, the list of one host is gone."""
+    def run(cmd, timeout):
+        if "indextargets" in cmd:
+            for path in glob.glob(f"{box.root}/boxes/*/lists/{host}*_Packages*"):
+                os.remove(path)
+        return _plain(cmd, timeout)
+    box.run = run
+
+
+def test_an_official_index_without_a_list_file_raises(web, make_deb, keys, box):
+    web.publish(DEBIAN, keys["vm"], [make_deb("tool", "2.0")])
+    snap = snapshot(installed(("tool", "1.0")))
+    _lose_lists(box, "deb.debian.org")
+
+    with pytest.raises(pk.AptError, match="list"):
+        box.refresh(snap)
+    with pytest.raises(pk.AptError):   # and nothing is left to answer from
+        box.candidates(snap, set())
+
+
+def test_an_empty_official_index_does_not_raise(web, keys, box):
+    web.publish(DEBIAN, keys["vm"], [])   # as contrib or non-free of a real -updates suite: apt keeps no file
+    snap = snapshot(installed(("tool", "1.0")))
+
+    assert box.refresh(snap) == []
+    assert box.candidates(snap, set()) == []
+
+
+def test_an_extra_index_without_a_list_file_does_not_raise(web, make_deb, keys, box):
+    web.publish(DEBIAN, keys["vm"], [make_deb("tool", "2.0")])
+    web.publish(EXTRA, keys["extra"], [make_deb("addon", "2.0")])
+    snap = _with_extra(installed(("tool", "1.0"), ("addon", "1.0")), keys["extra"])
+    _lose_lists(box, "extra.example.invalid")
+
+    assert box.refresh(snap) == []
+
+
+def test_extra_records_wait_in_the_plan_while_an_official_source_fails(tmp_path, web, make_deb, keys, box):
+    web.publish(DEBIAN, keys["vm"], [make_deb("tool", "2.0")])
+    other = make_deb("other", "2.0")
+    web.publish(DEBIAN, keys["vm"], [other], suite="second")
+    web.publish(EXTRA, keys["extra"], [make_deb("addon", "2.0")])
+    snap = _with_extra(installed(("tool", "1.0"), ("other", "1.0"), ("addon", "1.0")), keys["extra"])
+    snap.sources["more.sources"] = deb822(DEBIAN, suite="second")
+    assert box.refresh(snap) == []
+    set_dir = freeze(tmp_path, web, box.candidates(snap, set()))
+    assert "addon" in names(box.plan(snap, set_dir, set(), []).install)
+
+    web.publish(DEBIAN, keys["stranger"], [other], suite="second")
+    assert len(box.refresh(snap)) == 1
+
+    assert "addon" not in names(box.plan(snap, set_dir, set(), []).install)
+    assert "tool" in names(box.plan(snap, set_dir, set(), []).install)
