@@ -40,8 +40,9 @@ def candidate(name, old, new, deps=()):
                         f"http://deb.debian.org/debian/pool/{name}_{new}.deb", name, new, old)
 
 
-class Apt:
-    """An apt that upgrades everything installed to the newest upstream version and adds what is required."""
+class Apt(pk.AptBox):
+    """An apt that upgrades everything installed to the newest upstream version and adds what is required. What the
+    rules ask without apt (the package list, the versions, the freeze) is the real box."""
 
     def __init__(self):
         self.upstream = dict(BASE)

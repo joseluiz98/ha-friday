@@ -7,6 +7,12 @@ watch() the short one (every minute). look(), status() and put_packages() can ru
 Locking: `store.lock` guards the state. apt and downloads never run under it, so what they were asked for is checked
 again before it is used. `_work` lets one look run at a time, `_sending` one flush of the Telegram queue.
 All times are the VM's clock: a satellite's clock is never read.
+
+The rules know nothing of apt. They ask a **box**, which knows one part (packages.AptBox): `part`, `suffix` of its
+files, `tool` that a satellite needs for the way back (or None), snapshot(raw), installed(snap), audit(snap, board),
+sources_of(snap), depends(candidate), newer(a, b), refresh(snap), candidates(snap, held, required),
+plan(snap, set_dir, held, required), bootstrap(snap, set_dir), freeze(candidates, pool_dir, set_dir, fetch) and
+check(record, set_dir, snaps). No answer is pk.AptError, a file that cannot be had is pk.PoolError.
 """
 from __future__ import annotations
 
@@ -16,7 +22,6 @@ import re
 import threading
 import time
 
-from friday_agent_core import third_party
 from friday_agent_core.system_ota import PROOF_GAP_S, REMINDER_GUARD_S, number_key, parse_report, parse_status
 
 from ..ota import notify as nt
@@ -62,19 +67,16 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         """The package list of a satellite (gzip JSON). Raises ValueError and keeps the old one when it is bad."""
         if not _SAT_ID.fullmatch(sat_id or ""):
             raise ValueError("sat_id")
-        snap = pk.snapshot_from_wire(raw)
+        snap = self.apt.snapshot(raw)
         with self.store.lock:
             board = self._device(sat_id)["board"]
-        items = third_party.load()
-        audit = pk.audit(snap, list(self._required(board)), third_party.declared_files(items),
-                         third_party.base_packages())
-        installed = pk.installed_packages(snap.status)
+        audit, installed = self.apt.audit(snap, board), self.apt.installed(snap)
         with self.store.lock:
             self.store.write_snapshot(sat_id, raw)
             self._packages[sat_id] = installed
             # the next status says which hash this list has: the satellite's own way to hash it does not matter
             self._device(sat_id).update(unbound=True, stale=False, audit=audit, no_change=None,
-                                        has_repack=pk.REPACK_TOOL in installed)
+                                        has_repack=self.apt.tool is None or self.apt.tool in installed)
             self.store.save()
 
     def status(self, data: dict) -> dict:
@@ -139,7 +141,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         numbers = self.store.numbers()
         if d["has_repack"]:
             return self._target(sat_id, d, numbers), "set"
-        with_tool = [n for n in numbers if pk.REPACK_TOOL in self._names_of(n)]
+        with_tool = [n for n in numbers if self.apt.tool in self._names_of(n)]
         return self._target(sat_id, {**d, "set": None}, with_tool), "bootstrap"
 
     def _outside(self, sat_id: str) -> tuple[bool, int, bool]:
@@ -252,7 +254,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             offered = (self.store.data["devices"].get(sat_id) or {}).get("offered")
         if not offered or sha256 not in offered["shas"]:
             return None
-        path = os.path.join(self.store.pool, f"{sha256}.deb")
+        path = os.path.join(self.store.pool, f"{sha256}{self.apt.suffix}")
         return path if os.path.isfile(path) else None
 
     # ---- reports
