@@ -442,6 +442,14 @@ class DeferredVolume:
         self._speaking = False
         return self._take()
 
+    def cut(self):
+        """Her speech was cut: what waited for its end is due now. Before she speaks there is nothing to cut."""
+        if not self._started:
+            return []
+        pending = self._pending
+        self.clear()
+        return pending
+
     def reply_complete(self):
         self._complete = self._started
         return self._take()

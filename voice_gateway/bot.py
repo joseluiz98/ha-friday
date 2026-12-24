@@ -1209,8 +1209,8 @@ async def _coletar_vozes(sat_id, sessao, sala, amostras):
 
 
 class DeferredVolumeObserver(BaseObserver):
-    """08/12: o volume de fechamento de uma habilidade espera a voz dela parar (voice_skills.DeferredVolume). `apply`
-    recebe o que venceu e não pode bloquear. Só olha a primeira passagem de cada quadro (padrão do RegistroObserver)."""
+    """08/12: o volume de fechamento de uma habilidade espera a voz dela parar (voice_skills.DeferredVolume). A cut of
+    her speech makes it due at once. `apply` recebe o que venceu e não pode bloquear. Só olha a primeira passagem de cada quadro (padrão do RegistroObserver)."""
 
     def __init__(self, deferred: vs.DeferredVolume, apply):
         super().__init__()
@@ -1223,6 +1223,8 @@ class DeferredVolumeObserver(BaseObserver):
             self._deferred.voice_started()
         elif isinstance(data.frame, BotStoppedSpeakingFrame):
             self._apply(self._deferred.voice_stopped())
+        elif isinstance(data.frame, InterruptionFrame):
+            self._apply(self._deferred.cut())
 
 
 class SomethingNewObserver(BaseObserver):

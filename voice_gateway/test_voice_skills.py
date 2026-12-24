@@ -377,6 +377,25 @@ class TestDeferredVolume(unittest.TestCase):
         d.voice_started()
         self.assertEqual(d.voice_stopped(), [])
 
+    def test_a_cut_applies_at_once_and_one_time(self):
+        self.d.voice_started()
+        self.assertEqual(self.d.cut(), [self.A])
+        self.assertEqual(self.d.voice_stopped(), [])
+        self.d.voice_started()
+        self.assertEqual(self.d.reply_complete(), [])
+        self.assertEqual(self.d.voice_stopped(), [])
+
+    def test_a_cut_after_the_stop_of_her_voice_applies(self):
+        self.d.voice_started()
+        self.d.voice_stopped()
+        self.assertEqual(self.d.cut(), [self.A])
+
+    def test_a_cut_before_she_speaks_keeps_it_waiting(self):
+        self.assertEqual(self.d.cut(), [])
+        self.d.voice_started()
+        self.d.reply_complete()
+        self.assertEqual(self.d.voice_stopped(), [self.A])
+
     def test_clear_empties(self):
         self.d.voice_started()
         self.d.clear()
