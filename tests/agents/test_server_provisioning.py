@@ -391,3 +391,37 @@ def test_update_bundle_aborts_when_a_required_vault_set_is_empty(dirs, monkeypat
     with pytest.raises(pv.ProvisioningError) as e:
         store.prepare("update", "sat-abc123")
     assert e.value.code == "vault_error"
+
+
+def _put_announce_player(cfg, data=b"player"):
+    """The announcement player in the vault and in the release's manifest (the manifest travels with the release ref)."""
+    root, man = cfg.parent / "vault", cfg.parent / "manifest.json"
+    src = cfg.parent / "vsrc" / "friday-announce-player"
+    src.write_bytes(data)
+    _vault_mod().put(str(src), "satellite/announce-player/friday-announce-player", root=str(root), manifest=str(man))
+    (cfg.parent / "release" / "vault" / "manifest.json").write_text(man.read_text())
+
+
+def test_only_the_announce_player_set_is_optional():
+    assert pv.VAULT_OPTIONAL == frozenset({"satellite/announce-player/"})
+    assert pv.VAULT_OPTIONAL <= set(pv.VAULT_FOR_BUNDLE)
+    assert pv.VAULT_FOR_BUNDLE["satellite/announce-player/"] == "program/bin/"
+
+
+def test_update_bundle_carries_the_announce_player(dirs, monkeypatch):
+    _, cfg, _ = dirs
+    archive, _ = _make_sources(cfg, monkeypatch)
+    _put_announce_player(cfg)
+    store = pv.BundleStore(archive=archive)
+    body = store.take(store.prepare("update", "sat-abc123")["url"].rsplit("/", 1)[1])
+    assert "program/bin/friday-announce-player" in _names(body)
+
+
+def test_update_bundle_still_packs_a_release_without_the_announce_player(dirs, monkeypatch):
+    _, cfg, _ = dirs
+    archive, _ = _make_sources(cfg, monkeypatch)
+    store = pv.BundleStore(archive=archive)
+    body = store.take(store.prepare("update", "sat-abc123")["url"].rsplit("/", 1)[1])
+    names = _names(body)
+    assert "program/vendor/xvf_host.py" in names and "program/sons/alarme.wav" in names
+    assert not any("friday-announce-player" in n for n in names)

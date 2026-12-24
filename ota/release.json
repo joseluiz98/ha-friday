@@ -10,7 +10,7 @@
     "server-agent": ["agents/server", "agents/common", "scripts/vault.py", "vault/manifest.json"],
     "server": ["server/status", "server/essentials", "server/cataloger", "server/cost", "server/aec", "server/asr", "server/browser",
                "server/images", "server/systemd", "server/install.sh", "voice_gateway/local_config.py"],
-    "voice-gateway": ["voice_gateway", "scripts/lib"],
+    "voice-gateway": ["voice_gateway", "scripts/lib", "scripts/vault.py", "vault/manifest.json"],
     "brain-skills": ["brain"],
     "container": ["server/image", "voice_gateway/requirements.lock"],
     "wwt": ["tools/wakeword/training", "tools/wakeword/wwt"],

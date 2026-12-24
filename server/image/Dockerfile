@@ -28,7 +28,7 @@ COPY requirements.lock /opt/pc-requirements.lock
 RUN python3 -m venv /opt/pc \
  && /opt/pc/bin/pip install --upgrade pip \
  && /opt/pc/bin/pip install -c /opt/pc-requirements.lock "pipecat-ai[google,webrtc,mcp,runner]==1.12.0" \
-      "livekit-local-inference==0.3.2"
+      "livekit-local-inference==0.3.2" "aiosendspin[server]==14.0.0"
 # The gateway runs on Python 3.13 (Debian trixie). A base change that brings another Python fails here, not at a call.
 RUN /opt/pc/bin/python -c "import sys; assert sys.version_info[:2] == (3, 13)"
 RUN /opt/pc/bin/python -c "from livekit.local_inference import EOT, init_eot; init_eot(); EOT()"

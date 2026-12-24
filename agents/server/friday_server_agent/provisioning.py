@@ -91,7 +91,9 @@ def _vault():
 
 
 VAULT_FOR_BUNDLE = {"satellite/program/vendor/": "program/vendor/", "satellite/sounds/onboarding/": "program/sons/onboarding/",
-                    "satellite/sounds/": "program/sons/"}
+                    "satellite/sounds/": "program/sons/", "satellite/announce-player/": "program/bin/"}
+# sets a release may lack: a server packs older releases too (they predate the set), so their absence is no refusal
+VAULT_OPTIONAL = frozenset({"satellite/announce-player/"})
 
 
 def host_key_path() -> str:

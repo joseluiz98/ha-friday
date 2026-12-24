@@ -2,7 +2,7 @@
 
 This page tells how music plays on a satellite: the Music Assistant player, its fixed identity, its settings, and the audio path to the speaker.
 
-Status: v0.5.1 (branch `feat/satellite-music-identity`). Last change: 21/12/2026.
+Status: after v0.5.1 (branch `feat/satellite-music-identity`). Last change: 24/12/2026.
 Code: `custom_components/friday/music_link.py`, `custom_components/friday/music_settings.py`, `satellite/program/firstboot.py`,
 `satellite/migrations/0010_music_id.sh`, `satellite/sendspin/sendspin-cli.conf`, `satellite/audio/jabra.conf`, `satellite/audio/xvf3800.conf`,
 `satellite/program/ducking.py`, `satellite/program/music_wake.py`, `voice_gateway/music_state.py`.
@@ -34,6 +34,7 @@ House spec: `2026-10-21-satellite-media-design.md` (not in this repository).
 Limits:
 
 - Voice and music share one `dmix`, so both can play at the same time.
+- Announcements use a second player, not this one: [announcements.md](announcements.md).
 - Music Assistant must keep the volume of the player at 100. The volume control of the player is the satellite volume number.
 
 ## 2. The identity of the player

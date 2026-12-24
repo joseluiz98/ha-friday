@@ -31,6 +31,7 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 | [reminders.md](reminders.md) | Reminders: how one is made, listed, changed and cancelled by voice or by the brain, spoken times, which satellite rings, what happens at its time, what Home Assistant shows, logs |
 | [room-commands.md](room-commands.md) | Commands for another room: how a room is found, volume, timers, do not disturb, the whole house, messages, taught routines |
 | [lists.md](lists.md) | Lists by voice: which lists, reading in parts of 5, how an item is found, each change, logs |
+| [announcements.md](announcements.md) | Announcements on the satellites: who asks, the speech and its cache, the common stream or the own file, the rule for each situation, the player and the trust, time limits, logs |
 | [something-new.md](something-new.md) | The short playful text of the good morning: writing at night, the checks, telling, no repetition, logs |
 | [wake-word-models.md](wake-word-models.md) | How a new wake word model is made: diagnosis, collection, labels, cycle, Kaggle run, proof, installation, models in use |
 | [../evolution/README.md](../evolution/README.md) | Proposed changes that are not in the code yet (for example growth of learned voices), each with its test |
