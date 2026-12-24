@@ -49,7 +49,8 @@ DOWNLOADS = os.path.expanduser("~/.friday-agent/system-downloads")
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 FINAL = ("installed", "went_back", "failed", "refused")
 DOWNLOAD_PAUSE_S = 0.02  # after each 64 KiB: about 3 MB/s at most
-SPACE_MARGIN = 500 * 1024 * 1024  # as the helper
+SPACE_MARGIN = 500 * 1024 * 1024  # as the helpers
+SPACE_FACTOR = {"packages": 2, "python": 5}  # of the size of the files: what each helper asks for
 INSTALL_BUSY_S = 3600  # a result file stuck on "installing" holds the OTA, our watchdogs and buttons back no longer
 MAX_UNSENT = 20
 CAPTURE_RATE = (0.97, 1.03)  # as friday-system-apply: the microphone at real time
@@ -186,12 +187,18 @@ class SystemOtaClient:
         """Of the libraries that run now; an OTA puts another folder there."""
         return next(iter(sorted(glob.glob(f"{self.ota.current}/venv/lib/python3*/site-packages"))), None)
 
+    def _mark(self) -> str | None:
+        """The set of the libraries that run now."""
+        sp = self._site_packages()
+        number = ota._read_json(f"{sp}/{MARK}").get("set") if sp else None
+        return number if isinstance(number, str) else None
+
     def installed_set(self, part: str = PARTS[0]) -> str | None:
-        if part == "python":  # the folder says it: an OTA can put another one in place of the one the helper changed
-            sp = self._site_packages()
-            number = ota._read_json(f"{sp}/{MARK}").get("set") if sp else None
-            return number if isinstance(number, str) else None
+        """While a helper installs, the set from before: the new one has arrived only after the health check."""
         res = self._result(part)
+        if part == "python":  # else the folder says it: an OTA can put another one in place of the helper's
+            number = res.get("previous") if res.get("state") == "installing" else self._mark()
+            return number if isinstance(number, str) else None
         number = res.get("set") if res.get("state") == "installed" else res.get("previous")
         a, boot = self.data.get("activating") or {}, self.data.get("bootstrap") or {}
         if a.get("kind") == "bootstrap" and number == a.get("set"):
@@ -204,7 +211,7 @@ class SystemOtaClient:
         """Of the Python part: the way back is in the release that runs, and it is that of the set that is there."""
         last = self._result("python").get("last") or {}
         release = os.path.realpath(self.ota.current)
-        return (last.get("release") == release and last.get("set") == self.installed_set("python")
+        return (last.get("release") == release and last.get("set") == self._mark()
                 and os.path.isdir(f"{release}/venv.back"))
 
     def _installing(self, part: str) -> bool:
@@ -294,15 +301,18 @@ class SystemOtaClient:
 
     async def _flush(self) -> None:
         q = self.data.get("unsent") or []
-        while q:
+        for report in list(q):
             url, bearer, fp = self._request("/v1/system/report")
             try:
-                await self.ota.http.post_json(url, q[0], bearer, fp)
+                await self.ota.http.post_json(url, report, bearer, fp)
             except Exception as err:  # noqa: BLE001 - kept on the card and sent again
-                LOG.warning("System OTA report %s failed: %s", q[0].get("result"), type(err).__name__)
+                LOG.warning("System OTA report %s failed: %s", report.get("result"), type(err).__name__)
                 await self._check_401(err)
+                # a server from before this part refuses it: it waits for a newer one, the others go on
+                if report["part"] != PARTS[0] and isinstance(err, ota.Failure) and err.error == "http 400":
+                    continue
                 return
-            q.pop(0)
+            q.remove(report)
             self._save()
 
     async def _nothing_changed(self, part: str, what: str, number: str, stage: str, error: str) -> None:
@@ -475,9 +485,13 @@ class SystemOtaClient:
             return
         found = {}
         for dist in importlib.metadata.distributions(path=[stamps[0]]) if stamps else []:
-            name = dist.metadata["Name"]
-            if name:
-                found[re.sub(r"[-_.]+", "-", name).lower()] = dist.version
+            try:
+                meta = dist.metadata
+                name, number = meta.get("Name"), meta.get("Version")  # `[]` of a missing key is deprecated
+            except Exception:  # noqa: BLE001 - one damaged library is left out, not the list
+                continue
+            if name and number:
+                found[re.sub(r"[-_.]+", "-", name).lower()] = number
         version = os.path.basename(os.path.dirname(sp)).removeprefix("python") if sp else ""
         self._keep("python", {"schema": 1, "python": version, "platform": platform.machine(), "packages": found},
                    stamps)
@@ -502,7 +516,8 @@ class SystemOtaClient:
         for name in set(os.listdir(self.downloads)) - set(wanted):
             ota._rm(os.path.join(self.downloads, name))
         # the helper's own rule, checked before the card fills up
-        if self._free(self.downloads) < 2 * sum(i["size"] for i in offer["install"]) + SPACE_MARGIN:
+        size = sum(i["size"] for i in offer["install"])
+        if self._free(self.downloads) < SPACE_FACTOR[offer["part"]] * size + SPACE_MARGIN:
             raise ota.Failure("check", "no space")
         for name, item in wanted.items():
             dest = os.path.join(self.downloads, name)
@@ -695,8 +710,8 @@ class SystemOtaClient:
                 await asyncio.to_thread(read)
             except Exception as err:  # noqa: BLE001 - an older list still says what we have
                 LOG.warning("System OTA %s list not read: %s", part, type(err).__name__)
-        if any(part not in self._snapshots for part in here):
-            return  # a status without a part would close what the VM has open there
+        if PARTS[0] not in self._snapshots:
+            return  # without the other list the status goes out, without that part
         st = await self.ota._status(music=True)
         self._track_idle(st)
         pressed, fresh = self._pressed, self._fresh_press
@@ -711,8 +726,9 @@ class SystemOtaClient:
         self._not_before = self._clock() + offer["not_before"]
         if not installing:  # also with an offer of the other part
             asked = {*offer["send"], *([offer["part"]] if offer["reason"] == "send_packages" else [])}
-            for part in here:
-                if part in asked or self.data.get("uploaded", {}).get(part) != self._snapshots[part][0]:
+            for part, (digest, _) in list(self._snapshots.items()):
+                # `packages` also when it changed; another part only when asked: an older server cannot take it
+                if part in asked or part == PARTS[0] and self.data.get("uploaded", {}).get(part) != digest:
                     await self._upload(part)
         self._note(offer)
         self.data["answered"] = True
