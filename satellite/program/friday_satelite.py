@@ -1832,7 +1832,7 @@ class Satelite:
         """Modo antigo (sem turnos da Pi nem sussurro): ninguém manda `speech_started` ao bot, então o primeiro início de
         fala da conversa aberta grava a direção aqui. A fala dela (ou o recado com o microfone fechado) não conta."""
         m = self.maestro
-        if m.pi_turns or m.whisper:  # esses modos gravam no `avisar_bot` speech_started
+        if m.pi_turns or m.whisper or m.som_herdado:  # esses modos gravam no `avisar_bot` speech_started
             return
         if (m.estado in ESTADOS_DE_CONVERSA and m._alguem_falando and not m._ela_falando and not m._recado
                 and not m._mic_fechado):

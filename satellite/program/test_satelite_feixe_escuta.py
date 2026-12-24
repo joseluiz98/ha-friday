@@ -266,6 +266,14 @@ class TestHistorico(Base2):
         self.assertFalse(self.s.maestro.pi_turns)
         self.assertIsNotNone(self.s._historico_pendente)
 
+    async def test_old_mode_keeps_sound_from_before_a_close_out_of_the_history(self):
+        with mock.patch.object(fs.escuta, "registrar") as reg:
+            self.s._despachar("fala_comecou")  # TV with no pause
+            self.s.maestro._zerar()  # a conversation closed while it went on
+            self._conversa_no_modo_antigo()
+            self.s._despachar("conectou")
+        reg.assert_not_called()
+
     async def test_modo_antigo_grava_a_direcao_na_primeira_fala(self):
         with mock.patch.object(fs.escuta, "registrar") as reg:
             self._conversa_no_modo_antigo()

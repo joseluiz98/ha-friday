@@ -92,7 +92,7 @@ class Maestro:
         # o mudo foi apertado com a luz de rede acesa (tocou o som de erro): ao voltar a rede, desfaz o mudo
         self._mudo_na_falha = False
         # 08/12: the speech detector's own state, in every state and across conversations (`_detector_falando` is
-        # cleared at each close while the sound may go on, and some states ignore the events). Only `conectou` reads it.
+        # cleared at each close while the sound may go on, and some states ignore the events). The opening and `conectou` read it.
         self._sound_running = False
         # v0.4.15: the `speech_started` of the last event, sent at the connection with nobody speaking for the maestro
         # (speech already over, or sound left running by a closed conversation): the program must not take it as the
@@ -126,6 +126,7 @@ class Maestro:
         # conversation opening or a mic reopening inherits it, and her own close waits for speech begun after she stopped
         self._detector_falando, self._detector_desde, self._ela_parou_em = False, None, None
         self._ela_falando = False
+        self.som_herdado = False  # the speech heard now ran across a close: it is not this caller's
         self._abertura = None
         self._motivo_corte = None
         self.ferramentas = 0  # D2: ferramentas da voz em andamento (aviso do bot)
@@ -271,6 +272,10 @@ class Maestro:
             self.pendentes, self._ela_falando, self._ela_parou_em = 0, False, None
             # 25/11: "Friday, <request>" in one breath: the detector's segment began with the word and emits no new
             # fala_comecou, so the speech already running counts (the continuous sound cutoff counts from here)
+            # sound that a close found running emits no new fala_comecou: it still runs (the close cleared the flag)
+            self.som_herdado = self._sound_running and not self._detector_falando
+            if self.som_herdado:
+                self._detector_falando, self._detector_desde = True, agora
             self._alguem_falando = self._detector_falando
             self._fala_desde = agora if self._alguem_falando else None
             if self.whisper:  # a captura começa o DetectorFala "falando" (a frase segue depois da palavra)
@@ -747,7 +752,7 @@ class Maestro:
             # conversa do timer que falhou: o alarme volta sozinho, sem o som de erro por cima
             return self._fechar(agora, "falha", som=None if self._alarme is not None else "erro")
         if nome == "fala_comecou":
-            self._detector_falando, self._detector_desde = True, agora
+            self._detector_falando, self._detector_desde, self.som_herdado = True, agora, False
             if self._recado and e in ABERTO:  # 19/11 (revisão I2): fala da sala no recado não chega a ela nem conta prazo
                 return []
             self._completa = False  # a new utterance: a leftover `resposta_completa` must not reopen the next answer
@@ -760,7 +765,7 @@ class Maestro:
                 return []
             return self._aviso(e, "speech_started")
         if nome == "fala_parou":
-            self._detector_falando = False
+            self._detector_falando = self.som_herdado = False
             self._alguem_falando = False
             self._fala_desde = None
             if self._recado and e in ABERTO:  # 19/11 (revisão I2): idem; nem mede espera nem fecha o microfone
@@ -915,7 +920,7 @@ class Maestro:
             return [("avisar_bot", "speech_started")]
         if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
             # nobody speaking for the maestro: sound carrying on from before a close, not this caller
-            self.start_replays_ended_speech = not self._alguem_falando
+            self.start_replays_ended_speech = self.som_herdado or not self._alguem_falando
             self._start_sent = True
             return [("avisar_bot", "speech_started")]
         # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again

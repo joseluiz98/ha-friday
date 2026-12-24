@@ -1327,6 +1327,24 @@ class TestFalaEmAndamento(unittest.TestCase):
         acoes = self.m.evento("tique", 15.1)
         self.assertEqual(registro(acoes)["como_fechou"], "fala_longa")
 
+    def test_sound_from_before_a_close_still_holds_the_next_opening(self):
+        self.m.evento("fala_comecou", -30.0)  # a podcast with no pause
+        self.m.evento("palavra", -20.0); self.m.evento("conectou", -19.5)
+        self.assertEqual(registro(self.m.evento("tique", -4.0))["como_fechou"], "fala_longa")
+        self.m.evento("palavra", 0.0); self.m.evento("conectou", 0.5)
+        self.assertNotIn(("desconectar", None), self.m.evento("tique", 4.5))  # was "sem_fala" over the request
+        self.assertTrue(self.m.som_herdado)
+
+    def test_sound_from_before_a_close_is_not_the_caller_for_the_direction_history(self):
+        self.m.evento("fala_comecou", -30.0)
+        self.m.evento("palavra", -20.0); self.m.evento("conectou", -19.5)
+        self.m.evento("tique", -4.0)
+        self.m.evento("palavra", 0.0); self.m.turnos_pi(True)
+        self.assertEqual(_bot(self.m.evento("conectou", 0.5)), ["speech_started"])
+        self.assertTrue(self.m.start_replays_ended_speech)
+        self.m.evento("fala_parou", 2.0); self.m.evento("fala_comecou", 3.0)
+        self.assertFalse(self.m.som_herdado)  # new speech is the caller again
+
     def test_fala_que_parou_antes_da_palavra_nao_e_herdada(self):
         self.m.evento("fala_comecou", -3.0); self.m.evento("fala_parou", -1.0)
         self.m.evento("palavra", 0.0); self.m.evento("conectou", 0.5)
