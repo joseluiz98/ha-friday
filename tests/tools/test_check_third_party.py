@@ -312,7 +312,7 @@ class RealInventoryTests(unittest.TestCase):
                 self.assertIn(module.get(name, name), imported)
 
     def test_each_server_apt_item_names_the_dockerfile_and_release_that_install_it(self):
-        for dockerfile, release in (("server/image/Dockerfile", "bookworm"), ("server/aec/Dockerfile", "trixie")):
+        for dockerfile, release in (("server/image/Dockerfile", "trixie"), ("server/aec/Dockerfile", "trixie")):
             text = (ROOT / dockerfile).read_text(encoding="utf-8")
             for name, places in ctp.apt_uses(ROOT).items():
                 if any(rel.startswith(dockerfile + ":") for rel in places):
