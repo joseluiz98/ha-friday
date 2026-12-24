@@ -223,7 +223,11 @@ class _Composto:
 
     def set_system_error(self, on: bool) -> None:
         """The second cause of the persistent error: a failed System OTA (the agent's `system_error`)."""
-        self._mudar(lambda: self._estado.set_system_error(on))
+        with self._trava:
+            self._estado.set_system_error(on)
+            if self._iniciado:  # friday-error-light writes to the board behind our back: every message draws again
+                self._forget_frame()
+                self._redesenhar()
 
     def _fim_do_erro(self):
         if self._transient_timer is not None:
@@ -239,6 +243,9 @@ class _Composto:
 
     def _restart_error_frame(self):
         """Para o driver com cache: o próximo desenho do erro recomeça do início."""
+
+    def _forget_frame(self):
+        """For a driver with a cache: the next draw writes even an equal frame."""
 
     def show_maestro(self, state, direction=None):
         self._validar(state)
@@ -413,6 +420,9 @@ class Xvf3800Ring(_Composto):
     def _restart_error_frame(self):
         if self._ultimo is not None and self._ultimo[0] == "error":
             self._ultimo = None
+
+    def _forget_frame(self):
+        self._ultimo = None
 
     # ---- não perturbe discreto
     def _parar_animacoes(self):

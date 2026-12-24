@@ -361,11 +361,14 @@ class OtaClient:
                 and "update_pendente" not in status:
             self._no_pending_cmd = tag_now or ""
 
-    async def _ring_off_if_idle(self) -> None:
-        """Only when nothing else owns the ring: `off` over a live conversation would blank its light."""
-        st = await self._status(music=False)
-        if st is not None and st.get("estado") == "parada":
-            await self._ring({"acao": "ring", "state": "off"})
+    async def _ring_off(self) -> None:
+        """Ends the `updating` that we lit: her wake words are off until the program gets this, so it is owed on the card
+        until then. Sent whatever she does: `off` clears only the outside layer, never a conversation or an alarm."""
+        if not self.data.get("ring_off") or self.other_busy():  # the System OTA installs: the light is its own
+            return
+        if await self._ring({"acao": "ring", "state": "off"}):
+            self.data.pop("ring_off", None)
+            self._save()
 
     # ---------------------------------------------------------------- reports (a queue: none is lost or replaced)
     def _queue(self, tag: str, result: str, stage: str = "", error: str = "") -> None:
@@ -429,6 +432,7 @@ class OtaClient:
         tag, result = a["tag"], res["state"]
         stage, error = str(res.get("stage") or ""), str(res.get("error") or "")
         self.data.pop("activating", None)
+        self.data["ring_off"] = True
         self._ready = False
         if result == "installed":
             self.data.pop("attempts", None)
@@ -441,7 +445,7 @@ class OtaClient:
         self._save()
         self.in_progress = False
         await self._flush()
-        await self._ring_off_if_idle()  # a failure before the switch never restarted the program
+        await self._ring_off()  # a failure before the switch never restarted the program
         if result == "installed":
             self._set_latest(None)
             await self._pending(False, None)
@@ -567,6 +571,7 @@ class OtaClient:
             await self._pending(True, await self._status(music=False))
 
     async def step(self) -> None:
+        await self._ring_off()  # one that did not arrive
         if not self.has_credentials():
             return
         await self.report_activation()
@@ -651,6 +656,7 @@ class OtaClient:
         self.in_progress = True
         await self._changed()
         await self._ring({"acao": "ring", "state": "updating"})
+        self.data.pop("ring_off", None)  # one still owed would end this light
         self.data["activating"] = {"tag": tag, "at": self._clock(), "before": _read_json(self.result_path).get("at")}
         self._save()
         try:
@@ -663,7 +669,9 @@ class OtaClient:
             f = _refusal(out, "activate", rc)
             if f.stage == "args":
                 self.data.pop("staged", None)
-            await self._ring_off_if_idle()
+            self.data["ring_off"] = True
+            self._save()
+            await self._ring_off()
             if f.stage == "lock":  # the System OTA holds the machine: the next poll tries again
                 self.manual_tag = manual_tag
                 self._save()

@@ -147,6 +147,9 @@ class Light:
     def off(self, open_mic=False):
         self.calls.append("off")
 
+    def forget(self):
+        pass
+
 
 def run(mod, answers, states=None):
     """`answers`: what the program says at each check (None = no answer). Time passes only in `sleep`."""
@@ -165,29 +168,74 @@ def run(mod, answers, states=None):
     return light.calls, seen
 
 
+def over(end):
+    """A result that stays `failed` until `end` seconds, read from the clock of `run`."""
+    now = [0.0]
+
+    def answers(fn):
+        def program(t):
+            now[0] = t
+            return fn(t)
+        return program
+
+    return answers, lambda: now[0] < end
+
+
+def watched(mod, fn, end=600):
+    answers, states = over(end)
+    return run(mod, answers(fn), states)
+
+
 def test_it_waits_a_minute_for_the_program_before_it_draws(tmp_path, monkeypatch):
     mod = load(tmp_path, monkeypatch)
-    calls, seen = run(mod, lambda t: {"mudo": False} if t >= 50 else None)
-    assert calls == [] and seen[-1] == 50
+    calls, seen = watched(mod, lambda t: {"mudo": False} if t >= 50 else None, end=200)
+    assert calls == [] and 50 in seen
 
 
-def test_it_ends_when_the_program_answers(tmp_path, monkeypatch):
+def test_it_goes_on_at_a_slow_pace_once_the_program_answers(tmp_path, monkeypatch):
     mod = load(tmp_path, monkeypatch)
-    calls, seen = run(mod, lambda t: {"mudo": False} if t >= 90 else None)
+    calls, seen = watched(mod, lambda t: {"mudo": False} if t >= 90 else None, end=240)
     assert calls == ["on", "on", "on", "off"]  # at 60, 70 and 80 s, then off
-    assert seen[-2:] == [80, 90]
+    assert seen[seen.index(90):][:3] == [90, 150, 210]
 
 
-def test_a_muted_program_keeps_its_own_light(tmp_path, monkeypatch):
+def test_it_draws_again_when_the_program_falls_silent(tmp_path, monkeypatch):
     mod = load(tmp_path, monkeypatch)
-    calls, _ = run(mod, lambda t: {"mudo": True} if t >= 70 else None)
+    calls, _ = watched(mod, lambda t: {"mudo": False} if t < 100 else None, end=140)
+    assert calls[:2] == ["on", "on"] and calls[-1] == "off"  # silent from the check at 120 s; off with the result
+
+
+@pytest.mark.parametrize("status", [{"mudo": True}, {"mudo": False, "system_error": True}])
+def test_a_program_that_keeps_the_ring_is_not_written_over(tmp_path, monkeypatch, status):
+    """Muted, or already showing this error."""
+    mod = load(tmp_path, monkeypatch)
+    calls, _ = watched(mod, lambda t: status if t >= 70 else None, end=300)
     assert calls == ["on"]
 
 
-def test_a_program_that_shows_the_error_itself_keeps_it(tmp_path, monkeypatch):
+def test_the_jabra_is_written_again_after_the_program_had_it(tmp_path, monkeypatch):
+    no_usb(monkeypatch)
+    mod, node = load(tmp_path, monkeypatch), jabra(tmp_path)
+    mic(mod, monkeypatch, SOUND)
+    light = mod.find_light()
+    light.on()
+    light.forget()  # the program answered: it may have written since
+    node.write_bytes(b"")
+    light.on()
+    assert node.read_bytes() == bytes([3, 0x10, 0])
+
+
+def test_a_silent_jabra_is_not_recorded_at_each_check(tmp_path, monkeypatch):
+    """The capture is direct: a program that starts during our record cannot open the microphone."""
+    no_usb(monkeypatch)
     mod = load(tmp_path, monkeypatch)
-    calls, _ = run(mod, lambda t: {"mudo": False, "system_error": True} if t >= 70 else None)
-    assert calls == ["on"]
+    jabra(tmp_path)
+    now, asked = [0.0], []
+    monkeypatch.setattr(mod, "record", lambda: asked.append(now[0]) or SILENCE)
+    light = mod.Jabra(clock=lambda: now[0])
+    for now[0] in range(0, 130, 10):
+        light.on()
+    assert asked == [0, 60, 120]
 
 
 @pytest.mark.parametrize("fails_until", [0, 80])

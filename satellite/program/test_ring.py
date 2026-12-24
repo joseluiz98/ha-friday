@@ -663,6 +663,33 @@ class TestErrorClasses(unittest.TestCase):
                 getattr(r, second)(False)
                 self.assertEqual(r._estado.resolve()[0], "off")
 
+    def test_system_error_message_draws_the_frame_again(self):
+        """friday-error-light writes to the board behind our back: an equal frame must be sent again."""
+        for state in ("alarm", "update_pending", "dnd"):
+            t = Falso()
+            r = ring.Xvf3800Ring(t, timer_factory=lambda a, f: TimerFalso(a, f, []))
+            r.show_maestro(state)
+            frame = list(t.chamadas)
+            for on in (False, False):
+                t.chamadas.clear()
+                r.set_system_error(on)
+                self.assertEqual(t.chamadas, frame, state)
+        j = Jabra()
+        r = ring.JabraRing(j, timer_factory=lambda a, f: TimerFalso(a, f, []))
+        r.show_maestro("alarm")
+        r.set_system_error(False)
+        self.assertEqual(j.nomes[-2], j.nomes[-1])
+        self.assertEqual(len(j.nomes), 2)
+
+    def test_outside_off_keeps_the_light_of_the_conversation_and_of_the_alarm(self):
+        for state in ("alarm", "listen", "speak"):
+            drivers, _, _ = self.make()
+            for r in drivers:
+                r.show_maestro(state)
+                r.show("updating")
+                r.show("off")
+                self.assertEqual(r._estado.resolve()[0], state)
+
     def test_xvf_pulses_again_when_net_error_comes_back_after_a_transient(self):
         timers, t = [], Falso()
         r = ring.Xvf3800Ring(t, timer_factory=lambda a, f: TimerFalso(a, f, timers))

@@ -31,7 +31,10 @@ Spec: `docs/superpowers/specs/2026-12-23-system-ota-design.md` §12.
 - A System OTA that goes back to the old packages, and works, shows no light. Reason: a satellite that works shows no error.
 - A System OTA that changes nothing (`refused`) shows no light.
 - "Well" means: the program answers, a wake word is loaded, the network is there and the microphone is at real time.
-- At each start, the satellite looks again at a `failed` result. It does not install or remove anything.
+- At each start, the satellite first tries to repair a `failed` result. It finishes the packages that are unpacked.
+  It does this only if `dpkg` is not clean, or if the failure stopped in `apt` or on the way back.
+  It does not run `apt`, and it does not change a version.
+- Then the satellite looks again at the result.
 - The result becomes `went_back` if the old packages are back, `dpkg` is clean and the program works.
 - The agent repeats the message, so a program that starts again gets the light again.
 
@@ -53,12 +56,18 @@ A conversation, an alarm and an update have priority over the error light.
 1. The installation helper starts the script when an installation ends as `failed`.
 2. It also starts the script at each start of the satellite while the result stays `failed`.
 3. The script waits 60 s for the program. Then it checks every 10 s.
-4. The script ends when the program answers, or when the result is no longer `failed`.
+4. It draws only while the program does not answer.
+5. When the program answers, the script stops its light and then looks every 60 s. The program draws from then.
+6. If the program stops to answer, the script draws again.
+7. The script ends when the result is no longer `failed`.
+
+- The program draws its own light again at each message of the agent. This removes what the script wrote on the board.
 
 - The script uses only the system Python and `python3-usb`. It uses nothing of a release, which can be the broken part.
 - On the MK2 it draws low red with no pulse.
 - On the Jabra it first records 1 s of sound. It writes only when it hears sound.
   Reason: a write with no mute bit opens a muted microphone.
+  After a silent record, it records again only after 60 s. Reason: the program cannot open a microphone in use.
 - Without a supported board, or without `python3-usb` for the MK2, it writes one log line and ends.
 - Without a kernel there is no light.
 - No satellite proved this section yet.
@@ -68,3 +77,4 @@ A conversation, an alarm and an update have priority over the error light.
 1. **A `failed` result can stay on a satellite that works.** The light is off, but no new installation starts.
    A start of the satellite changes the result only if the old packages are back. If not, a person must look.
 2. **Jabra and a program that runs but does not answer.** It can hold the microphone. Then the script writes no light.
+3. **A program that answers and an agent that does not run.** Nothing tells the program about the failure. There is no light.

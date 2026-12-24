@@ -5,9 +5,9 @@ friday-system-apply starts friday-error-light.service when an installation ends 
 it stays so.
 
 It is alone on purpose: standard library and python3-usb, nothing of a release, which may be what does not work. It
-waits for the program before it draws, and ends when the program answers (the program then draws the light itself,
-told by the agent) or the result is no longer `failed`. It holds no USB device between writes. Never SAVE anything in
-the board. The FRIDAY_OTA_ROOT variable exists for tests only.
+waits for the program before it draws, and draws only while the program does not answer (one that answers draws the
+light itself, told by the agent). It goes on while the result is `failed`: a program can answer and then die. It holds
+no USB device between writes. Never SAVE anything in the board. The FRIDAY_OTA_ROOT variable exists for tests only.
 """
 import glob
 import json
@@ -22,6 +22,8 @@ STATE = f"{R}/var/lib/friday/system-ota.json"  # the result of friday-system-app
 CONFIG = f"{R}/etc/friday-satelite/config.json"
 WAIT_S = 60    # for the program to start, before we draw
 CHECK_S = 10
+SLOW_S = 60   # once the program answers: only to see it fall silent
+ASK_AGAIN_S = 60  # after a silent record: the capture is direct, and a program that starts meanwhile cannot open it
 # XVF3800, as the vendor's xvf_host.py writes: a vendor OUT transfer with wValue = command, wIndex = resource.
 # The look is the low level of the persistent error of ring.py.
 XVF_ID = {"idVendor": 0x2886, "idProduct": 0x001A}
@@ -59,6 +61,9 @@ class Xvf:
     def off(self, open_mic=False):
         self._write((LED_EFFECT, bytes([EFFECT_OFF])))
 
+    def forget(self):
+        """Every check writes the board again: nothing to forget."""
+
 
 def jabra_node():
     for folder in sorted(glob.glob(f"{R}/sys/class/hidraw/hidraw*")):
@@ -89,8 +94,21 @@ def mic_open():
 
 
 class Jabra:
-    def __init__(self):
+    def __init__(self, clock=time.monotonic):
+        self._clock, self._ask_from = clock, 0.0
         self._lit = None  # the device that holds our report: written once, so the microphone is not asked each time
+
+    def _hears(self):
+        if self._clock() < self._ask_from:
+            return False
+        heard = mic_open()
+        if not heard:
+            self._ask_from = self._clock() + ASK_AGAIN_S
+        return heard
+
+    def forget(self):
+        """The program may have written since our report."""
+        self._lit = None
 
     def _report(self, node, bits):
         try:
@@ -112,13 +130,13 @@ class Jabra:
             key = None
         if key is None or key == self._lit:
             return
-        if mic_open() and self._report(node, JABRA_ERROR):
+        if self._hears() and self._report(node, JABRA_ERROR):
             self._lit = key
 
     def off(self, open_mic=False):
         """`open_mic`: the program already said that the microphone is open."""
         node = jabra_node()
-        if self._lit and node and (open_mic or mic_open()) and self._report(node, 0):
+        if self._lit and node and (open_mic or self._hears()) and self._report(node, 0):
             self._lit = None
 
 
@@ -161,15 +179,18 @@ def watch(light, program=program, failed=failed, clock=time.monotonic, sleep=tim
     draw_from, drawn = clock() + WAIT_S, False
     while failed():
         st = program()
-        if st is not None:
-            # the program draws from here on: a muted one, or one that already shows this error, keeps the ring
-            if drawn and st.get("mudo") is False and not st.get("system_error"):
-                light.off(open_mic=True)
-            return
-        if clock() >= draw_from:
-            light.on()
-            drawn = True
-        sleep(CHECK_S)
+        if st is None:
+            if clock() >= draw_from:
+                light.on()
+                drawn = True
+            sleep(CHECK_S)
+            continue
+        # the program draws from here on: a muted one, or one that already shows this error, keeps the ring
+        if drawn and st.get("mudo") is False and not st.get("system_error"):
+            light.off(open_mic=True)
+        light.forget()
+        drawn = False
+        sleep(SLOW_S)
     if drawn:
         light.off()
 

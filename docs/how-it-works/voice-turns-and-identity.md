@@ -417,6 +417,8 @@ This rule applies to each update that shows the update light: the program update
 - The satellite sends no arbitration notice. Thus another satellite that hears the word can answer.
 - Timers, alarms and reminders still ring. The wake word does not stop them during this time. The button of the MK1 does.
 - The rule ends when the update light goes off, or when the program starts again.
+- At the end of a program update, the agent turns the light off, also during a timer, an alarm or an announcement.
+  A message that did not arrive is sent again.
 - **Time limit: 45 min** after the first start of the update light. Reason: a lost "off" message must not leave her deaf.
   A repeated "on" message does not start the time again.
 - The program writes one line when the rule starts: `{"wake_words_off": "updating"}`.
