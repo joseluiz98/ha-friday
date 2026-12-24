@@ -79,7 +79,8 @@ The owner merges this pull request only after stage 1 ran 7 days on the alpha sa
 **Rules of `Lanes`:**
 - One message, one offer. `status()` asks the lanes in the order of `PARTS`. A lane with a way back pending goes first. While one lane has an open offer or an installation on a satellite, the others see `busy` there.
 - `installing` in a status belongs to the lane with the open offer or the way back; the others get `installing=False` and the health `voice_off` (no proof, no fault).
-- A fault (health not `ok` and not `voice_off`) goes only to the suspect: of the lanes with an unproven set on this satellite and a way back, the one with the newest installation; with none, `packages`. The others get `voice_off`.
+- A fault (health not `ok` and not `voice_off`) goes only to the suspect: see the ownership rule of a fault below. The others get `voice_off`.
+- Owner of a fault: the part that goes back already; else a part that is broken there; else the newest unproven set that can go back; else the newest unproven set; else `packages`. Until the verdict, no unproven set that this alpha has, of any part, gains proof, goes to stable or stops being a suspect.
 - The view keeps the shape of stage 1. `targets[]` stays one for each satellite: the worst state, and `parts: [{part, set, state, proof, held, can_go_back, reason, blocked}]`. Each entry of `sets`, `history` and `notices` gets `part`.
 
 - [ ] **Step 1: Boxes, with no new behaviour.** Move the calls, run all `tests/agents/test_system_ota_*.py`: PASS with no edit except the false `Apt` of `test_system_ota_orchestrator.py`, which gets the new thin methods. Commit `refactor(server): the System OTA rules ask a box`.
