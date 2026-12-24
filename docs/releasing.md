@@ -101,6 +101,7 @@ The release owner:
 
 - determines the next version from the accumulated changes and bumps `custom_components/friday/manifest.json`;
 - creates or updates `docs/release-notes/vX.Y.Z.md` for that release;
+- if `docs/release-notes/next.md` exists, renames it to that file: it holds notes written before the version was decided;
 - updates the manifest and release notes together when a change reveals a larger semver bump;
 - treats the release commit only as publication: removes draft comment and `(draft)` marks, checks `All changes`
   against `gh pr list --state merged`, and tags.
