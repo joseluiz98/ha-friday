@@ -24,6 +24,8 @@ is never `last`: the set of the same number comes right after it. `at` is for pe
 wrong. Exit codes:
 0 ok, 2 refused/failed.
 Files: /var/lib/friday/system/<set>/{plan.json,new/*.deb,back/*.deb,back/back.json,conf/}.
+After the first change a full card stops nothing: the downloads of the set are removed to make room, and a state that
+cannot be written only goes to the journal.
 The FRIDAY_* variables exist for tests only: sudo's env_reset drops them in production.
 
 It imports nothing from the release outside `prepare`: a pending `recover` must work after the release went back.
@@ -108,6 +110,12 @@ def read_json(path):
         return {}
 
 
+# Set for the time after the first change. From then on a state that cannot be written (a full card) stops nothing: the
+# way back matters more than its record. Before it, a write that fails refuses the start.
+changing = False
+unwritten = False  # the file does not say what the state is
+
+
 def write_json(path, data, mode=0o644):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -130,6 +138,29 @@ def start_error_light():
     run(["systemctl", "start", "--no-block", "friday-error-light.service"])
 
 
+def free_space(number):
+    """Our own files that nothing needs after the first change: the downloads of the set and what a cut left half
+    written. Never back/ or conf/."""
+    left = [STATE + ".tmp", KEPT + ".tmp", *glob.glob(f"{SETS}/{number}/*.tmp"),
+            *glob.glob(f"{SETS}/{number}/new/*.deb")]
+    left += [f"{R}{p}.friday-new" for p in {**read_json(KEPT), **read_json(f"{SETS}/{number}/conf/index.json")}]
+    for path in left:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def record(st):
+    global unwritten
+    try:
+        write_json(STATE, st)
+        unwritten = False
+    except OSError as e:
+        if not changing:
+            raise
+        unwritten = True
+        say(f"state not written ({type(e).__name__}): going on")
+
+
 def save(st, **fields):
     """Every step is written before it is done, so that a power cut leaves a state that says what to repair."""
     st.update(fields, at=time.time())
@@ -139,7 +170,7 @@ def save(st, **fields):
         st.pop("last", None)  # the system is in a state that nothing here knows how to undo
     elif st["state"] == "went_back" and (st.get("last") or {}).get("set") == st.get("set"):
         st.pop("last", None)
-    write_json(STATE, st)
+    record(st)
     if st["state"] == "failed":
         start_error_light()
     say(f"{st.get('set')}: {st['state']} at {st.get('step') or '-'} {st.get('error') or ''}".rstrip())
@@ -359,6 +390,8 @@ def check_not_failed(st):
 
 
 def check_install(number, plan):
+    if not all(os.path.isfile(f) for f in forward(number, plan)[0]):
+        raise Refused("check", "set not prepared")  # free_space removed them: the agent prepares it again
     check_machine()
     why = unwell()  # a satellite that is sick now would be blamed on the set, and the way back would not heal it
     if why:
@@ -598,6 +631,7 @@ def give_up(st, step, **fields):
 def way_back(st, why):
     """Puts the old versions back, restarts and proves it. At most one more reboot and two tries: never a loop."""
     number, before = st["set"], st["before"]
+    free_space(number)
     tries = st.get("back_tries", 0) + 1
     changed = not matches(before)
     save(st, state="installing", step="return", error=why, back_tries=tries)
@@ -607,7 +641,8 @@ def way_back(st, why):
     os.sync()
     if st.get("reboot") and changed and not st.get("back_rebooted"):
         save(st, step="return_reboot", back_rebooted=True)
-        if reboot():
+        # no memory, no reboot: the next start would ask for it again
+        if not unwritten and reboot():
             return 0
     save(st, step="return_restart")
     restart()
@@ -640,6 +675,8 @@ def prove(st, plan, limit):
 
 def guarded(st, work):
     """An unexpected error after the first change still leads back; it is recorded, never silent."""
+    global changing
+    changing = True
     try:
         return work()
     except Exception as e:  # noqa: BLE001
@@ -648,6 +685,10 @@ def guarded(st, work):
             return way_back(st, type(e).__name__)
         except Exception as e2:  # noqa: BLE001
             return give_up(st, "return", error=type(e2).__name__)
+    finally:
+        if unwritten:  # once more, with the space that is free by now; if not, the next start repairs
+            free_space(st["set"])
+            record(st)
 
 
 def install(number, detached):
@@ -684,6 +725,10 @@ def install(number, detached):
             except Exception as e:  # noqa: BLE001 - nothing has changed yet
                 raise Refused(st["step"] or "check", type(e).__name__) from None
             os.sync()  # the way back is on the card before the first change
+            try:
+                save(st, step="apt")  # the last write that may refuse
+            except OSError as e:
+                raise Refused("back", type(e).__name__) from None
             return guarded(st, lambda: apply(st, plan))
     except Refused as e:
         old = read_json(STATE)
@@ -692,13 +737,13 @@ def install(number, detached):
         if old.get("state") != "failed" and (old.get("state") != "installing" or st["step"]):
             st.setdefault("last", old.get("last"))
             st.setdefault("previous", (old.get("last") or {}).get("set") or old.get("previous"))
-            save(st, state="refused", step=e.step, error=e.error)
+            with contextlib.suppress(OSError):  # a full card: the exit code and the journal still say it
+                save(st, state="refused", step=e.step, error=e.error)
         say(f"refused at {e.step}: {e.error}")
         return 2
 
 
 def apply(st, plan):
-    save(st, step="apt")
     files, removes = forward(st["set"], plan)
     # stderr to a file, not a pipe: a daemon that a postinst leaves behind would hold the pipe for ever
     with open(f"{SETS}/{st['set']}/apt.err", "w+", encoding="utf-8", errors="replace") as err:
@@ -710,6 +755,7 @@ def apply(st, plan):
         if any(m in said for m in LOCKED) and untouched(st["before"]):
             save(st, state="refused", step="apt", error="dpkg is in use")  # somebody else's apt: not ours to repair
             return 2
+        free_space(st["set"])  # a full card may be why it failed
         configure()
         return way_back(st, "apt failed")
     restore_conffiles(st["set"])
@@ -738,13 +784,18 @@ def go_back(detached):
             st = target()
             if detached:
                 try:
+                    free_space(st["set"])
                     save_conffiles(st["set"], [n for n, v in st["before"].items() if v is not None])
+                    # on a full card nothing starts, a go-back neither. `return`: a cut from here on is finished at
+                    # the next start, with the set still installed
+                    save(st, step="return", error="go-back")
                 except Exception as e:  # noqa: BLE001 - nothing has changed yet
                     raise Refused("back", type(e).__name__) from None
                 return guarded(st, lambda: way_back(st, "go-back"))
     except Refused as e:
         if detached:
-            refuse_go_back(e)
+            with contextlib.suppress(OSError):
+                refuse_go_back(e)
         raise
     return detach(["go-back"])
 
@@ -784,6 +835,8 @@ def recover(detached):
         st = read_json(STATE)
         # after a cut in apt, dpkg may have only its journal pending, which --audit does not show. A `failed` one is
         # repaired too: unplugging the satellite is the way out of a red light, so a start must try
+        if st.get("state") == "failed" or st.get("step") in ("apt", "return"):
+            free_space(st.get("set"))  # dpkg needs room too
         if audit() or st.get("step") in ("apt", "return"):
             say("repairing dpkg")
             configure()

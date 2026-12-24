@@ -728,6 +728,132 @@ def test_a_start_keeps_failed_when_something_is_still_wrong_and_changes_nothing(
     assert [c["args"][:2] for c in changes(env)[n:]] == ([["--configure", "-a"]] if why == "audit" else [])
 
 
+# ------------------------------------------------------------------------------------------- the card is full
+# runs the real helper with a write_json that finds the card full: always, or until our downloads are gone
+FULL_CARD = '''import errno, glob, importlib.machinery, importlib.util, os, sys
+helper, mode = os.environ["FULL_HELPER"], os.environ["FULL_MODE"]
+loader = importlib.machinery.SourceFileLoader("on_a_full_card", helper)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(m)
+real = m.write_json
+
+def write_json(path, data, mode_=0o644):
+    changed = os.path.exists(os.environ["FAKE_DIR"] + "/changed")
+    if (mode == "from_the_start" or changed and (mode == "for_ever" or glob.glob(m.SETS + "/*/new/*.deb"))):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    real(path, data, mode_)
+
+m.write_json = write_json
+sys.exit(m.main(sys.argv[1:]))
+'''
+
+
+def on_full_card(env, mode, *args):
+    script = env["tmp"] / "full_card.py"
+    script.write_text(FULL_CARD)
+    return helper(env, *args, detached=True, script=script, extra={"FULL_HELPER": str(HELPER), "FULL_MODE": mode})
+
+
+def files_of(env, what):
+    return sorted(p.name for p in (env["root"] / f"var/lib/friday/system/{SET}/{what}").glob("*.deb"))
+
+
+def restarts(env):
+    return [c for c in calls(env, "systemctl") if c["args"][:1] == ["restart"]]
+
+
+def reboots(env):
+    return [c for c in calls(env, "systemctl") if c["args"] == ["reboot"]]
+
+
+@pytest.mark.parametrize("sick", [False, True])
+def test_a_card_that_fills_in_apt_gets_its_space_back_and_a_written_end(env, sick):
+    if sick:
+        (env["tmp"] / "bad_version").write_text("1.1-1")
+    prepare(env)
+    on_full_card(env, "until_freed", "install", SET)
+    assert (state(env)["state"], db(env)) == (("went_back", BEFORE) if sick else ("installed", AFTER)), state(env)
+    assert not files_of(env, "new") and files_of(env, "back") == ["alpha-lib.deb", "old-thing.deb"]
+
+
+def test_on_a_card_that_stays_full_the_old_packages_still_come_back(env):
+    (env["tmp"] / "bad_version").write_text("1.1-1")
+    conf = owned_conffile(env)
+    (env["tmp"] / "upgrade_replaces_conffiles").touch()
+    prepare(env)
+    r = on_full_card(env, "for_ever", "install", SET)
+    assert r.returncode == 2 and db(env) == BEFORE and conf.read_text() == "ours", r.stdout
+    assert restarts(env) and "not written" in r.stdout
+    assert state(env)["state"] == "installing"  # the next start writes it
+    assert helper(env, "recover", detached=True).returncode == 2
+    assert state(env)["state"] == "went_back"
+
+
+def test_no_reboot_on_a_way_back_that_cannot_write_it(env):
+    prepare(env, reboot=True)
+    on_full_card(env, "for_ever", "install", SET)
+    assert len(reboots(env)) == 1  # the forward one: after it the state says `apt`, so it goes back
+    for _ in range(3):
+        on_full_card(env, "for_ever", "recover")
+    assert len(reboots(env)) == 1 and db(env) == BEFORE and restarts(env)
+
+
+def test_a_way_back_that_fails_on_a_full_card_ends_within_one_start(env):
+    (env["tmp"] / "bad_version").write_text("1.1-1")
+    (env["tmp"] / "apt_back_fails").touch()
+    (env["tmp"] / "dpkg_i_fails").touch()
+    prepare(env)
+    r = on_full_card(env, "for_ever", "install", SET)
+    assert r.returncode == 2 and restarts(env) and lights(env), r.stdout
+    assert len([c for c in calls(env, "dpkg") if "-i" in c["args"]]) == 1
+
+
+def test_leftovers_of_ours_are_removed_before_the_way_back(env):
+    (env["tmp"] / "bad_version").write_text("1.1-1")
+    conf = owned_conffile(env)
+    prepare(env)
+    left = [env["root"] / "var/lib/friday/system-ota.json.tmp", env["root"] / "etc/alpha.conf.friday-new",
+            env["root"] / f"var/lib/friday/system/{SET}/plan.json.tmp"]
+    for f in left[:]:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+    install_result = helper(env, "install", SET, detached=True)
+    assert state(env)["state"] == "went_back" and conf.read_text() == "ours", install_result.stdout
+    assert not [f for f in left if f.exists()]
+
+
+@pytest.mark.parametrize("command", ["install", "go-back"])
+def test_a_card_full_before_the_first_change_refuses(env, command):
+    if command == "go-back":
+        install(env)
+    else:
+        prepare(env)
+    n = len(changes(env))
+    r = on_full_card(env, "from_the_start", *(["install", SET] if command == "install" else ["go-back"]))
+    assert r.returncode == 2 and "refused at" in r.stdout and "OSError" in r.stdout, r.stdout
+    assert len(changes(env)) == n
+
+
+def test_a_go_back_cut_at_its_first_write_is_finished_at_the_next_start(env):
+    install(env)
+    script = env["tmp"] / "cut_first.py"
+    script.write_text(FULL_CARD.replace('''    real(path, data, mode_)''', '''    real(path, data, mode_)
+    if path == m.STATE:
+        os._exit(99)'''))
+    r = helper(env, "go-back", detached=True, script=script, extra={"FULL_HELPER": str(HELPER), "FULL_MODE": "never"})
+    assert r.returncode == 99, r.stdout + r.stderr
+    helper(env, "recover", detached=True)
+    assert (state(env)["state"], state(env)["set"], db(env)) == ("went_back", SET, BEFORE), state(env)
+
+
+def test_a_set_whose_downloads_were_freed_is_not_prepared(env):
+    prepare(env)
+    for f in (env["root"] / f"var/lib/friday/system/{SET}/new").glob("*.deb"):
+        f.unlink()
+    r = helper(env, "install", SET)
+    assert r.returncode == 2 and "set not prepared" in r.stdout, r.stdout
+
+
 # ------------------------------------------------------------------------------------------- small ones
 def test_a_conffile_that_the_new_version_dropped_is_not_brought_back(env):
     conf = owned_conffile(env)
