@@ -71,6 +71,7 @@ The owner merges this pull request only after stage 1 ran 7 days on the alpha sa
 - A **box** has what `SystemOta` calls today on `self.apt` and on `pk`. `AptBox` gets the missing ones as thin methods, with no change of behaviour:
   `part: str`; `snapshot(raw: bytes)`; `installed(snap) -> dict[str, str]`; `audit(snap, board) -> dict | None`; `sources_of(snap) -> set[str]`; `depends(c: Candidate) -> list[str]`; `newer(a, b) -> bool`; `freeze(candidates, pool_dir, set_dir, fetch) -> list[tuple[str, str]]`; `tool: str | None` (`dpkg-repack`, or `None`); `refresh`, `candidates`, `plan`, `bootstrap` as today; `check(record: dict, set_dir: str, snaps: dict) -> dict[str, str]` (`{name: reason}` of what must stay out; `AptBox` returns `{}`).
 - `PARTS = ("packages", "python")` in `friday_agent_core/system_ota.py`. **status** gets an optional `parts: {"python": {"set": str | None, "sha256": str, "can_back": bool}}`; **report**.`part` accepts `PARTS`; **offer** gets `part` (default `"packages"`) and `send: list[str]` (parts whose list the VM needs; default `[]`). The parsers accept messages without the new fields.
+- An item of `install` gets an optional `filename` (`pip` needs the name of a wheel). Pattern `[A-Za-z0-9_.+!-]+\.whl`, at most 200 characters; only for `python`. `Candidate` gets `filename: str = ""`. A box has `suffix: str`: the pool file is `<sha256><suffix>`, `.deb` for `packages` and `.whl` for `python`.
 - `class Lanes: __init__(self, lanes: dict[str, SystemOta], clock=time.time)`, with every method that `service.py` and `http.py` use on a `SystemOta` today: `status(data)`, `report(data)`, `put_packages(sat_id, raw, part="packages")`, `package_file(sat_id, sha256)`, `action(name, set_number, sat_id=None, part=None)`, `view()`, `overall()`, `look(full)`, `watch()`, `blind`, `store.damaged` (as `damaged`).
 - `SystemOta.__init__` gets two optional callables: `taken() -> list[str]` (set numbers of all lanes, for `next_number`) and `others(sat_id) -> dict` (`{"history": [...], "busy": bool}` of the other lanes on this satellite).
 - Store: lane `packages` keeps the folders of today. Lane X uses `<root>/lanes/<X>` and `<files>/lanes/<X>`.
@@ -152,6 +153,7 @@ def test_a_fault_that_stays_goes_back_from_the_next_part(house):
 **Interfaces:**
 - Commands: `prepare <plan.json> <folder>`, `install <set>`, `go-back`, `recover`, with the exit codes and the messages of `friday-system-apply` (`refused at <step>: <error>`).
 - It loads `/usr/local/sbin/friday-system-apply` as a module (`importlib`, `SourceFileLoader`), and sets its `STATE` to `/var/lib/friday/system-ota-python.json` before any call. It uses its lock, `save`, `unwell`, `healthy`, `restart`, `check_machine`, `free_bytes` and `start_error_light`. It never edits it.
+- `prepare` reads `<sha256>.whl` files from the folder of the caller, and gives each one its `filename` in a folder of root before `pip` sees it.
 - Folders, in the release that runs: `venv` (in use), `venv.next` (prepared), `venv.back` (way back).
 - Mark, inside the libraries: `site-packages/friday-system-ota.json` = `{"set": "2027.01.06"}`.
 - State file: the fields of stage 1 (`set, previous, state, step, error, at, last`), and `release` (the folder that it changed).
@@ -172,6 +174,7 @@ def test_a_fault_that_stays_goes_back_from_the_next_part(house):
 **Interfaces:**
 - `PART_FILES = {"packages": (HELPER, RESULT), "python": ("/usr/local/sbin/friday-system-python", "/var/lib/friday/system-ota-python.json")}`.
 - The status has `parts.python` only when its helper exists: `set` = the mark of the folder in use; `sha256` = hash of its list; `can_back` = the state has a `last` of the release that runs.
+- A download is saved as `<sha256>` + the suffix of the part.
 - One installation at a time: `activating`, `preparing`, `prepared`, `refused` and each queued report get `part` (without it: `packages`, for a state file of stage 1).
 - The `System` entity stays one. While something waits, it shows the part that waits (`installed` = the set of that part or `base`, `latest` = the offered number). With nothing waiting, it shows the newest installed number of all parts.
 
