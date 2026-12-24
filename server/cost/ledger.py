@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 TOKEN_FIELDS = ("input_text", "input_audio", "cache_read_text", "cache_read_audio",
-                "output_text", "output_audio", "reasoning")
+                "cache_write_5m", "cache_write_1h", "output_text", "output_audio", "reasoning")
 SOURCES = {"voice", "brain", "lucid"}
 BRT = ZoneInfo("America/Sao_Paulo")
 STATE_DIR = Path(os.environ.get("FRIDAY_COST_STATE", "/srv/friday/state/cost"))

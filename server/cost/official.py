@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import ledger
+import official_anthropic
 import pricing
 
 STATE_DIR = ledger.STATE_DIR
@@ -276,6 +277,20 @@ def month_factor(month, prices, official, sku_map=None):
 
 
 def main(state_dir=STATE_DIR, http=None, run=subprocess.run, sleep=time.sleep):
+    """Google and Anthropic. A failure of one does not stop the other."""
+    google = _google(state_dir, http, run, sleep)
+    secrets = set()
+    try:
+        n = official_anthropic.pull(state_dir, http or default_http, secrets)
+    except Exception as e:
+        print("erro no custo oficial da Anthropic: " + mask(f"{type(e).__name__}: {e}", secrets)[:500], file=sys.stderr)
+        return 1
+    if n is not None:
+        print(f"Anthropic: {n} dias gravados")
+    return google
+
+
+def _google(state_dir, http, run, sleep):
     secrets = set()
     try:
         n = pull(state_dir=state_dir, http=http, run=run, sleep=sleep, secrets=secrets)
