@@ -52,6 +52,24 @@ class FalseRepo:
         self._tmp.cleanup()
 
 
+def dependabot_gaps(items, declared, dependabot_text):
+    """One line for each ota pip item that no requirements file declares in a folder that dependabot reads."""
+    pip_dirs = {"/" + d.strip("/") for eco, d in
+                re.findall(r'package-ecosystem: "(\w+)"\s+directory: "([^"]+)"', dependabot_text) if eco == "pip"}
+    gaps = []
+    for it in items:
+        if it["kind"] != "pip" or it["mode"] != "ota":
+            continue
+        places = declared.get((ctp.norm(it["name"]), it["target"]), [])
+        if not places:
+            gaps.append(f"{it['name']} ({it['target']}) is in no requirements file")
+        for place in places:
+            folder = "/" + Path(place.split(":", 1)[0]).parent.as_posix()
+            if folder not in pip_dirs:
+                gaps.append(f"{it['name']} ({it['target']}) is in {place}, a folder dependabot does not read")
+    return gaps
+
+
 class CheckTests(unittest.TestCase):
     def repo(self, files, items=(), vault=None):
         r = FalseRepo(files, items, vault)
@@ -134,6 +152,15 @@ class CheckTests(unittest.TestCase):
         problems = self.repo({"server/asr/Dockerfile": dockerfile}, items=[item("numpy", "pip", target="server")]).check()
         self.assertTrue(any("faster-whisper" in p for p in problems), problems)
         self.assertFalse(any("numpy" in p for p in problems), problems)
+
+    def test_a_pin_in_a_requirements_file_needs_declaration_and_an_install_with_dash_r_does_not(self):
+        files = {"server/aec/requirements.txt": "# the image's pins\n-r base.txt\nlivekit==1.1.21\n",
+                 "server/aec/Dockerfile": "COPY requirements.txt /w/\n"
+                                          "RUN pip install --no-cache-dir -r requirements.txt\n"}
+        problems = self.repo(files).check()
+        self.assertTrue(any("livekit" in p for p in problems), problems)
+        self.assertFalse(any("base.txt" in p or "Dockerfile" in p for p in problems), problems)
+        self.assertEqual(self.repo(files, items=[item("livekit", "pip", target="server")]).check(), [])
 
     def test_the_satellite_list_is_the_old_list_plus_the_two_new_packages(self):
         """The image installed these 15 packages by hand in customize-chroot.sh before the inventory; 2 are new (spec §8.1)."""
@@ -301,6 +328,23 @@ class RealInventoryTests(unittest.TestCase):
                     ("server/models/ecapa_voxceleb.onnx", "server")):
             with self.subTest(key=key):
                 self.assertIn(key, self.items)
+
+    def test_each_ota_pip_item_is_in_a_requirements_file_that_dependabot_reads(self):
+        text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        self.assertEqual(dependabot_gaps(tp.load(), ctp.requirement_uses(ROOT), text), [])
+
+    def test_an_ota_item_of_any_target_without_a_dependabot_file_is_a_gap(self):
+        text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        items = [{"name": "invented-lib", "kind": "pip", "target": "satellite", "mode": "ota"}]
+        gaps = dependabot_gaps(items, {}, text)
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("invented-lib", gaps[0])
+
+    def test_an_ota_item_in_a_folder_dependabot_does_not_read_is_a_gap(self):
+        text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        items = [{"name": "invented-lib", "kind": "pip", "target": "server", "mode": "ota"}]
+        gaps = dependabot_gaps(items, {("invented-lib", "server"): ["server/image/requirements.txt:1"]}, text)
+        self.assertEqual(len(gaps), 1, gaps)
 
     def test_a_pip_item_that_names_verify_image_is_in_its_import_line(self):
         text = (ROOT / "satellite/image/verify_image.sh").read_text(encoding="utf-8")

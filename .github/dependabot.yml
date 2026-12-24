@@ -5,3 +5,18 @@ updates:
     schedule: {interval: "weekly", day: "monday", time: "09:30", timezone: "America/Sao_Paulo"}
     open-pull-requests-limit: 2
     commit-message: {prefix: "deps(image)"}
+  - package-ecosystem: "pip"
+    directory: "/voice_gateway"
+    schedule: {interval: "weekly", day: "monday", time: "09:30", timezone: "America/Sao_Paulo"}
+    open-pull-requests-limit: 2
+    commit-message: {prefix: "deps(voice_gateway)"}
+  - package-ecosystem: "pip"
+    directory: "/server/aec"
+    schedule: {interval: "weekly", day: "monday", time: "09:30", timezone: "America/Sao_Paulo"}
+    open-pull-requests-limit: 2
+    commit-message: {prefix: "deps(aec)"}
+  - package-ecosystem: "pip"
+    directory: "/server/asr"
+    schedule: {interval: "weekly", day: "monday", time: "09:30", timezone: "America/Sao_Paulo"}
+    open-pull-requests-limit: 2
+    commit-message: {prefix: "deps(asr)"}
