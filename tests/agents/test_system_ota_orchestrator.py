@@ -140,14 +140,19 @@ class World:
 
     def start(self):
         """The agent starts, or starts again from what is on disk."""
-        self.store = SystemStore(str(self.tmp / "state"), str(self.tmp / "files"), clock=lambda: self.now)
+        self.ota = self.lane(self.apt)
+        self.store = self.ota.store
+
+    def lane(self, box, required=("dpkg-repack",), **shared):
+        """The real rules around one box."""
+        store = SystemStore(str(self.tmp / "state"), str(self.tmp / "files"), clock=lambda: self.now, part=box.part)
         run = lambda cmd, **kw: (self.sent.append(cmd[-1]), type("R", (), {"returncode": 0})())[1]
-        self.ota = orc.SystemOta(
-            self.store, self.apt, self.flaws, nt.Notifier("1", run=run, clock=lambda: self.now, tz=SP),
+        return orc.SystemOta(
+            store, box, self.flaws, nt.Notifier("1", run=run, clock=lambda: self.now, tz=SP),
             auto_install=lambda: self.auto, next_reminder_at=lambda: self.reminder, room_of=self.rooms.get,
-            required_for=lambda board: ["dpkg-repack"], ota_busy=lambda sat: sat in self.busy,
+            required_for=lambda board: list(required), ota_busy=lambda sat: sat in self.busy,
             clock=lambda: self.now, fetch=self.fetch,
-            page=lambda url: f"Origin: Debian\nSuite: stable\nCodename: {self.debian}\n".encode())
+            page=lambda url: f"Origin: Debian\nSuite: stable\nCodename: {self.debian}\n".encode(), **shared)
 
     def fetch(self, url, path, max_bytes=None):
         name, version = url.rsplit("/", 1)[1][:-4].split("_")

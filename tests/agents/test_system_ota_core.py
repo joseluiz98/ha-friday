@@ -19,6 +19,7 @@ def _status(**over):
         "packages_sha256": "a" * 64, "board": "pi3", "model": "Test model",
         "health": "ok", "installing": False, "booted_at_boot_id": "boot-1",
         "install_requested": False,
+        "parts": {"python": {"set": "2027.01.06.1", "sha256": "c" * 64, "can_back": True}},
     }
     d.update(over)
     return d
@@ -31,12 +32,16 @@ def _item(**over):
     return d
 
 
+def _wheel(**over):
+    return _item(**{"name": "tool-lib", "version": "1.0", "filename": "tool_lib-1.0-py3-none-any.whl", **over})
+
+
 def _note(**over):
     return {"name": "tool", "old": "1.0", "new": "2.0", "security": False, **over}
 
 
 def _offer(**over):
-    d = {"action": "install", "set": "2027.01.06.2", "kind": "set", "install": [_item()],
+    d = {"action": "install", "part": "packages", "send": [], "set": "2027.01.06.2", "kind": "set", "install": [_item()],
          "remove": [], "reboot": False, "manual": False, "not_before": 0, "reason": "",
          "latest": "2027.01.06.2", "notes": []}
     d.update(over)
@@ -164,9 +169,11 @@ def test_report_refuses_an_unknown_result_by_name():
         c.parse_report(_report(result="maybe"))
 
 
-def test_report_refuses_another_part_by_name():
+def test_report_names_one_of_the_parts():
+    assert c.PARTS == ("packages", "python")
+    assert c.parse_report(_report(part="python"))["part"] == "python"
     with pytest.raises(ValueError, match="part"):
-        c.parse_report(_report(part="python"))
+        c.parse_report(_report(part="kernel"))
 
 
 def test_report_limits_error_text():
@@ -355,3 +362,48 @@ def test_the_url_may_name_the_satellite_in_its_query():
 def test_a_url_outside_the_exact_form_is_refused(url):
     with pytest.raises(ValueError, match="url"):
         c.parse_offer(_offer(install=[_item(url=url)]))
+
+
+# --- parts ------------------------------------------------------------------------------------------
+
+def test_a_message_without_the_new_fields_is_accepted():
+    status, offer = _status(), _offer()
+    del status["parts"], offer["part"], offer["send"]
+    assert c.parse_status(status)["parts"] == {}
+    assert c.parse_offer(offer) == _offer()
+
+
+def test_a_status_keeps_the_known_parts_only():
+    mine = {"set": None, "sha256": "c" * 64, "can_back": False}
+    assert c.parse_status(_status(parts={"python": mine | {"x": 1}, "kernel": 5}))["parts"] == {"python": mine}
+    assert c.parse_status(_status(parts={}))["parts"] == {}
+
+
+@pytest.mark.parametrize("field, parts", [
+    ("parts", None), ("parts", ["python"]), ("set", {"python": "x"}), ("set", {"python": {}}),
+    ("set", {"python": {"set": "x", "sha256": "c" * 64, "can_back": True}}),
+    ("sha256", {"python": {"set": None, "sha256": "C" * 64, "can_back": True}}),
+    ("can_back", {"python": {"set": None, "sha256": "c" * 64, "can_back": 1}})])
+def test_a_status_with_a_bad_part_is_refused_by_name(field, parts):
+    with pytest.raises(ValueError, match=field):
+        c.parse_status(_status(parts=parts))
+
+
+def test_an_offer_names_its_part_and_the_lists_that_the_server_needs():
+    out = c.parse_offer(_offer(part="python", install=[_wheel()], send=["packages"]))
+    assert out["part"] == "python" and out["send"] == ["packages"] and out["install"] == [_wheel()]
+    for field, value in [("part", "kernel"), ("send", ["kernel"]), ("send", "python"), ("send", ["python"] * 3)]:
+        with pytest.raises(ValueError, match=field):
+            c.parse_offer(_offer(**{field: value}))
+
+
+@pytest.mark.parametrize("name", [
+    None, "", "tool.tar.gz", "../tool.whl", "a b.whl", "tool.whl\n", "a" * 197 + ".whl"])
+def test_a_wheel_needs_a_safe_file_name(name):
+    with pytest.raises(ValueError, match="filename"):
+        c.parse_offer(_offer(part="python", install=[_wheel(filename=name)]))
+    assert c.parse_offer(_offer(part="python", install=[_wheel(filename="a" * 196 + ".whl")]))
+
+
+def test_a_debian_package_has_no_file_name():
+    assert "filename" not in c.parse_offer(_offer(install=[_item(filename="tool.whl")]))["install"][0]

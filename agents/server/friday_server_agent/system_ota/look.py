@@ -7,7 +7,7 @@ import re
 import shutil
 from datetime import date
 
-from friday_agent_core.system_ota import HELD_S, NO_ANSWER_S, next_number
+from friday_agent_core.system_ota import HELD_S, NO_ANSWER_S, PARTS, next_number
 
 from ..ota import notify as nt
 from . import packages as pk
@@ -36,6 +36,17 @@ class SystemOtaLook:
     def blind(self) -> bool:
         """apt works for no satellite, so no set can close: the sensor must not say that all is current."""
         return self._blind_looks >= 2      # one bad look can be the network
+
+    @property
+    def _solver(self) -> str:
+        """Who gave no answer, in an error that the page shows."""
+        return "apt" if self.box.part == PARTS[0] else self.box.part
+
+    @staticmethod
+    def _setup(snap) -> str:
+        """Satellites with the same sources need one read of them."""
+        return repr((sorted(snap.sources.items()), sorted(snap.keyrings.items()))
+                    if isinstance(snap, pk.Snapshot) else snap)
 
     def look(self, full: bool = False) -> bool:
         """Reads the sources of the satellites and closes a set when something changed. Slow; one at a time, and not
@@ -82,17 +93,17 @@ class SystemOtaLook:
         lines: dict[str, list[str]] = {}
         failed = set()
         for sat_id, snap in snaps.items():
-            setup = repr((sorted(snap.sources.items()), sorted(snap.keyrings.items())))
+            setup = self._setup(snap)
             if setup not in lines:
                 try:
-                    lines[setup] = self.apt.refresh(snap)
+                    lines[setup] = self.box.refresh(snap)
                 except (pk.AptError, OSError) as err:
-                    lines[setup] = [str(err) if isinstance(err, pk.AptError) else f"apt: {type(err).__name__}"]
+                    lines[setup] = [str(err) if isinstance(err, pk.AptError)
+                                    else f"{self._solver}: {type(err).__name__}"]
                     failed.add(setup)
             for line in lines[setup]:
                 _note(errors[sat_id], line)
-        return {s: snap for s, snap in snaps.items()
-                if repr((sorted(snap.sources.items()), sorted(snap.keyrings.items()))) not in failed}
+        return {s: snap for s, snap in snaps.items() if self._setup(snap) not in failed}
 
     def _candidates(self, snaps, devices, errors, pinned: set[str], waits: set[str] = frozenset(),
                     again: set[str] = frozenset()) -> dict[str, list]:
@@ -107,7 +118,7 @@ class SystemOtaLook:
                 left_out = set(waits) | (set(self._cannot_repack()) - again)
             try:
                 while True:
-                    found = self.apt.candidates(snap, left_out, required)
+                    found = self.box.candidates(snap, left_out, required)
                     with self.store.lock:
                         bad = {c.name for c in found if self._held_back(c.name, c.new)
                                or c.name in pinned and self._suspected(c.name, c.new)} - left_out
@@ -115,7 +126,7 @@ class SystemOtaLook:
                         break
                     left_out |= bad
             except (pk.AptError, OSError) as err:
-                _note(errors[sat_id], f"apt: {err}")
+                _note(errors[sat_id], f"{self._solver}: {err}")
                 continue
             out[sat_id] = found
             self._answered = True
@@ -175,7 +186,7 @@ class SystemOtaLook:
         self._read_flaws(union, snaps)
         for c in union:
             tried = held[c.name]["version"] if c.name in held else None      # the version of the last refusal
-            if tried and self.apt.newer(c.new, tried) and self.flaws.classify(c)[1]:
+            if tried and self.box.newer(c.new, tried) and self.flaws.classify(c)[1]:
                 with self.store.lock:
                     if c.name in self.store.data["cannot_repack"]:
                         self.store.data["cannot_repack"][c.name]["over"] = True
@@ -217,7 +228,7 @@ class SystemOtaLook:
                 return
             # a try has its group and what cannot wait; what is only new waits for the end of the search
             wanted |= severe
-            while more := {n for c in union() if c.name in wanted for n in self.apt.depends(c)} - wanted:
+            while more := {n for c in union() if c.name in wanted for n in self.box.depends(c)} - wanted:
                 wanted |= more
             waits = {c.name for c in new} - wanted
             if waits:
@@ -265,22 +276,22 @@ class SystemOtaLook:
                 suspects.reopen(search)      # the alphas move on to this set
             if record:
                 self._trim_search({c["name"] for c in record["changes"]
-                                   if (doubt := self._doubt(c["name"])) and self.apt.newer(c["new"], doubt)})
+                                   if (doubt := self._doubt(c["name"])) and self.box.newer(c["new"], doubt)})
                 self.store.event(sat_id=None, set=number, result="closed", trigger="search" if group else "auto")
             self.store.save()
             return True
 
     def _read_flaws(self, union, snaps) -> None:
-        self.flaws.refresh({c.source for c in union}.union(*map(self.apt.sources_of, snaps.values())))
+        self.flaws.refresh({c.source for c in union}.union(*map(self.box.sources_of, snaps.values())))
 
     def _freeze(self, union, snaps, errors, numbers) -> dict | None:
         """Downloads the files and writes the frozen index. Gives the record of the set, or None."""
         now = self._clock()
-        number = next_number(date.fromtimestamp(now), numbers)
+        number = next_number(date.fromtimestamp(now), self._taken())
         set_dir = self.store.set_dir(number)
         shutil.rmtree(set_dir, ignore_errors=True)   # left by a restart in the middle
         try:
-            reasons = dict(self.apt.freeze(union, self.store.pool, set_dir, self._fetch) or [])
+            reasons = dict(self.box.freeze(union, self.store.pool, set_dir, self._fetch) or [])
         except (pk.PoolError, OSError) as err:
             shutil.rmtree(set_dir, ignore_errors=True)
             for sat_errors in errors.values():
@@ -302,7 +313,7 @@ class SystemOtaLook:
             if severe:
                 record["severe"] = True
                 record["severe_items"] += cves or [c.name]
-            record["depends"][c.name] = self.apt.depends(c)
+            record["depends"][c.name] = self.box.depends(c)
             record["changes"].append({"name": c.name, "old": c.old, "new": c.new, "security": security, "cves": cves})
         if not record["changes"]:
             shutil.rmtree(set_dir, ignore_errors=True)
@@ -313,6 +324,8 @@ class SystemOtaLook:
 
     def _debian(self, snaps, full: bool) -> None:
         """A new Debian is only told: the change needs a new card."""
+        if self.box.part != PARTS[0]:
+            return
         now = self._clock()
         with self.store.lock:
             if not full and now - self.store.data["debian_at"] < DEBIAN_EVERY_S:
