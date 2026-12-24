@@ -375,3 +375,11 @@ def test_a_merged_notice_lives_from_its_last_occurrence(tmp_path):
     t[0] += 0.2 * DAY
     [n] = o.due(t[0])
     assert n["count"] == 2 and n["first_at"] == first
+
+
+def test_texto_profiles_changed_names_the_room():
+    assert texto("profiles_changed", {"people": ["Ana"], "device": "Estúdio"}) == (
+        "Atualizei o reconhecimento de voz de Ana em Estúdio.")
+    assert texto("profiles_changed", {"people": [], "device": "Estúdio"}) == (
+        "Atualizei o reconhecimento de voz em Estúdio.")
+    assert texto("profiles_changed", {"people": ["Ana"]}) == "Atualizei o reconhecimento de voz de Ana."

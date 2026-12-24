@@ -479,7 +479,7 @@ async def test_enroll_loop_notices_only_on_people_change(env):
         return [(i["kind"], i["data"]) for i in items]
 
     await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
-    assert take() == [("profiles_changed", {"people": ["ana"]})]
+    assert take() == [("profiles_changed", {"people": ["ana"], "device": SAT})]  # no room, no name: the id
     await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
     assert take() == []  # nothing changed on disk
     _wav(root / SAT / "vozes" / "ana" / "atual" / "b.wav", 1)  # same people, new file: re-enrolled, no notice
@@ -487,7 +487,7 @@ async def test_enroll_loop_notices_only_on_people_change(env):
     assert take() == []
     _wav(root / SAT / "vozes" / "bia" / "atual" / "c.wav", 2)
     await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
-    assert take() == [("profiles_changed", {"people": ["ana", "bia"]})]
+    assert take() == [("profiles_changed", {"people": ["ana", "bia"], "device": SAT})]
 
 
 async def test_enroll_pass_skips_satellite_without_root_and_without_model(env):

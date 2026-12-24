@@ -110,9 +110,10 @@ def texto(kind: str, data: dict) -> str:
         return f"{s} não conseguiu escolher de que lado escutar e usou o ajuste padrão."
     if kind == "profiles_changed":
         people = data.get("people") or []
+        onde = f" {_onde(data)}" if data.get("device") else ""
         if not people:
-            return "Atualizei o reconhecimento de voz da casa."
-        return f"Atualizei o reconhecimento de voz de {_lista(people)}."
+            return f"Atualizei o reconhecimento de voz{onde or ' da casa'}."
+        return f"Atualizei o reconhecimento de voz de {_lista(people)}{onde}."
     if kind == "threshold_calibrated":
         windows = data.get("windows")
         base = f", com base em {windows} trechos de conversa" if windows is not None else ""
