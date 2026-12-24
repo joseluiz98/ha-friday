@@ -499,7 +499,8 @@ class Satelite:
 
     def _alimentar_piso(self, pcm):
         """Thread de captura. Com o feixe travado o canal 1 fica uns 10 dB mais baixo: o piso precisa saber."""
-        self.room_floor.feed(pcm, locked=self.doa_trava is not None and self.doa_trava.travado)
+        t = self.doa_trava  # a release that failed left the board on the fixed beam: still a lock for the floor
+        self.room_floor.feed(pcm, locked=t is not None and (t.travado or t.soltura_pendente))
 
     def _whisper_threshold(self, floor):
         """08/12: a wake counts as a whisper only in a quiet room; otherwise the whisper rule is off for it."""
@@ -801,6 +802,7 @@ class Satelite:
             if self._calibracao is not None:  # Tarefa 13: uma conversa aborta a captura da calibração
                 self._calibracao = None
                 print(json.dumps({"calibracao": "cancelada", "motivo": "conversa"}), flush=True)
+                self._emitir_avisos([{"aviso": "calibration_refused", "reason": "conversation"}])
             arg = self._escuta_ao_conectar(arg)  # Tarefa 12: conversa aberta: o feixe de escuta sai do ar
             self._linha_modo(pi, motivo, desbloqueado)
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa
@@ -1831,7 +1833,7 @@ class Satelite:
         """Modo antigo (sem turnos da Pi nem sussurro): ninguém manda `speech_started` ao bot, então o primeiro início de
         fala da conversa aberta grava a direção aqui. A fala dela (ou o recado com o microfone fechado) não conta."""
         m = self.maestro
-        if m.pi_turns or m.whisper:  # esses modos gravam no `avisar_bot` speech_started
+        if m.pi_turns or m.whisper or m.som_herdado:  # esses modos gravam no `avisar_bot` speech_started
             return
         if (m.estado in ESTADOS_DE_CONVERSA and m._alguem_falando and not m._ela_falando and not m._recado
                 and not m._mic_fechado):
@@ -2072,6 +2074,9 @@ class Satelite:
         if fala == "fala_pausa":
             self.loop.call_soon_threadsafe(self._proposta, df.silencio_s)
             fala = None
+        # the protocol holds the detector's stop to 2.0 s: tell the maestro about the pause that would have ended it
+        if df.falando and df.silencio_s >= round(para_apos_de(self.cfg) * df.QUADRO_S, 2):
+            self.loop.call_soon_threadsafe(self.evento, "fala_pausa")
         if df.retomou:
             self.loop.call_soon_threadsafe(self._retomada)
         return fala, fala or ("fala_parou" if decidiu else None)

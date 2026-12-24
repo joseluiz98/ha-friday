@@ -56,6 +56,17 @@ class TestRoomFloor(unittest.TestCase):
             room.feed(chunk(0))
         self.assertAlmostEqual(room.floor_dbfs(), -50.3, delta=0.5)
 
+    def test_a_mute_takes_its_time_in_the_window(self):
+        room = RoomFloor()
+        for _ in range(400):
+            room.feed(chunk(33))  # -60 dBFS
+        for _ in range(375):
+            room.feed(chunk(0))  # muted for 30 s
+        self.assertIsNone(room.floor_dbfs())
+        for _ in range(100):
+            room.feed(chunk(207))  # the TV that started during the mute
+        self.assertAlmostEqual(room.floor_dbfs(), -44.0, delta=0.5)
+
     def test_the_floor_is_a_plain_float(self):
         room = RoomFloor(minimum=1)
         room.feed(chunk(100))
@@ -98,6 +109,8 @@ class TestRoomFloorUnderALock(unittest.TestCase):
         room = self._tv_room()
         feed(room, TV_FIXED, 400, locked=True)
         feed(room, chunk(0), 1000)
+        self.assertIsNone(room.floor_dbfs())  # nothing heard in the window: not quiet
+        feed(room, chunk(33), 100)  # the hold has not run: the floor before the lock still counts
         self.assertAlmostEqual(room.floor_dbfs(), -44.0, delta=0.5)
 
     def test_a_tv_that_starts_during_the_lock_raises_the_floor(self):
@@ -123,6 +136,15 @@ class TestRoomFloorUnderALock(unittest.TestCase):
         feed(room, TV_FIXED, 375, locked=True)
         self.assertAlmostEqual(room.floor_dbfs(), -44.0, delta=0.5)
 
+    def test_a_second_lock_reads_the_floor_of_the_time_without_a_lock(self):
+        room = RoomFloor()
+        feed(room, chunk(33), 500)  # -60 dBFS
+        feed(room, TV, 125)  # the TV starts, not yet in the floor
+        feed(room, TV_FIXED, 150, locked=True)
+        feed(room, TV, 262)
+        feed(room, TV_FIXED, 125, locked=True)
+        self.assertAlmostEqual(room.floor_dbfs(), -44.0, delta=0.5)
+
     def test_with_no_lock_the_values_are_the_plain_20th_percentile(self):
         rnd = random.Random(1)
         plain, flagged, levels = RoomFloor(), RoomFloor(), []
@@ -130,9 +152,8 @@ class TestRoomFloorUnderALock(unittest.TestCase):
             amplitude = rnd.choice((0, rnd.randint(1, 30000)))
             plain.feed(chunk(amplitude, 16))
             flagged.feed(chunk(amplitude, 16), locked=False)
-            if amplitude:
-                levels.append(10 * math.log10(amplitude ** 2 / 32768.0 ** 2))
-            last = sorted(levels[-375:])
+            levels.append(10 * math.log10(amplitude ** 2 / 32768.0 ** 2) if amplitude else None)
+            last = sorted(v for v in levels[-375:] if v is not None)
             expected = last[len(last) // 5] if len(last) >= 100 else None
             self.assertEqual(plain.floor_dbfs(), flagged.floor_dbfs())
             if expected is None:

@@ -75,6 +75,13 @@ class TestFalaLonga(Base):
         self.assertNotIn(("desconectar", None), self.m.evento("tique", 20.0))
         self.assertEqual(self.m.estado, "ouvindo")
 
+    def test_a_pause_the_detector_did_not_close_restarts_the_count(self):
+        self.abrir_e_conectar()
+        self.m.evento("fala_comecou", 0.5)
+        self.assertEqual(self.m.evento("fala_pausa", 10.0), [])
+        self.assertEqual(self.m.evento("tique", 24.9), [])
+        self.assertEqual(registro(self.m.evento("tique", 25.1))["como_fechou"], "fala_longa")
+
     def test_brain_pending_is_not_cut(self):
         self.abrir_e_conectar()
         self.m.evento("cerebro_pendente", 1.0, 1)
@@ -886,6 +893,40 @@ class TestContinuacaoEstiloAlexa(unittest.TestCase):
         self.assertIn("som:fim", tipos(acoes))
         self.assertEqual(self.m.estado, "parada")
 
+    def _cut_with_music(self, cut, **kw):
+        self.abrir(only_wake_word_interrupts=True, **kw)
+        self.m.evento("musica", 4.2, True)
+        cut()
+        return self.m.evento("ela_parou", 5.2)  # the end of the speech that was cut
+
+    def test_a_word_cut_with_music_keeps_the_conversation_open(self):
+        acoes = self._cut_with_music(lambda: self.m.evento("palavra", 5.0))
+        self.assertNotIn(("desconectar", None), acoes)
+        self.assertEqual(self.m.estado, "ouvindo")
+        self.m.evento("fala_comecou", 5.5); self.m.evento("fala_parou", 7.0)
+        self.m.evento("ela_comecou", 8.0)
+        self.assertEqual(registro(self.m.evento("ela_parou", 9.0) + self.m.evento("tique", 11.0))["como_fechou"],
+                         "musica")  # the next answer ends as before
+
+    def test_a_green_button_cut_with_music_keeps_the_conversation_open(self):
+        def green():
+            self.m.turn_proto = True
+            self.m.evento("botao", 5.0, "verde")
+        self.assertNotIn(("desconectar", None), self._cut_with_music(green))
+        self.assertEqual(self.m.estado, "ouvindo")
+
+    def test_a_cut_in_a_pause_starts_the_usual_wait(self):
+        for green in (False, True):
+            self.abrir(only_wake_word_interrupts=True)
+            self.m.evento("ela_parou", 5.0)  # a pause inside her answer
+            if green:
+                self.m.turn_proto = True
+                self.m.evento("botao", 5.5, "verde")
+            else:
+                self.m.evento("palavra", 5.5)
+            self.assertNotIn(("desconectar", None), self.m.evento("tique", 10.4))
+            self.assertEqual(registro(self.m.evento("tique", 10.6))["como_fechou"], "silencio", green)
+
     def test_sem_musica_abre_a_janela(self):
         self.abrir()
         self.m.evento("musica", 4.2, False)
@@ -1326,6 +1367,24 @@ class TestFalaEmAndamento(unittest.TestCase):
         self.assertNotIn(("desconectar", None), self.m.evento("tique", 14.9))  # counts from the opening
         acoes = self.m.evento("tique", 15.1)
         self.assertEqual(registro(acoes)["como_fechou"], "fala_longa")
+
+    def test_sound_from_before_a_close_still_holds_the_next_opening(self):
+        self.m.evento("fala_comecou", -30.0)  # a podcast with no pause
+        self.m.evento("palavra", -20.0); self.m.evento("conectou", -19.5)
+        self.assertEqual(registro(self.m.evento("tique", -4.0))["como_fechou"], "fala_longa")
+        self.m.evento("palavra", 0.0); self.m.evento("conectou", 0.5)
+        self.assertNotIn(("desconectar", None), self.m.evento("tique", 4.5))  # was "sem_fala" over the request
+        self.assertTrue(self.m.som_herdado)
+
+    def test_sound_from_before_a_close_is_not_the_caller_for_the_direction_history(self):
+        self.m.evento("fala_comecou", -30.0)
+        self.m.evento("palavra", -20.0); self.m.evento("conectou", -19.5)
+        self.m.evento("tique", -4.0)
+        self.m.evento("palavra", 0.0); self.m.turnos_pi(True)
+        self.assertEqual(_bot(self.m.evento("conectou", 0.5)), ["speech_started"])
+        self.assertTrue(self.m.start_replays_ended_speech)
+        self.m.evento("fala_parou", 2.0); self.m.evento("fala_comecou", 3.0)
+        self.assertFalse(self.m.som_herdado)  # new speech is the caller again
 
     def test_fala_que_parou_antes_da_palavra_nao_e_herdada(self):
         self.m.evento("fala_comecou", -3.0); self.m.evento("fala_parou", -1.0)
@@ -1838,12 +1897,23 @@ class TestLembreteFechaDepoisDaFala(unittest.TestCase):
         m.evento("resposta_completa", 4.0)
         self.assertNotIn("som", [a[0] for a in self.fim_da_fala(m)])
 
-    def test_the_pause_path_also_closes(self):  # no resposta_completa: the 1.5 s pause runs out (only_wake_word off)
+    def test_the_pause_path_also_closes(self):  # no resposta_completa: cerebro_fim_s runs out (only_wake_word off)
         m = self.abrir()
         self.assertEqual(m.evento("ela_parou", 4.5), [])
-        acoes = m.evento("tique", 6.1)
+        self.assertEqual(m.evento("tique", 12.4), [])
+        acoes = m.evento("tique", 12.6)
         self.assertFalse(self.mic_aberto(acoes))
         self.assertIn("desconectar", [a[0] for a in acoes])
+
+    def test_a_gap_in_the_reminder_does_not_drop_the_rest_of_it(self):
+        for only in (False, True):
+            m = self.abrir(ajustes=Ajustes(only_wake_word_interrupts=only))
+            m.evento("ela_parou", 4.5)
+            self.assertEqual(m.evento("tique", 7.0), [], only)  # 2.5 s of silence inside the speech
+            m.evento("ela_comecou", 7.5)
+            m.evento("ela_parou", 9.0)
+            acoes = m.evento("resposta_completa", 9.1) + m.evento("tique", 17.1)
+            self.assertEqual(registro(acoes)["como_fechou"], "lembrete", only)
 
     def test_the_pause_path_with_only_the_wake_word_interrupts(self):
         m = self.abrir(ajustes=Ajustes(only_wake_word_interrupts=True))

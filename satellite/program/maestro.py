@@ -92,7 +92,7 @@ class Maestro:
         # o mudo foi apertado com a luz de rede acesa (tocou o som de erro): ao voltar a rede, desfaz o mudo
         self._mudo_na_falha = False
         # 08/12: the speech detector's own state, in every state and across conversations (`_detector_falando` is
-        # cleared at each close while the sound may go on, and some states ignore the events). Only `conectou` reads it.
+        # cleared at each close while the sound may go on, and some states ignore the events). The opening and `conectou` read it.
         self._sound_running = False
         # v0.4.15: the `speech_started` of the last event, sent at the connection with nobody speaking for the maestro
         # (speech already over, or sound left running by a closed conversation): the program must not take it as the
@@ -126,6 +126,8 @@ class Maestro:
         # conversation opening or a mic reopening inherits it, and her own close waits for speech begun after she stopped
         self._detector_falando, self._detector_desde, self._ela_parou_em = False, None, None
         self._ela_falando = False
+        self._cut = False  # the word or the button cut the speech that runs: its `ela_parou` is not her end
+        self.som_herdado = False  # the speech heard now ran across a close: it is not this caller's
         self._abertura = None
         self._motivo_corte = None
         self.ferramentas = 0  # D2: ferramentas da voz em andamento (aviso do bot)
@@ -271,6 +273,10 @@ class Maestro:
             self.pendentes, self._ela_falando, self._ela_parou_em = 0, False, None
             # 25/11: "Friday, <request>" in one breath: the detector's segment began with the word and emits no new
             # fala_comecou, so the speech already running counts (the continuous sound cutoff counts from here)
+            # sound that a close found running emits no new fala_comecou: it still runs (the close cleared the flag)
+            self.som_herdado = self._sound_running and not self._detector_falando
+            if self.som_herdado:
+                self._detector_falando, self._detector_desde = True, agora
             self._alguem_falando = self._detector_falando
             self._fala_desde = agora if self._alguem_falando else None
             if self.whisper:  # a captura começa o DetectorFala "falando" (a frase segue depois da palavra)
@@ -672,8 +678,8 @@ class Maestro:
             if e not in ABERTO:
                 return []
             self._completa = True
-            if self._recado_fim is not None and self.a.only_wake_word_interrupts:  # pause running: no need to wait
-                return self._reabrir(self._recado_fim - RECADO_PAUSA_S)
+            if self._recado_fim is not None and (self._lembrete or self.a.only_wake_word_interrupts):  # no need to wait
+                return self._reabrir(agora if self._lembrete else self._recado_fim - RECADO_PAUSA_S)
             return []
         if nome == "ferramenta":  # D2
             self.ferramentas = max(0, int(valor or 0))
@@ -691,6 +697,7 @@ class Maestro:
             if self._recado and e in ABERTO and self.mudo is False:  # só a palavra ativa corta o recado
                 self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
                 self._lembrete = False  # a person talked to her: from here it is a normal conversation
+                self._cut_her(agora)
                 herdada = []
                 if self._dirige() and self._detector_falando and not self._alguem_falando:
                     # two-beam: "Friday, <request>" in one breath cuts her with the speech already running
@@ -735,7 +742,9 @@ class Maestro:
             return self._replay_inicio(agora) if (e in ABERTO and self._connected) else []
         if nome == "fim_decidido":  # the server ended the turn (the program already closed it towards the bot); `valor` = its source
             return [a for a in self._trata("fala_parou", agora, None) if a != ("avisar_bot", "speech_stopped")]
-        if nome == "fala_pausa":  # a proposal went to the server: nothing changes here until the end is decided
+        if nome == "fala_pausa":  # a pause of `end_of_speech_pause_s` the detector did not close: the count starts again
+            if e in ABERTO and self._alguem_falando:
+                self._fala_desde = agora
             return []
         if nome == "fala_quem_chamou":  # two-beam: the caller is speaking: never ages into the continuous-sound cutoff
             if e in ABERTO and self._alguem_falando:
@@ -747,7 +756,7 @@ class Maestro:
             # conversa do timer que falhou: o alarme volta sozinho, sem o som de erro por cima
             return self._fechar(agora, "falha", som=None if self._alarme is not None else "erro")
         if nome == "fala_comecou":
-            self._detector_falando, self._detector_desde = True, agora
+            self._detector_falando, self._detector_desde, self.som_herdado = True, agora, False
             if self._recado and e in ABERTO:  # 19/11 (revisão I2): fala da sala no recado não chega a ela nem conta prazo
                 return []
             self._completa = False  # a new utterance: a leftover `resposta_completa` must not reopen the next answer
@@ -760,7 +769,7 @@ class Maestro:
                 return []
             return self._aviso(e, "speech_started")
         if nome == "fala_parou":
-            self._detector_falando = False
+            self._detector_falando = self.som_herdado = False
             self._alguem_falando = False
             self._fala_desde = None
             if self._recado and e in ABERTO:  # 19/11 (revisão I2): idem; nem mede espera nem fecha o microfone
@@ -779,7 +788,7 @@ class Maestro:
         if nome == "voice_gate":
             return self._voice_gate(agora, valor)
         if nome == "ela_comecou":
-            self._ela_falando = True
+            self._ela_falando, self._cut = True, False
             self._silence_ref = None
             reabrir = []
             pausa, self._recado_fim = self._recado_fim is not None, None  # voltou a falar na pausa: o recado continua
@@ -822,17 +831,19 @@ class Maestro:
         if nome == "ela_parou":
             self._ela_falando = False
             self._ela_parou_em = agora
+            cut, self._cut = self._cut, False
             if self._recado and e in ABERTO:  # pausa ou fim do recado: o mic abre se ela não voltar logo (_tique)
+                # a reminder closes when this wait ends, so a gap in her speech must not drop the rest of it
+                wait = self.a.cerebro_fim_s if self._lembrete else RECADO_PAUSA_S
+                if self._completa and (self._lembrete or self.a.only_wake_word_interrupts):
+                    return self._reabrir(agora)  # 21/11: Gemini completed the turn: this is the end, not a pause
+                self._recado_fim = agora + wait
                 if not self.a.only_wake_word_interrupts:  # switch off: the recado as before 21/11
-                    self._recado_fim = agora + RECADO_PAUSA_S
                     return []
-                if self._completa:  # 21/11: Gemini already completed the turn: this is the end, not a pause
-                    return self._reabrir(agora)
-                self._recado_fim = agora + RECADO_PAUSA_S
                 return [("guardar_pausa", True)]  # the audio of the wait is kept for when the mic opens
             if self._cadastro is not None and e == OUVINDO:  # D15: a confirmação dela terminou: a Pi assume
                 return self._fechar(agora, "aprendizagem", som=None)
-            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando:
+            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando and not cut:
                 return self._fechar(agora, "musica", som="fim")
             if e == OUVINDO:
                 self._prazo = ("continuacao", agora + self.a.continuacao_s)
@@ -875,6 +886,13 @@ class Maestro:
             return acoes
         return []
 
+    def _cut_her(self, agora):
+        """The word or the green button cuts her. While she speaks, her `ela_parou` comes later and arms the wait; in a
+        pause none will come, so the wait starts here."""
+        self._cut = self._ela_falando
+        if not self._ela_falando:
+            self._prazo = ("continuacao", agora + self.a.continuacao_s)
+
     def _verde_no_protocolo(self, agora):
         """Botão verde numa conversa que fala o protocolo de turnos (spec 2026-12-14 parte 4, owner D5): ele nunca fecha a
         conversa. Três linhas da tabela, em ordem: ela falando, quem chamou falando, janela quieta."""
@@ -882,6 +900,7 @@ class Maestro:
             # interrompe como a palavra (`parar_fala` corta o som e o resto da fala dela): o turno de quem chamou abre
             # com id novo, aberto "por botão" (o programa marca a abertura); se ninguém falar, a espera de sempre fecha
             self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
+            self._cut_her(agora)
             herdada = []
             if self._detector_falando and not self._alguem_falando:  # "Friday... " já falando: o turno começa na hora
                 self._alguem_falando, self._fala_desde = True, agora
@@ -915,7 +934,7 @@ class Maestro:
             return [("avisar_bot", "speech_started")]
         if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
             # nobody speaking for the maestro: sound carrying on from before a close, not this caller
-            self.start_replays_ended_speech = not self._alguem_falando
+            self.start_replays_ended_speech = self.som_herdado or not self._alguem_falando
             self._start_sent = True
             return [("avisar_bot", "speech_started")]
         # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again

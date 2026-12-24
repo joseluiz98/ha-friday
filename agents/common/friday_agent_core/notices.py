@@ -111,6 +111,9 @@ def texto(kind: str, data: dict) -> str:
         base = f", com base em {windows} trechos de conversa" if windows is not None else ""
         return f"{s} ajustou a sensibilidade para ouvir você{base}."
     if kind == "calibration_refused":
+        if data.get("reason") == "conversation":
+            return (f"{s} não mudou a sensibilidade: uma conversa começou durante a gravação, "
+                    "então aperte o botão de novo.")
         windows = data.get("windows")
         trechos = f"os {windows} trechos de conversa" if windows is not None else "os trechos de conversa"
         return f"{s} não mudou a sensibilidade: {trechos} não deram uma medida segura."

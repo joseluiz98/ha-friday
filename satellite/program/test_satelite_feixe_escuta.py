@@ -266,6 +266,14 @@ class TestHistorico(Base2):
         self.assertFalse(self.s.maestro.pi_turns)
         self.assertIsNotNone(self.s._historico_pendente)
 
+    async def test_old_mode_keeps_sound_from_before_a_close_out_of_the_history(self):
+        with mock.patch.object(fs.escuta, "registrar") as reg:
+            self.s._despachar("fala_comecou")  # TV with no pause
+            self.s.maestro._zerar()  # a conversation closed while it went on
+            self._conversa_no_modo_antigo()
+            self.s._despachar("conectou")
+        reg.assert_not_called()
+
     async def test_modo_antigo_grava_a_direcao_na_primeira_fala(self):
         with mock.patch.object(fs.escuta, "registrar") as reg:
             self._conversa_no_modo_antigo()
@@ -692,6 +700,15 @@ class TestTarefa13(Base2):
             self.s._gravar_calibracao([b"\x01\x00" * 640])
         self.assertIn(("calibracao", {"arquivo": caminho, "segundos": 60, "device": "Sala de teste"}),
                       self.s.emissor.eventos)
+
+    async def test_a_calibration_cancelled_by_a_conversation_gives_a_notice_with_the_reason(self):
+        self.ligar_escuta()
+        self.s.cfg["comodo"] = "Sala de teste"
+        self.s._calibracao = [b"\x01\x00"] * 10
+        self.s._agir("conectar", None)
+        self.s._agir("conectar", None)  # nothing left to cancel
+        self.assertEqual([d for t, d in self.s.emissor.eventos if d.get("aviso") == "calibration_refused"],
+                         [{"aviso": "calibration_refused", "reason": "conversation", "device": "Sala de teste"}])
 
     async def test_conversa_aborta_a_captura_com_uma_linha(self):
         self.ligar_escuta()
