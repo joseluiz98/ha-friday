@@ -43,9 +43,9 @@ The owner's idea dates from 05/11/2026: updates that the satellite finds and ins
 | Name | Meaning |
 |---|---|
 | **System OTA**, short form **sOTA** | The updates of everything that is not ours. "OTA" stays the name for our software. **[owner]** |
-| Set | A list of exact versions, closed by the VM on one day. Its number is the date: `2027.01.06`. A second set on the same day is `2027.01.06.1`. |
+| Set | A list of exact versions of **one part**, closed by the VM on one day. Its number is the date: `2027.01.06`. A second set on the same day is `2027.01.06.1`. |
 | Target | A satellite or the server. |
-| Part | A piece of a set that installs, is proved and goes back alone: `packages`, `python`, `boot`, `board`. |
+| Part | What installs, is proved and goes back alone: `packages`, `python`, `player`, `boot`, `board`, `server`. |
 | Proof | The healthy time of a set on an alpha satellite before stable satellites get it. |
 | Held | A part or package that stays out after a failure or a test. |
 | Inventory | The file in the repository that declares each third-party item. |
@@ -99,8 +99,10 @@ Each item has a **mode** in the inventory:
 5. **Proof.** 48 h healthy, or 24 h for a severe flaw.
 6. **Stable.** Each stable satellite installs the newest set with a complete proof, at its own safe moment.
 
-One number covers satellites and server. A target sees a new version only when something of **that** target changed. A
-failure on the server does not hold the satellite parts of the same number, and the reverse is also true. **[call]**
+**A set has one part** (changed on 24/12, plan of stage 2). Before, one number had all parts of a day. With one part in
+each set, the proof, the holds and the search of stage 1 work for each part without a change, and a failure of one part
+cannot hold another. The numbers are shared, so a number names one set only. The daily limit is for all parts together.
+When a fault starts after two parts changed, the satellite goes back from the newest one first. **[call]**
 
 ### 5.1 Cadence
 
@@ -108,6 +110,9 @@ failure on the server does not hold the satellite parts of the same number, and 
   stops the voice of the whole house. **[call]**
 - A normal Python version waits **7 days** after its publication: harmful packages on PyPI are usually found in days.
   HA shows it as waiting, with the date. No button skips the wait.
+- The System OTA never chooses a version lower than the installed one. Measured on 24/12: without this rule, `pip` puts an
+  older openWakeWord on the satellites, with no error, because the current one asks for a library that has no build
+  for Python 3.13. Such an exception is declared in the repository, with its reason.
 - A Python version that fixes a known flaw does not wait.
 - **Blocked by another item:** the System OTA respects the version limits that each library declares. A fix can be
   outside the limit of an `ota` item. Example (23/12): Pipecat 1.12.0 needs `Pillow<13`, and the fixes of Pillow are in
@@ -196,7 +201,7 @@ and has more risk of a power cut.
 
 ## 8. Parts on the satellite
 
-Each part installs, proves its health and goes back alone. Order: `packages`, `python`, `boot`. A failed part does not
+Each part installs, proves its health and goes back alone. Order: `packages`, `python`, `player`, `boot`. A failed part does not
 undo the parts before it.
 
 **Health** = the health check of the OTA (program, wake words, network, agent) + the microphone delivers audio at real
@@ -243,6 +248,10 @@ A new kernel starts **one time only** (`tryboot`). Without a health confirmation
 - The package `raspi-firmware` copies its files to the boot partition without a question. It must be installed only
   **after** the proof.
 - `config.txt` changes only after the health confirmation.
+- When the firmware does not find the kernel in the new folder, it starts the old one with no error. So the health
+  confirmation also reads the version of the kernel that runs.
+- The documentation does not say if a Pi 3 can try a new `start.elf`. The rehearsal answers it. If it cannot, a new Pi
+  firmware comes only with a new card. **[call]**
 - During the test start, a kernel panic restarts the Pi after 10 s. The hardware watchdog covers a freeze after
   `systemd` starts.
 - **Not covered:** a freeze before that needs a person to unplug the Pi. The first boot file of the Pi 3
@@ -253,10 +262,17 @@ A rehearsal on a **spare card** proves all this before a satellite of the house 
 
 ### 8.4 `board` (XVF3800)
 
-Only by the button, and with its **own** `update` entity (`Board firmware`). The `System` button never writes the
+The offered version is the one that a release brings, because the maker signs nothing. **[call]** Only by the button, and
+with its **own** `update` entity (`Board firmware`). The `System` button never writes the
 board. The satellite refuses it with low voltage. Order: save the parameters and keep the file of the current firmware,
 write the new one (same variant), check the version, the microphone and the parameters. A failure writes the old file
 again. The way back was rehearsed on 17/11. If the board does not answer, its recovery mode needs a person.
+
+### 8.5 `player`
+
+The music player is a program outside the package system. Its releases are public, with a file of hashes. A version waits
+7 days, as a Python one. The configuration of the satellite stays. The way back is the previous program, kept on the
+card. The announcement player is another copy and comes with our releases. **[call]**
 
 ## 9. Server
 
@@ -392,10 +408,10 @@ Each stage is a normal release with its own promotion gate, and is useful alone.
 1. **Packages.** Sets, tests, channels, `packages` on the satellite, HA page, notices, record, inventory with its three
    locks, red light. Python stays in the release.
 2. **Python and server.** Libraries in their own folder, score test, Sendspin, server image, Dependabot.
-3. **Boot and board.** First the rehearsal: the owner puts a spare card in a satellite, and it must pass a good kernel,
-   a kernel that does not start, a kernel that starts without network, and a power cut in the middle. Then `boot`, then
-   the button for the XVF3800.
-4. **Images and new satellites.**
+3. **Boot, board and images** (the owner asked on 24/12 to join two stages; this pair is a **[call]**). First the rehearsal: the owner puts a
+   spare card in a satellite, and it must pass a good kernel, a kernel that does not start, a kernel that starts without
+   network, and a power cut in the middle. Then `boot`, then the button for the XVF3800, then the images. They are one
+   stage because a new card is the only way back from a kernel that stops before Linux starts.
 
 The first set of a satellite is the largest one, and nobody measured its time on a Pi 3. Stage 1 measures it on the
 alpha satellite. If an installation takes long, grouping the sets in 2 or 3 days is a question for the owner.
