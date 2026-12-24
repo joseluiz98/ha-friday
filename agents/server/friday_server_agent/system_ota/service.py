@@ -57,6 +57,8 @@ class Service:
         self._push, self._shown = push, None
         self.kick = otaloop.Kick()
         self._later: asyncio.TimerHandle | None = None
+        self._later_full = False                # the planned look reads everything again
+        self._publishing: set[asyncio.Task] = set()
         self._failed: set[str] = set()          # the cycles that failed the last time
         self._look_pool = ThreadPoolExecutor(1, "system-ota-look")
         self._watch_pool = ThreadPoolExecutor(1, "system-ota-watch")
@@ -75,6 +77,8 @@ class Service:
         """Ends the threads, after what runs in them."""
         if self._later:
             self._later.cancel()
+        for task in self._publishing:
+            task.cancel()
         for pool in (self._look_pool, self._watch_pool, self._requests):
             pool.shutdown(cancel_futures=True)
 
@@ -89,10 +93,15 @@ class Service:
         except RuntimeError:    # the loop is closed
             pass
 
-    def _plan_look(self) -> None:
+    def _plan_look(self, full: bool = False) -> None:
+        self._later_full |= full
         if self._later:
             self._later.cancel()
-        self._later = self._loop.call_later(WAKE_DELAY_S, self.kick.kick)
+        self._later = self._loop.call_later(WAKE_DELAY_S, self._kick_later)
+
+    def _kick_later(self) -> None:
+        full, self._later_full = self._later_full, False
+        self.kick.kick(full)
 
     def status_value(self) -> str:
         if self.system is None or self._failed or self.system.store.damaged:
@@ -112,13 +121,24 @@ class Service:
             except Exception as err:  # noqa: BLE001
                 LOG.warning("System OTA state push failed: %s", type(err).__name__)
 
-    def _cycle(self, name: str, *args) -> None:
+    def publish_soon(self) -> None:
+        """For a request: the sensor's thread can be in a Telegram call for 30 s."""
+        task = self._loop.create_task(self.publish())
+        self._publishing.add(task)
+        task.add_done_callback(self._publishing.discard)
+
+    def _cycle(self, name: str, *args):
         try:
-            getattr(self.system, name)(*args)
+            out = getattr(self.system, name)(*args)
             self._failed.discard(name)
+            return out
         except Exception as err:  # noqa: BLE001 - the loops outlive any one bad cycle
             self._failed.add(name)
             LOG.warning("System OTA %s failed: %s", name, type(err).__name__)
+
+    def _look(self, full: bool) -> None:
+        if self._cycle("look", full) is False:     # skipped: the OTA installs or builds; try again soon
+            self._loop.call_soon_threadsafe(self._plan_look, full)
 
     async def _watch(self) -> None:
         while True:
@@ -131,6 +151,6 @@ class Service:
         if self.system is None:
             await self._watch()     # only the sensor
         await asyncio.gather(
-            otaloop.run(lambda full: self._cycle("look", full), self.kick, LOOK_S, after=self.publish,
+            otaloop.run(self._look, self.kick, LOOK_S, after=self.publish,
                         executor=self._look_pool),
             self._watch())

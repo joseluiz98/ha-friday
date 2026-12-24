@@ -125,7 +125,7 @@ def add_routes(app: web.Application, service: sv.Service, sat_token_ok: Callable
         except Exception as err:  # noqa: BLE001
             LOG.warning("System OTA action failed: %s", type(err).__name__)
             return _error(500, "internal")
-        await service.publish()
+        service.publish_soon()
         # a refusal is an answer (200): the page loses the reason of a 4xx, which is only for a request it cannot make
         return web.json_response(out, status=400 if out.get("error") == "unknown_action" else 200)
 

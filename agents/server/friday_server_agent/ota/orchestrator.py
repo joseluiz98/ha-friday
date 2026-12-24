@@ -932,7 +932,7 @@ class Orchestrator:
         with self.store.lock:
             changing = isinstance(self.store.data["server_ota"].get("run"), dict)
         if sat_id is None:
-            return changing or (self.images is not None and self.images.status().get("status") == "building")
+            return changing or (self.images is not None and self.images.building())
         if changing:
             return True
         with self.store.lock:

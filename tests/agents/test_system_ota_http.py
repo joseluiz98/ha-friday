@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ from friday_agent_core import third_party  # noqa: E402
 from friday_agent_core.ota import retry  # noqa: E402
 from friday_agent_core.system_ota import LOOK_S  # noqa: E402
 from friday_server_agent import collectors, reminders, satellite_names  # noqa: E402
+from friday_server_agent.ota import image as im  # noqa: E402
 from friday_server_agent.system_ota import http as sh  # noqa: E402
 from friday_server_agent.system_ota import packages as pk  # noqa: E402
 from friday_server_agent.system_ota import service as sv  # noqa: E402
@@ -228,6 +230,30 @@ async def test_a_refused_action_is_200_with_its_reason(world, aiohttp_client, bo
     assert r.status == 200 and await r.json() == {"ok": False, "error": why}
 
 
+async def test_an_action_does_not_wait_for_the_sensor(world, aiohttp_client, monkeypatch):
+    """watch() sends Telegram messages in the sensor's thread, 30 s each."""
+    _, offer = offered(world)
+    release, pushed = threading.Event(), []
+
+    async def push(changes):
+        pushed.append(changes["system_ota_status"])
+
+    monkeypatch.setattr(world.ota, "watch", lambda: release.wait(10))
+    svc = service(world, push=push)
+    c = await client(aiohttp_client, svc)
+    watching = asyncio.ensure_future(svc._watch())
+    try:
+        await asyncio.sleep(0.05)
+        r = await asyncio.wait_for(
+            c.post("/v1/system/action", json={"action": "stop", "set": offer["set"]}, headers=PAGE), 3)
+        assert r.status == 200 and pushed == []
+        release.set()
+        await until(lambda: pushed)
+    finally:
+        release.set()
+        watching.cancel()
+
+
 # ---- it never stops the agent
 
 async def test_without_a_system_ota_the_routes_say_503_and_the_sensor_error(aiohttp_client):
@@ -338,6 +364,32 @@ async def test_wake_only_plans_a_look_for_later(world, monkeypatch):
         task.cancel()
 
 
+async def test_a_look_that_was_skipped_comes_again_and_stays_full(world, monkeypatch):
+    monkeypatch.setattr(sv, "WAKE_DELAY_S", 0.2)
+    looks, free = [], [True]
+
+    def look(full=False):
+        looks.append(full)
+        return free[0]
+
+    monkeypatch.setattr(world.ota, "look", look)
+    svc = service(world)
+    task = asyncio.ensure_future(svc.run())
+    try:
+        await until(lambda: looks == [False])
+        free[0] = False
+        svc.check_now()
+        await until(lambda: len(looks) == 3)     # skipped, and planned again
+        svc.wake()                              # a light wake does not take the full one away
+        await asyncio.sleep(0.05)
+        free[0] = True
+        await until(lambda: len(looks) >= 4)
+        await asyncio.sleep(0.5)
+        assert looks[1:] == [True] * (len(looks) - 1) and len(looks) <= 5     # and it ends when one runs
+    finally:
+        task.cancel()
+
+
 # ---- building the orchestrator
 
 def parts(tmp_path, **kw):
@@ -420,12 +472,26 @@ def test_busy_for_the_vm_while_it_builds_an_image(tmp_path):
     w = ota_world(tmp_path)
 
     class Images:
-        def status(self):
-            return {"status": "building"}
+        def building(self):
+            return True
     w.orch.images = Images()
     assert w.orch.busy(None) is True
     w.store.device(SAT)["installed"] = "v0.3.0"
     assert w.orch.busy(SAT) is False    # nothing of this satellite changes
+
+
+@pytest.mark.parametrize("state,unit,running", [("building", True, True), ("building", False, False),
+                                                 ("ok", True, False)])
+def test_asking_about_an_image_build_only_reads(tmp_path, monkeypatch, state, unit, running):
+    """It is asked from a request: a hung share must not hang it, and it writes no state."""
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0 if unit else 3)
+    images = im.ImageBuilder(str(tmp_path / "image.json"), str(tmp_path / "image.lock"), str(tmp_path / "share"),
+                             str(tmp_path / "ota"), run=run)
+    (tmp_path / "image.json").write_text(json.dumps({"status": state}))
+    monkeypatch.setattr(im.glob, "glob", lambda *a: pytest.fail("looked at the share"))
+    assert images.building() is running
+    assert json.loads((tmp_path / "image.json").read_text()) == {"status": state}
 
 
 def reminder_db(tmp_path, *jobs):
