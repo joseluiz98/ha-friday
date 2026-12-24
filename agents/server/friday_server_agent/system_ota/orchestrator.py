@@ -17,14 +17,14 @@ import threading
 import time
 
 from friday_agent_core import third_party
-from friday_agent_core.system_ota import REMINDER_GUARD_S, parse_report, parse_status
+from friday_agent_core.system_ota import REMINDER_GUARD_S, number_key, parse_report, parse_status
 
 from ..ota import notify as nt
 from . import packages as pk
 from . import proof as pr
 from . import web
 from .look import SystemOtaLook
-from .rules import _NEW_DEVICE, HEALTHY, PROGRAM_DEAD, VOICE_OFF, SystemOtaRules
+from .rules import HEALTHY, PROGRAM_DEAD, REFUSALS, VOICE_OFF, SystemOtaRules, new_device
 from .view import SystemOtaView
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -32,7 +32,6 @@ REPORT_IDS_KEPT = 50
 HISTORY_KEPT = 20
 OFFERS_KEPT = 3                     # a report can come after the offer of a newer set
 REFUSED_RETRY_S = 3600              # what the satellite refused is offered again after this
-BACK_REFUSALS = 3                   # a way back that is refused this often ends
 _SAT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -51,8 +50,8 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         self._plans: dict[tuple, pk.Plan] = {}   # apt is slow and a satellite asks every few minutes
         self._packages: dict[str, dict[str, str]] = {}   # what each satellite has, from its last list
         for d in store.data["devices"].values():
-            for key, value in _NEW_DEVICE.items():
-                d.setdefault(key, list(value) if isinstance(value, list) else value)
+            for key, value in new_device().items():
+                d.setdefault(key, value)
 
     # ---- what a satellite sends
 
@@ -94,16 +93,20 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             elif not s["installing"]:
                 d["reboot"] = None
                 if s["health"] == HEALTHY:
-                    d["broken"] = False
+                    d["broken"] = None
             if s["install_requested"] and not d["pressed"]:   # the satellite repeats a press until it has an effect
                 self.install(sat_id)
             d["pressed"] = s["install_requested"]
             self._fault(sat_id, d)
+            self._clear_doubts(sat_id, d)
             self._prove(d)
             self.store.save()
         offer = self._offer(sat_id)
         with self.store.lock:
-            self._device(sat_id)["reason"] = offer["reason"] or None
+            d = self._device(sat_id)
+            d["reason"] = offer["reason"] or None
+            if offer["reason"] != "installing":
+                d["offer_open"] = offer["action"] == "install"
             self.store.save()
         return offer
 
@@ -199,7 +202,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                 return self._nothing(d, "unhealthy", number)
             before = [o for o in [d["offered"], *d["earlier"]] if o and o["set"] != number]
             d["earlier"] = before[:OFFERS_KEPT - 1]
-            d["offered"] = {"set": number, "kind": kind, "reboot": plan.reboot,
+            d["offered"] = {"set": number, "kind": kind, "reboot": plan.reboot, "channel": d["channel"], "done": False,
                             "shas": [c.sha256 for c in plan.install], "names": {c.name: c.new for c in plan.install}}
             d["waiting_since"] = d["waiting_since"] or now
         security = {(c["name"], c["new"]): c["security"] for c in record["changes"]}
@@ -247,8 +250,10 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                 return {"ok": True, "duplicate": True}
             d["report_ids"] = (d["report_ids"] + [r["id"]])[-REPORT_IDS_KEPT:]
             back = d["go_back"]
-            number = r["set"] or (back or d["offered"] or {}).get("set")
+            late = d["late_back"] if result == "went_back" and not back else None
+            number = r["set"] or (back["set"] if back else late or (d["offered"] or {}).get("set"))
             offered = self._offered(d, number)
+            open_offer = bool(offered) and not offered["done"]
             is_back = bool(back) and number == back["set"] and result != "installed"
             trigger = back["why"] if is_back else "manual" if d["install_requested"] else "auto"
             error = r["error"] or r["stage"]
@@ -256,7 +261,10 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                              trigger=trigger)
             if is_back:
                 self._back_report(sat_id, d, result, error)
-            elif number and (offered or number == d["set"]):   # else: a set it was never offered; only recorded
+            elif late and number == late:      # the status said it before
+                d["late_back"] = None
+            elif open_offer or number and number == d["set"] and result in ("went_back", "failed"):
+                # else: a set it was never offered, or a result that is known already; only recorded
                 self._install_report(sat_id, d, number, (offered or {}).get("kind", "set"), result, error)
             self.store.save()
         self._wake()
@@ -266,40 +274,42 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         back = d["go_back"]
         if result == "refused":
             back.update(refused=back["refused"] + 1, retry_at=self._clock() + REFUSED_RETRY_S)
-            if back["refused"] >= BACK_REFUSALS:
+            if back["refused"] >= REFUSALS:
                 self._no_way_back(sat_id, d, error)
             return
         d.update(reboot=None, stale=True)
         if result == "went_back":
+            d["late_back"] = None
             self._is_back(d)     # the next status says if the fault is gone
             return
-        d.update(broken=True, can_back=False)
-        self._tell(nt.format_system_broken(back["set"], self._name(sat_id)), urgent=True)
+        d.update(broken=back["set"], can_back=False)
+        self._tell_failure(sat_id, back["set"], broken=True)
         if back["why"] == "fault":
             self._guilty(sat_id, d)
         else:
             d["go_back"] = None
 
     def _install_report(self, sat_id: str, d: dict, number: str, kind: str, result: str, error: str) -> None:
-        now = self._clock()
-        d.update(reboot=None, stale=True)
+        now, offered = self._clock(), self._offered(d, number)
+        d.update(reboot=None, stale=True, offer_open=False)
         if result == "refused":     # nothing changed there: no proof, search or failure; the request stays
             d.update(refused=d["refused"] + 1, refused_at=now, refused_why=error)
             return
+        if offered:
+            offered["done"] = True
         d.update(refused=0, install_requested=False, waiting_since=None)
         if kind == "set":
             d["history"] = (d["history"] + [now])[-HISTORY_KEPT:]
         if result == "installed":
             if kind == "set":
                 self._moved(d, number)
+                d["got"].update(offered["names"] if offered else {})
                 d.update(can_back=True, installed_count=d["installed_count"] + 1)
             return
         if result == "failed":
-            d.update(broken=True, go_back=None)
-            self._tell(nt.format_system_broken(number, self._name(sat_id)), urgent=True)
-        else:
-            self._tell(nt.format_system_failed(number, self._name(sat_id), error))
-        if kind == "set" and d["channel"] == "alpha":
+            d.update(broken=number, go_back=None)
+        self._tell_failure(sat_id, number, error, broken=result == "failed")
+        if kind == "set" and (offered or d)["channel"] == "alpha":     # the channel can change meanwhile
             self._failed(sat_id, number, error)
         elif number not in d["held_sets"]:
             d["held_sets"].append(number)
@@ -317,12 +327,16 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         with self.store.lock:
             if name == "go_back":
                 d = self.store.data["devices"].get(sat_id)
+                if d and self._installs(d):
+                    return {"ok": False, "error": "installing"}
                 if not d or not self._can_go_back(d) or set_number not in (None, d["set"]):
                     return {"ok": False, "error": "cannot_go_back"}
                 set_number = d["set"]
                 self._go_back(d, "owner")
-                if set_number not in self.store.data["held_sets"]:
-                    self.store.data["held_sets"].append(set_number)
+                changes, held = self._versions_of(set_number), self.store.data["held_sets"]
+                for n in self.store.numbers():       # the newer ones with the same change would bring it again
+                    if n == set_number or number_key(n) > number_key(set_number) and changes & self._versions_of(n):
+                        held += [n] if n not in held else []
                 if (self.store.data["search"] or {}).get("set") == set_number:   # the owner answers for the open try
                     self._failed(sat_id, set_number, "owner")
             elif name in ("promote", "stop", "resume"):
@@ -332,8 +346,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                 if name == "promote":
                     if proofs[set_number].failed or set_number in self._paused(proofs):
                         return {"ok": False, "error": "failed" if proofs[set_number].failed else "stopped"}
-                    self._set_proof(set_number, promoted=True)
-                    self._search_moves()
+                    self._promoted(set_number)
                 else:
                     self._set_proof(set_number, stopped=name == "stop", last_ok_at=None)
             else:
@@ -344,4 +357,9 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         return {"ok": True}
 
     def _can_go_back(self, d: dict) -> bool:
-        return bool(d["can_back"] and d["set"] and not d["go_back"])
+        return bool(d["can_back"] and d["set"] and not d["go_back"] and not self._installs(d))
+
+    @staticmethod
+    def _installs(d: dict) -> bool:
+        """From the offer to its result, the satellite can start at any moment, and a way back would be lost."""
+        return d["installing"] or d["offer_open"]

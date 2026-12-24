@@ -7,18 +7,17 @@ import re
 import shutil
 from datetime import date
 
-from friday_agent_core.system_ota import DAY_S, HELD_S, NO_ANSWER_S, next_number
+from friday_agent_core.system_ota import HELD_S, NO_ANSWER_S, next_number
 
 from ..ota import notify as nt
 from . import packages as pk
 from . import proof as pr
 from . import suspects
-from .rules import HEALTHY
+from .versions import newer
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
 STABLE_RELEASE_URL = "http://deb.debian.org/debian/dists/stable/Release"
 DEBIAN_EVERY_S = 24 * 3600
-ALPHA_AWAY_S = DAY_S                # an alpha that is off this long does not try a group: the updates go on without it
 _OUR_PATH = re.compile(r"file:\S+|(?<![\w:/.-])/[\w.+~-]+/\S*")   # a path of the VM; not a part of an address
 
 
@@ -91,20 +90,21 @@ class SystemOtaLook:
         return {s: snap for s, snap in snaps.items()
                 if repr((sorted(snap.sources.items()), sorted(snap.keyrings.items()))) not in failed}
 
-    def _candidates(self, snaps, devices, errors, left_out: set[str]) -> dict[str, list]:
-        """sat_id -> what apt offers it, without `left_out` and without the versions that failed. A satellite that
-        fails is noted and left out."""
+    def _candidates(self, snaps, devices, errors, pinned: set[str], waits: set[str] = frozenset()) -> dict[str, list]:
+        """sat_id -> what apt offers it, without `waits`, the versions that failed and the suspects in `pinned` (a newer
+        version of a suspect is another matter). A satellite that fails is noted and left out."""
         out = {}
         for sat_id, snap in snaps.items():
-            required = list(self._required(devices[sat_id]["board"]))
+            required, left_out = list(self._required(devices[sat_id]["board"])), set(waits)
             try:
-                found = self.apt.candidates(snap, left_out, required)
-                with self.store.lock:
-                    bad = {c.name for c in found if self._held_back(c.name, c.new)}
-                if bad:
-                    found = self.apt.candidates(snap, left_out | bad, required)
+                while True:
+                    found = self.apt.candidates(snap, left_out, required)
                     with self.store.lock:
-                        found = [c for c in found if not self._held_back(c.name, c.new)]
+                        bad = {c.name for c in found if self._held_back(c.name, c.new)
+                               or c.name in pinned and self._suspected(c.name, c.new)} - left_out
+                    if not bad:
+                        break
+                    left_out |= bad
             except (pk.AptError, OSError) as err:
                 _note(errors[sat_id], f"apt: {err}")
                 continue
@@ -118,77 +118,113 @@ class SystemOtaLook:
         search = self.store.data["search"] or {}
         return repr(([search.get(k) for k in ("queue", "group", "set")],
                      {n: h["version"] for n, h in self.store.data["held"].items()},
-                     [n for n, p in self._proofs().items() if p.failed]))
+                     [n for n, p in self._proofs().items() if p.failed],
+                     [sorted(d["doubts"]) for d in self.store.data["devices"].values()]))
+
+    def _tries(self) -> list[tuple[list[str], list[str]]]:
+        """[(group, satellites that must try it)]: the open try, or the groups that can be tried now. An open try that
+        cannot go on goes back to the queue."""
+        search = self.store.data["search"]
+        if not search:
+            return []
+        if search["set"]:
+            testers = None if search["set"] in self.store.data["held_sets"] else self._testers(
+                [n for n in search["group"] if self._doubt(n)])
+            if testers:
+                return [(search["group"], testers)]
+            suspects.reopen(search)
+            self._trim_search()
+            search = self.store.data["search"]
+        return [(group, testers) for group in (search["queue"] if search else []) if (testers := self._testers(group))]
 
     def _close(self, snaps, devices, errors) -> None:
         with self.store.lock:
             if self._judging():    # its set would close again under a new number
                 return
-            mark, search = self._mark(), self.store.data["search"]
             numbers, proofs = self.store.numbers(), self._proofs()
             newest = next((n for n in reversed(numbers) if not proofs[n].failed), None)
             known = self.store.record(newest)["index"] if newest else {}
-            open_try = bool(search and search["set"])
-            group = set(search["group"] or search["queue"][0]) if search else set()
-            pins = {trying: suspects.pins(search, trying) for trying in (True, False)}
-            now = self._clock()
-            alphas = [s for s, d in self._seen().items() if d["channel"] == "alpha" and d["health"] == HEALTHY
-                      and now - d["last_seen"] <= ALPHA_AWAY_S]
-            if search and alphas and not any(s in devices for s in alphas):
+            tries = self._tries()
+            if any(s not in devices for _, testers in tries for s in testers):
                 return             # its new package list comes with the next status: that is not a missing alpha
-        ready = [s for s in alphas if s in snaps]
-        trying = bool(search and ready)
-        found = self._candidates(snaps, devices, errors, pins[trying])
-        if trying and not any(s in found for s in ready):
-            trying = False
-            found = self._candidates(snaps, devices, errors, pins[trying])
+            mark, search = self._mark(), self.store.data["search"]
+            open_try, suspected = bool(search and search["set"]), suspects.names(search)
+        for group, testers in tries:
+            found = self._candidates(snaps, devices, errors, suspected - set(group))
+            if open_try and all(s in found for s in testers) or all(
+                    any(c.name in group for c in found.get(s, [])) or self._has_all(s, group) for s in testers):
+                break
+        else:
+            group, found = [], self._candidates(snaps, devices, errors, suspected)
 
         def union() -> list:      # all of them: freeze joins the sources of one file
             return [c for cands in found.values() for c in cands]
 
         new = [c for c in union() if c.new not in known.get(c.name, [])]
-        if trying:
-            if not open_try and not group & {c.name for c in union()}:   # every satellite has this group already
-                with self.store.lock:
-                    if self._mark() == mark:
-                        self._save_search(suspects.passed(search))
-                        self.store.save()
-                self._wake()
-                return
+        wanted = set(group)
+        if group and not open_try and self._is_try(newest, group, suspected):
+            self._open(mark, group, wanted, newest)       # its try was put aside, and no newer set closed since
+            return
+        if group:
             self._read_flaws(union(), snaps)
             severe = {c.name for c in new if self.flaws.classify(c)[1]}
             if open_try and not severe:
                 return
             # a try has its group and what cannot wait; what is only new waits for the end of the search
-            wanted = group | severe
+            wanted |= severe
             while more := {n for c in union() if c.name in wanted for n in _depends(c.stanza)} - wanted:
                 wanted |= more
             waits = {c.name for c in new} - wanted
             if waits:
-                only = self._candidates(snaps, devices, errors, pins[True] | waits)
-                if open_try or group & {c.name for cands in only.values() for c in cands}:   # else the group needs them
+                only = self._candidates(snaps, devices, errors, suspected - set(group), waits)
+                if open_try or set(group) & {c.name for cands in only.values() for c in cands}:   # else it needs them
                     found = only
-            group |= {c.name for c in union() if c.new not in known.get(c.name, [])}
+            wanted = set(group) | {c.name for c in union() if c.new not in known.get(c.name, [])}
         elif not new:
             return
-        record = self._freeze(union(), snaps, errors, numbers) if union() else None
-        if not record:
-            return
+        if not union() or group and not open_try and not set(group) & {c.name for c in union()}:
+            return               # every satellite has the group: the healthy time of its testers is the try
+        record = self._freeze(union(), snaps, errors, numbers)
+        if record and not self._open(mark, group, wanted, record["number"], record):
+            shutil.rmtree(self.store.set_dir(record["number"]), ignore_errors=True)
+            self._wake()
+
+    def _has_all(self, sat_id: str, group: list[str]) -> bool:
+        """This satellite has the whole group already, by its own installation: its healthy time is the try."""
+        with self.store.lock:
+            got = self.store.data["devices"][sat_id]["got"]
+            return all(got.get(n) == self._doubt(n) for n in group)
+
+    def _is_try(self, number: str | None, group: list[str], suspected: set[str]) -> bool:
+        with self.store.lock:
+            if not number or number in self.store.data["held_sets"]:
+                return False
+            changes = {c["name"]: c["new"] for c in self.store.record(number)["changes"]}
+            return suspected & set(changes) == set(group) and all(changes[n] == self._doubt(n) for n in group)
+
+    def _open(self, mark: str, group: list[str], wanted: set[str], number: str, record: dict | None = None) -> bool:
+        """Saves a closed set, and the try that it is. False when a report moved the state meanwhile."""
         with self.store.lock:
             if self._mark() != mark:
-                shutil.rmtree(self.store.set_dir(record["number"]), ignore_errors=True)
-                self._wake()
-                return
-            self.store.write_record(record)
-            self._set_proof(record["number"], severe=record["severe"])
-            if trying:
-                suspects.opened(search, record["number"], group)
+                return False
+            search = self.store.data["search"]
+            if record:
+                self.store.write_record(record)
+                self._set_proof(number, severe=record["severe"])
+            if group:
+                if not search["set"]:
+                    search["queue"].remove(group)
+                    search["queue"].insert(0, group)
+                suspects.opened(search, number, wanted)
                 self._save_search(search)
-            elif open_try:           # the alphas move on to this set: the group has to be tried again
-                suspects.reopen(search)
-            self.store.event(sat_id=None, set=record["number"], result="closed",
-                             trigger="search" if trying else "auto")
+            elif search:
+                suspects.reopen(search)      # the alphas move on to this set
+            if record:
+                self._trim_search({c["name"] for c in record["changes"]
+                                   if (doubt := self._doubt(c["name"])) and newer(c["new"], doubt)})
+                self.store.event(sat_id=None, set=number, result="closed", trigger="search" if group else "auto")
             self.store.save()
+            return True
 
     def _read_flaws(self, union, snaps) -> None:
         self.flaws.refresh({c.source for c in union}.union(*(_source_names(s.status) for s in snaps.values())))
@@ -264,7 +300,7 @@ class SystemOtaLook:
         the newest one that stable can have now."""
         with self.store.lock:
             numbers, proofs = self.store.numbers(), self._proofs()
-            barred = set(self._paused(proofs)) | set(self.store.data["held_sets"])
+            barred = self._barred(proofs)
             keep = set()
             for sat_id, d in self.store.data["devices"].items():
                 keep |= {d["set"], d["previous"], self._target(sat_id, d, numbers), (d["offered"] or {}).get("set")}
@@ -286,7 +322,7 @@ class SystemOtaLook:
                 reboot = d["reboot"]
                 if reboot and not reboot["told"] and now - d["last_seen"] > NO_ANSWER_S:
                     reboot["told"] = True
-                    d["broken"] = True
+                    d["broken"] = reboot["set"]
                     self._tell(nt.format_system_no_answer(reboot["set"], self._name(sat_id)), urgent=True)
             self._judge_late()
             for name in sorted(self._held_names()):

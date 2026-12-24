@@ -532,7 +532,8 @@ def test_six_tries_then_held_and_one_telegram(world):
         world.now += DAY_S                           # the daily limit
         alpha.status()
         world.close()
-    assert world.store.data["search"] is None
+    search = world.store.data["search"]              # the rest waits for this alpha, as one new group
+    assert len({n for group in [*search["queue"], search["group"]] for n in group}) == 98
     assert len(texts(world, "depois de 6 tentativas")) == 1
     assert len(world.held()) == 2
     assert offer["set"] != number
@@ -823,7 +824,8 @@ def test_view_has_the_agreed_keys(world):
     view = world.ota.view()
     assert set(view) == {"targets", "sets", "history", "audit", "notices"}
     assert set(view["targets"][0]) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held",
-                                       "can_go_back", "health", "reason", "blocked"}
+                                       "can_go_back", "health", "reason", "blocked", "last_seen",
+                                       "away"}
     assert view["targets"][0]["proof"] == {"done_s": 0, "total_s": 48 * HOUR}
     assert set(view["sets"][0]) == {"number", "closed_at", "state", "severe", "changes", "waiting", "blocked", "held",
                                     "stopped_by"}

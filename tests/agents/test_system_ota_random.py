@@ -12,36 +12,47 @@ from tests.agents.test_system_ota_orchestrator import BASE, HOUR, STEP, World
 
 SEEDS = 200
 EVENTS = 45
-PACKAGES = {**BASE, "libthing2": "1.0", "other": "1.0", "only-there": "1.0"}
+PACKAGES = {**BASE, "libthing2": "1.0", "other": "1.0", "only-there": "1.0", "only-alpha": "1.0"}
+PASS = HOUR // 2
+
+
+def without(*names):
+    return {k: v for k, v in PACKAGES.items() if k not in names}
 
 
 class House:
-    """A world with three satellites that behave as real ones do, and what the test itself knows about the sets."""
+    """A world with four satellites that behave as real ones do, and what the test itself knows about the sets."""
 
     def __init__(self, tmp, seed):
         self.r = random.Random(seed)
         self.w = World(tmp)
+        self.keep, self.saved = False, ""
         self.fast_disk()
         self.w.apt.upstream = dict(PACKAGES)
-        few = {k: v for k, v in PACKAGES.items() if k != "only-there"}
-        self.sats = [self.w.sat("sat-alpha", "alpha", installed=few), self.w.sat("sat-other", "alpha", installed=few),
-                     self.w.sat("sat-stable", "stable", installed=PACKAGES)]
+        self.w.rooms["sat-new"] = "sala de teste"
+        self.sats = [self.w.sat("sat-alpha", "alpha", installed=without("only-there", "other")),
+                     self.w.sat("sat-other", "alpha", installed=without("only-there")),
+                     self.w.sat("sat-stable", "stable", installed=without("only-alpha")),
+                     self.w.sat("sat-new", "stable", installed=without("only-there", "libthing2"))]
         self.before = {}            # sat -> (installed, set) for its way back
         self.off = set()
         self.version = 1
         self.failed, self.stopped, self.promoted = set(), set(), set()
+        self.doubts = {}            # (sat, package, version) that failed on an alpha -> when it installed it again
         self.log = []
+        self.next = self.choose()
 
     def fast_disk(self):
-        """save() keeps the text; a restart writes it to the disk first. Writing thousands of files is slow."""
+        """save() keeps the text, and only when a restart can come before the next event: thousands of files are slow.
+        A restart writes the last text to the disk first."""
         store = self.w.store
 
         def save():
-            with store.lock:
-                self.saved = json.dumps(store.data)
+            if self.keep:
+                with store.lock:
+                    self.saved = json.dumps(store.data)
 
         store.save = save
-        save()
 
     # - the promises -
 
@@ -56,6 +67,10 @@ class House:
         if sat.channel != "stable" or offer["action"] != "install":
             return
         assert number not in self.failed, "a failed set reached stable"
+        if number not in self.promoted:
+            for (who, name, version), again in self.doubts.items():
+                assert not any((i["name"], i["version"]) == (name, version) for i in offer["install"]) or (
+                    again is not None and self.w.now - again >= PASS), f"{name} {version} failed on {who}, not cleared"
         for stopped in self.stopped:
             assert number_key(number) < number_key(stopped) or not self.names(number) & self.names(stopped), \
                 "a stopped change reached stable"
@@ -94,8 +109,8 @@ class House:
             return
         self.act(sat, offer)
 
-    def act(self, sat, offer):
-        number, luck = offer["set"], self.r.random()
+    def act(self, sat, offer, luck=None):
+        number, luck = offer["set"], self.r.random() if luck is None else luck
         if offer["action"] == "go_back":
             if luck < 0.15:
                 sat.report("refused", number, "low voltage")
@@ -112,12 +127,16 @@ class House:
         elif luck < 0.3:
             if sat.channel == "alpha" and offer["kind"] == "set":
                 self.failed.add(number)
+                self.doubts.update({(sat.id, i["name"], i["version"]): None for i in offer["install"]})
             sat.report("went_back" if luck < 0.27 else "failed", number, "health")
         else:
             if offer["kind"] == "set":
                 self.before[sat.id] = (dict(sat.installed), sat.set)
             for item in offer["install"]:
                 sat.installed[item["name"]] = item["version"]
+                key = (sat.id, item["name"], item["version"])
+                if key in self.doubts and offer["kind"] == "set":
+                    self.doubts[key] = self.w.now
             sat.set = number
             sat.report("installed", number)
         if self.r.random() < 0.2:
@@ -143,11 +162,43 @@ class House:
         if not numbers:
             return
         name, number = self.r.choice(["promote", "stop", "resume", "resume", "go_back"]), self.r.choice(numbers[-4:])
+        if name == "resume" and self.stopped:
+            number = self.r.choice(sorted(self.stopped))
         sat = self.r.choice(self.sats)
         if name == "go_back":
             self.w.ota.action(name, None, sat.id)
         elif self.w.ota.action(name, number)["ok"]:
             {"promote": self.promoted.add, "stop": self.stopped.add, "resume": self.stopped.discard}[name](number)
+            if name == "promote":
+                mine = {(c["name"], c["new"]) for c in self.w.store.record(number)["changes"]}
+                self.doubts = {k: v for k, v in self.doubts.items() if k[1:] not in mine}
+
+    def both_fail(self):
+        """Two alphas are offered a set at one time, and both fail with what each of them got. One may not come back
+        for a long time."""
+        two = [s for s in self.sats if s.channel == "alpha" and s not in self.off]
+        offers = [(sat, sat.status()) for sat in self.r.sample(two, len(two))]
+        for sat, offer in offers:
+            if offer["action"] == "install":
+                self.act(sat, offer, luck=0.2)
+                if self.r.random() < 0.7:
+                    self.off.add(sat)
+
+    def channel(self):
+        """The owner moves a satellite to the other channel, also in the middle of an installation."""
+        sat = self.r.choice(self.sats)
+        if sat in self.off:
+            return
+        offer = sat.status()
+        self.check_offer(sat, offer)
+        was, sat.channel = sat.channel, "stable" if sat.channel == "alpha" else "alpha"
+        if offer["action"] == "install" and self.r.random() < 0.5:
+            sat.installing = True
+            sat.status()
+            sat.installing = False
+            now, sat.channel = sat.channel, was
+            self.act(sat, offer)           # the offer was for the channel of before
+            sat.channel = now
 
     def health(self):
         self.r.choice(self.sats).health = self.r.choice(["ok", "ok", "ok", "no network", "voice_off",
@@ -161,6 +212,9 @@ class House:
         if self.r.random() < 0.1:
             self.w.now += self.r.choice([HOUR, DAY_S, 8 * DAY_S])
             return
+        for sat in self.sats:
+            if self.r.random() < 0.5:
+                sat.health = "ok"
         for _ in range(self.r.randint(3, 15)):
             self.w.now += STEP
             for sat in self.sats:
@@ -172,9 +226,19 @@ class House:
         self.w.start()
         self.fast_disk()
 
+    def watch(self):
+        self.w.ota.watch()
+
+    def choose(self):
+        return self.r.choices([self.status, self.newer, self.look, self.owner, self.health, self.away, self.time,
+                                self.restart, self.watch, self.channel, self.both_fail],
+                               [4, 3, 5, 1.5, 1.5, 1, 7, 1, 1, 0.5, 2])[0]
+
     def step(self):
-        event = self.r.choices([self.status, self.newer, self.look, self.owner, self.health, self.away, self.time,
-                                self.restart, self.w.ota.watch], [4, 3, 5, 2, 2, 1, 6, 1, 1])[0]
+        event, self.next = self.next, self.choose()
+        self.keep = event == self.look or self.next == self.restart
+        if self.keep:
+            self.saved = json.dumps(self.w.store.data)
         self.log.append(event.__name__)
         event()
         self.check_view()
@@ -184,7 +248,7 @@ class House:
 def test_random_orders_of_events_keep_the_promises(tmp_path, monkeypatch, part):
     monkeypatch.setattr(pr, "PROOF_S", 2 * HOUR)            # the days of a proof, in fewer steps
     monkeypatch.setattr(pr, "PROOF_SEVERE_S", HOUR)
-    monkeypatch.setattr(suspects, "PASS_S", HOUR // 2)
+    monkeypatch.setattr(suspects, "PASS_S", PASS)
     reached = 0
     for seed in range(part * SEEDS // 10, (part + 1) * SEEDS // 10):
         house = House(tmp_path / str(seed), seed)
@@ -193,5 +257,5 @@ def test_random_orders_of_events_keep_the_promises(tmp_path, monkeypatch, part):
                 house.step()
         except Exception as err:
             raise AssertionError(f"seed {seed}, after {house.log}") from err
-        reached += house.sats[2].set is not None
+        reached += any(s.set for s in house.sats[2:])
     assert reached > 2              # sets do reach the stable satellite: the promises are not kept by standing still

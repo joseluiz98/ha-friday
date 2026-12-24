@@ -3,13 +3,18 @@ which alpha proves a set, when a set goes back and what a failure holds. The cal
 
 Each fact has one place. A set is failed when its proof says so, or while a satellite goes back from it because of a
 fault: when that fault turns out not to be of the set, there is nothing to undo. Every failure in alpha goes through
-_failed().
+_failed(), and leaves a doubt on that satellite: this version failed here. Only the same satellite clears it, by
+installing the version again and staying healthy, or the owner, by a promotion. What is doubted never goes to stable,
+and the search for the guilty package is only the order in which the doubts are tried.
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import asdict
 
-from friday_agent_core.system_ota import ALPHA_SEEN_S, DAY_S, FAULT_S, PROOF_GAP_S, number_key
+from friday_agent_core.system_ota import (
+    ALPHA_SEEN_S, DAY_S, FAULT_S, NO_SAFE_MOMENT_S, PROOF_GAP_S, number_key,
+)
 
 from .. import satellite_names
 from ..ota import notify as nt
@@ -22,15 +27,28 @@ HEALTHY = "ok"                      # the `health` of a satellite that works
 VOICE_OFF = "voice_off"             # the owner switched the voice off: it proves nothing, and it is not a fault
 PROGRAM_DEAD = "program not answering"
 JUDGE_S = DAY_S                     # a way back after a fault without a verdict this long: the set is guilty
+AWAY_S = DAY_S                      # an alpha that is off this long tries nothing: the updates go on without it
+REFUSALS = 3                        # what a satellite refuses this often does not happen
+TOLD_KEPT = 20
+_CANNOT = ("blocked", "plan_failed", "auto_off")   # the last answer to a satellite that cannot install now
 
 _NEW_DEVICE = {
     "channel": "stable", "set": None, "previous": None, "can_back": False, "board": None, "model": None,
     "health": HEALTHY, "installing": False, "last_seen": 0, "sha": None, "snapshot_sha": None, "unbound": False,
     "stale": False, "has_repack": True, "audit": None, "history": [], "installed_count": 0, "held_sets": [],
     "offered": None, "earlier": [], "no_change": None, "go_back": None, "fault_since": None, "reboot": None,
-    "broken": False, "blocked": None, "reason": None, "waiting_since": None, "install_requested": False,
+    "broken": None, "blocked": None, "reason": None, "waiting_since": None, "install_requested": False,
     "pressed": False, "refused": 0, "refused_at": 0, "refused_why": "", "report_ids": [], "boot_id": None,
+    "offer_open": False,      # an installation was offered, and its result is not known yet
+    "late_back": None,        # the set of a way back that a status showed before its report came
+    "got": {},                # package -> version that this satellite reported as installed by a set
+    "doubts": {},             # "package version" that failed here -> its healthy time since it was installed again
+    "told": {},               # set -> the failure of it that the owner was told
 }
+
+
+def new_device() -> dict:
+    return copy.deepcopy(_NEW_DEVICE)
 
 
 class SystemOtaRules:
@@ -39,7 +57,7 @@ class SystemOtaRules:
     def _device(self, sat_id: str) -> dict:
         devices = self.store.data["devices"]
         if sat_id not in devices:
-            devices[sat_id] = {k: list(v) if isinstance(v, list) else v for k, v in _NEW_DEVICE.items()}
+            devices[sat_id] = new_device()
         return devices[sat_id]
 
     def _seen(self) -> dict[str, dict]:
@@ -52,6 +70,19 @@ class SystemOtaRules:
 
     def _tell(self, text: str, urgent: bool = False) -> None:
         self.notifier.queue(text, self.store.data["pushes"], urgent=urgent)
+
+    def _tell_failure(self, sat_id: str, number: str, error: str = "", broken: bool = False) -> None:
+        """Once for each set and satellite, also when its health goes up and down. That it cannot work is more than
+        that it went back."""
+        told = self._device(sat_id)["told"]
+        if told.get(number) == "broken" or told.get(number) and not broken:
+            return
+        told[number] = "broken" if broken else "failed"
+        for old in list(told)[:-TOLD_KEPT]:
+            del told[old]
+        name = self._name(sat_id)
+        self._tell(nt.format_system_broken(number, name) if broken else nt.format_system_failed(number, name, error),
+                   urgent=broken)
 
     def _moved(self, d: dict, number: str | None) -> None:
         """The satellite has another set. Its own holds end with a set that is not older than them."""
@@ -95,7 +126,7 @@ class SystemOtaRules:
     def _judging(self) -> set[str]:
         """The sets that a satellite goes back from because of a fault: guilty or not, nobody knows yet."""
         return {d["go_back"]["set"] for d in self.store.data["devices"].values()
-                if d["go_back"] and d["go_back"]["why"] == "fault"}
+                if d["go_back"] and d["go_back"]["why"] == "fault" and not d["go_back"]["judged"]}
 
     def _proofs(self) -> dict[str, pr.Proof]:
         """The proof of every set. A cut between the record of a set and the state leaves none: it starts then."""
@@ -115,16 +146,29 @@ class SystemOtaRules:
     def _names_of(self, number: str) -> set[str]:
         return {c["name"] for c in self.store.record(number)["changes"]}
 
+    def _versions_of(self, number: str) -> set[tuple[str, str]]:
+        return {(c["name"], c["new"]) for c in self.store.record(number)["changes"]}
+
     def _paused(self, proofs: dict[str, pr.Proof]) -> dict[str, str]:
+        """{set: the stopped set that pauses it}."""
         return pr.paused(proofs, self._names_of)
+
+    def _barred(self, proofs: dict[str, pr.Proof]) -> set[str]:
+        """The sets that no stable satellite gets now, whatever their proof says: held for all, paused, or with a
+        version that an alpha doubts or is broken with. The owner's promotion wins over the last one."""
+        bad = {tuple(key.split(" ")) for d in self.store.data["devices"].values() for key in d["doubts"]}
+        for d in self._seen().values():
+            if d["channel"] == "alpha" and d["broken"] in proofs:
+                bad |= self._versions_of(d["broken"])
+        return set(self.store.data["held_sets"]) | set(self._paused(proofs)) | {
+            n for n, p in proofs.items() if not p.promoted and bad & self._versions_of(n)}
 
     def _target(self, sat_id: str, d: dict, numbers: list[str]) -> str | None:
         """The set this satellite should move to: above the one it has, allowed on its channel, and with a change for
         it."""
         proofs = self._proofs()
-        held = set(self.store.data["held_sets"]) | set(d["held_sets"])
-        if d["channel"] == "stable":
-            held |= set(self._paused(proofs))
+        held = set(d["held_sets"]) | (self._barred(proofs) if d["channel"] == "stable"
+                                      else set(self.store.data["held_sets"]))
         ahead = [n for n in numbers if not d["set"] or number_key(n) > number_key(d["set"])]
         while (n := pr.target_for(d["channel"], ahead, proofs, held)) and not self._changes_here(sat_id, n):
             ahead = ahead[:ahead.index(n)]
@@ -163,6 +207,77 @@ class SystemOtaRules:
                         held["over"] = True
                 return
 
+    # ---- doubts: versions that failed on an alpha
+
+    def _doubt(self, name: str) -> str | None:
+        """The newest version of this package that somebody doubts."""
+        found = None
+        for d in self.store.data["devices"].values():
+            for key in d["doubts"]:
+                package, version = key.split(" ")
+                if package == name and (found is None or newer(version, found)):
+                    found = version
+        return found
+
+    def _suspected(self, name: str, version: str) -> bool:
+        doubt = self._doubt(name)
+        return doubt is not None and not newer(version, doubt)
+
+    def _able(self, d: dict) -> bool:
+        """This satellite can try a group now. One that cannot is like one that is not there."""
+        now = self._clock()
+        return (d["channel"] == "alpha" and d["health"] == HEALTHY and now - d["last_seen"] <= AWAY_S
+                and not d["go_back"] and not d["blocked"] and d["reason"] not in _CANNOT and d["refused"] < REFUSALS
+                and not (d["waiting_since"] and now - d["waiting_since"] >= NO_SAFE_MOMENT_S))
+
+    def _testers(self, group: list[str]) -> list[str] | None:
+        """The satellites that must try this group: all that doubt it. None when one of them cannot, or has a version
+        that it never reported as installed: that one says nothing."""
+        out = set()
+        for name in group:
+            version = self._doubt(name)
+            for sat_id, d in self.store.data["devices"].items():
+                if f"{name} {version}" not in d["doubts"]:
+                    continue
+                has = (self._installed(sat_id) or {}).get(name)
+                if not self._able(d) or has and not newer(version, has) and d["got"].get(name) != version:
+                    return None
+                out.add(sat_id)
+        return sorted(out) or None
+
+    def _clear_doubts(self, sat_id: str, d: dict) -> None:
+        """Counts the healthy time of this alpha with each version that failed on it and that it installed again."""
+        if not d["doubts"]:
+            return
+        now, installed = self._clock(), self._installed(sat_id) or {}
+        well = (d["channel"] == "alpha" and d["health"] == HEALTHY
+                and not (d["installing"] or d["stale"] or d["go_back"]))
+        for key, time in list(d["doubts"].items()):
+            name, version = key.split(" ")
+            ok = well and d["got"].get(name) == version == installed.get(name)
+            tested = pr.tick(pr.Proof(healthy_s=time["healthy_s"], last_ok_at=time["last_ok_at"]), ok, now)
+            d["doubts"][key] = {"healthy_s": tested.healthy_s, "last_ok_at": tested.last_ok_at}
+            if tested.healthy_s >= suspects.PASS_S:
+                del d["doubts"][key]
+        self._trim_search()
+
+    def _trim_search(self, gone: set[str] = frozenset()) -> None:
+        """Nobody doubts it, or a newer version took its place (`gone`): it is no suspect any more."""
+        search = self.store.data["search"]
+        before = repr(search)
+        search = suspects.only(search, {n for n in suspects.names(search) - gone if self._doubt(n)})
+        if repr(search) != before:
+            self._save_search(search)
+            self._wake()
+
+    def _promoted(self, number: str) -> None:
+        """The owner answers for every version of this set."""
+        self._set_proof(number, promoted=True)
+        for name, version in self._versions_of(number):
+            for d in self.store.data["devices"].values():
+                d["doubts"].pop(f"{name} {version}", None)
+        self._trim_search()
+
     # ---- proof
 
     def _prove(self, d: dict) -> None:
@@ -181,16 +296,6 @@ class SystemOtaRules:
                      for s, a in testers)
             if ok or proof.last_ok_at is not None:
                 self._set_proof(n, **asdict(pr.tick(proof, ok, now)))
-        self._search_moves()
-
-    def _search_moves(self) -> None:
-        search = self.store.data["search"]
-        if not search or not search["set"]:
-            return
-        proof = self._proofs()[search["set"]]
-        if not proof.failed and (proof.healthy_s >= suspects.PASS_S or pr.proven(proof)):
-            self._save_search(suspects.passed(search))
-            self._wake()
 
     def _save_search(self, search: dict | None) -> None:
         if search:
@@ -201,7 +306,7 @@ class SystemOtaRules:
 
     def _go_back(self, d: dict, why: str, error: str = "") -> None:
         d["go_back"] = {"set": d["set"], "why": why, "error": error, "since": self._clock(), "done_at": None,
-                        "refused": 0, "retry_at": 0}
+                        "refused": 0, "retry_at": 0, "judged": False}
 
     def _offered(self, d: dict, number: str) -> dict | None:
         """What this satellite was offered as this set, lately."""
@@ -214,18 +319,25 @@ class SystemOtaRules:
         if d["installing"] or back and d["set"] == back["set"]:
             return
         if back:
+            if d["set"] and number_key(d["set"]) > number_key(back["set"]):   # an installation was faster
+                d["go_back"] = None
+                return
+            if back["done_at"] is None:
+                d["late_back"] = back["set"]
             self._is_back(d)
             if back["why"] != "fault":
                 return
             if d["health"] == HEALTHY:
-                self._tell(nt.format_system_failed(back["set"], self._name(sat_id), back["error"]))
+                self._tell_failure(sat_id, back["set"], back["error"])
                 self._guilty(sat_id, d)
             elif d["health"] == VOICE_OFF:
                 back["done_at"] = now
             elif now - back["done_at"] >= FAULT_S:
                 d["go_back"] = None
-                self._set_proof(back["set"], last_ok_at=None)
-                self.store.event(sat_id=sat_id, set=back["set"], result="freed", error=back["error"], trigger="fault")
+                if not back["judged"]:
+                    self._set_proof(back["set"], last_ok_at=None)
+                    self.store.event(sat_id=sat_id, set=back["set"], result="freed", error=back["error"],
+                                     trigger="fault")
             return
         proof = self._proofs().get(d["set"])
         if d["health"] in (HEALTHY, VOICE_OFF) or d["channel"] != "alpha" or proof is None or pr.proven(proof):
@@ -238,13 +350,15 @@ class SystemOtaRules:
             d["fault_since"] = None
             self._go_back(d, "fault", d["health"])
             self.store.event(sat_id=sat_id, set=d["set"], result="fault", error=d["health"], trigger="fault")
-        elif not d["broken"]:
-            d["broken"] = True
-            self._tell(nt.format_system_broken(d["set"], self._name(sat_id)), urgent=True)
+        else:
+            d["broken"] = d["broken"] or d["set"]
+            self._tell_failure(sat_id, d["set"], broken=True)
 
     def _is_back(self, d: dict) -> None:
         """The satellite left the set. One step only: it has no way back from where it is now."""
         d["can_back"] = False
+        if offered := self._offered(d, d["go_back"]["set"]):
+            offered["done"] = True
         d["go_back"]["done_at"] = d["go_back"]["done_at"] or self._clock()
         if d["go_back"]["why"] != "fault":
             d["go_back"] = None
@@ -252,7 +366,8 @@ class SystemOtaRules:
     def _guilty(self, sat_id: str, d: dict) -> None:
         back = d["go_back"]
         d["go_back"] = None
-        self._failed(sat_id, back["set"], back["error"])
+        if not back["judged"]:
+            self._failed(sat_id, back["set"], back["error"])
 
     def _no_way_back(self, sat_id: str, d: dict, error: str) -> None:
         """The way back does not happen. After a fault the set is guilty, and the satellite cannot be cured here."""
@@ -262,46 +377,50 @@ class SystemOtaRules:
             self._tell(nt.format_system_stays(back["set"], self._name(sat_id), error))
             return
         if d["set"] == back["set"] and d["health"] != VOICE_OFF:
-            d.update(broken=True, can_back=False)
-            self._tell(nt.format_system_broken(back["set"], self._name(sat_id)), urgent=True)
+            d.update(broken=back["set"], can_back=False)
+            self._tell_failure(sat_id, back["set"], broken=True)
         self._guilty(sat_id, d)
 
     def _judge_late(self) -> None:
-        """A satellite that never says how its way back ended does not stop the updates of the house."""
+        """A satellite that never says how its way back ended does not stop the updates of the house: the set counts as
+        guilty. The satellite still has it, so its way back stays."""
         for sat_id, d in self.store.data["devices"].items():
             back = d["go_back"]
-            if back and (back["why"] == "fault" or back["refused"]) and self._clock() - back["since"] >= JUDGE_S:
+            if not back or back["judged"] or self._clock() - back["since"] < JUDGE_S:
+                continue
+            if back["why"] == "fault":
+                back["judged"] = True
+                self._failed(sat_id, back["set"], back["error"])
+            elif back["refused"]:
                 self._no_way_back(sat_id, d, back["error"])
 
     def _failed(self, sat_id: str, number: str, error: str) -> None:
-        """A set broke an alpha satellite, or the owner says so: it is held for all, and its changes become suspects.
-        The older sets still in proof fail with it, because the VM cannot tell which one is guilty, and so do the
-        newer unproven ones that have the same change."""
+        """A set broke an alpha satellite, or the owner says so: it is held for all, and this satellite doubts what it
+        got. The older sets still in proof fail with it, because the VM cannot tell which one is guilty (a try has only
+        its own group), and so do the newer unproven ones with the same change. A second satellite can fail on other
+        packages of the same set."""
         data, numbers = self.store.data, self.store.numbers()
-        if number not in numbers or data["proofs"].get(number, {}).get("failed"):
+        if number not in numbers:
             return
-        proofs, search = self._proofs(), data["search"]
-        tried = bool(search) and search["set"] == number
-        offered = self._offered(self._device(sat_id), number)
-        versions: dict[str, str] = {}
+        d, proofs, search = self._device(sat_id), self._proofs(), data["search"]
+        offered = self._offered(d, number)
+        versions = dict(offered["names"]) if offered else {}
+
+        def suspect(n: str) -> None:
+            for c in self.store.record(n)["changes"]:
+                if c["name"] not in versions or newer(c["new"], versions[c["name"]]):
+                    versions[c["name"]] = c["new"]
+
+        if not offered:
+            suspect(number)
+        for name in versions:            # it had them installed, and they failed: only a new installation counts
+            d["got"].pop(name, None)
         failed = [number]
-
-        def suspect(name: str, version: str) -> None:
-            if name not in versions or newer(version, versions[name]):
-                versions[name] = version
-
-        if tried:
-            for c in self.store.record(number)["changes"]:
-                if c["name"] in search["group"]:
-                    suspect(c["name"], c["new"])
-        else:
-            failed = [n for n in pr.suspects([number], proofs, numbers) if n == number or not proofs[n].failed]
-            for name, version in (offered or {}).get("names", {}).items():
-                suspect(name, version)
-            for n in failed:
-                if n != number or not offered:   # of its own set, only what this satellite got
-                    for c in self.store.record(n)["changes"]:
-                        suspect(c["name"], c["new"])
+        if not (search and search["set"] == number):
+            older = [n for n in pr.suspects([number], proofs, numbers) if n != number and not proofs[n].failed]
+            for n in older:
+                suspect(n)
+            failed += older
         failed += [n for n in numbers if number_key(n) > number_key(number) and not proofs[n].failed
                    and not pr.proven(proofs[n])
                    and any(versions.get(c["name"]) == c["new"] for c in self.store.record(n)["changes"])]
@@ -309,10 +428,12 @@ class SystemOtaRules:
         for n in failed:
             self._set_proof(n, failed=True)
             deps.update(self.store.record(n)["depends"])
-        known = set() if tried else suspects.names(search)
-        group = [n for n in versions if n not in known and (tried or not self._held_back(n, versions[n]))]
+        for name, version in versions.items():
+            d["doubts"][f"{name} {version}"] = {"healthy_s": 0, "last_ok_at": None}
+        waiting = {n for group in search["queue"] for n in group} if search else set()
+        group = [n for n in versions if n not in waiting and not self._held_back(n, versions[n])]
         if group:
-            search, hold, gave_up = suspects.failed(search, group, deps, tried)
+            search, hold, gave_up = suspects.failed(search, group, deps)
             self._hold(hold, error, versions)
             if gave_up:
                 here = [s for s in self._seen() if any(n in (self._installed(s) or ()) for n in hold)]
@@ -320,3 +441,4 @@ class SystemOtaRules:
         if search and search["set"] in failed:   # not guilty: its set had the change of another group too
             suspects.reopen(search)
         self._save_search(search)
+        self._trim_search()

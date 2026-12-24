@@ -10,6 +10,7 @@ from .. import satellite_names
 from . import proof as pr
 from . import suspects
 from .look import _OUR_PATH
+from .rules import AWAY_S
 
 SOURCE_ERROR_AFTER_S = 24 * 3600    # a source that fails this long is shown
 STATES = ("error", "held", "no_alpha", "waiting", "in_proof", "current")   # worst first
@@ -29,9 +30,10 @@ class SystemOtaView:
         newest = ahead[-1] if ahead else None
         barred = set(data["held_sets"]) | {n for n, p in proofs.items() if p.stopped}
         if d["channel"] == "stable":
-            barred |= set(self._paused(proofs))
+            barred = self._barred(proofs)
         if d["held_sets"] or d["blocked"] or newest in barred or any(
-                self._lacks(sat_id, n, data["held"][n]["version"]) for n in self._held_names()):
+                self._lacks(sat_id, n, data["held"][n]["version"]) for n in self._held_names()) or any(
+                self._lacks(sat_id, n, self._doubt(n)) for g in (data["search"] or {}).get("queue", []) for n in g):
             return "held"
         judging = self._judging()
         if newest and d["channel"] == "stable" and target != newest and not proofs[newest].failed \
@@ -44,6 +46,14 @@ class SystemOtaView:
         if newest or self._proving(sat_id, d, proofs):
             return "in_proof"
         return "current"
+
+    @staticmethod
+    def _reason(d: dict) -> str | None:
+        """Why the satellite installs nothing now. A way back counts from the press to its end, not from the last
+        answer to the satellite."""
+        if d["go_back"]:
+            return d["go_back"]["why"]
+        return None if d["reason"] in ("owner", "fault") else d["reason"]
 
     def _proving(self, sat_id: str, d: dict, proofs: dict) -> str | None:
         """The newest set that this alpha proves now."""
@@ -94,7 +104,8 @@ class SystemOtaView:
     def view(self) -> dict:
         with self.store.lock:
             data, numbers, proofs = self.store.data, self.store.numbers(), self._proofs()
-            paused, held = self._paused(proofs), self._held_names()
+            paused, held, barred = self._paused(proofs), self._held_names(), self._barred(proofs)
+            waiting = {n for group in (data["search"] or {}).get("queue", []) for n in group}
             targets, audit = [], {}
             for sat_id, d in sorted(self._seen().items()):
                 state = self._state(sat_id, d, numbers)
@@ -108,8 +119,10 @@ class SystemOtaView:
                     "room": self._room(sat_id), "channel": d["channel"], "set": d["set"], "state": state,
                     "proof": {"done_s": int(proof.healthy_s),
                               "total_s": PROOF_SEVERE_S if proof.severe else PROOF_S} if running else None,
-                    "held": sorted(set(d["held_sets"]) | held | stops),
-                    "can_go_back": self._can_go_back(d), "health": d["health"], "reason": d["reason"],
+                    "held": sorted(set(d["held_sets"]) | held | waiting | stops),
+                    "can_go_back": self._can_go_back(d), "health": d["health"],
+                    "reason": self._reason(d), "last_seen": d["last_seen"],
+                    "away": self._clock() - d["last_seen"] > AWAY_S,
                     "blocked": _OUR_PATH.sub("(file)", d["blocked"]) if d["blocked"] else None})
                 if d["audit"]:
                     audit[sat_id] = d["audit"]
@@ -117,7 +130,8 @@ class SystemOtaView:
             for n in reversed(numbers[-10:]):
                 record, proof = self.store.record(n), proofs[n]
                 state = ("failed" if proof.failed else "stopped" if n in paused else "held"
-                         if n in data["held_sets"] else "stable" if pr.proven(proof)
+                         if n in barred and (pr.proven(proof) or n in data["held_sets"]) else "stable"
+                         if pr.proven(proof)
                          else "in_proof" if proof.started_at else "waiting")
                 sets.append({
                     "number": n, "closed_at": record["closed_at"], "state": state, "severe": record["severe"],
