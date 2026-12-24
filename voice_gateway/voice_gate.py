@@ -532,6 +532,7 @@ class _Turno:
         self.descartado = bytearray()  # áudio descartado/cortado do turno, gravado uma vez no fim
         self.resolvido = asyncio.Event()  # 21/12: the turn is over for the gate (a reopen waits for this)
         self.pi_turno = None          # Task 13: the Pi's turn id when this gate turn opened (for its room report)
+        self.falhou = False           # its fail open was already seen
         self.conta = True             # False: not a request (empty wake, or a fragment), the first-request protection stays
         self.vetores = {}             # Task 12: i -> unit vector of each scored window (only kept for gate turn 1; memory only)
         self.identidades = {}         # 22/12: i -> identity of the window's enrolment (never a reference or a learned voice)
@@ -563,7 +564,7 @@ class PortaoDeVoz(FrameProcessor):
         self._limiar_definido = False
         self._tarefas = set()
         self._ultimo_descartado = False
-        self._fo_avisou = False       # fail open já avisado nesta conversa
+        self._fo_avisou = False       # fail open já avisado, até o portão voltar
         self._fo_since = None
         self._fo_razao = None
         # Task 12: the conversation reference lives here, in memory, and goes with the conversation. `_sala` gives the
@@ -730,8 +731,10 @@ class PortaoDeVoz(FrameProcessor):
                 t.descartado.extend(a[1])
             elif tipo == "pontuar":
                 self._agendar(t, a[1], a[2])
-        if not self._fo_avisou and t.d.registro()["action"] == "fail_open":
-            self._avisar_fail_open(razao or "falha")
+        if not t.falhou and t.d.registro()["action"] == "fail_open":
+            t.falhou = True  # a later score of this turn can end the outage, but this turn is no new failure
+            if not self._fo_avisou:
+                self._avisar_fail_open(razao or "falha")
 
     async def reset_turn(self):
         """Spec 2026-12-14 (turn protocol): the Pi opened a new turn id while this turn was still open (a cut on the
@@ -1004,6 +1007,7 @@ class PortaoDeVoz(FrameProcessor):
     def _recuperou(self):
         """I1: o "end" sai só quando o portão volta a pontuar a tempo (nunca no fim da conversa)."""
         ativo = _FO_ATIVO.pop(self._sat_id, None)
+        self._fo_avisou = False  # the next failure is a new one, also in this conversation
         if ativo is None:
             return
         logger.info(f"voice-gate [{self._sessao}] portão voltou sat={self._sat_id}")

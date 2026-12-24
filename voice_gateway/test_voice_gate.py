@@ -1057,6 +1057,36 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertEqual(reporta.chamadas, ["start", "end"])
 
+    async def test_each_failure_and_each_recovery_of_a_conversation_is_reported(self):
+        pont = Oscila()
+        reporta = Reporta()
+        g = await self.montar(pontuar=pont, reportar=reporta, indisp_ttl_s=0)
+        for n, falhando in enumerate((True, False, True, False)):
+            pont.falhando = falhando
+            await self.fala(g)
+            await self.quadro(g, entrada(3.0))
+            await pont.espera(n + 1)
+            if not falhando:
+                pont.responde(n, 0.60)
+            await asyncio.sleep(0.01)
+            await self.para(g)
+            await asyncio.sleep(0.01)
+        self.assertEqual(reporta.chamadas, ["start", "end", "start", "end"])
+
+    async def test_a_late_score_of_the_failed_turn_does_not_report_it_again(self):
+        reporta = Reporta()
+        g = await self.montar(reportar=reporta)
+        await self.fala(g)
+        await self.quadro(g, entrada(4.5))      # two windows
+        await self.pontuar.espera(2)
+        self.pontuar.falha(0)                   # the turn fails open
+        await asyncio.sleep(0.01)
+        self.pontuar.responde(1, 0.60)          # the other window of the same turn is in time
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(reporta.chamadas, ["start", "end"])
+
     # 21/12: two drains asked for in the same step both started, sent the same item and the second one popped an empty
     # list (IndexError in production)
     async def test_two_drains_in_a_row_report_each_item_once(self):
