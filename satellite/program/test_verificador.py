@@ -8,6 +8,23 @@ def clipe(cat, grupo, base, rotulo, nota=0.0, vad=0.9):
             "quadros": vf.quadros_positivos(base) if rotulo else list(range(len(base))), "nota": nota}
 
 
+class TestMotivoFalado(unittest.TestCase):
+    """Desk-check B6: the reason is read aloud: short, in plain words, nothing about the parts inside."""
+
+    def test_cada_criterio_tem_um_motivo_em_palavras_simples(self):
+        cats = {"nova": [1, 10], "falsas": [30, 31], "pessoa:ana": [0, 10], "verdadeiras": [1, 100],
+                "historico": [1, 60], "fala_livre": [9, 1]}
+        base = {"falsas": [31, 31], "verdadeiras": [100, 100], "historico": [50, 60], "fala_livre": [0, 1]}
+        textos = [t for _, t in vf.criterios(cats, {"ana": 9}, base)] + ["o limiar 0.42 não foi avaliado"]
+        self.assertEqual(len(textos), 7)
+        for t in textos:
+            m = vf.motivo_falado(t)
+            self.assertNotEqual(m, t)
+            self.assertLessEqual(len(m), 200)
+            for interno in ("satélite", "modelo", "verificador", "servidor", "cérebro", "limiar", "disparo", "trein"):
+                self.assertNotIn(interno, m.lower(), t)
+
+
 class TestDobras(unittest.TestCase):
     def test_mesmo_grupo_mesma_dobra_e_rodizio(self):
         self.assertEqual(vf.dobras(["b", "a", "c", "a", "d", "e", "f"], k=5),
@@ -200,7 +217,8 @@ class TestDecidir(unittest.TestCase):
 
     def test_refused_keeps_the_reason(self):
         r = vf.decidir(self.tabela((5, 10)), {}, None, 0.42, False)
-        self.assertFalse(r["aprovado"]); self.assertIn("pessoa nova", r["motivo"]); self.assertEqual(r["limiar_palavra"], 0.42)
+        self.assertFalse(r["aprovado"]); self.assertEqual(r["motivo"], "entendi poucas das tentativas")
+        self.assertIn("pessoa nova", " ".join(r["numeros"]["textos"])); self.assertEqual(r["limiar_palavra"], 0.42)
 
     def test_previous_missing_from_table_is_refused_not_crashed(self):
         r = vf.decidir(self.tabela((9, 10)), {}, None, 0.47, False)

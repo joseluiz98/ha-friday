@@ -166,8 +166,9 @@ def executar(ident, nome, pasta_nova, limiar_voz, antes, saida_dir="/home/jose/m
     novas = [c["base"] for c in cl if c["cat"] == "nova"]
     mal = vf.ouviu_mal(novas)
     if mal > vf.OUVIU_MAL_MAX:
-        return {"aprovado": False, "numeros": {}, "palavra": palavra,
-                "motivo": f"o modelo base mal ouviu o {pw.nome_falado(palavra)} de {nome} (nota abaixo de 0,3 em {mal} de {len(novas)})",
+        return {"aprovado": False, "palavra": palavra,
+                "numeros": {"textos": [f"modelo base abaixo de 0,3 em {mal} de {len(novas)}"]},
+                "motivo": f"mal ouvi o {pw.nome_falado(palavra)} de {nome} em {mal} de {len(novas)} tentativas",
                 "negativos": resumo}
     lps = vf.LIMIARES_PALAVRA + ((float(anterior),) if isinstance(anterior, (int, float)) else ())
     tabela = vf.avaliar(cl, treinar, notas_de, limiar_voz, limiares_palavra=lps, paciencia=paciencia)

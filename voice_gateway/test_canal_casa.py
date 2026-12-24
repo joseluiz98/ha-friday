@@ -417,6 +417,11 @@ class TestAvisoCadastro(unittest.TestCase):
                                        {"palavra": "Sexta-feira", "aprovado": False, "motivo": "b"}], False), SAT["sat-0a1b2c"])
         self.assertIn("não foi aprendida: Friday (a); Sexta-feira (b)", t)
 
+    def test_o_comodo_entra_sem_preposicao(self):
+        c = {"tipo": "cadastro_voz", "nome": "Bia", "aprovado": True, "numeros": {}}
+        self.assertTrue(cc.texto_aviso(c, {"comodo": "sala"}).startswith("Aprendizagem de voz (sala): "))
+        self.assertTrue(cc.texto_aviso(c, {}).startswith("Aprendizagem de voz em casa: "))
+
     def test_o_texto_falado_nao_expoe_o_mecanismo(self):
         casos = [{"tipo": "cadastro_voz", "nome": "Bia", "aprovado": False, "motivo": "x", "numeros": {}},
                  self.corpo([{"palavra": "Friday", "aprovado": True, "numeros": {}}], True),

@@ -1336,7 +1336,9 @@ class Satelite:
                 r["avisos"], avisado = vfmod.avisos_do_limiar(r, pw.nome_falado(palavra), anterior, manual, envio, avisado)
                 self._gravar_estado_limiar(palavra, avisado)
             except Exception as e:
-                r = {"aprovado": False, "motivo": f"erro no treino: {type(e).__name__}: {e}", "numeros": {}}
+                print(json.dumps({"aprendizagem": "erro_no_treino", "palavra": palavra,
+                                  "erro": f"{type(e).__name__}: {e}"}, ensure_ascii=False), flush=True)
+                r = {"aprovado": False, "motivo": "algo falhou enquanto eu aprendia; é só pedir de novo", "numeros": {}}
             r["palavra"] = palavra
             resultados.append(r)
         shutil.rmtree(negativos.BASELINE, ignore_errors=True)  # a linha de base só vale para este treino
@@ -1607,7 +1609,9 @@ class Satelite:
             else:
                 self.vozes.guardar_reprovado(ident, pasta)  # 16/10: o último reprovado fica para diagnóstico
         except Exception as e:
-            motivo = f"erro ao guardar: {type(e).__name__}: {e}"
+            print(json.dumps({"aprendizagem": "erro_ao_guardar", "erro": f"{type(e).__name__}: {e}"},
+                             ensure_ascii=False), flush=True)
+            motivo = "não consegui guardar o que aprendi; é só pedir de novo"
             try:
                 for destino, anterior in trocados:
                     if anterior:

@@ -237,6 +237,7 @@ class TestSaveFailureKeepsThePreviousFiles(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._ler("vozes", "bia", "cadastro.json"), self.ficha)
         self.assertEqual(sorted(os.listdir(os.path.join(self.d, "vozes", "bia"))), ["atual", "cadastro.json"])
         self.assertFalse(self.corpos[0]["aprovado"])
+        self.assertEqual(self.corpos[0]["motivo"], "não consegui guardar o que aprendi; é só pedir de novo")
         self.assertFalse(self.vozes.ocupado)
 
     async def test_without_a_previous_verifier_none_stays(self):
@@ -248,7 +249,7 @@ class TestTreinoUsaAPaciencia(unittest.TestCase):
     """Desk-check B5: the test of a word uses the patience that the detector of the house uses."""
 
     def test_the_training_of_each_word_gets_its_patience(self):
-        pedidos = []
+        pedidos, fim = [], []
 
         def rodar(cmd, **kw):
             pedidos.append(json.loads(cmd[-1]))
@@ -259,11 +260,12 @@ class TestTreinoUsaAPaciencia(unittest.TestCase):
                 {"nome": "sexta_feira", "arquivo": "x.onnx", "limiar": 0.5, "modo": "ativa", "paciencia": 2}]},
             vozes=types.SimpleNamespace(listar=lambda: []), _buscar_baseline=lambda: None,
             _agente=lambda *a: {"ok": False}, _fim_do_treino=None,
-            loop=types.SimpleNamespace(call_soon_threadsafe=lambda *a: None))
+            loop=types.SimpleNamespace(call_soon_threadsafe=lambda *a: fim.extend(a[-1])))
         with mock.patch.object(fs.subprocess, "run", rodar), mock.patch.object(fs.shutil, "rmtree"), \
                 mock.patch("builtins.print"):
             fs.Satelite._treinar(s, "bia", "Bia", "pasta", ["friday", "sexta_feira"])
         self.assertEqual([(p["palavra"], p["paciencia"]) for p in pedidos], [("friday", 1), ("sexta_feira", 2)])
+        self.assertEqual({r["motivo"] for r in fim}, {"algo falhou enquanto eu aprendia; é só pedir de novo"})
 
 
 class TestSaidaLimpa(unittest.TestCase):

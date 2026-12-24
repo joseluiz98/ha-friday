@@ -359,7 +359,8 @@ def _texto_cadastro_voz(corpo, sat: dict) -> str:
     nome = nome.strip()
     if not isinstance(corpo.get("aprovado"), bool):
         raise ValueError("aprovado inválido")
-    onde = f"no {sat.get('comodo')}" if sat.get("comodo") else "em casa"
+    # sem preposição: o artigo do cômodo não se sabe ("no sala")
+    onde = f"({sat.get('comodo')})" if sat.get("comodo") else "em casa"
     num = lambda n, k: n.get(k) if isinstance(n.get(k), str) and len(n.get(k)) <= 12 else None
 
     def detalhe(n):

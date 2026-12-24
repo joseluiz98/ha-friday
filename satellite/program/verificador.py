@@ -111,6 +111,22 @@ def criterios(cats, antes, base=None):
     return r
 
 
+# O motivo é lido em voz alta: palavras simples. O texto do critério, com os números, fica no diário (`textos`).
+_PIOR_PARA_QUEM_JA_CHAMA = "eu passaria a entender pior quem já me chamava"
+_MAIS_ENGANOS = "eu ainda confundiria outros sons com a palavra"
+MOTIVO_FALADO = (("tentativas da pessoa nova", "entendi poucas das tentativas"),
+                 ("disparos falsos", _MAIS_ENGANOS), ("disparos na fala livre", _MAIS_ENGANOS),
+                 ("tentativas antigas", _PIOR_PARA_QUEM_JA_CHAMA), ("tentativas de ", _PIOR_PARA_QUEM_JA_CHAMA),
+                 ("ativações verdadeiras", _PIOR_PARA_QUEM_JA_CHAMA),
+                 ("o limiar", "não consegui comparar com o que uso hoje"))
+
+
+def motivo_falado(texto):
+    if texto is None:
+        return None
+    return next((m for inicio, m in MOTIVO_FALADO if texto.startswith(inicio)), "o resultado não ficou bom o bastante")
+
+
 def escolher(tabela, antes, limiar_palavra):
     """(aprovado, (entrada, limiar), textos, falhou): os critérios do D17 no limiar da palavra já escolhido pela sala
     (`escolher_limiar`). Limiar fora da tabela: reprovado (nunca aprova o que não foi avaliado)."""
@@ -155,9 +171,10 @@ def decidir(tabela, antes, sala, anterior, manual):
     cats = tabela.get((lv, lp), {})
     n, f = cats.get("nova"), cats.get("falsas")
     numeros = {"nova": f"{n[0]}/{n[1]}" if n else None, "aceitas": n[0] if n else None,
-               "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None, "textos": textos}
+               "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None,
+               "textos": textos or ([falhou] if falhou else [])}
     taxa = (sala.get("proposal") or {}).get("rate") if motivo_limiar is None else None
-    return {"aprovado": ok, "motivo": falhou, "numeros": numeros, "limiar_verificador": lv, "limiar_palavra": lp,
+    return {"aprovado": ok, "motivo": motivo_falado(falhou), "numeros": numeros, "limiar_verificador": lv, "limiar_palavra": lp,
             "limiar_motivo": motivo_limiar, "taxa": taxa}
 
 
