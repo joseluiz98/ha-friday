@@ -8,6 +8,7 @@ import socket
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from aiosendspin.client import SendspinClient
 from aiosendspin.models.player import ClientHelloPlayerSupport, SupportedAudioFormat
@@ -17,6 +18,7 @@ from aiosendspin.noise import (
 )
 from aiosendspin.noise.keys import psk_id_for
 
+import announce_stream
 from announce_stream import AnnounceStream, StreamError
 
 A, B = "sat-0a1b2c", "sat-0d1e2f"
@@ -91,11 +93,16 @@ class Player:
     """One satellite's player: its identity and pairing store outlive each connection."""
 
     def __init__(self):
-        self.identity, self.psk = Identity.generate(), os.urandom(32)
-        self.store = InMemoryClientPairingStore()
+        self.identity = Identity.generate()
+        self.lose_pairing()
+        self.unpaired_access = False
         self.client = None
         self.clients = []
         self.timestamps, self.samples = [], 0
+
+    def lose_pairing(self):
+        """A player that keeps its identity and starts again with an empty store, so with a new token."""
+        self.psk, self.store = os.urandom(32), InMemoryClientPairingStore()
 
     @property
     def id(self):
@@ -114,7 +121,7 @@ class Player:
                                                         bit_depth=16)],
                 buffer_capacity=2_000_000))
         self.clients.append(self.client)
-        await self.client.set_unpaired_access(enabled=False)
+        await self.client.set_unpaired_access(enabled=self.unpaired_access)
         self.client.add_audio_chunk_listener(self._chunk)
         await self.client.connect(f"ws://127.0.0.1:{port}/sendspin")
 
@@ -189,10 +196,12 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_player_gets_no_role_and_is_not_connected(self):
         player = self.player()
+        player.unpaired_access = True
         await player.connect(self.port)
         await until(lambda: self.fetches == 1)
         await asyncio.sleep(0.3)
         self.assertEqual(self.stream.connected(), set())
+        self.assertEqual(self.stream._server.get_client(player.id).active_roles, ())
 
     async def test_player_with_a_known_token_is_paired_and_mapped(self):
         [a] = await self.join(A)
@@ -208,6 +217,93 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
         self.fetch_error = None
         await a.connect(self.port)
         await until(lambda: self.stream.connected() == {A})
+
+    async def test_a_player_that_lost_its_pairing_is_paired_again(self):
+        [a] = await self.join(A)
+        await a.client.disconnect()
+        a.lose_pairing()
+        self.tokens[A] = a.token
+        await a.connect(self.port)
+        await until(lambda: self.stream.connected() == {A})
+        self.assertEqual(self.fetches, 2)
+
+    async def test_a_player_that_lost_its_pairing_still_needs_a_known_token(self):
+        [a] = await self.join(A)
+        await a.client.disconnect()
+        a.lose_pairing()
+        self.tokens.clear()
+        await a.connect(self.port)
+        await until(lambda: self.fetches == 2)
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.stream.connected(), set())
+
+    async def test_many_unknown_players_share_the_fetches_and_leave_nothing_behind(self):
+        with mock.patch.object(announce_stream, "FETCH_INTERVAL_S", 1.0):
+            unknown = [self.player() for _ in range(12)]
+            await asyncio.gather(*(player.connect(self.port) for player in unknown))
+            await until(lambda: not self.stream._tasks)
+            self.assertLessEqual(self.fetches, 3)
+            self.assertEqual(len(self.stream._pairing_locks), 0)
+            # one that is known, right after a fetch: paired on this same connection
+            before = self.fetches
+            await self.join(A)
+            self.assertEqual(self.fetches, before + 1)
+
+    async def test_a_corrupt_players_file_means_pairing_again(self):
+        [a] = await self.join(A)
+        await a.client.disconnect()
+        await self.stream.close()
+        with open(os.path.join(self.state, "players.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        await self.restart()
+        await a.connect(self.port)
+        await until(lambda: self.stream.connected() == {A})
+        self.assertEqual(self.state_json("players.json"), {a.id: A})
+
+    async def test_start_with_a_corrupt_state_raises_stream_error_and_starts_nothing(self):
+        await self.join(A)
+        await self.stream.close()
+        for name, content in (("identity.key", b"short"), ("pairings.json", b"{not json"),
+                              ("pairings.json", b"[]"), ("pairings.json", b'{"records": {"x": {}}}')):
+            path = os.path.join(self.state, name)
+            with open(path, "rb") as f:
+                good = f.read()
+            with open(path, "wb") as f:
+                f.write(content)
+            broken = AnnounceStream(self.state, "127.0.0.1", self.port, self.fetch)
+            with self.assertRaises(StreamError, msg=name):
+                await broken.start()
+            self.assertEqual(broken.connected(), set())
+            await broken.close()
+            with socket.socket() as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(("127.0.0.1", self.port))  # nobody listens
+            with open(path, "wb") as f:
+                f.write(good)
+
+    async def test_start_on_a_busy_port_raises_stream_error(self):
+        other = AnnounceStream(self.state, "127.0.0.1", self.port, self.fetch)
+        with self.assertRaises(StreamError):
+            await other.start()
+        self.errors.records.clear()  # the library logs the busy port as an error
+        await other.close()
+
+    async def test_close_during_a_pairing_does_not_hang_or_leak(self):
+        async def fetch():
+            self.fetches += 1
+            await asyncio.Event().wait()
+
+        await self.stream.close()
+        self.stream = AnnounceStream(self.state, "127.0.0.1", self.port, fetch)
+        await self.stream.start()
+        a = self.player(A)
+        await a.connect(self.port)
+        await until(lambda: self.fetches == 1)
+        tasks = set(self.stream._tasks)
+        async with asyncio.timeout(3):
+            await self.stream.close()
+        self.assertTrue(tasks)
+        self.assertTrue(all(task.done() for task in tasks))
 
     async def test_pairing_and_map_survive_a_restart_without_fetching_again(self):
         [a] = await self.join(A)
@@ -313,6 +409,7 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
         before = a.samples
         await a.connect(self.port)
         await until(lambda: A in self.stream.connected())
+        self.assertFalse(playback.done.done())
         await playback.done
         self.assertEqual(a.samples, before)
 
@@ -327,8 +424,9 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(A, self.stream.connected())  # the server has not seen the loss
         before = a.samples
         await a.connect(self.port)
+        await until(lambda: A in self.stream.connected())
+        self.assertFalse(playback.done.done())
         await playback.done
-        self.assertIn(A, self.stream.connected())
         self.assertEqual((a.samples, b.samples), (before, 96_000))
 
     async def test_a_single_player_that_replaces_its_link_gets_no_audio(self):
@@ -340,7 +438,8 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.2)
         before = a.samples
         await a.connect(self.port)
-        await playback.done
+        await until(lambda: A in self.stream.connected())
+        await playback.done  # it was the only player, so there is nothing left to play to
         self.assertEqual(a.samples, before)
 
     async def test_a_playback_ends_when_its_only_player_is_lost(self):
@@ -368,6 +467,35 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
         await self.join(A)
         with self.assertRaises(StreamError):
             await self.stream.play([A], b"")
+
+    async def test_a_play_before_the_last_one_ended_is_not_cut_by_it(self):
+        a, b = await self.join(A, B)
+        first = await self.stream.play([A, B], bytes(2 * BYTES_PER_S))
+        second = await self.stream.play([A, B], bytes(BYTES_PER_S))
+        before = a.samples
+        await first.done
+        self.assertFalse(second.done.done())
+        await second.done
+        self.assertGreaterEqual(a.samples - before, 40_000)
+        self.assertEqual(a.timestamps[-1], b.timestamps[-1])
+
+    async def test_close_inside_play_does_not_hang_or_leak(self):
+        await self.join(A, B)
+        commit, entered = AnnounceStream._commit, asyncio.Event()
+
+        async def slow_commit(stream, piece):
+            entered.set()
+            await asyncio.sleep(0.3)
+            return await commit(stream, piece)
+
+        with mock.patch.object(AnnounceStream, "_commit", staticmethod(slow_commit)):
+            playing = asyncio.create_task(self.stream.play([A, B], bytes(10 * BYTES_PER_S)))
+            await entered.wait()
+            async with asyncio.timeout(3):
+                await self.stream.close()
+                with self.assertRaises(StreamError):
+                    await playing
+        self.assertIsNone(self.stream._done)
 
     async def test_close_in_the_middle_of_a_playback_ends_it(self):
         await self.join(A)
