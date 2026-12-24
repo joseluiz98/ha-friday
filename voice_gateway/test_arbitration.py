@@ -167,6 +167,25 @@ class ArbiterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.taken, self.events("takeover")), ([], []))
         self.assertEqual(len(self.events("late_claim")), 1)
 
+    async def test_a_claim_after_a_record_only_is_late(self):
+        for voice, expected, takeovers in ((-28, ("lost", "late"), []), (-23, ("go", "takeover"), [("A", "a1")])):
+            with self.subTest(voice=voice):
+                self.taken = []
+                arb = self.make(on_takeover=lambda sid, cid: self.taken.append((sid, cid)))
+                alone = await arb.claim("A", claim("a1", -30, record_only=True))
+                self.clock.advance(0.59)
+                late = await arb.claim("B", claim("b1", voice))
+                self.assertEqual(alone["verdict"], "go")
+                self.assertEqual((late["verdict"], late["reason"]), expected)
+                self.assertEqual(late["round_id"], alone["round_id"])
+                self.assertEqual(self.taken, takeovers)
+
+    async def test_record_only_does_not_replace_a_recent_round(self):
+        arb, first = await self.won_by_a()
+        await arb.claim("B", claim("b1", -10, record_only=True))
+        again = await arb.claim("A", claim("a2", -40))
+        self.assertEqual((again["reason"], again["round_id"]), ("same_activation", first["round_id"]))
+
     async def test_record_only_never_takes_over(self):
         arb, _ = await self.won_by_a()
         late = await arb.claim("B", claim("b1", -10, record_only=True))
