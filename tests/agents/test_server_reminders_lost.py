@@ -225,3 +225,13 @@ def test_run_of_existing_non_reminder_job_is_ignored(tmp_path):
     out = r.sample(str(db), cache_path=tmp_path / "c.json")
     items = out["reminder_delivery_problem_attributes"]["items"]
     assert [item["job_id"] for item in items] == ["j9"]
+
+
+def test_remember_keeps_the_text_of_a_command_job():
+    body = {"name": "curto", "enabled": True, "delivery": {"completionDestination": {"to": HOOK}},
+            "payload": {"kind": "command", "argv": ["printf", "%s", "comprar ração"]}}
+    empty = {**body, "payload": {"kind": "command", "argv": []}}
+    cache = r.remember([("a", json.dumps(body)), ("b", json.dumps(empty))], {})
+    assert cache["a"]["message"] == "comprar ração"
+    assert cache["b"]["message"] == ""
+    assert r.lost([run("a", NOW - 1000)], cache, NOW)[0]["message"] == "comprar ração"

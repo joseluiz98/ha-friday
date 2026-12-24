@@ -33,6 +33,23 @@ class PricingTest(unittest.TestCase):
     def test_reasoning_priced_as_output(self):
         self.assertAlmostEqual(pricing.list_cost_usd(r("gemini-3.8-flash", reasoning=M), P), 3.75)
 
+    def test_flex_queue_costs_half(self):
+        rec = r("gemini-3.8-flash", input_text=M)
+        self.assertAlmostEqual(pricing.list_cost_usd({**rec, "service_tier": "flex"}, P), 0.375)
+        self.assertAlmostEqual(pricing.list_cost_usd({**rec, "service_tier": "standard"}, P), 0.75)
+
+    def test_haiku_prices_each_kind_of_token(self):
+        rec = r("claude-haiku-5-5", input_text=10_000, cache_read_text=50_000, cache_write_5m=20_000,
+                cache_write_1h=20_000, output_text=1_000)  # exactly 100,000 of prompt: still the low price
+        self.assertAlmostEqual(pricing.list_cost_usd(rec, P), (1_000 + 500 + 2_500 + 4_000 + 500) / M)
+
+    def test_haiku_long_prompt_costs_five_times_for_all_its_tokens(self):
+        rec = r("claude-haiku-5-5", input_text=1, cache_read_text=100_000, output_text=1_000)
+        self.assertAlmostEqual(pricing.list_cost_usd(rec, P), 5 * (0.1 + 1_000 + 500) / M)
+
+    def test_long_output_does_not_make_a_long_prompt(self):
+        self.assertAlmostEqual(pricing.list_cost_usd(r("claude-haiku-5-5", output_text=M), P), 0.50)
+
     def test_unknown_model_returns_none(self):
         self.assertIsNone(pricing.list_cost_usd(r("gemini-9", input_text=5), P))
         self.assertIsNone(pricing.price_for(P, "gemini-3.8-flash", date(2025, 1, 1)))

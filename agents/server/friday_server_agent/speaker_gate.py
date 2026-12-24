@@ -120,6 +120,48 @@ def _cos(a: list, b: list) -> float:
     return sum(x * y for x, y in zip(_norm(a), _norm(b)))
 
 
+SAME_PERSON_COS = 0.70   # two guided enrolments of one satellite at or over this are one person (owner, 22/12)
+
+
+def _exact_cos(a, b) -> float:
+    """Cosine without _cos's 1e-9 (that makes an exact 0.70 read 0.6999999986). A zero or invalid vector gives 0.0,
+    the answer _cos gives for a zero vector; it never raises."""
+    try:
+        if len(a) != len(b):
+            return 0.0
+        dot = float(sum(float(x) * float(y) for x, y in zip(a, b)))
+        na = math.sqrt(sum(float(x) * float(x) for x in a))
+        nb = math.sqrt(sum(float(y) * float(y) for y in b))
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not (na > 0.0 and nb > 0.0):  # also false for NaN
+        return 0.0
+    return dot / (na * nb)
+
+
+def identities(profiles: dict[str, dict]) -> dict[str, str]:
+    """Profile name -> identity. Profiles whose enrolment vectors are at SAME_PERSON_COS or more are one person; groups
+    join through a common member. The identity is the first name of the group in alphabetical order. Compares `vector`
+    only (the enrolment), never the growth."""
+    names = sorted(profiles)
+    vecs = {n: (profiles[n].get("vector") if isinstance(profiles[n], dict) else None) for n in names}
+    parent = {n: n for n in names}
+
+    def find(n: str) -> str:
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if _exact_cos(vecs[a], vecs[b]) >= SAME_PERSON_COS:
+                ra, rb = find(a), find(b)
+                if ra != rb:
+                    parent[max(ra, rb)] = min(ra, rb)  # the root stays the alphabetically first name
+    return {n: find(n) for n in names}
+
+
 def active_model() -> str:
     """"ecapa" once the migration wrote the marker, else "campp"."""
     try:
@@ -427,6 +469,10 @@ class SpeakerGate:
             out["reference_score"] = ref_score
             if scores[best] < thr and ref_score >= max(float(reference_threshold), thr):
                 out["person"] = REFERENCE_PERSON
+        # the identity of the enrolment that won (its group, see identities); a learned voice or the reference has none
+        out["identity"] = None
+        if best is not None and best in profiles and best not in learned and out["person"] != REFERENCE_PERSON:
+            out["identity"] = identities(profiles)[best]
         return out
 
     def window_vectors(self, pcm16: bytes) -> list:

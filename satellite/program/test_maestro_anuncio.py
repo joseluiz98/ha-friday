@@ -14,6 +14,16 @@ class Base(unittest.TestCase):
         self.m = Maestro(Ajustes())
 
 
+class TestHoraDaPalavraNoAnuncio(Base):
+    """22/12: the time of the word (`captured_at`) reaches the connect action when the word cuts an announcement."""
+    def test_word_cutting_an_announcement_passes_the_time_of_the_word(self):
+        self.m.mudo = False
+        self.m.anuncio(A1, 0.0)
+        acoes = self.m.evento("palavra", 1.0, {"wake_word": "friday", "captured_at": 0.8})
+        conectar = [a for a in acoes if a[0] == "conectar"]
+        self.assertEqual(conectar[0][1]["captured_at"], 0.8)
+
+
 class TestAnuncio(Base):
     def test_idle_plays(self):
         self.assertEqual(self.m.anuncio(A1, 0.0), ("vou_tocar", TOCAR))

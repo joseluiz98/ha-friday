@@ -65,6 +65,11 @@ FACTS_HEADER = "## Aprendido nas conversas de voz"
 DIRECTIVES_HEADER = "## Directives"
 # US$ por 1M de tokens (3.8 Flash): entrada, leitura de cache, saída (+ raciocínio)
 PRICE_IN, PRICE_CACHE, PRICE_OUT = 0.75, 0.075, 3.75
+FLEX_TIMEOUT_S, STANDARD_TIMEOUT_S = 900, 600  # Google: a Flex call can wait in the queue for up to 15 min
+# (queue, timeout in s, wait before the next step when Google is busy)
+CALL_STEPS = (("flex", FLEX_TIMEOUT_S, 60), ("flex", FLEX_TIMEOUT_S, 10),
+              ("standard", STANDARD_TIMEOUT_S, 10), ("standard", STANDARD_TIMEOUT_S, 20),
+              ("standard", STANDARD_TIMEOUT_S, 0))
 
 
 class LucidCallError(Exception):
@@ -134,15 +139,23 @@ def build_request(system, memory, user_md, skills, day, day_text):
     }
 
 
-def call_gemini(body, key, urlopen=urllib.request.urlopen, sleep=time.sleep):
-    """POST único (com até 3 tentativas para 429/500/503). A chave só vai no cabeçalho."""
-    dados = json.dumps(body).encode("utf-8")
-    espera = [10, 20]
-    for tentativa in range(3):
-        req = urllib.request.Request(URL, data=dados, method="POST",
+def call_gemini(body, key, urlopen=urllib.request.urlopen, sleep=time.sleep, model=None, steps=None):
+    """One generation. The Flex queue (half price, best effort) goes first; the standard queue is the fallback.
+
+    429/500/503 try again after the wait of the step. Any other Flex failure (no answer, a model without Flex) goes
+    straight to the standard queue, where it is final. The key goes only in the header."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent" if model else URL
+    steps = steps or CALL_STEPS
+    last = len(steps) - 1
+    i = 0
+    while True:
+        tier, timeout, wait = steps[i]
+        data = json.dumps({**body, "service_tier": "flex"} if tier == "flex" else body).encode("utf-8")
+        req = urllib.request.Request(url, data=data, method="POST",
                                      headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        busy = False
         try:
-            with urlopen(req, timeout=600) as r:
+            with urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             try:
@@ -151,14 +164,19 @@ def call_gemini(body, key, urlopen=urllib.request.urlopen, sleep=time.sleep):
                 corpo = ""
             finally:
                 e.close()
-            if e.code in RETRY_CODES and tentativa < 2:
-                sleep(espera[tentativa])
-                continue
+            busy = e.code in RETRY_CODES
             msg = f"HTTP {e.code}: {corpo[:300]}"
-            raise LucidCallError(msg.replace(key, "***")) from None
         except (urllib.error.URLError, OSError, ValueError) as e:
-            raise LucidCallError(f"{type(e).__name__}: {str(e)[:200]}".replace(key, "***")) from None
-    raise LucidCallError("sem resposta")  # inalcançável
+            msg = f"{type(e).__name__}: {str(e)[:200]}"
+        msg = msg.replace(key, "***")
+        if i == last or (not busy and tier != "flex"):
+            raise LucidCallError(msg)
+        print(f"Lucid call, {tier} queue: {msg[:120]}", file=sys.stderr)
+        if busy:
+            sleep(wait)
+            i += 1
+        else:
+            i = next(n for n, step in enumerate(steps) if step[0] != "flex")
 
 
 def response_text(resp):
@@ -212,10 +230,11 @@ def usage_cost(usage):
     prompt = usage.get("promptTokenCount") or 0
     cached = usage.get("cachedContentTokenCount") or 0
     saida = (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)
-    return round(((prompt - cached) * PRICE_IN + cached * PRICE_CACHE + saida * PRICE_OUT) / 1e6, 6)
+    factor = 0.5 if usage.get("serviceTier") == "flex" else 1.0  # the queue Google billed, not the one asked for
+    return round(factor * ((prompt - cached) * PRICE_IN + cached * PRICE_CACHE + saida * PRICE_OUT) / 1e6, 6)
 
 
-def record_usage(usage, day, started_at=None):
+def record_usage(usage, day, started_at=None, model=None, origin="lucid"):
     """Appends the call's tokens to the cost usage ledger (spec 2026-10-23). Never raises: the dream goes on."""
     try:
         from datetime import timezone
@@ -225,10 +244,11 @@ def record_usage(usage, day, started_at=None):
         prompt = int(usage.get("promptTokenCount") or 0)
         cached = int(usage.get("cachedContentTokenCount") or 0)
         rec = ledger.make_record(
-            datetime.now(timezone.utc), f"lucid:{day}:{started_at}", "lucid", "lucid", MODEL, f"lucid:{day}", None,
+            datetime.now(timezone.utc), f"{origin}:{day}:{started_at}", "lucid", origin, model or MODEL, f"{origin}:{day}", None,
             {"input_text": max(0, prompt - cached), "cache_read_text": cached,
              "output_text": int(usage.get("candidatesTokenCount") or 0),
-             "reasoning": int(usage.get("thoughtsTokenCount") or 0)})
+             "reasoning": int(usage.get("thoughtsTokenCount") or 0)},
+            service_tier=usage.get("serviceTier"))
         ledger.append([rec], Path(os.environ.get("FRIDAY_COST_STATE", str(ledger.STATE_DIR))))
     except Exception as e:
         print(f"aviso: uso não gravado no registro de custo: {type(e).__name__}", file=sys.stderr)

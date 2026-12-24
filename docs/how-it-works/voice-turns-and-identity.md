@@ -1,10 +1,10 @@
 # Voice turns and voice identity
 
-Status: after v0.5.1 (branch `fix/voice-gate-reopen-race`). Last change: 21/12/2026.
+Status: after v0.5.1. The new code of §3.2 is in branch `docs/doa-word-window`. It is not in a release. Last change: 22/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
-Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`.
+Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`; the caller message is in `docs/superpowers/specs/2026-12-22-doa-word-window-design.md`.
 Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-identity.md` (Progress log).
 
 ## Names
@@ -15,6 +15,7 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 | Wake word threshold | The score that the wake word model must reach on the Pi. One value for each word on each satellite. |
 | Verifier (WakeSense) | The second check of the wake word on the Pi. The voice learning program makes it. |
 | Turn | One request of a person, from its start to its end. |
+| Follow-up turn | A turn after the first one of the same conversation. |
 | Grace | The time after the wake word when the system waits for the request to start. |
 | Turn arbiter | The VM part that decides the end of a turn. |
 | VoiceAnchor | The VM part that compares speech with the voice profiles and with the conversation anchor. It removes TV speech. Old names: speaker gate, VoiceGate (owner, 16/12). |
@@ -24,8 +25,10 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 | Guided enrolment | The voice learning program. The person speaks when the satellite tells them to. |
 | AutoVoice Learning | All automatic learning of voices: profile growth and learned voices (owner name, 15/12). |
 | Learned voice | A profile that the system makes from an unknown voice, with no guided enrolment. |
-| Quiet room | The room report of the turn shows a floor of −50 dBFS or lower, and no music. A turn with no report is not quiet. The off-beam energy is not used yet (§7, item 1). |
-| Conversation anchor | Old name: conversation reference (owner, 16/12). The code says `reference`. The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. |
+| Quiet room | The room report of the turn shows a floor of −50 dBFS or lower, and no music. A turn with no report is not quiet. The off-beam energy is not used yet (§7, item 1). During a beam lock the floor has its own rule ([direction §2.1](direction-of-arrival.md#21-room-floor-during-a-lock)). |
+| Conversation anchor | Old name: conversation reference (owner, 16/12). The code says `reference`. The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. It does not make the caller (§3.2). |
+| Caller | The enrolled person that the first turn of the conversation identified (§3.2). The satellite releases the beam for this person only. |
+| Identity | The person behind one or more enrolments. Two enrolments of one person are one identity (§3.2). |
 
 ## 1. End of turn
 
@@ -206,6 +209,11 @@ Without it, the gate drops a follow-up turn that matches no profile.
 
 Rules for the first turn: a turn that is not in a quiet room never makes an anchor. A TV that starts after "Friday" shows in the report of that turn. The turn is then not a source.
 
+The anchor comes from the first turn of the conversation. The wake word alone never makes one.
+
+- A person with only the anchor (step 5) can continue the conversation. That person does not release the beam (§3.2).
+- A second known voice in a follow-up turn reaches the assistant as a turn. Only the beam rule uses the caller.
+
 **How the value 0.25 was chosen** (VM, 16/12, ECAPA, the 04/12 guided set).
 
 - **Second test (16/12, used).** Production makes a anchor only from a quiet first turn. The test made 175 quiet anchors from the owner's enrolment windows (2–3 windows each). At 0.25 they accept 1.0 % of the TV windows (A3 2.2 %, BC 0.4 %). The profiles accept 4.9 % at 0.25. The rule is true at 0.20 also (3.3 %). The value is the gate threshold, 0.25, so the anchor is never looser than the profiles.
@@ -223,6 +231,41 @@ Rules for the first turn: a turn that is not in a quiet room never makes an anch
 - One anchor can still take much more TV than the average. At 0.425 the worst of the 40 anchors took 37 % of the TV windows of its session. At 0.40 it took 49 % (a short request of one window). The quiet-room rule of step 3 protects against this.
 - Cost: at 0.42 the anchor accepts about 40 % of the owner's windows of other requests of the same TV-on session. The profiles accept 85 % at 0.25. The anchor is a support for a caller that has no profile. It does not replace the profiles.
 - The test has no data of a visitor, so it does not measure how well the anchor keeps a visitor out.
+
+### 3.2 Identity of the caller
+
+**Done in the code.** The identity tells which enrolled person is the caller. The server uses it to send the `caller_voice`
+message. The satellite uses that message to release the beam ([direction §5](direction-of-arrival.md#5-release-when-the-caller-moves)).
+The wire format of the message is in [protocol.md, Turn protocol](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages).
+
+- **Who is the caller.** The enrolled person of the best window of the first turn. The window must reach the gate threshold of the turn.
+  There is no caller in these cases, and then no turn releases the beam:
+  - the first turn has no scored window;
+  - no enrolled person reaches the gate threshold in it;
+  - a new turn id cut the first turn and started it again.
+- **When the server sends `caller_voice`.** All of these must be true (owner, 22/12):
+  - the turn is a follow-up turn;
+  - a window of the turn has the identity of the caller;
+  - the score of that window is the gate threshold plus 0.05, or more.
+  A match with the conversation anchor or with a learned voice never sends it.
+- **Two enrolments of one person** are one identity (owner, 22/12). The scores and what VoiceAnchor accepts do not change.
+  - The rule: the two vectors have cosine **0.70** or more (spec 22/12, accepted by the owner). Groups join through a common member.
+  - Reason for the value: different people reached 0.57 at most (58 people of a voice corpus).
+  - The person keeps the two enrolments on purpose (owner, 22/12). They give a second chance to match.
+- **No filter drops another known voice** (owner, 22/12). The identity changes only the beam rule.
+
+Measured (replay of the MK2 records, read only, 22/12):
+
+| Follow-up turns with an identified person | Turns | The name changed | The person changed |
+|---|---|---|---|
+| Since 08/12 | 141 | 65 | 0 |
+| Current voice model only (19/12 to 22/12) | 36 | 19 | 0 |
+
+- The conditions of `caller_voice` were true for 13 of 16 turns of the caller and for 1 of 9 turns of the TV.
+  Without the rule for two enrolments, they were true for 8 of the 16.
+  The sample is small, and it is the sample that set the rule.
+
+Limit: a TV voice can pass as the caller. A release also needs the direction rule ([direction §5](direction-of-arrival.md#5-release-when-the-caller-moves)).
 
 ## 4. AutoVoice Learning
 

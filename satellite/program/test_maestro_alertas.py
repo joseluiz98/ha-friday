@@ -125,6 +125,12 @@ class TestPalavraNoAlarme(Base):
             {"id": "t1", "nome": "arroz"}, {"id": "t2", "nome": None}]})
         self.assertEqual(self.m.publico()["alarmes"], [{"id": "t1", "nome": "arroz"}, {"id": "t2", "nome": None}])
 
+    def test_word_pausing_the_alarm_passes_the_time_of_the_word(self):
+        """22/12: `captured_at` reaches the connect action when the word pauses an alarm."""
+        self.alarme()
+        acoes = self.m.evento("palavra", 3.0, {"wake_word": "friday", "captured_at": 2.6})
+        self.assertEqual(achar(acoes, "conectar")["captured_at"], 2.6)
+
     def test_alarm_resumes_when_the_conversation_ends_without_stopping(self):
         self.alarme()
         self.m.evento("palavra", 3.0, {"wake_word": "friday"}); self.m.evento("conectou", 3.5)

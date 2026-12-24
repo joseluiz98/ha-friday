@@ -5,6 +5,8 @@ from pathlib import Path
 
 from ledger import BRT
 
+TIER_FACTOR = {"flex": 0.5}  # Google: the Flex queue costs half of the list price
+PROMPT_FIELDS = ("input_text", "input_audio", "cache_read_text", "cache_read_audio", "cache_write_5m", "cache_write_1h")
 PRICES_PATH = Path(__file__).with_name("prices.json")
 
 
@@ -35,6 +37,8 @@ def list_cost_usd(record, prices, day=None):
         ("input_audio", p.get("input_audio")),
         ("cache_read_text", cache if cache is not None else p.get("input_text")),
         ("cache_read_audio", cache if cache is not None else p.get("input_audio")),
+        ("cache_write_5m", p.get("cache_write_5m")),
+        ("cache_write_1h", p.get("cache_write_1h")),
         ("output_text", p.get("output_text")),
         ("output_audio", p.get("output_audio")),
         ("reasoning", p.get("output_text")),
@@ -46,4 +50,7 @@ def list_cost_usd(record, prices, day=None):
             if price is None:
                 return None
             total += n * price / 1_000_000
-    return total
+    long = p.get("long_prompt")  # each call over the limit pays the higher price for all its tokens, cache included
+    if long and sum(t.get(f, 0) for f in PROMPT_FIELDS) > long["over"]:
+        total *= long["factor"]
+    return total * TIER_FACTOR.get(record.get("service_tier"), 1.0)

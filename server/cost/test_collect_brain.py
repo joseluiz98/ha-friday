@@ -72,6 +72,16 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(recs[0]["id"], "brain:friday:e1")
         self.assertEqual(recs[0]["origin"], "main_chat")
 
+    def test_collect_keeps_the_cache_writes_of_claude_apart(self):
+        make_db(self.db, [(ev("c1", provider="anthropic", input=12, output=80, cacheRead=30000, cacheWrite=900,
+                              cacheWrite1h=400), False),
+                          (ev("g1", input=10, cacheWrite=5), False)])
+        collect_brain.collect(self.glob, self.state)
+        claude, google = (x["tokens"] for x in self.read()[0])
+        self.assertEqual((claude["input_text"], claude["cache_read_text"], claude["cache_write_5m"],
+                          claude["cache_write_1h"], claude["output_text"]), (12, 30000, 500, 400, 80))
+        self.assertEqual((google["input_text"], google["cache_write_5m"]), (15, 0))
+
     def test_collect_twice_no_duplicates(self):
         make_db(self.db, [(ev("e1", input=1), False)])
         self.assertEqual(collect_brain.collect(self.glob, self.state), {"friday": 1})

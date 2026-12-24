@@ -165,21 +165,22 @@ class Satelite:
         # USB read failures seen by the link at the last wake-word log line (the log reports the difference)
         self._falhas_leitura_antes = getattr(self.xvf, "falhas_leitura", 0) if self.xvf is not None else 0
         # 17/11 (DOA v0): direção e trava de feixe só no XVF; a regra lê o switch Beam lock a cada palavra
-        self.doa_dir = doa.Direcao() if self.xvf is not None else None
         # free-running beam azimuth: the wake-word source (decides the lock) and the two-beam re-aim source
         self.doa_livre = doa.Direcao() if self.xvf is not None else None
         self.doa_trava = doa.TravaFeixe(self.xvf, log=self._log_doa) if self.xvf is not None else None
         # two-beam listening (spec 2026-11-26): decided per conversation at connect (`_travar_na_palavra`)
         self.dois_feixes, self._dois_feixes_pedido = False, False
-        self.energia, self.reaponta = EnergiaFeixes(), doa.Reaponta()
+        self.energia = EnergiaFeixes()
         self.ouvido, self.janela_pi = None, JanelaPi()
         # spec 2026-12-14: turn protocol of the open conversation (ids, proposals, decisions); `_stop_fallback`: the
         # next `speech_stopped` is the detector's absolute fallback (the Pi's 2.0 s), not a cut
         self.proto, self._stop_fallback, self._fim_verde = ProtocoloTurnos(), False, False
-        self._fim_payload, self._reaim_ativo = None, False
+        self._fim_payload = None
+        # 22/12 (spec parte 4): as falas da conversa, para julgar a voz de quem chamou; o silêncio que encerrou a última
+        # fala, guardado pela thread de captura antes de postar o evento (`_fechar_fala` o lê)
+        self.fala_dir, self._pausa_fim = doa.DirecaoDoTurno(), 0.0
         self.doa_regra = doa.Regra(self.doa_livre, self.doa_trava, ligada=lambda: bool(self.cfg.get("beam_lock", True)),
-                                   dois_feixes=lambda: self._dois_feixes_pedido, tv=self._tv_cfg,
-                                   processada=self.doa_dir) \
+                                   dois_feixes=lambda: self._dois_feixes_pedido, tv=self._tv_cfg) \
             if self.xvf is not None else None
         print(json.dumps({"two_beam_config": cfgmod.resumo_dois_feixes(self.cfg, self.placa)}), flush=True)
         camada = placa.montar(self.placa, link=self.xvf)
@@ -480,7 +481,25 @@ class Satelite:
             valor["verifier_score"] = float(nota_verificador)
         if self._captured_at is not None:  # 08/12: capture of the triggering frame to detection, log only
             valor["lag_ms"] = round((time.monotonic() - self._captured_at) * 1000)
+            valor["captured_at"] = self._captured_at  # a hora da captura viaja com a palavra (direção, não ao servidor)
         return valor
+
+    @staticmethod
+    def _sem_instante(valor):
+        """O valor da palavra sem a hora da captura (o diário não a registra)."""
+        return {k: v for k, v in valor.items() if k != "captured_at"} if isinstance(valor, dict) else valor
+
+    @staticmethod
+    def _instante_da_palavra(valor, agora: float) -> float:
+        """Hora da captura da palavra, se válida (número finito, até 3,0 s antes de `agora`); senão `agora`."""
+        it = valor.get("captured_at") if isinstance(valor, dict) else None
+        if isinstance(it, bool) or not isinstance(it, (int, float)) or not math.isfinite(it):
+            return agora
+        return it if 0 <= agora - it <= 3.0 else agora
+
+    def _alimentar_piso(self, pcm):
+        """Thread de captura. Com o feixe travado o canal 1 fica uns 10 dB mais baixo: o piso precisa saber."""
+        self.room_floor.feed(pcm, locked=self.doa_trava is not None and self.doa_trava.travado)
 
     def _whisper_threshold(self, floor):
         """08/12: a wake counts as a whisper only in a quiet room; otherwise the whisper rule is off for it."""
@@ -556,12 +575,14 @@ class Satelite:
         return (math.degrees(t.theta_a) % 360, None if t.theta_t is None or self._tv_cfg() is None
                 else math.degrees(t.theta_t) % 360)
 
-    def _travar_na_palavra(self, dois_feixes=False):
-        """Trava na palavra; `dois_feixes` pede o modo dois feixes (a conversa que abre). Devolve True se travou nele."""
+    def _travar_na_palavra(self, dois_feixes=False, valor=None):
+        """Trava na palavra; `dois_feixes` pede o modo dois feixes (a conversa que abre). Devolve True se travou nele.
+        `valor`: o `arg` do `conectar` (a hora da captura da palavra, se houver, é o centro da janela)."""
         if self.doa_regra is None:
             return False
         self._dois_feixes_pedido = dois_feixes
-        graus = self.doa_regra.palavra(time.monotonic())
+        agora = time.monotonic()
+        graus = self.doa_regra.palavra(agora, em=self._instante_da_palavra(valor, agora))
         self._dois_feixes_pedido = False
         if graus is not None:
             self.anel.fixar_direcao(graus)
@@ -603,8 +624,8 @@ class Satelite:
                                  silencio_quem_chamou_s=cfg["caller_silence_s"], pausa_s=cfg["end_of_speech_pause_s"])
         falhas = lambda: getattr(self.xvf, "falhas_leitura", 0)
         self.ouvido = OuvidoDoisFeixes(det, self.energia, ResumoDoisFeixes(falhas()), falhas)
-        self.reaponta.zerar()
-        self.janela_pi.aberta, self._fim_payload, self._reaim_ativo = False, None, False
+        self.janela_pi.aberta, self._fim_payload = False, None
+        self.fala_dir.zerar()
         self.dois_feixes = True
 
     def _escuta_dois_feixes(self):
@@ -612,53 +633,71 @@ class Satelite:
         energies come from the auto-tracking beams, not caller/TV, so the detector must pass through (stale)."""
         return bool(self.dois_feixes and self.doa_trava is not None and self.doa_trava.travado)
 
-    def _ciclo_doa(self, t):
-        """Roda na thread da DoA, a cada leitura em dois feixes: entre o fim da resposta e a próxima fala, re-aponta o feixe A."""
-        trava = self.doa_trava
-        if not self._reaim_ativo or not trava.travado or trava.theta_a is None:
+    def _reapontar(self, theta, poll_log=None):
+        if not self.dois_feixes:
             return
-        theta = self.reaponta.decidir(t, trava.theta_a, trava.theta_t)
-        if theta is not None:  # `_reapontar` closes the window (one re-aim per window), after re-checking it on the loop
-            self.loop.call_soon_threadsafe(self._reapontar, theta, self.reaponta.ultimo_polls, "follow_up",
-                                           self.reaponta.ultimo_log)
-
-    def _reapontar(self, theta, polls, causa, poll_log=None):
-        if causa == "follow_up" and not self._reaim_ativo:  # a turn began (or the window closed) since the poll decided
-            return
-        if causa == "follow_up":
-            self._reaim_ativo = False
-        if self.dois_feixes and self.doa_trava.reapontar(theta, causa, polls, poll_log):
+        if self.doa_trava.travado:
+            ok = self.doa_trava.reapontar(theta, "wake_word", 0, poll_log)
+        elif self.doa_regra.dois_feixes_ativo:  # 22/12: quem chamou saiu do feixe e a palavra o trava de novo
+            tv = self._tv_cfg()
+            ok = self.doa_trava.travar(theta) if tv is None else self.doa_trava.travar(theta, tv[0], tv[1])
+        else:
+            ok = False
+        if ok:
             self.anel.fixar_direcao(math.degrees(theta) % 360)
+
+    def _fechar_fala(self):
+        """22/12: a janela do bot fecha (o speech_stopped dela, ou a decisão do servidor). A fala termina `_pausa_fim`
+        antes de agora; se o servidor já a tinha encerrado e ela ainda não foi julgada, é julgada agora."""
+        fechada = self.fala_dir.parou(time.monotonic(), self._pausa_fim)
+        self._pausa_fim = 0.0
+        if fechada is not None and fechada == self.fala_dir.pendente:
+            self._conferir_fala(fechada, True)
+
+    def _conferir_fala(self, turn_id, turno_acabou):
+        """22/12 (spec parte 4): a fala de quem chamou contra o feixe. Solta o feixe só quando a fala veio de outro lugar;
+        a conversa segue aberta. Nada sem feixe travado."""
+        if self.doa_trava is None or not self.dois_feixes or not self.doa_trava.travado or self.doa_trava.theta_a is None:
+            return
+        r = self.fala_dir.conferir(self.doa_livre, time.monotonic(), self.doa_trava.theta_a, turn_id, turno_acabou)
+        if r is None:
+            return
+        print(json.dumps({"turn_direction": {**r, "beam_a_deg": round(math.degrees(self.doa_trava.theta_a) % 360, 1)}}),
+              flush=True)
+        if r["result"] == "moved":
+            self.doa_trava.soltar("caller_moved")
+            self.anel.fixar_direcao(None)
 
     def _doa_evento(self, nome):
         if self.doa_regra is None:
             return
         if nome == "fim_da_resposta":  # 21/11: a primeira resposta terminou (mic reabriu ou a palavra a cortou)
             self.doa_regra.resposta_acabou()
-            self.reaponta.zerar()
-            self._reaim_ativo = self.dois_feixes  # re-aim window: until the next `fala_comecou`
         elif nome == "parada":
             ouvido, desde = self.ouvido, self.doa_trava.travada_desde
             self.doa_regra.conversa_fechou()
+            self.fala_dir.zerar()
             if ouvido is not None:
                 agora = time.monotonic()
                 # a conversation that never locked reports no lock: 0 s and no release reason (17/12)
                 release = (self.doa_trava.motivo_soltura or "closed") if desde is not None else None
                 fim = self.doa_trava.soltada_em or agora  # after the 90 s ceiling the lock was already over
                 print(json.dumps(ouvido.fechar(agora, 0.0 if desde is None else max(0.0, fim - desde), release)), flush=True)
-            self.dois_feixes, self.ouvido, self._fim_payload, self._reaim_ativo = False, None, None, False
+            self.dois_feixes, self.ouvido, self._fim_payload = False, None, None
             self.janela_pi.aberta = False
         if not self.doa_trava.travado:
             self.anel.fixar_direcao(None)
 
     def _despachar(self, nome, valor=None):
+        if nome == "caller_voice":  # 22/12: quem abriu a conversa fala de novo; não passa pelo maestro
+            self._conferir_fala(valor["turn_id"], valor["turn_ended"])
+            return
         if nome not in ("tique", "fala_quem_chamou", "fala_pausa"):  # 06/10: rastro no journal para entender fechamentos (sem áudio)
-            print(json.dumps({"evento": nome, "valor": valor, "estado": self.maestro.estado}), flush=True)
+            print(json.dumps({"evento": nome, "valor": self._sem_instante(valor), "estado": self.maestro.estado}),
+                  flush=True)
         palavra_corta = (nome == "palavra" and self.dois_feixes and self.maestro.estado in ESTADOS_DE_CONVERSA
                          and self.maestro.palavra_agiria(valor))
-        if nome == "fala_comecou" and self.dois_feixes:  # a caller's turn begins: the re-aim window closes, the lock stays
-            self.reaponta.zerar()
-            self._reaim_ativo = False
+        if nome == "fala_comecou" and self.dois_feixes:  # a caller's turn begins: the lock stays, its ceiling is renewed
             self.doa_trava.renovar()
         if nome == "conectou":
             self.proto.conectou(time.monotonic())
@@ -668,6 +707,8 @@ class Satelite:
             self._fim_payload = None
             self.janela_pi.aberta = False
             self._fim_verde = valor == "green"  # the green button's end: no 1.5 s of silence behind it (spec parte 4)
+            self._fechar_fala()  # 22/12: sem mensagem para ela, a fala fecha aqui
+        estado_antes = self.maestro.estado
         acoes = self.maestro.evento(nome, time.monotonic(), valor)
         self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
         for tipo, arg in acoes:
@@ -677,9 +718,10 @@ class Satelite:
             self._commit_historico_sem_turnos_pi()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
             agora = time.monotonic()
-            theta = doa.direcao_da_palavra(self.doa_livre, agora, self._tv_cfg(), self.doa_trava.theta_a)
+            em = self._instante_da_palavra(valor, agora)
+            theta = doa.direcao_da_palavra(self.doa_livre, em, self._tv_cfg(), self.doa_trava.theta_a)
             if theta is not None:
-                self._reapontar(theta, 0, "wake_word", self.doa_livre.polls(agora))
+                self._reapontar(theta, self.doa_livre.polls(agora))
         if nome == "ela_comecou" and self.cfg.get("no_follow_up_while_music", True):
             asyncio.ensure_future(self._marcar_musica())  # 04/11: assíncrono, fora do laço de captura
         if nome == "ela_parou":
@@ -703,8 +745,9 @@ class Satelite:
                         print(json.dumps({"mudo_gravar_erro": str(e)}), flush=True)
                     self.emissor.emitir("config", {"mudancas": {"mudo": bool(valor)}, "origem": "botao"})
                 self.anel.set_muted(self._mudo_visivel())
-        if (self.doa_trava is not None and (self.doa_trava.travado or self.dois_feixes)
-                and self.maestro.estado == "parada"):
+        if (self.doa_trava is not None and self.maestro.estado == "parada"
+                and (self.doa_trava.travado or self.dois_feixes
+                     or (self.doa_trava.soltura_pendente and estado_antes != "parada"))):  # só no fechamento
             self._doa_evento("parada")  # a conversa fechou com a trava ainda ligada
         self._escuta_depois_do_evento()  # Tarefa 12: a conversa fechou: o feixe de escuta volta ao ar
 
@@ -743,7 +786,7 @@ class Satelite:
             oferece = cfgmod.turn_proposals_ok(self.cfg, arg)  # spec 2026-12-14: a conversa que uma pessoa abre
             self._turn_gain_db = None
             if arg is not None and arg.get("wake_word"):  # 17/11: DOA v0 — trava na direção de quem disse a palavra
-                pi = self._travar_na_palavra(motivo is None)
+                pi = self._travar_na_palavra(motivo is None, valor=arg)
                 if pi:  # two-beam: the Pi drives the turns of this conversation
                     arg = dict(arg, pi_turns=True, turn_mode="pi")
                     self.maestro.turnos_pi(True)
@@ -911,6 +954,12 @@ class Satelite:
                         if extra is not None:
                             dados = dict(dados, **extra, **({"fallback": True} if self._stop_fallback else {}))
                 self.conexao.enviar_mensagem(arg, dados)
+                if self.dois_feixes:  # 22/12: a fala de quem chamou é a janela do bot (não a do detector de fala)
+                    if arg == "speech_started":
+                        self._pausa_fim = 0.0
+                        self.fala_dir.comecou(time.monotonic(), dados.get("turn_id"))
+                    elif arg == "speech_stopped":
+                        self._fechar_fala()
         elif tipo == "frase":  # spec 2026-11-05: frase pré-gravada do primeiro boot
             self._tocar_frases([f"{SONS}/onboarding/{arg}.wav"])
         elif tipo == "onboarding":
@@ -1725,6 +1774,8 @@ class Satelite:
         if not ok and self._roteio_ok:  # uma linha por falha (não a cada retentativa)
             print(json.dumps({"listen_routing": "falhou", "theta_deg": alvo}), flush=True)
         self._roteado, self._roteio_ok = alvo, bool(ok)
+        if ok and self.doa_trava is not None:  # o ocioso escreveu os registradores da soltura
+            self.doa_trava.soltura_pendente = False
         if not ok:
             self._roteio_retry_em = agora + 10.0
 
@@ -1813,7 +1864,7 @@ class Satelite:
         campos = {"beam": fus.feixe_do_disparo(palavra, limiar) if self._escuta_real() else "auto",
                   "peak_auto": _arred(picos["auto"].get(palavra)),
                   "peak_listen": _arred(picos["listen"].get(palavra)),
-                  "free_deg": self._direcao_livre_graus(agora),
+                  "free_deg": self._direcao_livre_graus(agora if self._captured_at is None else self._captured_at),
                   "theta_l_deg": None if self.feixe.theta_deg is None else round(self.feixe.theta_deg, 1),
                   "gain_db": self.cfg.get("listen_gain_db")}
         if act is not None:
@@ -2009,6 +2060,7 @@ class Satelite:
         if modo != "off":
             self.proto.quadro(time.monotonic(), prob_fala >= df.limiar, *self._sala_agora(com_musica))
             if modo == "ativo" and self.proto.aplicar_decisao(df.falando):
+                self._pausa_fim = df.silencio_s  # 22/12: o silêncio que encerrou a fala, lido antes do reset
                 df.encerrar()
                 decidiu = self.proto.fonte_aplicada or True  # the server's `source`, for the maestro's event
         return modo, decidiu
@@ -2031,6 +2083,8 @@ class Satelite:
         told apart from a ceiling cut."""
         if decidiu:
             self.loop.call_soon_threadsafe(self.evento, "fim_decidido", decidiu if isinstance(decidiu, str) else None)
+        if fala == "fala_parou":  # 22/12: a pausa que a encerrou, antes do evento (corte pelo teto não tem)
+            self._pausa_fim = 0.0 if df.parou_por_teto else df.para_apos * df.QUADRO_S
         if fala:
             fallback = modo == "ativo" and fala == "fala_parou" and not df.parou_por_teto
             self.loop.call_soon_threadsafe(self.evento, fala, "fallback" if fallback else None)
@@ -2279,7 +2333,7 @@ class Satelite:
                 palavra.reset()
             x = np.frombuffer(pcm, dtype=np.int16)
             self.recentes.append(pcm)
-            self.room_floor.feed(pcm)
+            self._alimentar_piso(pcm)
             self.contexto.append(pcm)
             if conversa is not None and self._calibracao is not None:  # Tarefa 13: só anexa (sem I/O aqui)
                 self._calibracao_quadro(conversa)
@@ -2646,10 +2700,9 @@ async def principal():
         threading.Thread(target=corpo, daemon=True).start()
 
     em_thread(s.captura); em_thread(s.botao)
-    if s.doa_dir is not None:  # 17/11: DOA v0 — leitura contínua da direção (só no XVF)
-        threading.Thread(target=doa.ler_continuo, args=(s.xvf, s.doa_dir, threading.Event()), daemon=True,
-                         kwargs={"energia": s.energia, "reaponta": s.reaponta, "ativo": s._escuta_dois_feixes,
-                                 "ao_ciclo": s._ciclo_doa, "livre": s.doa_livre}).start()
+    if s.doa_livre is not None:  # 17/11: DOA v0 — leitura contínua da direção (só no XVF)
+        threading.Thread(target=doa.ler_continuo, args=(s.xvf, s.doa_livre, threading.Event()), daemon=True,
+                         kwargs={"energia": s.energia, "ativo": s._escuta_dois_feixes}).start()
     presenca = asyncio.ensure_future(s.disputa.laco_presenca())  # spec 2026-11-16: quantos outros satélites estão online
     threading.Thread(target=s.teclas, daemon=True).start()
     threading.Thread(target=s.duck_laco, daemon=True).start()

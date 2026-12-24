@@ -7,13 +7,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 TOKEN_FIELDS = ("input_text", "input_audio", "cache_read_text", "cache_read_audio",
-                "output_text", "output_audio", "reasoning")
+                "cache_write_5m", "cache_write_1h", "output_text", "output_audio", "reasoning")
 SOURCES = {"voice", "brain", "lucid"}
 BRT = ZoneInfo("America/Sao_Paulo")
 STATE_DIR = Path(os.environ.get("FRIDAY_COST_STATE", "/srv/friday/state/cost"))
 
 
-def make_record(ts, id, source, origin, model, session, satellite, tokens):
+def make_record(ts, id, source, origin, model, session, satellite, tokens, service_tier=None):
     if ts.tzinfo is None:
         raise ValueError("ts must be timezone-aware")
     if source not in SOURCES:
@@ -24,8 +24,11 @@ def make_record(ts, id, source, origin, model, session, satellite, tokens):
         if v < 0:
             raise ValueError(f"negative tokens: {f}")
         out[f] = v
-    return {"ts": ts.isoformat(), "id": id, "source": source, "origin": origin, "model": model,
-            "session": session, "satellite": satellite, "tokens": out}
+    rec = {"ts": ts.isoformat(), "id": id, "source": source, "origin": origin, "model": model,
+           "session": session, "satellite": satellite, "tokens": out}
+    if service_tier:  # the queue Google billed ("flex" costs half); absent = standard
+        rec["service_tier"] = service_tier
+    return rec
 
 
 def append(records, state_dir=STATE_DIR):

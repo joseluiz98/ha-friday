@@ -20,6 +20,9 @@ BRAIN_PREFIX = ("Encaminha um pedido ao cérebro do assistente (agente OpenClaw 
                 "acesso ao homelab e capacidade de pesquisa e execução). ")
 BRAIN_DESCRIPTION_DEFAULT = BRAIN_PREFIX + ("Use para perguntas sobre o homelab, lembrar ou recuperar informações, "
                                             "raciocínio mais longo e tarefas.")
+# The daily view says that the brain takes care of reminders; since 22/12 the voice makes them with its own tools.
+REMINDERS_FACT = (" Um lembrete com hora é com create_reminder e as outras ferramentas de lembrete; por aqui, só o que "
+                  "exige pesquisar ou fazer algo na hora marcada.")
 _BRT = timezone(timedelta(hours=-3))
 
 
@@ -57,6 +60,11 @@ def brain_description(capabilities):
     if not capabilities:
         return BRAIN_DESCRIPTION_DEFAULT
     return BRAIN_PREFIX + capabilities
+
+
+def without_reminders(description):
+    """The description of the brain when the voice has its own reminder tools: one path for each job."""
+    return description.rstrip() + REMINDERS_FACT
 
 
 def read_mode(path):

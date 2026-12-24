@@ -97,7 +97,7 @@ DESCRICAO_NAO_PERTURBE = (
 MOTIVO_NAO_PERTURBE = "calada pelo não perturbe"
 
 
-# D27: "aprende a minha voz" compete com "lembrar de algo → cérebro" na instrução de sistema; o fato diz onde mora.
+# D27: "aprende a minha voz" compete com "guardar na memória → cérebro" na instrução de sistema; o fato diz onde mora.
 FATO_APRENDIZAGEM = ("Existe um programa de aprendizagem de voz, local, que ensina a casa a reconhecer as palavras de "
                      "ativação de cada pessoa da casa (ferramentas aprendizagem_de_voz e comecar_aprendizagem_de_voz).")
 
@@ -136,7 +136,7 @@ def music_fact(player, estado) -> str:
 
 
 def contexto_satelite(sid: str, comodo_: str = None, nao_perturbe_: bool = False, music_fact: str = "",
-                      alarmes_fact: str = "") -> str:
+                      alarmes_fact: str = "", other_rooms=()) -> str:
     # Informação, não ordem (regra de autonomia da Friday): ela decide como lidar.
     onde = f"Este satélite fica no cômodo {comodo_} da casa. " if comodo_ else ""
     return (f"Esta conversa vem do satélite de voz {sid}, um alto-falante com microfone num cômodo da casa. "
@@ -151,7 +151,18 @@ def contexto_satelite(sid: str, comodo_: str = None, nao_perturbe_: bool = False
             + f"O não perturbe deste satélite está {'ligado' if nao_perturbe_ else 'desligado'}. "
             + FATO_APRENDIZAGEM
             + (" " + music_fact if music_fact else "")
-            + (" " + alarmes_fact if alarmes_fact else ""))
+            + (" " + alarmes_fact if alarmes_fact else "")
+            + (f" Você também está em outros cômodos: {', '.join(other_rooms)}. "
+               "Volume, timers, não perturbe e recados podem valer para eles." if other_rooms else ""))
+
+
+# Commands for another room (spec 2026-12-22).
+P_COMODO = "Cômodo, quando o pedido cita outro; sem ele, vale aqui."
+P_CASA_TODA = "true vale para a casa toda."
+D_SAY_IN_ROOM = ("Fala um recado em voz alta em outro cômodo da casa, uma vez, agora. O resultado diz se tocou; com o não "
+                 "perturbe ligado lá, o recado não toca.")
+P_ROOM = "Cômodo onde o recado toca."
+P_MESSAGE = "O recado, como a pessoa de lá vai ouvir."
 
 
 def pedido_com_origem(pedido: str, sid: str) -> str:
@@ -326,7 +337,7 @@ _TIMERS_BASE = ("Timers deste satélite. A contagem é feita no próprio satéli
                 "internet. Cada timer tem um id, devolvido ao criar e ao consultar, mesmo quando não tem nome. ")
 DESCRICAO_CRIAR_TIMER = (
     _TIMERS_BASE + "Cria um timer de duracao_s segundos, até 24 horas; nome é opcional, como 'arroz'. Hora marcada "
-    "('às 15h', 'amanhã') ou mais de 24 horas é lembrete, e lembrete é com o cérebro. music é opcional, até 80 "
+    "('às 15h', 'amanhã') ou mais de 24 horas é lembrete, e lembrete é com create_reminder. music é opcional, até 80 "
     "caracteres: o que tocar quando o timer vencer (título, artista, álbum ou playlist), para acordar com música. "
     "O satélite toca a campainha, pede a música e, se ela não começar em cerca de 10 segundos, o alarme segue como o "
     "de qualquer timer.")
@@ -897,3 +908,9 @@ def turn_proposals(body) -> bool:
 def msg_turn_decision(turn_id: int, source: str) -> dict:
     """VM → Pi: the caller's turn `turn_id` ended (`source` = what decided it)."""
     return {"evento": "turn_decision", "turn_id": int(turn_id), "decision": "end", "source": str(source)}
+
+
+def msg_caller_voice(turn_id: int, turn_ended: bool) -> dict:
+    """22/12: VM → Pi: the person who opened the conversation speaks again in gate turn `turn_id` (the Pi's turn id).
+    `turn_ended` = the Pi had already stopped that turn."""
+    return {"evento": "caller_voice", "turn_id": int(turn_id), "turn_ended": bool(turn_ended)}

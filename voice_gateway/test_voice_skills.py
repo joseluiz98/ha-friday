@@ -9,6 +9,8 @@ SCHEMAS = {
     "criar_timer": {"properties": {"duracao_s": {"type": "integer"}, "rotulo": {"type": "string"}},
                     "required": ["duracao_s"]},
     "perguntar_ao_cerebro": {"properties": {"pedido": {"type": "string"}}, "required": ["pedido"]},
+    "volume_do_satelite": {"properties": {"numero": {"type": "integer"}, "comodo": {"type": "string"}},
+                           "required": []},
 }
 INV = vs.parse_inventory(INV_TEXT)
 
@@ -101,6 +103,14 @@ class TestValidate(unittest.TestCase):
     def test_nativa_sem_checar_alvo(self):
         self.assertEqual(vs.validate(boa(steps=[{"tool": "criar_timer", "args": {"duracao_s": 5, "rotulo": "Varanda"}}]),
                                      SCHEMAS, INV), [])
+
+    def test_volume_step_with_a_room_is_refused(self):
+        e = vs.validate(boa(steps=[vol(numero=5, comodo="Quarto")]), SCHEMAS, INV)
+        self.assertEqual(e, ["passo 1: o passo de volume não leva cômodo: vale onde a habilidade rodar"])
+
+    def test_volume_step_with_no_room_is_valid(self):
+        for step in (vol(numero=5), vol(numero=5, comodo="")):
+            self.assertEqual(vs.validate(boa(steps=[step]), SCHEMAS, INV), [], step)
 
     def test_teaching_invalido(self):
         e = vs.validate(boa(teaching="magia"), SCHEMAS, INV)
@@ -311,7 +321,7 @@ class TestRunResultsDetail(unittest.TestCase):
 
     def test_description_of_the_tool(self):
         self.assertTrue(vs.DESC_RUN_SKILL.endswith(
-            "Passos de ferramentas da própria voz voltam como não executados, menos os de volume."))
+            "Passos de ferramentas da própria voz voltam como não executados, menos os de volume e o algo novo."))
 
 
 class TestDeferredVolume(unittest.TestCase):
@@ -493,6 +503,15 @@ class TestExecucao(unittest.TestCase):
         self.assertIn("t9", b)
         self.assertNotIn("t0 ", b)
 
+    def test_demonstration_leaves_out_a_volume_with_a_room(self):
+        calls = [dict(vol(numero=5, comodo="Quarto"), ok=True), dict(vol(numero=3), ok=True),
+                 dict(vol(numero=4, comodo=""), ok=True),
+                 {"tool": "criar_timer", "args": {"comodo": "Quarto"}, "ok": True}]
+        self.assertEqual(vs.demonstration_block(calls),
+                         '\n\n[chamadas de ferramenta que deram certo nesta conversa, em ordem: '
+                         'volume_do_satelite {"numero": 3}; volume_do_satelite {"numero": 4, "comodo": ""}; '
+                         'criar_timer {"comodo": "Quarto"}]')
+
     def test_demonstration_block_vazio(self):
         self.assertEqual(vs.demonstration_block([]), "")
         self.assertEqual(vs.demonstration_block([{"tool": "a", "args": {}, "ok": False}]), "")
@@ -506,7 +525,7 @@ class TestExecucao(unittest.TestCase):
         res = vs.run_results(plano, {0: (True, "ok"), 2: (False, "boom" * 200)}, "Modo Leitura")
         self.assertEqual([s["status"] for s in res["steps"]], ["ok", "not_run", "failed"])
         self.assertEqual(res["steps"][1]["detail"],
-                         "ferramenta da própria voz; o run_skill executa as do Home Assistant e as de volume")
+                         "ferramenta da própria voz; o run_skill executa as do Home Assistant, as de volume e o algo novo")
         self.assertEqual(res["steps"][2]["detail"], "boom" * 200)
         self.assertEqual(res["skill"], "Modo Leitura")
 

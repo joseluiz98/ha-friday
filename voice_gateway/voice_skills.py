@@ -27,12 +27,12 @@ DESC_READ_SKILL = ("Devolve a receita de uma habilidade ensinada: os passos (fer
                    "suas ferramentas.")
 DESC_RUN_SKILL = ("Executa de uma vez os passos de Home Assistant de uma habilidade ensinada, exatamente como foram "
                   "guardados, e devolve o resultado de cada passo. Passos de ferramentas da própria voz voltam como "
-                  "não executados, menos os de volume.")
+                  "não executados, menos os de volume e o algo novo.")
 DESC_SEARCH_SKILLS = ("Procura, por assunto, entre as habilidades ensinadas que não aparecem na lista desta "
                       "conversa. Devolve id, nome e descrição.")
 CATALOG_HEADER = ("Habilidades que pessoas da casa ensinaram a você (a receita completa de cada uma vem pela "
                   "ferramenta read_skill; podem não se aplicar a esta conversa):")
-NOT_RUN_DETAIL = "ferramenta da própria voz; o run_skill executa as do Home Assistant e as de volume"
+NOT_RUN_DETAIL = "ferramenta da própria voz; o run_skill executa as do Home Assistant, as de volume e o algo novo"
 NO_VOLUME_DETAIL = "nesta conversa não há volume para ajustar"
 UNCONFIRMED_VOLUME_DETAIL = "o volume não foi confirmado"
 SKIPPED_DETAIL = "o volume foi pedido nesta conversa; o da habilidade não se aplica desta vez"
@@ -117,6 +117,11 @@ def _tipo_ok(valor, tipo):
     return isinstance(valor, _TIPOS[tipo])
 
 
+def _volume_of_a_room(tool, args):
+    """A routine sets the volume of the room where it runs."""
+    return tool == VOLUME_TOOL and bool(args.get("comodo"))
+
+
 def validate(candidate, schemas, inv):
     erros = []
     if not isinstance(candidate, dict):
@@ -166,6 +171,8 @@ def validate(candidate, schemas, inv):
             tipo = props[k].get("type") if isinstance(props[k], dict) else None
             if tipo and not _tipo_ok(v, tipo):
                 erros.append(pre + f"argumento '{k}' de {tool} deveria ser {tipo}")
+        if _volume_of_a_room(tool, args):
+            erros.append(pre + "o passo de volume não leva cômodo: vale onde a habilidade rodar")
         if "__" in tool:  # ferramentas do MCP do HA: alvo resolvido contra o inventário exposto ao Assist
             n = args.get("name")
             if isinstance(n, str) and n.casefold() not in inv.names:
@@ -320,7 +327,8 @@ def record_call(calls, seen, call_id, tool, args, result, error=None):
 
 
 def demonstration_block(calls):
-    boas = [c for c in calls if c.get("ok") and c.get("tool") not in FORBIDDEN_STEP_TOOLS][-DEMO_MAX_CALLS:]
+    boas = [c for c in calls if c.get("ok") and c.get("tool") not in FORBIDDEN_STEP_TOOLS
+            and not _volume_of_a_room(c.get("tool"), c.get("args", {}))][-DEMO_MAX_CALLS:]
 
     def montar(lista):
         return ("\n\n[chamadas de ferramenta que deram certo nesta conversa, em ordem: "

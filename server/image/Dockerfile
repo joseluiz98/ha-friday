@@ -1,6 +1,6 @@
 # Imagem de produção da F.R.I.D.A.Y. (spec 2026-10-18). Debian (glibc) porque o Pipecat e dependências nativas do
 # OpenClaw (node-pty, sqlite-vec, onnxruntime...) não têm build para Alpine/musl.
-FROM node:24-bookworm-slim
+FROM node:24-trixie-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
@@ -29,6 +29,8 @@ RUN python3 -m venv /opt/pc \
  && /opt/pc/bin/pip install --upgrade pip \
  && /opt/pc/bin/pip install -c /opt/pc-requirements.lock "pipecat-ai[google,webrtc,mcp,runner]==1.12.0" \
       "livekit-local-inference==0.3.2"
+# The gateway runs on Python 3.13 (Debian trixie). A base change that brings another Python fails here, not at a call.
+RUN /opt/pc/bin/python -c "import sys; assert sys.version_info[:2] == (3, 13)"
 RUN /opt/pc/bin/python -c "from livekit.local_inference import EOT, init_eot; init_eot(); EOT()"
 
 # ffmpeg para o TTS do OpenClaw (01/10): o Gemini TTS devolve PCM, e a nota de voz do Telegram precisa
