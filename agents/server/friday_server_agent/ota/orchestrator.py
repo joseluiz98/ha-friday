@@ -207,8 +207,8 @@ class Orchestrator:
                     except ValueError:
                         continue
                     # satellite results only: the server's own install event is about archive.tar, not this package
-                    if (isinstance(e, dict) and e.get("tag") == tag
-                            and (e.get("event") in RESULTS or e.get("event") == "install_requested")
+                    # a request is not a download: it holds nothing (spec 2026-11-18 §2, no bypass)
+                    if (isinstance(e, dict) and e.get("tag") == tag and e.get("event") in RESULTS
                             and str(e.get("device") or "").startswith("sat-")):
                         return True
         except OSError:
