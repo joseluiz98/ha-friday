@@ -7,6 +7,8 @@ Type=oneshot
 # only starts the detached unit: a backstop so that nothing here can hold the start of the satellite
 TimeoutStartSec=2min
 ExecStart=/usr/local/sbin/friday-system-apply recover
+# `-`: a release that went back may leave this unit without the helper
+ExecStart=-/usr/local/sbin/friday-system-python recover
 
 [Install]
 WantedBy=multi-user.target
