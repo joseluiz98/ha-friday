@@ -136,8 +136,9 @@ class SystemOtaClient:
         self._idle_mark = None
         self._not_before = 0.0
         self._retry_at = 0.0
-        self._pressed = False  # the button, until the VM answers it
-        self._manual_set: str | None = None
+        self._pressed = False  # the button, until an installation starts or there is nothing to install
+        self._fresh_press = False  # a press not yet used to end the pause of a failed try
+        self._offer_manual = False  # the VM's last answer asked for it by hand
         self._since = clock()  # when this process first saw the running installation
         self._busy_since: float | None = None
         self._wake = asyncio.Event()
@@ -177,12 +178,12 @@ class SystemOtaClient:
         notes = self.data.get("notes") or []
         return {KEY: {"installed": current, "latest": self.data.get("latest") or current,
                       "in_progress": self._installing(), "title": "System", "release_url": None,
-                      "summary": "\n".join(f"{n['name']} {n['old'] or '-'} → {n['new']}" for n in notes) or None,
-                      "notes": notes}}
+                      "summary": None, "notes": notes}}  # the integration writes the text
 
-    @staticmethod
-    def descriptors() -> list[dict]:
-        return [{"key": KEY, "platform": "update", "name": "System", "category": "diagnostic"}]
+    def descriptors(self) -> list[dict]:
+        """Unavailable until there is a helper and the VM answered once: before that nothing true can be shown."""
+        available = bool(self.data.get("answered")) and os.path.exists(self.helper_path)
+        return [{"key": KEY, "platform": "update", "name": "System", "category": "diagnostic", "available": available}]
 
     def request_install(self) -> dict:
         if not self.ota.has_credentials():
@@ -191,7 +192,7 @@ class SystemOtaClient:
             return {"ok": False, "error": "unsupported"}
         if self._installing():
             return {"ok": False, "error": "in_progress"}
-        self._pressed, self._retry_at = True, 0.0
+        self._pressed = self._fresh_press = True
         self.data.pop("refused", None)
         self._wake.set()
         return {"ok": True}
@@ -273,8 +274,8 @@ class SystemOtaClient:
             self.data["bootstrap"] = {"set": a["set"], "previous": res.get("previous")}
         elif state == "installed":
             self.data.pop("bootstrap", None)
-        if state == "refused" and stage == "lock" and a.get("manual"):
-            self._manual_set = a["set"]  # the press stays with the set that could not start
+        if state == "refused" and a.get("manual"):
+            self._pressed = True  # nothing started: the press still stands
         self.data.pop("activating", None)
         await self._finished(a["what"], a["set"], state, stage, error)
 
@@ -289,8 +290,14 @@ class SystemOtaClient:
             self._queue(number, result, stage, error)  # saved with the pop: a cut in between loses nothing
             self._save()
             await self._flush()
-        await self.ota._ring_off_if_idle()
+        await self._ring_off()
         await self._changed()
+
+    async def _ring_off(self) -> None:
+        """`off` only clears what was asked from outside (`updating`), never the light of a conversation or an alarm.
+        While the OTA installs, `updating` is its own."""
+        if not self.ota.data.get("activating"):
+            await self.ota._ring({"acao": "ring", "state": "off"})
 
     # ---------------------------------------------------------------- the package list
     def _path(self, path: str) -> str:
@@ -302,8 +309,9 @@ class SystemOtaClient:
         sources = [self._path("/etc/apt/sources.list"),
                    *sorted(glob.glob(f"{folder}/*.list") + glob.glob(f"{folder}/*.sources"))]
         status, extended = self._path("/var/lib/dpkg/status"), self._path("/var/lib/apt/extended_states")
+        ours = ("/usr/local/bin", "/usr/local/sbin", "/opt")
         stamps = []
-        for path in (status, extended, folder, *sources):
+        for path in (status, extended, folder, *sources, *map(self._path, ours)):
             try:
                 stamps.append((path, os.stat(path).st_mtime_ns))
             except OSError:
@@ -326,7 +334,7 @@ class SystemOtaClient:
                 except OSError:
                     pass  # not readable by us: left out
         found = {}
-        for where in ("/usr/local/bin", "/usr/local/sbin", "/opt"):
+        for where in ours:
             try:
                 names = os.listdir(self._path(where))
             except OSError:
@@ -361,7 +369,7 @@ class SystemOtaClient:
             raise ota.Failure("check", "no space")
         for name, item in wanted.items():
             dest = os.path.join(self.downloads, name)
-            if _sha256_of(dest) == item["sha256"]:
+            if await asyncio.to_thread(_sha256_of, dest) == item["sha256"]:
                 continue
             url, bearer, fp = self._request(item["url"])
             got = await self.ota.http.download(url, bearer, dest, fp, max_bytes=item["size"], pause=DOWNLOAD_PAUSE_S)
@@ -381,16 +389,16 @@ class SystemOtaClient:
             await self._nothing_changed("install", number, "download", type(err).__name__)
             return False
         plan = os.path.join(self.downloads, "plan.json")
-        rc, out = 2, ""
         try:
             ota._write_json(plan, offer)
             rc, out = await self._helper(["prepare", plan, self.downloads])
-        finally:
-            f = ota._refusal(out, "args", rc)
-            if f.stage != "lock":  # locked: nothing was read, so the files wait for the next poll
-                shutil.rmtree(self.downloads, ignore_errors=True)  # root has its own copy
-        if rc != 0 and f.stage == "lock":
+        except Exception as err:  # noqa: BLE001 - a full card or a helper that cannot start: the files wait
+            await self._nothing_changed("install", number, "prepare", type(err).__name__)
             return False
+        f = ota._refusal(out, "args", rc)
+        if rc != 0 and f.stage == "lock":  # locked: nothing was read, so the files wait for the next poll
+            return False
+        shutil.rmtree(self.downloads, ignore_errors=True)  # root has its own copy, or did not want these
         if rc != 0:
             await self._nothing_changed("install", number, f.stage, f.error)
             return False
@@ -399,14 +407,18 @@ class SystemOtaClient:
         return True
 
     def _body(self, st: dict | None, installing: bool) -> dict:
-        return {"sat_id": self.sat_id, "channel": self.ota.settings()["channel"], "set": self.installed_set(),
+        body = {"sat_id": self.sat_id, "channel": self.ota.settings()["channel"], "set": self.installed_set(),
                 "packages_sha256": self._snapshot[0], "board": self.board, "model": self.model,
-                "health": health_of(st), "installing": installing, "booted_at_boot_id": self.boot_id}
+                "health": "voice_off" if self._voice_off() else health_of(st), "installing": installing,
+                "booted_at_boot_id": self.boot_id}
+        if self._pressed:
+            body["install_requested"] = True
+        return body
 
     async def _start(self, what: str, number: str, args: list[str], st: dict | None,
                      still_safe: Callable[[dict | None], Awaitable[bool]], kind: str = "set") -> None:
         self.data["activating"] = {"what": what, "set": number, "kind": kind, "before": self._result().get("at"),
-                                   "manual": what == "install" and self._manual_set == number}
+                                   "manual": what == "install" and self._pressed}
         self._since = self._clock()
         self._save()  # before the helper: it may restart this agent. The OTA sees us busy from here
         url, bearer, fp = self._request("/v1/system/status")
@@ -414,18 +426,21 @@ class SystemOtaClient:
             await self.ota.http.post_json(url, self._body(st, True), bearer, fp)
         except Exception as err:  # noqa: BLE001 - a VM that is away does not stop an installation
             LOG.info("System OTA start not told: %s", type(err).__name__)
-        if not await still_safe(await self.ota._status(music=True)):  # that took time too
+        await self._changed()
+        # `updating` before the last look: with it on, the program takes no wake word that the restart would cut
+        await self.ota._ring({"acao": "ring", "state": "updating"})
+        if not await still_safe(await self.ota._status(music=True)):  # all that took time too
             self.data.pop("activating", None)
             self._save()
+            await self._ring_off()
+            await self._changed()
             return
-        await self._changed()
-        await self.ota._ring({"acao": "ring", "state": "updating"})
         try:
             rc, out = await self._helper(args)
         except Exception as err:  # noqa: BLE001
             rc, out = 2, f"friday-system-apply: refused at check: {type(err).__name__}"
-        if rc == 0 or ota._refusal(out, "check", rc).stage != "lock":
-            self._manual_set = None  # a locked helper keeps the press
+        if rc == 0 and what == "install":
+            self._pressed = False  # it started
         if rc != 0:  # refused before detaching
             self.data.pop("activating", None)
             f = ota._refusal(out, "check", rc)
@@ -448,7 +463,7 @@ class SystemOtaClient:
 
     async def _install(self, offer: dict, manual: bool) -> None:
         number = offer["set"]
-        if number == self.installed_set() or self.ota.data.get("activating") or not (manual or self._may_try("install", number)):
+        if number == self.installed_set() or self.ota.data.get("activating") or not self._may_try("install", number):
             return
         key = hashlib.sha256(json.dumps([number, sorted(i["sha256"] for i in offer["install"]),
                                          sorted(offer["remove"])]).encode()).hexdigest()
@@ -473,6 +488,8 @@ class SystemOtaClient:
         if number != self.installed_set() or self.ota.data.get("activating") or not self._may_try("go_back", number):
             return
         async def safe(st: dict | None) -> bool:
+            if self._voice_off():
+                return False
             return self.ota._safe(st, True) or (st is None and await self.ota._program_stopped())
 
         st = await self.ota._status(music=True)
@@ -508,12 +525,8 @@ class SystemOtaClient:
             return
         st = await self.ota._status(music=True)
         self._track_idle(st)
-        if self._voice_off():
-            return  # switched off by the owner: like a satellite that is off, not a fault of the set
+        pressed, fresh = self._pressed, self._fresh_press
         body = self._body(st, installing)
-        pressed = self._pressed
-        if pressed:
-            body["install_requested"] = True
         url, bearer, fp = self._request("/v1/system/status")
         try:
             offer = parse_offer(await self.ota.http.post_json(url, body, bearer, fp))
@@ -525,17 +538,27 @@ class SystemOtaClient:
         if not installing and (offer["reason"] == "send_packages" or self.data.get("uploaded") != self._snapshot[0]):
             await self._upload()
         self._note(offer)
+        self.data["answered"] = True
         self._save()
         await self.ota._pending(self.ota.has_update(), st)
         if self.entity_state() != shown:
             await self._changed()
         if installing or offer["reason"] in ("send_packages", "installing"):
-            return
-        if pressed:  # it goes with this answer only: never with a set that shows up later
-            self._pressed = False
-            self._manual_set = offer["set"] if offer["action"] == "install" else None
+            return  # the VM has not looked
+        # a new press, here or on the page, ends the pause of a failed try, once
+        if fresh or (offer["manual"] and not self._offer_manual):
+            self._retry_at = 0.0
+        if fresh:
+            self._fresh_press = False
+        self._offer_manual = offer["manual"]
+        if pressed and offer["reason"] == "up_to_date":
+            self._pressed = False  # nothing to install: never armed for a set that shows up later
+        if offer["action"] != "install" or offer["set"] == self.installed_set():
+            shutil.rmtree(self.downloads, ignore_errors=True)
+        if self._voice_off():
+            return  # switched off by the owner: it says so and installs nothing
         if offer["action"] == "install":
-            await self._install(offer, offer["manual"] or offer["set"] == self._manual_set)
+            await self._install(offer, offer["manual"] or self._pressed)
         elif offer["action"] == "go_back":
             await self._go_back(offer)
 

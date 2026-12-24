@@ -331,7 +331,7 @@ async def main() -> None:
 
     def capabilities() -> list[dict]:
         return (cap.controls_from_config(memo["cfg"] or {}, memo["ww"], board=board) + cap.room_descriptors(room.keys)
-                + equalizer.descriptors() + ota.OtaClient.descriptors() + system_ota.SystemOtaClient.descriptors())
+                + equalizer.descriptors() + ota.OtaClient.descriptors() + system.descriptors())
 
     async def room_state(values: dict) -> None:
         memo["state"].update(values)

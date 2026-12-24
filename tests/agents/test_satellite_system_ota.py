@@ -1,11 +1,14 @@
 """System OTA client of the satellite (spec 2026-12-23 §7, §8.1; plan Task 9)."""
 
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -40,13 +43,6 @@ def offer(**kw):
             "notes": [{"name": "libdemo", "old": "1.0", "new": "2.0", "security": True},
                       {"name": "newdemo", "old": "", "new": "1.0", "security": False}]}
     return {**base, **kw}
-
-
-@pytest.fixture(autouse=True)
-def notes_as_objects(monkeypatch):
-    """The notes of an offer are objects; the shared parser learns that in its own change. All else is the real one."""
-    real = system_ota.parse_offer
-    monkeypatch.setattr(system_ota, "parse_offer", lambda d: {**real({**d, "notes": []}), "notes": d["notes"]})
 
 
 class Http:
@@ -238,7 +234,7 @@ async def test_the_button_does_not_wait_but_never_cuts_a_conversation(tmp_path):
 
 
 async def test_a_press_with_nothing_to_install_does_not_arm_a_later_set(tmp_path):
-    w = World(tmp_path, none_offer("auto_off", SET))
+    w = World(tmp_path, none_offer("up_to_date", SET))
     w.c.request_install()
     await w.c.step()
     w.http.offer = offer()
@@ -349,11 +345,16 @@ def test_health_is_the_rule_of_the_root_helper(change):
     assert system_ota.health_of(None) == "program not answering"
 
 
-async def test_voice_switched_off_by_the_owner_is_not_a_fault(tmp_path):
-    w = World(tmp_path, status=None)
-    w.program.st, w.voice_off = None, True
+async def test_voice_switched_off_is_told_and_installs_nothing(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    w.program.st, w.voice_off, w.stopped = None, True, True
+    w.c.request_install()
     await w.c.step()
-    assert not w.http.statuses
+    assert w.http.statuses[-1]["health"] == "voice_off" and not w.helper.calls and not w.http.downloads
+    w.http.offer = {**none_offer("owner"), "action": "go_back", "set": SET, "kind": "set", "manual": True}
+    w.result("installed")
+    await w.c.step()
+    assert not w.helper.calls
 
 
 # ------------------------------------------------------------------------------------------- status and packages
@@ -594,13 +595,13 @@ async def test_the_update_entity(tmp_path):
     assert (s["installed"], s["latest"], s["in_progress"], s["title"]) == ("base", SET, False, "System")
     assert s["notes"] == [{"name": "libdemo", "old": "1.0", "new": "2.0", "security": True},
                           {"name": "newdemo", "old": "", "new": "1.0", "security": False}]
-    assert "libdemo 1.0 → 2.0" in s["summary"]
+    assert s["summary"] is None  # the integration writes the text from the notes
     w.http.offer = none_offer("up_to_date", "2026.02.01")  # that set changes nothing here
     await w.c.step()
     s = w.c.entity_state()["system"]
     assert s["latest"] == s["installed"] and s["notes"] == []
-    assert system_ota.SystemOtaClient.descriptors() == [
-        {"key": "system", "platform": "update", "name": "System", "category": "diagnostic"}]
+    assert w.c.descriptors() == [
+        {"key": "system", "platform": "update", "name": "System", "category": "diagnostic", "available": True}]
 
 
 async def test_one_pending_light_for_both(tmp_path):
@@ -718,3 +719,268 @@ async def test_a_bootstrap_does_not_claim_the_set_of_its_number(tmp_path):
     assert w.http.statuses[-1]["set"] == "2026.01.01" and w.http.reports[-1]["result"] == "installed"
     w.c = w.client()
     assert w.c.installed_set() == "2026.01.01"
+
+
+# ------------------------------------------------------------------------------------------- review round 1
+
+
+def fail_download(w):
+    w.http.download_error = OSError("cut")
+    return lambda: len(w.http.downloads)
+
+
+def fail_hash(w):
+    w.http.body = b"something else!!"
+    return lambda: len(w.http.downloads)
+
+
+def fail_space(w):
+    tries = []
+    w.c._free = lambda path: tries.append(1) or 1000
+    return lambda: len(tries)
+
+
+def raise_at(w, verb):
+    def boom():
+        raise OSError("cannot start")
+
+    w.helper.during[verb] = boom
+    return lambda: w.helper.verbs().count(verb)
+
+
+def refuse_at(w, verb):
+    w.helper.rc[verb] = (2, "friday-system-apply: refused at check: dpkg is in use\n")
+    return lambda: w.helper.verbs().count(verb)
+
+
+FAILURES = {"download": fail_download, "hash": fail_hash, "space": fail_space,
+            "prepare raises": lambda w: raise_at(w, "prepare"), "prepare refuses": lambda w: refuse_at(w, "prepare"),
+            "install raises": lambda w: raise_at(w, "install"), "install refuses": lambda w: refuse_at(w, "install")}
+
+
+@pytest.mark.parametrize("asked", ["page", "button"])
+@pytest.mark.parametrize("failure", list(FAILURES))
+async def test_a_manual_installation_that_fails_waits_too(tmp_path, asked, failure):
+    w = World(tmp_path, offer(manual=asked == "page"))
+    if asked == "button":
+        w.c.request_install()
+    tries = FAILURES[failure](w)
+    for _ in range(3):
+        await w.c.step()
+        w.now += 120
+    assert tries() == 1 and len(w.http.reports) == 1 and w.http.reports[0]["result"] == "refused"
+    w.now += RETRY_DELAYS_S[0]
+    await w.c.step()
+    assert tries() == 2
+
+
+async def test_a_manual_installation_refused_by_the_detached_helper_waits_too(tmp_path):
+    w = World(tmp_path)
+    w.c.request_install()
+    await w.c.step()
+    w.result("refused", step="check", error="dpkg is in use")
+    for _ in range(3):
+        await w.c.step()
+        w.now += 120
+    assert len(w.installs()) == 1 and w.http.statuses[-1]["install_requested"] is True
+
+
+@pytest.mark.parametrize("how", ["button", "page"])
+async def test_a_new_press_ends_the_pause_once(tmp_path, how):
+    w = World(tmp_path)
+    w.http.download_error = OSError("cut")
+    await w.c.step()
+    await w.c.step()
+    assert len(w.http.downloads) == 1
+    if how == "button":
+        w.c.request_install()
+    else:
+        w.http.offer = offer(manual=True)
+    await w.c.step()
+    await w.c.step()
+    assert len(w.http.downloads) == 2
+
+
+async def test_a_press_during_a_step_that_fails_still_counts(tmp_path):
+    w = World(tmp_path)
+
+    async def download(*a, **kw):
+        w.http.downloads.append(a)
+        if len(w.http.downloads) == 1:
+            w.c.request_install()
+        raise OSError("cut")
+
+    w.http.download = download
+    await w.c.step()
+    await w.c.step()
+    await w.c.step()
+    assert len(w.http.downloads) == 2
+
+
+async def test_the_press_is_told_until_an_installation_starts(tmp_path):
+    w = World(tmp_path, none_offer("daily_limit", SET))
+    w.c.request_install()
+    await w.c.step()
+    await w.c.step()
+    assert [s.get("install_requested") for s in w.http.statuses] == [True, True]
+    w.http.offer = offer()  # the VM answers it
+    await w.c.step()
+    assert w.installs()
+    w.result("installed")
+    w.http.offer = none_offer()
+    await w.c.step()
+    assert "install_requested" not in w.http.statuses[-1]
+
+
+@pytest.mark.parametrize("verb", ["prepare", "install"])
+async def test_a_helper_that_cannot_run_is_told_and_keeps_the_download(tmp_path, verb):
+    w = World(tmp_path, offer(manual=True))
+    raise_at(w, verb)
+    await w.c.step()
+    r = w.http.reports[-1]
+    assert (r["result"], r["set"]) == ("refused", SET) and w.ota.other_busy() is False
+    if verb == "prepare":
+        assert (r["stage"], r["error"]) == ("prepare", "OSError")
+        assert (tmp_path / "downloads" / f"{SHA}.deb").exists()
+        w.helper.during.clear()
+        w.now += RETRY_DELAYS_S[0]
+        await w.c.step()
+        assert w.installs() and len(w.http.downloads) == 1
+
+
+async def test_a_card_too_full_for_the_plan_keeps_the_download(tmp_path, monkeypatch):
+    w = World(tmp_path, offer(manual=True))
+    real = ota._write_json
+
+    def write(path, data, mode=0o644):
+        if path.endswith("plan.json"):
+            raise OSError(28, "no space left")
+        real(path, data, mode)
+
+    monkeypatch.setattr(system_ota.ota, "_write_json", write)
+    await w.c.step()
+    assert w.http.reports[-1]["stage"] == "prepare" and (tmp_path / "downloads" / f"{SHA}.deb").exists()
+
+
+@pytest.mark.parametrize("args", [["prepare"], ["install", SET], ["go-back"]])
+async def test_the_real_helper_with_the_lock_taken_is_only_pending(tmp_path, args):
+    """The words of friday-system-apply itself, not a copy of them."""
+    root = tmp_path / "helper-root"
+    (root / "run").mkdir(parents=True)
+    if args == ["prepare"]:
+        (tmp_path / "plan.json").write_text(json.dumps(offer(notes=[])))
+        args = ["prepare", str(tmp_path / "plan.json"), str(tmp_path)]
+    env = {**os.environ, "FRIDAY_OTA_ROOT": str(root), "PYTHONPATH": str(ROOT / "agents" / "common")}
+    env.pop("FRIDAY_SYSTEM_DETACHED", None)
+    with open(root / "run/friday-update.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        done = subprocess.run([sys.executable, str(ROOT / "agents/satellite/friday-system-apply"), *args],
+                              env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 2
+    refusal = ota._refusal(done.stdout + done.stderr, "none", done.returncode)
+    assert (refusal.stage, refusal.error) == ("lock", "another update is running")
+
+
+async def test_the_ring_is_updating_before_the_last_safe_look(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    seen = []
+    real = w.program.status
+
+    async def status(music=False):
+        seen.append(("status", None))
+        return await real(music)
+
+    async def command(body):
+        seen.append(("ring", body.get("state")))
+        return {"ok": True}
+
+    async def changed():
+        seen.append(("changed", None))
+
+    w.program.status, w.program.command, w.c._on_change = status, command, changed
+    w.helper.during["install"] = lambda: seen.append(("helper", None))
+    await w.c.step()
+    start = seen[:seen.index(("helper", None))]
+    assert start[-2:] == [("ring", "updating"), ("status", None)]
+    assert ("changed", None) in start[:-2]
+
+
+async def test_a_conversation_at_the_last_look_takes_the_ring_back(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+
+    async def command(body):
+        w.program.commands.append(body)
+        if body.get("state") == "updating":
+            w.program.st["estado"] = "conversa"  # the wake word came just before
+        return {"ok": True}
+
+    w.program.command = command
+    await w.c.step()
+    assert not w.installs()
+    assert w.program.commands[-1] == {"acao": "ring", "state": "off"}
+    assert w.c.entity_state()["system"]["in_progress"] is False
+
+
+async def test_a_refused_start_takes_the_ring_back(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    w.helper.rc["install"] = LOCK
+    w.helper.during["install"] = lambda: w.program.st.update(estado="alarme")
+    await w.c.step()
+    assert w.program.commands[-1] == {"acao": "ring", "state": "off"}
+
+
+async def test_the_entity_is_unavailable_until_the_vm_answered(tmp_path):
+    w = World(tmp_path, none_offer())
+    w.http.down = True
+    await w.c.step()
+    assert w.c.descriptors()[0]["available"] is False
+    w.http.down = False
+    await w.c.step()
+    assert w.c.descriptors()[0]["available"] is True
+    assert w.client().descriptors()[0]["available"] is True  # the agent restarted
+    (tmp_path / "helper").unlink()
+    assert w.c.descriptors()[0]["available"] is False
+
+
+@pytest.mark.parametrize("answer", [none_offer(), none_offer("auto_off", SET),
+                                    {**none_offer("owner"), "action": "go_back", "set": SET, "kind": "set"}])
+async def test_an_answer_without_that_installation_removes_the_download(tmp_path, answer):
+    w = World(tmp_path, offer(manual=True))
+    raise_at(w, "prepare")
+    await w.c.step()
+    assert (tmp_path / "downloads").exists()
+    w.http.offer = none_offer("send_packages")  # the VM has not looked: the files stay
+    await w.c.step()
+    assert (tmp_path / "downloads").exists()
+    w.http.offer = answer
+    await w.c.step()
+    assert not (tmp_path / "downloads").exists()
+
+
+async def test_files_are_hashed_off_the_event_loop(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    threads = []
+    real = system_ota._sha256_of
+    monkeypatch.setattr(system_ota, "_sha256_of",
+                        lambda path: threads.append(threading.current_thread()) or real(path))
+    await w.c.step()
+    assert threads and threading.main_thread() not in threads
+
+
+@pytest.mark.parametrize("folder", ["usr/local/bin", "usr/local/sbin", "opt"])
+async def test_a_new_file_of_ours_changes_the_list(tmp_path, folder):
+    w = World(tmp_path, none_offer())
+    os.utime(w.root / folder, (1, 1))
+    await w.c.step()
+    (w.root / folder / "new-tool").write_text("")
+    await w.c.step()
+    assert len(w.http.uploads) == 2 and w.http.uploads[-1].files == ["new-tool"]
+
+
+async def test_an_agent_restarted_in_the_middle_of_a_download_starts_it_again(tmp_path):
+    w = World(tmp_path)
+    (tmp_path / "downloads").mkdir()
+    (tmp_path / "downloads" / f"{SHA}.deb.part").write_bytes(DEB[:3])
+    await w.c.step()
+    assert len(w.http.downloads) == 1 and w.helper.verbs() == ["prepare"]
+    assert not (tmp_path / "downloads").exists() and not w.http.reports
