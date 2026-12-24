@@ -47,6 +47,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         self._required, self._busy, self._clock = required_for, ota_busy, clock
         self._fetch, self._page, self._wake = fetch, page, wake
         self._work, self._sending = threading.Lock(), threading.Lock()
+        self._planning = threading.Lock()        # one plan at a time: the other request thread stays free
         self._plans: dict[tuple, pk.Plan] = {}   # apt is slow and a satellite asks every few minutes
         self._packages: dict[str, dict[str, str]] = {}   # what each satellite has, from its last list
         for d in store.data["devices"].values():
@@ -221,6 +222,8 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             return "ota"
         if self._work.locked():     # a look has apt for minutes: the satellite asks again, it does not wait
             return "changed"
+        if not self._planning.acquire(blocking=False):     # the same for the plan of another request
+            return "changed"
         try:
             snap = self._snapshot(sat_id)
             if kind == "bootstrap":
@@ -229,6 +232,8 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         except (pk.AptError, OSError, ValueError) as err:
             LOG.warning("System OTA: no plan for %s: %s", sat_id, type(err).__name__)
             return "plan_failed"
+        finally:
+            self._planning.release()
 
     def package_file(self, sat_id: str, sha256: str) -> str | None:
         """Only the files of what is offered to this satellite."""

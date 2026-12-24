@@ -193,6 +193,47 @@ def test_while_a_look_holds_apt_a_status_does_not_wait_for_it(world):
     assert sat.status()["action"] == "install"
 
 
+def test_one_plan_at_a_time_and_nobody_waits_for_it(world):
+    """A plan has apt for minutes and the requests have two threads: the other one must stay free."""
+    sat, other = world.sat(ALPHA), world.sat(OTHER)
+    world.newer(tool="2.0")
+    world.close()
+    real, started, release = world.apt.plan, threading.Event(), threading.Event()
+
+    def slow(*args):
+        started.set()
+        release.wait(10)
+        return real(*args)
+    world.apt.plan = slow
+    first, second = [], []
+    planning = threading.Thread(target=lambda: first.append(sat.status()))
+    planning.start()
+    try:
+        assert started.wait(5)
+        asking = threading.Thread(target=lambda: second.append(other.status()))
+        asking.start()
+        asking.join(3)
+        assert second and second[0]["action"] == "none" and second[0]["reason"] == "changed"
+    finally:
+        release.set()
+        planning.join(5)
+    assert first[0]["action"] == "install" and other.status()["action"] == "install"
+
+
+def test_a_plan_that_failed_does_not_stop_the_next_one(world):
+    sat = world.sat(ALPHA)
+    world.newer(tool="2.0")
+    world.close()
+    real = world.apt.plan
+
+    def broken(*args):
+        raise pk.AptError("apt-get failed")
+    world.apt.plan = broken
+    assert sat.status()["reason"] == "plan_failed"
+    world.apt.plan = real
+    assert sat.status()["action"] == "install"
+
+
 # ---- page routes
 
 async def test_the_page_routes_need_the_agent_token(world, aiohttp_client):
@@ -388,6 +429,64 @@ async def test_a_look_that_was_skipped_comes_again_and_stays_full(world, monkeyp
         assert looks[1:] == [True] * (len(looks) - 1) and len(looks) <= 5     # and it ends when one runs
     finally:
         task.cancel()
+
+
+def no_answer(*args):
+    raise pk.AptError("no source could be read")
+
+
+@pytest.mark.parametrize("step", ["refresh", "candidates"])
+async def test_two_looks_that_can_read_no_satellite_show_error(world, monkeypatch, step):
+    world.sat(ALPHA), world.sat(OTHER)
+    svc = service(world)
+    with monkeypatch.context() as broken:
+        broken.setattr(world.apt, step, no_answer)
+        world.ota.look()
+        assert svc.status_value() != "error"     # one bad look
+        world.ota.look()
+        assert svc.status_value() == "error"
+    world.ota.look()
+    assert svc.status_value() != "error"
+    with monkeypatch.context() as broken:
+        broken.setattr(world.apt, step, no_answer)
+        world.ota.look()
+        assert svc.status_value() != "error"     # the count starts again
+
+
+async def test_a_look_that_asks_apt_nothing_does_not_clear_the_error(world, monkeypatch):
+    world.sat(ALPHA)
+    svc = service(world)
+    with monkeypatch.context() as broken:
+        broken.setattr(world.apt, "candidates", no_answer)
+        world.ota.look()
+        world.ota.look()
+    monkeypatch.setattr(world.ota, "_judging", lambda: {"x"})     # a way back is being judged: no set can close
+    world.ota.look()
+    assert svc.status_value() == "error"
+
+
+async def test_one_satellite_that_can_be_read_is_no_error(world):
+    world.sat(ALPHA)
+    world.sat(OTHER, installed={"tool": "1.0", "odd": "1.0"})
+    world.apt.broken = {"odd"}
+    svc = service(world)
+    world.ota.look()
+    world.ota.look()
+    assert svc.status_value() != "error"
+
+
+async def test_no_satellite_known_is_no_error(world, monkeypatch):
+    monkeypatch.setattr(world.apt, "refresh", no_answer)
+    svc = service(world)
+    world.ota.look()
+    world.ota.look()
+    assert svc.status_value() == "current"
+
+
+def test_a_look_says_when_it_was_skipped(world):
+    assert world.ota.look() is True
+    world.busy.add(None)
+    assert world.ota.look(True) is False
 
 
 # ---- building the orchestrator

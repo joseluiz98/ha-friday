@@ -43,13 +43,24 @@ def _note(errors: dict[str, str], line: str) -> None:
 
 
 class SystemOtaLook:
-    def look(self, full: bool = False) -> None:
+    _blind_looks = 0             # looks in a row that could read no satellite
+    _asked = _answered = False   # in this look: apt was asked for candidates, and gave them for a satellite
+
+    @property
+    def blind(self) -> bool:
+        """apt works for no satellite, so no set can close: the sensor must not say that all is current."""
+        return self._blind_looks >= 2      # one bad look can be the network
+
+    def look(self, full: bool = False) -> bool:
         """Reads the sources of the satellites and closes a set when something changed. Slow; one at a time, and not
-        while an OTA installation or an image build runs. `full` also reads the Debian release again now."""
+        while an OTA installation or an image build runs. `full` also reads the Debian release again now.
+        False: skipped for one of those, so ask again soon."""
         with self._work:
-            if not self._busy(None):
+            skipped = self._busy(None)
+            if not skipped:
                 self._look(full)
         self.watch()
+        return not skipped
 
     def _look(self, full: bool) -> None:
         with self.store.lock:
@@ -60,9 +71,14 @@ class SystemOtaLook:
                 snaps[sat_id], errors[sat_id] = self._snapshot(sat_id), {}
             except (OSError, ValueError) as err:
                 LOG.warning("System OTA: package list of %s unreadable: %s", sat_id, type(err).__name__)
+        self._asked = self._answered = False
         readable = self._refresh(snaps, errors)
         self._debian(snaps, full)
         self._close(readable, seen, errors)
+        if self._answered:
+            self._blind_looks = 0
+        elif seen and (self._asked or not readable):     # a look that asked apt nothing says neither
+            self._blind_looks += 1
         with self.store.lock:
             now, known = self._clock(), self.store.data["source_errors"]
             for sat_id, lines in errors.items():
@@ -95,6 +111,7 @@ class SystemOtaLook:
         version of a suspect is another matter). A satellite that fails is noted and left out."""
         out = {}
         for sat_id, snap in snaps.items():
+            self._asked = True
             required, left_out = list(self._required(devices[sat_id]["board"])), set(waits)
             try:
                 while True:
@@ -109,6 +126,7 @@ class SystemOtaLook:
                 _note(errors[sat_id], f"apt: {err}")
                 continue
             out[sat_id] = found
+            self._answered = True
         return out
 
     # ---- closing a set

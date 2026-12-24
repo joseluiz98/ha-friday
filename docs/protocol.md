@@ -298,5 +298,5 @@ The bearer is the agent token.
   `cannot_go_back`, `installing`. `400` only for a request that is not one of these: `unknown_action`, `bad_request`.
 
 The server agent also has the sensor `system_ota_status` (the worst state of all satellites: `error`, `held`,
-`no_alpha`, `waiting`, `in_proof`, `current`; `error` too when the System OTA itself fails). The button
-`Check for updates` also reads the package sources again.
+`no_alpha`, `waiting`, `in_proof`, `current`; `error` too when the System OTA itself fails, or when two looks in a
+row can read the sources of no satellite). The button `Check for updates` also reads the package sources again.

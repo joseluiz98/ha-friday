@@ -104,7 +104,7 @@ class Service:
         self.kick.kick(full)
 
     def status_value(self) -> str:
-        if self.system is None or self._failed or self.system.store.damaged:
+        if self.system is None or self._failed or self.system.store.damaged or self.system.blind:
             return "error"
         try:
             return self.system.overall()
