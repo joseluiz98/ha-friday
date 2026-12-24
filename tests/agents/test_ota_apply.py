@@ -1,5 +1,6 @@
 """Satellite root helper friday-ota-apply and migration 0001 (plan 2026-11-10 Task 13), run as real processes in a
 fake root (FRIDAY_OTA_ROOT) with fake systemctl/systemd-run/visudo/chown (FRIDAY_OTA_FAKE_BIN)."""
+import errno
 import http.server
 import importlib.machinery
 import importlib.util
@@ -556,3 +557,61 @@ def test_a_rollback_cut_after_the_switch_still_reports_rolled_back(env, monkeypa
     assert (env["root"] / "usr/local/sbin/friday-ota-apply").read_text() == "new-helper"
     assert helper(env, "recover", detached=True).returncode == 0
     _finished(env)
+
+
+def test_a_full_card_during_the_system_install_restores_the_files(env, monkeypatch):
+    root = env["root"]
+    installed_current(env)
+    (root / "etc/systemd/system").mkdir(parents=True)
+    (root / "etc/systemd/system/friday-satelite.service").write_text("old")
+    staged(env, "v0.2.0", system={"friday-satelite.service": "new", "zeta.service": "new"})
+    module = _module(env, monkeypatch)
+    real, installed = module.shutil.copyfile, []
+
+    def card_fills_up(src, dest, **kw):
+        if str(dest).endswith(".service.new"):  # not the snapshot, which uses copyfile too
+            installed.append(dest)
+            if len(installed) == 2:
+                Path(dest).write_text("")
+                raise OSError(errno.ENOSPC, "no space")
+        return real(src, dest, **kw)
+
+    monkeypatch.setattr(module.shutil, "copyfile", card_fills_up)
+    assert module.activate("v0.2.0", detached=True) == 2
+    assert (state(env)["state"], state(env)["stage"]) == ("failed", "activate")
+    assert (root / "etc/systemd/system/friday-satelite.service").read_text() == "old"
+    assert not (root / "etc/systemd/system/zeta.service").exists()
+    assert not (root / "etc/systemd/system/zeta.service.new").exists()
+    assert current(env) == "releases/v0.1.0"
+
+
+def test_a_failed_migration_takes_back_what_an_earlier_one_wrote(env):
+    root = env["root"]
+    installed_current(env)
+    mig = {"0001_audio.sh": 'mkdir -p "$FRIDAY_OTA_ROOT/usr/local/sbin" && '
+                            'echo x > "$FRIDAY_OTA_ROOT/usr/local/sbin/friday-audio-select"',
+           "0002_bad.sh": "exit 3"}
+    staged(env, "v0.2.0", migrations=mig)
+    assert helper(env, "activate", "v0.2.0", detached=True).returncode == 2
+    assert (state(env)["state"], state(env)["stage"]) == ("failed", "migrations")
+    assert not (root / "usr/local/sbin/friday-audio-select").exists()
+
+
+def test_a_failure_after_the_switch_goes_back(env, monkeypatch):
+    root = env["root"]
+    installed_current(env)
+    staged(env, "v0.2.0")
+    module = _module(env, monkeypatch)
+    calls = []
+    real = module._restart
+
+    def first_fails():
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("no systemctl")
+        real()
+
+    monkeypatch.setattr(module, "_restart", first_fails)
+    assert module.activate("v0.2.0", detached=True) == 2
+    assert state(env)["state"] == "rolled_back" and current(env) == "releases/v0.1.0"
+    assert not (root / "etc/systemd/system/friday-satelite.service").exists()

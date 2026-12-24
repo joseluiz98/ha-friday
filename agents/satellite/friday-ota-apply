@@ -21,6 +21,7 @@ state = activating | installed | rolled_back | failed. Exit codes: 0 ok, 2 refus
 FRIDAY_OTA_ROOT / FRIDAY_OTA_FAKE_BIN / FRIDAY_OTA_STATUS_URL / FRIDAY_OTA_HEALTH_TIMEOUT / FRIDAY_OTA_AGENT_STABLE_S
 exist for tests only: sudo's env_reset drops them in production.
 """
+import contextlib
 import glob
 import json
 import os
@@ -287,8 +288,17 @@ def _snapshot(tag, dests):
 
 def _copy_back(src, dest):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    shutil.copy2(src, dest + ".new")
-    os.replace(dest + ".new", dest)
+    try:
+        shutil.copy2(src, dest + ".new")
+        os.replace(dest + ".new", dest)
+    except OSError:
+        _remove_partial(dest + ".new")
+        raise
+
+
+def _remove_partial(path):
+    with contextlib.suppress(OSError):
+        os.remove(path)
 
 
 def _restore(tag):
@@ -301,15 +311,18 @@ def _restore(tag):
     except (OSError, ValueError):
         return False
     root = R or "/"
+    for rel in snap.get("created", []):  # first: frees room on a full card
+        dest = os.path.join(root, rel)
+        if os.path.lexists(dest):
+            os.remove(dest)
     for rel in snap.get("saved", []):
         src, dest = os.path.join(base, "files", rel), os.path.join(root, rel)
         if not os.path.isfile(src) or rel == _rel(HELPER):
             continue
-        _copy_back(src, dest)
-    for rel in snap.get("created", []):
-        dest = os.path.join(root, rel)
-        if os.path.lexists(dest):
-            os.remove(dest)
+        try:  # one file that cannot be written never keeps the others from coming back
+            _copy_back(src, dest)
+        except OSError:
+            say(f"not restored: {rel}")
     run(["systemctl", "daemon-reload"])
     if not R:
         try:
@@ -337,9 +350,13 @@ def _install_system(release):
             raise Refused("system", "sudoers does not parse")
     for src, dest, mode in plan:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copyfile(src, dest + ".new")
-        os.chmod(dest + ".new", mode)
-        os.replace(dest + ".new", dest)
+        try:
+            shutil.copyfile(src, dest + ".new")
+            os.chmod(dest + ".new", mode)
+            os.replace(dest + ".new", dest)
+        except OSError:
+            _remove_partial(dest + ".new")
+            raise
     sons = os.path.join(release, "program", "sons")  # sounds are data: merged, never deleted
     if os.path.isdir(sons):
         for root, _d, files in os.walk(sons):
@@ -452,11 +469,9 @@ def activate(tag, detached=False):
         _switch(tag)
         _restart()
     except Refused as e:
-        write_state(tag=tag, previous=previous, state="failed", stage=e.stage, error=e.error)
-        return 2
+        return _undo(tag, previous, e.stage, e.error)
     except Exception as e:  # noqa: BLE001 - recorded, never silent
-        write_state(tag=tag, previous=previous, state="failed", stage="activate", error=type(e).__name__)
-        return 2
+        return _undo(tag, previous, "activate", type(e).__name__)
     try:
         ok, why = _healthy()
     except Exception as e:  # noqa: BLE001 - anything unexpected after the switch means: go back
@@ -466,6 +481,19 @@ def activate(tag, detached=False):
         prune()
         return 0
     return _back(tag, previous, "health", why)
+
+
+def _undo(tag, previous, stage, error):
+    """A failed activation: the files come back before the state says `failed` (a full card may refuse the state)."""
+    if current_tag() == tag:  # failed after the switch
+        return _back(tag, previous, stage, error)
+    try:
+        _restore(tag)
+    except Exception:  # noqa: BLE001 - recorded below either way
+        pass
+    write_state(tag=tag, previous=previous, state="failed", stage=stage, error=error)
+    _restore_helper(tag)
+    return 2
 
 
 def _back(tag, previous, stage, why):
