@@ -103,6 +103,15 @@ The process is active in v0.5.0 (owner, 15/12).
      the result tonight. An older result is tried again in 30 min, so a night pass that ends after 06:15 still applies the same morning.
    - The morning step has no new voice. Its safety is the night brake (step 6).
 
+Result of a voice learning:
+
+- The test of a word uses the patience of that word, as the detector does.
+- The spoken result gives a short reason. The journal of the satellite keeps the detail.
+- If the Pi cannot save the result, all files go back: verifier, recordings, enrolment and settings.
+- The result names each enrolled person who did not teach an approved word. F.R.I.D.A.Y. can stop hearing that person on that word.
+- For the first verifier of a word, if there is no name to give, the result says that other users must teach their voice too.
+- A restart during a voice learning deletes the recording. After the start, the person receives the "not learned" result.
+
 Conditions:
 
 - The VM needs **34 h of ambient or more**. With less, the threshold does not change.
@@ -297,6 +306,7 @@ Limit: a TV voice can pass as the caller. A release also needs the direction rul
   It does not make the window smaller. A window nearer to the enrolment can still teach the profile.
 - Only people with guided enrolment grow. A learned voice does not grow (4.2).
 - After the ECAPA migration, growth starts at zero. Growth of the old rule is not used.
+- A new voice learning starts the growth again only for the person who recorded again.
 
 Why: the old rule (running mean) moved the profile to the room sound. Then the TV matched more.
 
@@ -334,11 +344,13 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
    The gate threshold of the enrolled profiles (0.25) and the conversation anchor (0.25) do not change.
    Reason (far-field test, 17/12): at 0.40 a learned voice accepts its own speaker 89–99 % (also with TV at 5 dB SNR).
    It accepts 11 % of other speakers and 1.6 % of TV windows. At 0.25: 83 % of other speakers and 26 % of TV windows.
-7. When a person does the guided enrolment, a matching learned voice (cosine ≥ gate threshold + 0.1) joins that person.
+7. When a person does the guided enrolment, a matching learned voice joins that person.
+   The limit is the gate threshold + 0.1, and 0.35 at most.
    The VM deletes the learned profile and the windows that match the person at 0.35 or more.
 8. A learned voice with no match for 30 days is deleted. Windows older than 30 days are deleted. The system keeps no audio.
 9. Command to list or delete: `python -m friday_server_agent.speaker_gate learned-voices list <sat>` and
    `... learned-voices forget <sat> voz_N`.
+   `forget` deletes the voice and its windows. New conversations can teach the voice again.
 
 **TV.** There is no TV guard other than the rules of step 1 and step 2 (owner, 17/12). Evidence (MK2, 21/11–15/12):
 
