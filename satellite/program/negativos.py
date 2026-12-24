@@ -78,12 +78,11 @@ def escolher(ambiente=AMBIENTE, baseline=BASELINE, acervo=f"{RAIZ}/_negativos") 
 
 
 def veredito(neg) -> str | None:
-    """None quando há negativos suficientes; senão o motivo (vai por voz e por Telegram, então diz o que fazer)."""
+    """None quando há negativos suficientes; senão o motivo (vai por voz e por Telegram: palavras simples, curto, e diz
+    o que fazer). Os números vão no resumo `negativos`, que o diário registra."""
     if neg["total_s"] >= MIN_NEGATIVOS_S:
         return None
-    return (f"faltam negativos para provar o verificador: há {round(neg['total_s'] / 60, 1)} min de som sem a palavra "
-            f"e preciso de pelo menos {MIN_NEGATIVOS_S // 60}. O satélite grava o ambiente sozinho e o servidor "
-            "empresta o de outros satélites; tente de novo quando algum dos dois existir")
+    return "ainda ouvi pouco som deste cômodo sem a palavra; tente de novo amanhã"
 
 
 def carregar_rotulos(caminho=f"{RAIZ}/rotulos.json") -> dict:

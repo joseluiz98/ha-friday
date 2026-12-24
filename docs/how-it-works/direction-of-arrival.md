@@ -5,7 +5,8 @@ direction, beam lock, release, room floor during a lock, listen direction, two-b
 The room report also has direction data.
 
 Status: after v0.5.1. The new code of §1, §2, §3, §5 and §8 is in branch `docs/doa-word-window`. It is not in a release.
-Last change: 22/12/2026.
+The changes of 24/12 are in branch `fix/desk-check-findings`.
+Last change: 24/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.
 Code: `satellite/program/doa.py`, `satellite/program/friday_satelite.py`, `satellite/program/xvf_link.py`,
 `satellite/program/feixe_escuta.py`, `satellite/program/room_floor.py`.
@@ -96,6 +97,9 @@ Measured on the MK2. These are not controlled tests, so they do not show the cau
 - A lock puts channel 1 on the fixed beam. That beam is about 10 dB lower, so the measured floor falls.
 - The rule applies during a lock and for 30 s after it. The room floor is then the higher of two values:
   the floor before the lock and the floor now.
+  The floor before the lock comes only from the last 30 s of sound with no lock.
+  A release that failed counts as a lock until the satellite writes the board again.
+- A mute takes its time in the 30 s window. After a mute of 30 s there is no floor for 8 s, and the room is not quiet.
 - If one of the two values is missing, there is no floor in that time. The room is then not quiet.
 - The room floor controls the quiet-room gain and the whisper rule on the satellite.
   The VM uses it for the "quiet room" of the turn ([voice document, Names](voice-turns-and-identity.md#names)).
@@ -119,7 +123,10 @@ Limits:
 
 - θL comes from the wake directions of the last 7 days. It uses the wake direction of §1.
 - At idle the focused beams show θL, not the caller. Only the free beam is evidence of the caller at the wake word.
-- When θL moves, the satellite sends the event `listen_beam_moved`. This is the notice "listen direction moved".
+- The satellite compares θL with the direction last told to the owner. A difference of more than 20° sends the event
+  `listen_beam_moved`. This is the notice "listen direction moved". Slow changes count too.
+- The third pause of the second beam in one hour gives a notice. The notice says why: the satellite could not keep up
+  with the sound, it took too long to process the sound, or the process stopped.
 - MK2 measured (07/12 to 17/12): locked callers were a median of 39° from θL. 56% were more than 30° from θL. θL moved from 185° to 155° in one week.
 - θL is not a lock target. A lock on θL when there are too few readings was tested and taken out of v0.5.0 (owner, 17/12). See §9, item 1.
 

@@ -479,7 +479,7 @@ async def test_enroll_loop_notices_only_on_people_change(env):
         return [(i["kind"], i["data"]) for i in items]
 
     await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
-    assert take() == [("profiles_changed", {"people": ["ana"]})]
+    assert take() == [("profiles_changed", {"people": ["ana"], "device": SAT})]  # no room, no name: the id
     await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
     assert take() == []  # nothing changed on disk
     _wav(root / SAT / "vozes" / "ana" / "atual" / "b.wav", 1)  # same people, new file: re-enrolled, no notice
@@ -487,7 +487,7 @@ async def test_enroll_loop_notices_only_on_people_change(env):
     assert take() == []
     _wav(root / SAT / "vozes" / "bia" / "atual" / "c.wav", 2)
     await sg.enroll_pass(gate, outbox, [SAT], str(root), state, today="2026-12-05")
-    assert take() == [("profiles_changed", {"people": ["ana", "bia"]})]
+    assert take() == [("profiles_changed", {"people": ["ana", "bia"], "device": SAT})]
 
 
 async def test_enroll_pass_skips_satellite_without_root_and_without_model(env):
@@ -507,7 +507,8 @@ async def test_restart_keeps_online_refinement(env, tmp_path):
     (env / "m.onnx").write_bytes(b"x")
     root = env / "voices"
     _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
-    _profile(env, "ana", [1.0, 0.0], online={"sum": [0.0, 5.0], "w": 5.0, "n": 5})
+    # a stored vector of another recording, so that the first run is visible: it enrolls and starts the growth again
+    _profile(env, "ana", [0.0, 1.0], online={"sum": [0.0, 5.0], "w": 5.0, "n": 5})
     stamp_file = tmp_path / "enroll_state.json"
     outbox = Outbox(str(tmp_path / "notices.json"), clock=lambda: NOW)
     gate = sg.SpeakerGate(_fake)
@@ -1173,3 +1174,34 @@ async def test_score_route_sends_the_identity(env):
     async with await _client(env) as c:
         data = await (await c.post("/v1/speaker_gate/score", json=_body(pcm=_pcm(2, 3.0)))).json()
     assert data["person"] == "ana_2" and data["identity"] == "ana"
+
+
+def test_enroll_keeps_growth_of_a_person_who_did_not_record_again(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    gate = sg.SpeakerGate(_fake)
+    gate.enroll(SAT, str(root))
+    path = env / "enroll" / SAT / "ana.json"
+    data = json.loads(path.read_text())
+    data["online"] = {"sum": [0.0, 5.0], "w": 5.0, "n": 5}
+    path.write_text(json.dumps(data))
+    _wav(root / SAT / "vozes" / "bia" / "atual" / "b.wav", 2)
+    gate.enroll(SAT, str(root))
+    assert json.loads(path.read_text())["online"] == {"sum": [0.0, 5.0], "w": 5.0, "n": 5}
+    assert json.loads((env / "enroll" / SAT / "bia.json").read_text())["online"]["n"] == 0
+
+
+def test_enroll_starts_growth_again_for_a_new_recording(env):
+    (env / "m.onnx").write_bytes(b"x")
+    root = env / "voices"
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 1)
+    gate = sg.SpeakerGate(_fake)
+    gate.enroll(SAT, str(root))
+    path = env / "enroll" / SAT / "ana.json"
+    data = json.loads(path.read_text())
+    data["online"] = {"sum": [0.0, 5.0], "w": 5.0, "n": 5}
+    path.write_text(json.dumps(data))
+    _wav(root / SAT / "vozes" / "ana" / "atual" / "a.wav", 2)
+    gate.enroll(SAT, str(root))
+    assert json.loads(path.read_text())["online"] == {"mean": None, "n": 0}

@@ -62,15 +62,15 @@ class MusicDucker:
 
     def shutdown(self):
         """Saída limpa do programa (18/12, dono): a música volta a 100% em vez de ficar no nível abaixado até o próximo
-        boot. Uma tentativa só, sem insistir: a falha vai ao log uma vez e nunca impede a saída. Ducking desligado
-        (<= 0): a música não é tocada. Depois disto a thread do ducking não escreve mais."""
+        boot. Uma tentativa só, sem insistir: a falha vai ao log uma vez e nunca impede a saída. Música não abaixada
+        por nós (ducking desligado desde antes): não é tocada. Depois disto a thread do ducking não escreve mais."""
         acquired = self._lock.acquire(timeout=2.0)  # um amixer preso na thread do ducking não trava a saída
         try:
             if self._closed:
                 return
             self._closed = True
-            if self.duck_percent <= 0 or self._last_written in (None, 100):
-                return  # desligado, ou a música já está em 100%
+            if self._last_written in (None, 100):
+                return  # nunca abaixada (ou já em 100%); desligado com ela ainda baixa: restaura
             try:
                 self._write(100)
                 self._last_written = 100
@@ -123,7 +123,7 @@ class MusicDucker:
             self._last_active = now
             self._set_target(min(self.duck_percent, 100), now)
         else:
-            if now - self._last_active >= self.restore_s:  # conta do último instante ativo
+            if self.duck_percent <= 0 or now - self._last_active >= self.restore_s:  # conta do último instante ativo
                 self._set_target(100, now)
         if self._level == self._target:
             self._emit(int(round(self._level)), now)  # no-op, salvo se a última escrita falhou: aí tenta de novo

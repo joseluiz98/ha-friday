@@ -1,7 +1,7 @@
 """Ligação do programa (friday_satelite.py) com hardware e rede simulados — spec 2026-10-12.
 cd /homeassistant/tools/satelite/programa && python3 -m unittest test_satelite_ligacao -v"""
 import shutil
-import array, asyncio, json, os, sys, tempfile, time, types, unittest
+import array, asyncio, contextlib, io, json, os, sys, tempfile, time, types, unittest
 from unittest import mock
 
 # Módulos que só existem na Pi (ou que mexem em hardware) viram simulados SÓ durante o import do programa; depois
@@ -111,7 +111,8 @@ class Base(unittest.IsolatedAsyncioTestCase):
         self.p = mock.patch.multiple(fs, CFG=os.path.join(self.d, "config.json"), ID=os.path.join(self.d, "id"),
                                      TIMERS=os.path.join(self.d, "estado", "timers.json"), SONS=self.d,
                                      ANUNCIOS=os.path.join(self.d, "anuncios"), TIMER_VOZ=os.path.join(self.d, "timer_voz"),
-                                     TIMER_GENERICO=os.path.join(self.d, "timer_generico.wav"))
+                                     TIMER_GENERICO=os.path.join(self.d, "timer_generico.wav"),
+                                     PASTA_PLAYER_ANUNCIOS=os.path.join(self.d, "announce-player"))
         self.p.start()
         self.p_placa = mock.patch.object(fs.placa, "ler_placa", return_value="jabra")  # never the host's audio_board
         self.p_placa.start()
@@ -181,6 +182,229 @@ class TestDucking(Base):
         self.assertEqual(F.music[-1], 5)
 
 
+class TestSaveFailureKeepsThePreviousFiles(unittest.IsolatedAsyncioTestCase):
+    """Desk-check B4: a failure to save leaves the verifier, the recordings and the enrolment as they were."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        self.d = t.name
+        self.vozes = fs.cadastro.Vozes(os.path.join(self.d, "vozes"))
+        pasta = self.vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 1))
+        self._gravacao(pasta, b"antiga")
+        self.vozes.aprovar("bia", "Bia", pasta, {"aceitas": 9}, fs.datetime.datetime(2026, 12, 1),
+                           {"friday": {"aceitas": 9}})
+        self.ficha = self._ler("vozes", "bia", "cadastro.json")
+        self.verificador = os.path.join(self.d, "friday_verificador.pkl")
+        self.corpos = []
+
+    def _gravacao(self, pasta, conteudo):
+        os.makedirs(pasta)
+        for nome, dados in (("sessao.wav", conteudo), ("marcas.json", b"[]")):
+            with open(os.path.join(pasta, nome), "wb") as f:
+                f.write(dados)
+
+    def _ler(self, *partes):
+        with open(os.path.join(self.d, *partes), "rb") as f:
+            return f.read()
+
+    async def _fim(self):
+        pasta = self.vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 2))
+        self._gravacao(pasta, b"nova")
+        tmp = os.path.join(self.d, ".verificador-friday-x.pkl")
+        with open(tmp, "w") as f:
+            f.write("novo")
+
+        async def avisar(corpo):
+            self.corpos.append(corpo)
+
+        s = types.SimpleNamespace(vozes=self.vozes, cfg={}, _avisar_bot=avisar,
+                                  emissor=types.SimpleNamespace(emitir=lambda *a: None),
+                                  ao_mudar_config=lambda *a, **k: None)
+        resultado = [{"palavra": "friday", "aprovado": True, "modelo_tmp": tmp, "numeros": {}, "limiar_palavra": 0.5}]
+        with mock.patch.object(fs.pw, "verificador_de", lambda palavra: self.verificador), \
+                mock.patch.object(fs.cfgmod, "validar_mudancas", lambda cfg, mud: {}), \
+                mock.patch.object(fs.cfgmod, "gravar", side_effect=OSError(28, "No space left")), \
+                mock.patch("builtins.print"):
+            fs.Satelite._fim_do_treino(s, "bia", "Bia", pasta, resultado)
+            await asyncio.sleep(0)
+        self.assertFalse(os.path.exists(tmp))
+
+    async def test_every_file_goes_back(self):
+        with open(self.verificador, "w") as f:
+            f.write("antigo")
+        await self._fim()
+        self.assertEqual(self._ler("friday_verificador.pkl"), b"antigo")
+        self.assertEqual(self._ler("vozes", "bia", "atual", "sessao.wav"), b"antiga")
+        self.assertEqual(self._ler("vozes", "bia", "cadastro.json"), self.ficha)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.d, "vozes", "bia"))), ["atual", "cadastro.json"])
+        self.assertFalse(self.corpos[0]["aprovado"])
+        self.assertEqual(self.corpos[0]["motivo"], "não consegui guardar o que aprendi; é só pedir de novo")
+        self.assertFalse(self.vozes.ocupado)
+
+    async def test_the_word_always_has_a_verifier_on_the_card(self):
+        """A power cut in the middle of the change must not leave the word with no verifier."""
+        with open(self.verificador, "w") as f:
+            f.write("antigo")
+        trocar, viu = os.replace, []
+
+        def troca(origem, destino):
+            if destino == self.verificador:
+                viu.append(os.path.exists(destino))
+            trocar(origem, destino)
+
+        with mock.patch.object(fs.os, "replace", troca):
+            await self._fim()
+        self.assertEqual(viu, [True, True])  # the new one goes in, the previous one comes back
+        self.assertEqual(os.listdir(self.d).count("friday_verificador.pkl.anterior"), 0)
+
+    async def test_without_a_previous_verifier_none_stays(self):
+        await self._fim()
+        self.assertFalse(os.path.exists(self.verificador))
+
+
+class TestResultadoDizQuemFalta(unittest.IsolatedAsyncioTestCase):
+    """Desk-check B8: a word that gets its first voice check can stop hearing a person who did not teach it."""
+
+    async def _itens(self, cfg):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        vozes = fs.cadastro.Vozes(t.name)
+        for ident, nome in (("ana", "Ana"), ("bia", "Bia")):
+            pasta = vozes.pasta_nova(ident, fs.datetime.datetime(2026, 12, 1))
+            os.makedirs(pasta)
+            vozes.aprovar(ident, nome, pasta, {"aceitas": 9}, fs.datetime.datetime(2026, 12, 1),
+                          {"friday": {"aceitas": 9}})
+        corpos = []
+
+        async def avisar(corpo):
+            corpos.append(corpo)
+
+        tmp = os.path.join(t.name, "tmp.pkl")
+        open(tmp, "w").close()
+        pasta = vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 2))
+        os.makedirs(pasta)
+        s = types.SimpleNamespace(vozes=vozes, cfg=cfg, _avisar_bot=avisar, ao_mudar_config=lambda *a, **k: None,
+                                  emissor=types.SimpleNamespace(emitir=lambda *a: None))
+        resultado = [{"palavra": "sexta_feira", "aprovado": True, "modelo_tmp": tmp, "numeros": {}}]
+        with mock.patch.object(fs.pw, "verificador_de", lambda palavra: os.path.join(t.name, "v.pkl")), \
+                mock.patch.object(fs.pw, "mudancas_de_config", lambda cfg, a: {}), \
+                mock.patch.object(fs.cfgmod, "validar_mudancas", lambda cfg, m: {}), \
+                mock.patch.object(fs.cfgmod, "gravar"), mock.patch("builtins.print"):
+            fs.Satelite._fim_do_treino(s, "bia", "Bia", pasta, resultado)
+            await asyncio.sleep(0)
+        return corpos[0]["palavras"]
+
+    async def test_names_the_people_without_the_word_at_the_first_check(self):
+        (item,) = await self._itens({"palavras_extras": [{"nome": "sexta_feira"}]})
+        self.assertEqual((item["sem"], item["primeira"]), (["Ana"], True))
+
+    async def test_a_word_that_already_had_a_check_still_names_them(self):
+        (item,) = await self._itens({"palavras_extras": [{"nome": "sexta_feira", "verificador": "v.pkl"}]})
+        self.assertEqual((item["sem"], item["primeira"]), (["Ana"], False))
+
+
+class TestAprendizagemInterrompida(unittest.IsolatedAsyncioTestCase):
+    """Desk-check B9: a restart in the middle of a voice learning deletes the recording and tells the person."""
+
+    async def test_deletes_the_leftovers_and_returns_the_names(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        vozes = fs.cadastro.Vozes(os.path.join(t.name, "vozes"))
+        pasta = vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 1))
+        os.makedirs(pasta)
+        orfao, bom = os.path.join(t.name, ".verificador-friday-x.pkl"), os.path.join(t.name, "friday_verificador.pkl")
+        troca = bom + ".anterior"  # a change that the restart cut
+        for c in (orfao, bom, troca):
+            open(c, "w").close()
+        with mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
+            nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
+        self.assertEqual(nomes, ["Bia"])
+        self.assertFalse(os.path.exists(pasta) or os.path.exists(orfao) or os.path.exists(troca))
+        self.assertTrue(os.path.exists(bom))
+
+    async def test_a_restart_while_the_result_is_saved_puts_the_old_one_back(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        vozes = fs.cadastro.Vozes(os.path.join(t.name, "vozes"))
+        dia = fs.datetime.datetime
+        for n in (1, 2):
+            pasta = vozes.pasta_nova("bia", dia(2026, 12, n))
+            os.makedirs(pasta)
+            open(os.path.join(pasta, f"{n}.wav"), "w").close()
+            if n == 1:
+                vozes.aprovar("bia", "Bia", pasta, {"aceitas": 9}, dia(2026, 12, 1))
+        verificador = os.path.join(t.name, "friday_verificador.pkl")
+        for c, texto in ((verificador, "novo"), (verificador + ".anterior", "antigo")):
+            with open(c, "w") as f:
+                f.write(texto)
+        vozes.guardar_copia("bia")
+        fs.shutil.rmtree(os.path.join(vozes.raiz, "bia", "atual"))  # the power goes here, inside `aprovar`
+        with mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
+            nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
+        self.assertEqual(nomes, ["Bia"])
+        self.assertEqual(os.listdir(os.path.join(vozes.raiz, "bia", "atual")), ["1.wav"])
+        self.assertEqual(sorted(os.listdir(os.path.join(vozes.raiz, "bia"))), ["atual", "cadastro.json"])
+        with open(verificador) as f:
+            self.assertEqual(f.read(), "antigo")
+        self.assertFalse(os.path.exists(verificador + ".anterior"))
+
+    async def test_a_new_person_whose_first_result_was_cut_gets_one_notice(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        for passo in ("before", "after"):  # the recording is still in novo_*, or it already is the current one
+            with self.subTest(passo), mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
+                vozes = fs.cadastro.Vozes(os.path.join(t.name, passo))
+                pasta = vozes.pasta_nova("ines", fs.datetime.datetime(2026, 12, 1))
+                os.makedirs(pasta)
+                vozes.anotar_nome(pasta, "Inês")
+                vozes.guardar_copia("ines")
+                if passo == "after":
+                    os.rename(pasta, os.path.join(vozes.raiz, "ines", "atual"))
+                nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
+                self.assertEqual(nomes, ["Inês"])
+                self.assertEqual((vozes.listar(), os.listdir(os.path.join(vozes.raiz, "ines"))), ([], []))
+
+    async def _avisar(self, respostas, esperas=(0, 0, 0, 0)):
+        corpos = []
+
+        async def avisar_bot(corpo, prazo_s):
+            self.assertGreaterEqual(prazo_s, 120)  # a slow answer is not a lost one: no second message
+            corpos.append(corpo)
+            return respostas.pop(0)
+
+        await fs.Satelite._avisar_interrompidas(types.SimpleNamespace(_avisar_bot=avisar_bot), ["Bia"], esperas)
+        return corpos
+
+    async def test_tries_again_until_the_server_takes_it(self):
+        corpos = await self._avisar(["ClientConnectorError", 503, 200, 200])
+        self.assertEqual(len(corpos), 3)
+        self.assertEqual((corpos[0]["tipo"], corpos[0]["nome"], corpos[0]["aprovado"]), ("cadastro_voz", "Bia", False))
+        self.assertEqual(corpos[0]["motivo"], "reiniciei antes de terminar de aprender; é só pedir de novo")
+
+    async def test_stops_at_a_refusal_and_after_the_last_wait(self):
+        self.assertEqual(len(await self._avisar([401, 200])), 1)
+        self.assertEqual(len(await self._avisar(["TimeoutError"] * 4)), 4)
+
+
+class TestTreinoUsaAPaciencia(unittest.TestCase):
+    """Desk-check B5: the test of a word uses the patience that the detector of the house uses."""
+
+    def test_the_training_of_each_word_gets_its_patience(self):
+        pedidos, fim = [], []
+
+        def rodar(cmd, **kw):
+            pedidos.append(json.loads(cmd[-1]))
+            return types.SimpleNamespace(returncode=1, stdout="", stderr="")
+
+        s = types.SimpleNamespace(
+            cfg={"limiar_voz_palavra": 0.6, "palavras_extras": [
+                {"nome": "sexta_feira", "arquivo": "x.onnx", "limiar": 0.5, "modo": "ativa", "paciencia": 2}]},
+            vozes=types.SimpleNamespace(listar=lambda: []), _buscar_baseline=lambda: None,
+            _agente=lambda *a: {"ok": False}, _fim_do_treino=None,
+            loop=types.SimpleNamespace(call_soon_threadsafe=lambda *a: fim.extend(a[-1])))
+        with mock.patch.object(fs.subprocess, "run", rodar), mock.patch.object(fs.shutil, "rmtree"), \
+                mock.patch("builtins.print"):
+            fs.Satelite._treinar(s, "bia", "Bia", "pasta", ["friday", "sexta_feira"])
+        self.assertEqual([(p["palavra"], p["paciencia"]) for p in pedidos], [("friday", 1), ("sexta_feira", 2)])
+        self.assertEqual({r["motivo"] for r in fim}, {"algo falhou enquanto eu aprendia; é só pedir de novo"})
+
+
 class TestSaidaLimpa(unittest.TestCase):
     """18/12: `principal()` needs the whole board to run, so the wiring is checked in its source: SIGTERM stops the
     loop, and the music is restored before anything that can hang (the disputa close)."""
@@ -191,6 +415,14 @@ class TestSaidaLimpa(unittest.TestCase):
         self.assertIn("signal.SIGTERM", src)
         self.assertIn("parar.is_set()", src)
         self.assertLess(src.index("s.encerrar()"), src.index("s.disputa.fechar()"))
+
+    def test_the_announcement_player_starts_after_the_port_and_closes_at_the_exit(self):
+        import inspect
+        src = inspect.getsource(fs.principal)
+        self.assertIn("announce_token_fn=s.player.token", src)
+        self.assertIn("anuncio_tem_fn=s.maestro.anuncio_conhecido", src)
+        self.assertLess(src.index("porta_local.iniciar"), src.index("s.player.start()"))
+        self.assertLess(src.index("s.encerrar()"), src.index("s.player.close()"))
 
 
 class TestMusicTolerantWake(Base):
@@ -579,7 +811,7 @@ def _wav(caminho, segundos=0.02):
         w.writeframes(b"\x00\x00\x00\x00" * int(48000 * segundos))
 
 
-class TestAnuncio(Base):
+class AnnouncementBase(Base):
     """Spec 2026-11-20: o anúncio da casa (campainha do satélite + fala já gravada em ANUNCIOS/<id>.wav)."""
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -602,6 +834,8 @@ class TestAnuncio(Base):
         if t:
             await t
 
+class TestAnuncio(AnnouncementBase):
+    """Today's path: the file."""
     async def test_toca_a_campainha_sintetica_se_a_configurada_faltar_e_depois_a_fala(self):
         self._fala()
         self.assertFalse(os.path.exists(os.path.join(self.d, "anuncio_elevenlabs.wav")))
@@ -743,6 +977,23 @@ class TestAnuncio(Base):
         self.assertIn({"anuncio": {"id": "abcd1234", "resultado": "expirado"}},
                       [json.loads(l) for l in saida.getvalue().splitlines()])
 
+    async def test_resend_after_the_end_does_nothing(self):
+        for dnd, answer in ((False, "na_fila"), (True, "calado")):
+            with self.subTest(dnd=dnd):
+                aid = "abcd1234" if not dnd else "efgh5678"
+                F.sons.clear()
+                self._fala(aid)
+                self.s.maestro.nao_perturbe = dnd
+                self.s.anuncio(aid)
+                await self._acabar()
+                sounds = list(F.sons)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(self.s.anuncio(aid), answer)
+                self.assertIsNone(self.s._anuncio_tarefa)
+                self.assertEqual(F.sons, sounds)
+                self.assertEqual([line["anuncio"] for line in map(json.loads, out.getvalue().splitlines())], [aid])
+
     async def test_anuncio_apagar_remove_o_arquivo_e_ignora_ausente(self):
         arq = self._fala()
         self.s._agir("anuncio_apagar", "abcd1234")
@@ -768,6 +1019,260 @@ class TestAnuncio(Base):
         shutil.rmtree(self.pasta)
         fs.Satelite(asyncio.get_running_loop())
         self.assertTrue(os.path.isdir(self.pasta))
+
+
+class FakePlayer:
+    """The announcement player: the test says when the stream starts and ends."""
+    def __init__(self, order):
+        self.running, self.order = True, order
+        self.silenced, self.armed = [], 0
+        self.started, self.ended = asyncio.Event(), asyncio.Event()
+        self.start_timeouts, self.end_timeouts = [], []
+        self.no_start = self.no_end = False  # answer "timed out" at once
+
+    def arm(self):
+        self.armed += 1
+        self.order.append("arm")
+        self.started.clear()
+        self.ended.clear()
+
+    async def wait_start(self, timeout):
+        self.start_timeouts.append(timeout)
+        if self.no_start:
+            return False
+        await self.started.wait()
+        return True
+
+    async def wait_end(self, timeout):
+        self.end_timeouts.append(timeout)
+        if self.no_end:
+            return False
+        await self.ended.wait()
+        return True
+
+    def silence(self, hold_s):
+        self.silenced.append(hold_s)
+        self.order.append(("silence", hold_s))
+
+
+class TestSyncedAnnouncement(AnnouncementBase):
+    """Spec 2026-12-23 §7.3: the sound comes from the stream or from the file, never from both."""
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.order = []
+        self.player = self.s.player = FakePlayer(self.order)
+        self.speech = self._fala()
+        self.order_patch = mock.patch.object(AltoFalante, "tocar_wav",
+                                             lambda _, p: (F.sons.append(os.path.basename(p)),
+                                                           self.order.append("file")))
+        self.order_patch.start()
+        self.out = io.StringIO()
+        self.redirect = contextlib.redirect_stdout(self.out)
+        self.redirect.__enter__()
+
+    async def asyncTearDown(self):
+        self.redirect.__exit__(None, None, None)
+        self.order_patch.stop()
+        await super().asyncTearDown()
+
+    def lines(self):
+        return [json.loads(line) for line in self.out.getvalue().splitlines()]
+
+    def audio(self):
+        return [(line["anuncio"], line["audio"]) for line in self.lines() if "audio" in line]
+
+    def announce(self, aid="abcd1234"):  # a new id each time: an ended one is not played again
+        answer = self.s.anuncio(aid, sync=True)
+        self.task = self.s._anuncio_tarefa
+        return answer
+
+    async def test_stream_plays_and_the_file_does_not(self):
+        self.assertEqual(self.announce(), "pronto")
+        self.assertEqual(self.player.armed, 1)  # before the HTTP answer leaves
+        self.player.started.set()
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.s.maestro.estado, "anuncio")
+        self.player.ended.set()
+        await self._acabar()
+        self.assertEqual(self.s.maestro.estado, "parada")
+        self.assertFalse(os.path.exists(self.speech))
+        self.assertEqual((F.sons, self.player.silenced), ([], []))  # an end that arrived leaves it alive
+        self.assertEqual(self.player.start_timeouts, [4.0])
+        self.assertEqual(self.audio(), [("abcd1234", "stream")])
+
+    async def test_no_start_in_4_s_silences_the_player_then_plays_the_file(self):
+        self.player.no_start = True
+        self.announce()
+        await self._acabar()
+        self.assertEqual(self.order, ["arm", ("silence", 0.04 + 1), "file", "file"])
+        self.assertEqual(F.sons, ["anuncio_a.wav", "abcd1234.wav"])
+        self.assertEqual(self.audio(), [("abcd1234", "file")])
+        self.assertEqual(self.s.maestro.estado, "parada")
+
+    async def test_stream_that_arrives_late_is_not_heard_twice(self):
+        self.curto.stop()
+        self.curto = mock.patch.object(fs.Satelite, "_duracao_wav", staticmethod(lambda c: 30.0))
+        self.curto.start()
+        self.player.no_start = True
+        self.announce()
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.player.silenced, [61.0])  # the hold covers the whole file (chime + speech + 1)
+        self.player.started.set()  # late
+        self.player.ended.set()
+        await asyncio.sleep(0.01)
+        self.assertFalse(self.task.done())  # the file still decides the end
+        self.assertEqual(self.s.maestro.estado, "anuncio")
+
+    async def test_no_end_event_closes_at_chime_plus_speech_plus_5_s(self):
+        self.player.no_end = True
+        self.announce()
+        self.player.started.set()
+        await self._acabar()
+        self.assertEqual(self.player.end_timeouts, [0.04 + 5])
+        self.assertEqual(self.s.maestro.estado, "parada")
+        self.assertEqual(F.sons, [])
+        self.assertEqual(self.player.silenced, [5.0])  # it may still sound, and nothing cuts it at rest
+
+    async def test_wake_word_silences_the_player_at_once(self):
+        for aid, started in (("abcd1234", False), ("efgh5678", True)):
+            with self.subTest(started=started):
+                self._fala(aid)
+                self.player.silenced.clear()
+                self.assertEqual(self.announce(aid), "pronto")
+                if started:
+                    self.player.started.set()
+                await asyncio.sleep(0.01)
+                self.s.evento("palavra")
+                self.assertEqual(self.player.silenced, [5.0])  # with no await in between
+                await asyncio.sleep(0.01)
+                self.assertTrue(self.task.cancelled())
+                self.assertEqual(F.sons.count(aid + ".wav"), 0)
+                self.assertNotEqual(self.s.maestro.estado, "anuncio")
+                self.assertEqual(self.audio()[-1], (aid, "stream" if started else "cut"))
+                self.s.evento("encerrar")
+        self.assertEqual([audio for _, audio in self.audio()], ["cut", "stream"])  # one line each
+
+    async def test_button_silences_the_player_at_once(self):
+        self.announce()
+        self.s.evento("botao")
+        self.assertEqual(self.player.silenced, [5.0])
+        await asyncio.sleep(0.01)
+        self.assertEqual((F.sons, self.s.maestro.estado), ([], "parada"))
+        self.assertEqual(self.audio(), [("abcd1234", "cut")])
+
+    async def test_cut_of_a_file_before_it_starts_is_logged(self):
+        self.assertEqual(self.s.anuncio("abcd1234"), "vou_tocar")
+        self.s.evento("botao")  # the task of the file did not run yet
+        await asyncio.sleep(0.01)
+        self.assertEqual((F.sons, self.audio()), ([], [("abcd1234", "cut")]))
+
+    async def test_a_wav_error_silences_the_player_before_the_rest(self):
+        self.curto.stop()  # the real duration: the broken file is what fails
+        end = self.s.evento
+
+        def event(name, value=None):
+            self.order.append(name)
+            end(name, value)
+
+        self.s.evento = event
+        for aid, sync in (("abcd1234", True), ("efgh5678", False)):
+            with self.subTest(sync=sync):
+                with open(self._fala(aid), "wb") as f:
+                    f.write(b"RIFF broken")
+                self.order.clear()
+                self.s.anuncio(aid, sync=sync)
+                await self._acabar()
+                self.assertEqual([x for x in self.order if x != "arm"], [("silence", 5.0), "anuncio_fim"])
+                self.assertEqual((F.sons, self.s.maestro.estado), ([], "parada"))
+        self.curto.start()
+        self.assertEqual(self.audio(), [("abcd1234", "error"), ("efgh5678", "error")])
+
+    async def test_a_failure_while_the_stream_plays_silences_the_player(self):
+        async def broken(timeout):
+            raise OSError("boom")
+        self.player.wait_end = broken
+        self.announce()
+        self.player.started.set()
+        await self._acabar()
+        self.assertEqual((self.player.silenced, F.sons, self.s.maestro.estado), ([5.0], [], "parada"))
+
+    async def test_cut_of_a_file_does_not_touch_the_player(self):
+        self.curto.stop()
+        self.curto = mock.patch.object(fs.Satelite, "_duracao_wav", staticmethod(lambda c: 30.0))
+        self.curto.start()
+        self.assertEqual(self.s.anuncio("abcd1234"), "vou_tocar")
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.order, [("silence", 61.0), "file", "file"])  # never stream and file together
+        self.s.evento("botao")
+        self.assertEqual(self.player.silenced, [61.0])
+
+    async def test_cut_of_the_fallback_file_keeps_the_hold(self):
+        self.curto.stop()
+        self.curto = mock.patch.object(fs.Satelite, "_duracao_wav", staticmethod(lambda c: 30.0))
+        self.curto.start()
+        self.player.no_start = True
+        self.announce()
+        await asyncio.sleep(0.01)
+        self.s.evento("botao")
+        self.assertEqual(self.player.silenced, [61.0])
+
+    async def test_a_satellite_without_a_running_player_answers_as_today(self):
+        self.player.running = False
+        self.assertEqual(self.announce(), "vou_tocar")
+        await self._acabar()
+        self.assertEqual(F.sons, ["anuncio_a.wav", "abcd1234.wav"])
+        self.assertEqual((self.player.armed, self.audio()), (0, [("abcd1234", "file")]))
+
+    async def test_a_player_that_fails_leaves_todays_path(self):
+        def broken():
+            raise OSError("boom")
+        self.player.arm = broken
+        self.announce()
+        await self._acabar()
+        self.assertEqual(F.sons, ["anuncio_a.wav", "abcd1234.wav"])
+        self.assertEqual(self.s.maestro.estado, "parada")
+        self.assertEqual(sum("announce_player_error" in line for line in self.lines()), 1)
+
+    async def test_a_missing_speech_file_does_not_hold_the_maestro(self):
+        self.curto.stop()
+        os.unlink(self.speech)
+        self.announce()
+        await self._acabar()
+        self.curto.start()
+        self.assertEqual((F.sons, self.s.maestro.estado), ([], "parada"))
+
+    async def test_music_goes_down_while_waiting_and_comes_back(self):
+        self.announce()
+        t = time.monotonic()
+        for i in range(10):
+            self.s.duck_tique(t + i * 0.05)
+        self.assertEqual(F.music[-1], 15)
+        self.player.started.set()
+        self.player.ended.set()
+        await self._acabar()
+        for i in range(10, 80):
+            self.s.duck_tique(t + i * 0.05)
+        self.assertEqual(F.music[-1], 100)
+
+
+class TestAnnouncePlayerSetup(Base):
+    def build(self, address):
+        with open(fs.CFG, "w") as f:
+            json.dump({"endereco_friday": address} if address else {}, f)
+        return fs.Satelite(asyncio.get_running_loop()).player
+
+    async def test_server_is_the_host_of_the_gateway_on_port_8937(self):
+        player = self.build("https://192.0.2.7:8765/")
+        self.assertEqual(player.server, "192.0.2.7:8937")
+        self.assertEqual(player.folder, fs.PASTA_PLAYER_ANUNCIOS)
+        self.assertEqual(player.port, 8948)
+        self.assertTrue(player.source.endswith(os.path.join("program", "bin", "friday-announce-player")))
+
+    async def test_without_the_address_the_player_stays_off(self):
+        player = self.build(None)
+        self.assertIsNone(player.server)
+        await player.start()
+        self.assertFalse(player.running)
 
 
 class TestVolumeDeFabrica(Base):
@@ -2940,6 +3445,11 @@ class TestQuietRoom(TestXvf3800):
         self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=False))
         self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
         self.assertTrue(s.doa_trava.travado)
+        self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=True))
+
+    async def test_a_release_that_failed_counts_as_a_lock_for_the_floor(self):
+        s = self._satelite()
+        s.doa_trava.soltura_pendente = True  # the board is still on the fixed beam
         self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=True))
 
     async def test_the_floor_on_the_jabra_is_never_locked(self):

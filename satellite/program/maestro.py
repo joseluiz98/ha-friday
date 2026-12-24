@@ -11,6 +11,7 @@ ALARME = "alarme"  # spec 2026-10-12 §2: timer vencido tocando
 CADASTRO = "cadastro"  # spec 2026-10-15 D15–D20: a Pi conduz a gravação do programa de aprendizagem de voz
 TESTE_PALAVRA = "teste_palavra"  # spec 2026-11-05 §6.4: a Pi confere a palavra de ativação (duas vezes) na instalação
 ANUNCIO = "anuncio"  # spec 2026-11-20: anúncio da casa (campainha + fala) tocando; só a palavra ativa e o botão cortam
+ANUNCIOS_LEMBRADOS = 20
 ABERTO = (CONECTANDO, OUVINDO)
 TESTE_SEM_PALAVRA_S = 15.0  # sem nenhuma palavra por tanto tempo: "o microfone está mudo?" (uma vez)
 RECADO_PAUSA_S = 1.5  # v0.3.7: pausa dentro do recado (bot-stopped/started na mesma resposta)
@@ -89,6 +90,7 @@ class Maestro:
         self._alarme = None  # {"timer", "inicio"} do alarme em curso
         self._fila_alarmes, self._fila_entregas = [], []  # timers vencidos esperando; (id, instante) de entregas
         self._fila_anuncios, self._anuncio = [], None  # (id, instante) de anúncios esperando; id do que está tocando
+        self._anuncios_encerrados = {}  # id -> resposta a um reenvio; só os últimos ANUNCIOS_LEMBRADOS
         self._cadastro = None  # {"nome", "id"} agendado na conversa ou em gravação; fora de _zerar
         self._teste = None  # {"inicio", "fim", "contagem", "avisou"} do teste da palavra; fora de _zerar
         # spec 2026-11-08 (rede), 2026-11-21: sem rede há >= 2 min (o netwatch registra o início da queda, com o Pi
@@ -97,7 +99,7 @@ class Maestro:
         # o mudo foi apertado com a luz de rede acesa (tocou o som de erro): ao voltar a rede, desfaz o mudo
         self._mudo_na_falha = False
         # 08/12: the speech detector's own state, in every state and across conversations (`_detector_falando` is
-        # cleared at each close while the sound may go on, and some states ignore the events). Only `conectou` reads it.
+        # cleared at each close while the sound may go on, and some states ignore the events). The opening and `conectou` read it.
         self._sound_running = False
         # v0.4.15: the `speech_started` of the last event, sent at the connection with nobody speaking for the maestro
         # (speech already over, or sound left running by a closed conversation): the program must not take it as the
@@ -133,6 +135,8 @@ class Maestro:
         # conversation opening or a mic reopening inherits it, and her own close waits for speech begun after she stopped
         self._detector_falando, self._detector_desde, self._ela_parou_em = False, None, None
         self._ela_falando = False
+        self._cut = False  # the word or the button cut the speech that runs: its `ela_parou` is not her end
+        self.som_herdado = False  # the speech heard now ran across a close: it is not this caller's
         self._abertura = None
         self._motivo_corte = None
         self.ferramentas = 0  # D2: ferramentas da voz em andamento (aviso do bot)
@@ -214,31 +218,47 @@ class Maestro:
             return "na_fila", []
         return "vou_abrir", self._filtrar(self._abrir_entrega(agora, entrega_id, tipo))
 
-    def anuncio(self, anuncio_id: str, agora: float, ocupado=False, idade_s: float = 0):
-        """POST /announce (spec 2026-11-20): ("calado" | "na_fila" | "vou_tocar" | "expirado", ações). Mesmo contrato da
-        campainha: `ocupado` = o programa espera o veredito da disputa de uma palavra. Fila ordenada: alarmes, entregas,
-        anúncios. `idade_s` = há quanto tempo o bot recebeu o pedido (reenvios incluídos): os 5 min contam de lá."""
+    def anuncio(self, anuncio_id: str, agora: float, ocupado=False, idade_s: float = 0, sync=False):
+        """POST /announce (spec 2026-11-20): ("calado" | "na_fila" | "vou_tocar" | "pronto" | "expirado", ações).
+        `sync` (spec 2026-12-23): livre agora, o som vem do stream comum; o da fila toca o arquivo.
+        Mesmo contrato da campainha: `ocupado` = o programa espera o veredito da disputa de uma palavra. Fila
+        ordenada: alarmes, entregas, anúncios. `idade_s` = há quanto tempo o bot recebeu o pedido (reenvios
+        incluídos): os 5 min contam de lá."""
         if self.tem_anuncio(anuncio_id):  # reenvio do mesmo id (o POST do add-on estourou o prazo): já é nosso
             return "na_fila", []
+        if anuncio_id in self._anuncios_encerrados:  # reenvio depois do fim ou do corte: não soa de novo
+            return self._anuncios_encerrados[anuncio_id], []
         if self.nao_perturbe:
+            self._encerrar_anuncio(anuncio_id, "calado")
             return "calado", []
         idade = max(0.0, float(idade_s or 0))
         if idade >= self.a.anuncio_max_s:  # chegou velho (reenvio tardio): não toca nem enfileira
+            self._encerrar_anuncio(anuncio_id)
             return "expirado", [("anuncio_apagar", anuncio_id),
                                 ("registrar_anuncio", {"id": anuncio_id, "resultado": "expirado"})]
         if (ocupado or self.estado != PARADA or self._alarme is not None or self.mudo is None
                 or self._fila_alarmes or self._fila_entregas or self._fila_anuncios):
             self._fila_anuncios.append((anuncio_id, agora - idade))
             return "na_fila", []
-        return "vou_tocar", self._filtrar(self._tocar_anuncio(anuncio_id))
+        return "pronto" if sync else "vou_tocar", self._filtrar(self._tocar_anuncio(anuncio_id, sync))
 
     def tem_anuncio(self, anuncio_id: str) -> bool:
         """O anúncio está na fila ou tocando agora (o arquivo <id>.wav tem dono)."""
         return anuncio_id == self._anuncio or any(aid == anuncio_id for aid, _ in self._fila_anuncios)
 
-    def _tocar_anuncio(self, anuncio_id):
+    def anuncio_conhecido(self, anuncio_id: str) -> bool:
+        """Na fila, tocando ou já encerrado: um reenvio não grava o arquivo de novo."""
+        return self.tem_anuncio(anuncio_id) or anuncio_id in self._anuncios_encerrados
+
+    def _encerrar_anuncio(self, anuncio_id, resposta="na_fila"):
+        self._anuncios_encerrados[anuncio_id] = resposta
+        if len(self._anuncios_encerrados) > ANUNCIOS_LEMBRADOS:
+            del self._anuncios_encerrados[next(iter(self._anuncios_encerrados))]
+
+    def _tocar_anuncio(self, anuncio_id, sync=False):
         self.estado, self._anuncio = ANUNCIO, anuncio_id
-        return [("volume_alerta", True), ("luz", "falando"), ("anuncio_tocar", anuncio_id)]
+        som = "anuncio_esperar" if sync else "anuncio_tocar"
+        return [("volume_alerta", True), ("luz", "falando"), (som, anuncio_id)]
 
     def _proximo_anuncio(self, agora):
         """Mais antigo primeiro; vencido (anuncio_max_s) ou em não perturbe é descartado e registrado. Com o mudo ainda
@@ -255,6 +275,7 @@ class Maestro:
             else:
                 self._fila_anuncios = espera + self._fila_anuncios[n + 1:]
                 return acoes + self._filtrar(self._tocar_anuncio(aid))
+            self._encerrar_anuncio(aid, "calado" if resultado == "calado" else "na_fila")
             acoes += [("anuncio_apagar", aid), ("registrar_anuncio", {"id": aid, "resultado": resultado})]
         self._fila_anuncios = espera
         return acoes
@@ -262,12 +283,14 @@ class Maestro:
     def _fim_anuncio(self, agora, anuncio_id):
         if anuncio_id != self._anuncio:
             return []  # resto de um anúncio já cortado (palavra/botão)
+        self._encerrar_anuncio(anuncio_id)
         self._anuncio, self.estado = None, PARADA
         return [("volume_alerta", False), ("luz", self._repouso()), ("anuncio_apagar", anuncio_id)] + \
             self._proxima_da_fila(agora)
 
     def _parar_anuncio(self):
         aid, self._anuncio, self.estado = self._anuncio, None, PARADA
+        self._encerrar_anuncio(aid)
         return aid
 
     # ---- transições
@@ -288,6 +311,10 @@ class Maestro:
             self.pendentes, self._ela_falando, self._ela_parou_em = 0, False, None
             # 25/11: "Friday, <request>" in one breath: the detector's segment began with the word and emits no new
             # fala_comecou, so the speech already running counts (the continuous sound cutoff counts from here)
+            # sound that a close found running emits no new fala_comecou: it still runs (the close cleared the flag)
+            self.som_herdado = self._sound_running and not self._detector_falando
+            if self.som_herdado:
+                self._detector_falando, self._detector_desde = True, agora
             self._alguem_falando = self._detector_falando
             self._fala_desde = agora if self._alguem_falando else None
             if self.whisper:  # a captura começa o DetectorFala "falando" (a frase segue depois da palavra)
@@ -549,7 +576,8 @@ class Maestro:
         if nome == "tique":
             if self._recado_fim is not None and agora >= self._recado_fim:
                 # parou = quando ela de fato parou: os prazos contam dali
-                return self._reabrir(self._recado_fim - RECADO_PAUSA_S) + self._tique(agora)
+                return self._reabrir(self._ela_parou_em if self._lembrete else self._recado_fim - RECADO_PAUSA_S) \
+                    + self._tique(agora)
             return self._tique(agora)
         if nome == "nao_perturbe_inicial":  # arranque da Pi: aplica o estado gravado, sem som
             self.nao_perturbe = bool(valor)
@@ -691,8 +719,8 @@ class Maestro:
             if e not in ABERTO:
                 return []
             self._completa = True
-            if self._recado_fim is not None and self.a.only_wake_word_interrupts:  # pause running: no need to wait
-                return self._reabrir(self._recado_fim - RECADO_PAUSA_S)
+            if self._recado_fim is not None and (self._lembrete or self.a.only_wake_word_interrupts):  # no need to wait
+                return self._reabrir(agora if self._lembrete else self._recado_fim - RECADO_PAUSA_S)
             return []
         if nome == "ferramenta":  # D2
             self.ferramentas = max(0, int(valor or 0))
@@ -710,11 +738,8 @@ class Maestro:
             if self._recado and e in ABERTO and self.mudo is False:  # só a palavra ativa corta o recado
                 self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
                 self._lembrete = False  # a person talked to her: from here it is a normal conversation
-                herdada = []
-                if self._dirige() and self._detector_falando and not self._alguem_falando:
-                    # two-beam: "Friday, <request>" in one breath cuts her with the speech already running
-                    self._alguem_falando, self._fala_desde = True, agora
-                    herdada = [("avisar_bot", "speech_started")]
+                # "Friday, <request>" in one breath cuts her with the speech already running
+                herdada = [("avisar_bot", "speech_started")] if self._cut_her(agora) and self._dirige() else []
                 return [("parar_fala", None), ("microfone", True), ("luz", "ouvindo")] + herdada \
                     + [("fim_da_resposta", None)]
             if self.mudo is not False or e in ABERTO:
@@ -754,7 +779,9 @@ class Maestro:
             return self._replay_inicio(agora) if (e in ABERTO and self._connected) else []
         if nome == "fim_decidido":  # the server ended the turn (the program already closed it towards the bot); `valor` = its source
             return [a for a in self._trata("fala_parou", agora, None) if a != ("avisar_bot", "speech_stopped")]
-        if nome == "fala_pausa":  # a proposal went to the server: nothing changes here until the end is decided
+        if nome == "fala_pausa":  # a pause of `end_of_speech_pause_s` the detector did not close: the count starts again
+            if e in ABERTO and self._alguem_falando:
+                self._fala_desde = agora
             return []
         if nome == "fala_quem_chamou":  # two-beam: the caller is speaking: never ages into the continuous-sound cutoff
             if e in ABERTO and self._alguem_falando:
@@ -766,7 +793,7 @@ class Maestro:
             # conversa do timer que falhou: o alarme volta sozinho, sem o som de erro por cima
             return self._fechar(agora, "falha", som=None if self._alarme is not None else "erro")
         if nome == "fala_comecou":
-            self._detector_falando, self._detector_desde = True, agora
+            self._detector_falando, self._detector_desde, self.som_herdado = True, agora, False
             if self._recado and e in ABERTO:  # 19/11 (revisão I2): fala da sala no recado não chega a ela nem conta prazo
                 return []
             self._completa = False  # a new utterance: a leftover `resposta_completa` must not reopen the next answer
@@ -779,7 +806,7 @@ class Maestro:
                 return []
             return self._aviso(e, "speech_started")
         if nome == "fala_parou":
-            self._detector_falando = False
+            self._detector_falando = self.som_herdado = False
             self._alguem_falando = False
             self._fala_desde = None
             if self._recado and e in ABERTO:  # 19/11 (revisão I2): idem; nem mede espera nem fecha o microfone
@@ -798,7 +825,7 @@ class Maestro:
         if nome == "voice_gate":
             return self._voice_gate(agora, valor)
         if nome == "ela_comecou":
-            self._ela_falando = True
+            self._ela_falando, self._cut = True, False
             self._silence_ref = None
             reabrir = []
             pausa, self._recado_fim = self._recado_fim is not None, None  # voltou a falar na pausa: o recado continua
@@ -841,17 +868,19 @@ class Maestro:
         if nome == "ela_parou":
             self._ela_falando = False
             self._ela_parou_em = agora
+            cut, self._cut = self._cut, False
             if self._recado and e in ABERTO:  # pausa ou fim do recado: o mic abre se ela não voltar logo (_tique)
+                # a reminder closes when this wait ends, so a gap in her speech must not drop the rest of it
+                wait = self.a.cerebro_fim_s if self._lembrete else RECADO_PAUSA_S
+                if self._completa and (self._lembrete or self.a.only_wake_word_interrupts):
+                    return self._reabrir(agora)  # 21/11: Gemini completed the turn: this is the end, not a pause
+                self._recado_fim = agora + wait
                 if not self.a.only_wake_word_interrupts:  # switch off: the recado as before 21/11
-                    self._recado_fim = agora + RECADO_PAUSA_S
                     return []
-                if self._completa:  # 21/11: Gemini already completed the turn: this is the end, not a pause
-                    return self._reabrir(agora)
-                self._recado_fim = agora + RECADO_PAUSA_S
                 return [("guardar_pausa", True)]  # the audio of the wait is kept for when the mic opens
             if self._cadastro is not None and e == OUVINDO:  # D15: a confirmação dela terminou: a Pi assume
                 return self._fechar(agora, "aprendizagem", som=None)
-            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando:
+            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando and not cut:
                 return self._fechar(agora, "musica", som="fim")
             if e == OUVINDO:
                 self._prazo = ("continuacao", agora + self.a.continuacao_s)
@@ -894,6 +923,19 @@ class Maestro:
             return acoes
         return []
 
+    def _cut_her(self, agora):
+        """The word or the green button cuts her. True when the person was already speaking: that speech counts from now.
+        While she speaks, her `ela_parou` comes later and arms the wait; in a pause none will come, so the wait starts
+        here, or at the end of the speech that runs."""
+        self._cut = self._ela_falando
+        herdada = self._detector_falando and not self._alguem_falando
+        if herdada:
+            self._alguem_falando, self._fala_desde = True, agora
+        if not self._ela_falando:
+            self._prazo = None if self._alguem_falando else ("continuacao", agora + self.a.continuacao_s)
+            self._silence_ref = ("continuacao", agora)
+        return herdada
+
     def _verde_no_protocolo(self, agora):
         """Botão verde numa conversa que fala o protocolo de turnos (spec 2026-12-14 parte 4, owner D5): ele nunca fecha a
         conversa. Três linhas da tabela, em ordem: ela falando, quem chamou falando, janela quieta."""
@@ -901,10 +943,8 @@ class Maestro:
             # interrompe como a palavra (`parar_fala` corta o som e o resto da fala dela): o turno de quem chamou abre
             # com id novo, aberto "por botão" (o programa marca a abertura); se ninguém falar, a espera de sempre fecha
             self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
-            herdada = []
-            if self._detector_falando and not self._alguem_falando:  # "Friday... " já falando: o turno começa na hora
-                self._alguem_falando, self._fala_desde = True, agora
-                herdada = [("avisar_bot", "speech_started")]
+            # "Friday... " já falando: o turno começa na hora
+            herdada = [("avisar_bot", "speech_started")] if self._cut_her(agora) else []
             return [("parar_fala", "green"), ("microfone", True), ("luz", "ouvindo")] + herdada \
                 + [("fim_da_resposta", None)]
         if self._alguem_falando and not self._mic_fechado:
@@ -934,7 +974,7 @@ class Maestro:
             return [("avisar_bot", "speech_started")]
         if self._sound_running:  # still speaking: the stop comes from the speech detector's own end
             # nobody speaking for the maestro: sound carrying on from before a close, not this caller
-            self.start_replays_ended_speech = not self._alguem_falando
+            self.start_replays_ended_speech = self.som_herdado or not self._alguem_falando
             self._start_sent = True
             return [("avisar_bot", "speech_started")]
         # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again

@@ -5,6 +5,8 @@ Rodado pelo run.sh do add-on openclaw_poc:
 """
 
 import asyncio
+import contextlib
+import functools
 import json
 import os
 import random
@@ -83,6 +85,7 @@ import usage_ledger as ul
 import activity as act
 import local_config
 import time
+import wave
 from retencao import RetencaoDeAudio
 from pipecat.frames.frames import InputAudioRawFrame
 from pipecat.frames.frames import FunctionCallInProgressFrame, FunctionCallResultFrame, OutputAudioRawFrame, TTSStoppedFrame, TTSTextFrame
@@ -571,6 +574,92 @@ def _cliente_tts_anuncio():
 
 _tarefas_timer_voz: set = set()  # referência forte: uma tarefa solta pode ser coletada no meio
 
+# Announcements in sync (spec 2026-12-23 §7). install.sh puts the chime next to the code.
+ANNOUNCE_STREAM_DIR = "/srv/friday/state/announce-stream"
+ANNOUNCE_CHIME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announce_chime.wav")
+ANNOUNCE_STREAM = None  # announce_stream.AnnounceStream while the server runs
+ANNOUNCE_PLAYER_LIMIT_S = 10.0  # per satellite: the stream gives up on the whole fetch after 15 s
+
+
+@functools.cache
+def ler_campainha(path: str) -> bytes | None:
+    """PCM 48 kHz stereo S16LE of the announcement chime, read once; None (and one warning) when it cannot be used."""
+    try:
+        with wave.open(path, "rb") as w:
+            if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (48000, 2, 2):
+                raise ValueError("not 48 kHz stereo 16-bit")
+            return w.readframes(w.getnframes())
+    except (OSError, EOFError, ValueError, wave.Error) as e:
+        logger.warning(f"announce: chime not usable, announcements go without the stream ({type(e).__name__}: {e})")
+        return None
+
+
+async def fetch_announce_players() -> dict:
+    """{satellite id: pairing token} of the announcement players that answer now. The token is never logged."""
+    deps = DepsAnuncio(REGISTRO_SATELITES.current())
+
+    async def ask(sid, sat):
+        tried = []
+        for origin in (lambda: sat.get("ip"), lambda: deps.ip_wifi(sid)):
+            try:
+                ip = origin()
+                ip = await ip if asyncio.iscoroutine(ip) else ip
+                if not ip or ip in tried:
+                    continue
+                tried.append(ip)
+                timeout = aiohttp.ClientTimeout(sock_connect=1.5, total=6.0)  # the satellite gives its token 5 s
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.get(f"http://{ip}:8700/announce_player",
+                                           headers={"Authorization": f"Bearer {sat['senha']}"}) as resp:
+                        if resp.status != 200:
+                            return sid, None
+                        return sid, (await resp.json(content_type=None)).get("token")
+            except Exception:
+                continue
+        return sid, None
+
+    async def limited(sid, sat):
+        try:
+            return await asyncio.wait_for(ask(sid, sat), ANNOUNCE_PLAYER_LIMIT_S)
+        except TimeoutError:
+            return sid, None
+
+    answers = await asyncio.gather(*(limited(sid, sat) for sid, sat in deps.satelites.items()))
+    return {sid: token for sid, token in answers if token}
+
+
+async def start_announce_stream(fetch_player):
+    """The announcement server, or None. The voice starts in every case: an image without the library, a port in use
+    or a missing address only leave announcements on the file path."""
+    try:
+        import announce_stream
+        stream = announce_stream.AnnounceStream(ANNOUNCE_STREAM_DIR, local_config.get("FRIDAY_VM_IP"),
+                                                fetch_player=fetch_player)
+        await stream.start()
+    except Exception as e:
+        logger.warning(f"announce: stream off ({type(e).__name__}: {e})")
+        return None
+    return stream
+
+
+def registrar_announce_stream(app):
+    """Starts and closes the announcement server with the app, around the lifespan that the app already has."""
+    existing = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        global ANNOUNCE_STREAM
+        async with existing(app) as state:
+            ANNOUNCE_STREAM = await start_announce_stream(fetch_announce_players)
+            try:
+                yield state
+            finally:
+                stream, ANNOUNCE_STREAM = ANNOUNCE_STREAM, None
+                if stream is not None:
+                    await stream.close()
+
+    app.router.lifespan_context = lifespan
+
 
 class DepsAnuncio:
     """IO real de anuncios.anunciar (POST /announce)."""
@@ -580,20 +669,28 @@ class DepsAnuncio:
     def __init__(self, satelites: dict):
         self.satelites = satelites
 
+    @property
+    def stream(self):
+        return ANNOUNCE_STREAM
+
+    def campainha(self):
+        return ler_campainha(ANNOUNCE_CHIME)
+
     def ajustes_tts(self):
         return vs_cfg.tts(vs_cfg.ler())  # a cada anúncio: o que o HA muda vale sem reiniciar
 
     async def tts(self, ajustes, texto):
         return await an.falar(_cliente_tts_anuncio(), ajustes, texto)
 
-    async def enviar(self, ip, senha, anuncio_id, wav, idade_s):
+    async def enviar(self, ip, senha, anuncio_id, wav, idade_s, sync=False):
         """Resposta da Pi; 404 (programa antigo) = sem_suporte; outro HTTP de erro = erro. Só falha de conexão/prazo levanta."""
         conectar, total = an.prazo_envio(len(wav))
+        headers = {"Authorization": f"Bearer {senha}", "X-Announcement-Id": anuncio_id,
+                   "X-Announcement-Age": str(idade_s), "Content-Type": "audio/wav"}
+        if sync:
+            headers["X-Announcement-Sync"] = "1"
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(sock_connect=conectar, total=total)) as session:
-            async with session.post(f"http://{ip}:8700/announce", data=wav,
-                                    headers={"Authorization": f"Bearer {senha}", "X-Announcement-Id": anuncio_id,
-                                             "X-Announcement-Age": str(idade_s),
-                                             "Content-Type": "audio/wav"}) as resp:
+            async with session.post(f"http://{ip}:8700/announce", data=wav, headers=headers) as resp:
                 if resp.status == 404:
                     return "sem_suporte"
                 if resp.status != 200:
@@ -1209,8 +1306,8 @@ async def _coletar_vozes(sat_id, sessao, sala, amostras):
 
 
 class DeferredVolumeObserver(BaseObserver):
-    """08/12: o volume de fechamento de uma habilidade espera a voz dela parar (voice_skills.DeferredVolume). `apply`
-    recebe o que venceu e não pode bloquear. Só olha a primeira passagem de cada quadro (padrão do RegistroObserver)."""
+    """08/12: o volume de fechamento de uma habilidade espera a voz dela parar (voice_skills.DeferredVolume). A cut of
+    her speech makes it due at once. `apply` recebe o que venceu e não pode bloquear. Só olha a primeira passagem de cada quadro (padrão do RegistroObserver)."""
 
     def __init__(self, deferred: vs.DeferredVolume, apply):
         super().__init__()
@@ -1223,6 +1320,8 @@ class DeferredVolumeObserver(BaseObserver):
             self._deferred.voice_started()
         elif isinstance(data.frame, BotStoppedSpeakingFrame):
             self._apply(self._deferred.voice_stopped())
+        elif isinstance(data.frame, InterruptionFrame):
+            self._apply(self._deferred.cut())
 
 
 class SomethingNewObserver(BaseObserver):
@@ -1539,6 +1638,10 @@ async def bot(runner_args: RunnerArguments):
     if mcp is not None:  # vale para as ferramentas do HA chamadas pelo modelo e para os passos do run_skill
         mcp._call_tool_text = takeover_session.mcp_call(mcp._call_tool_text)
     estado = sp.EstadoDaConversa()
+
+    def pessoa_falando() -> bool:  # without Pi turns there is no such fact: False, and nothing waits
+        return bool(turnos_pi and turnos_pi.speaking)
+
     chamadas = []  # chamadas de ferramenta da conversa (ChamadasObserver): fonte da habilidade ensinada por demonstração
     deferred_volume = vs.DeferredVolume()  # 08/12: volume de fechamento de uma habilidade, à espera do fim da fala
     volume_set = [False]  # a pessoa pediu volume nesta conversa: o das habilidades deixa de valer
@@ -1628,7 +1731,7 @@ async def bot(runner_args: RunnerArguments):
                                                 sm.MOTIVO_NAO_PERTURBE, datetime.now().timestamp(),
                                                 whisper=turnos.whisper))
                 return
-            if not takeover_session.superseded and await sp.esperar_silencio(estado):
+            if not takeover_session.superseded and await sp.esperar_silencio(estado, falando=pessoa_falando):
                 logger.info(f"cérebro [{sessao}] resposta em segundo plano entregue na conversa")
                 await avisar_pi(sm.MSG_ENTREGANDO)
                 if eh_satelite:
@@ -1688,6 +1791,8 @@ async def bot(runner_args: RunnerArguments):
         try:
             pronta, resposta = await sp.esperar_com_janela(
                 tarefa, sm.janela_do_cerebro(eh_satelite, JANELA_SECS, JANELA_SATELITE_SECS))
+            if pronta:  # never over a person: the request stays pending on the Pi during the wait
+                await sp.esperar_fim_da_fala(pessoa_falando)
         except asyncio.CancelledError:
             # A função foi cancelada no meio da janela; o pedido continua e a resposta não se perde.
             na_janela[0] -= 1
@@ -1784,6 +1889,7 @@ async def bot(runner_args: RunnerArguments):
             await params.result_callback({"erro": "não existe habilidade com esse id", "ids": [s.get("id") for s in lista]})
             return
         asked = vs.requested_volume(params.arguments)
+        started = time.monotonic()
         if asked is not None:  # o volume pedido agora também substitui um que ainda esperava o fim da fala
             volume_set[0] = True  # e vale para o resto da conversa; nesta execução quem manda é o `volume=`
             deferred_volume.clear()
@@ -1823,7 +1929,7 @@ async def bot(runner_args: RunnerArguments):
             if takeover_session.superseded:
                 return False, to.NOT_RUN_TEXT
             try:
-                deferred_volume.add(sm.args_volume(args))
+                deferred_volume.add(dict(sm.args_volume(args), since=started))
             except ValueError as e:
                 return False, str(e)
             return True, ""
@@ -1896,7 +2002,7 @@ async def bot(runner_args: RunnerArguments):
             for args in pending:
                 if takeover_session.superseded or not estado.aberta or volume_set[0]:
                     return
-                command = dict(args, acao="volume")
+                command = vs.closing_command(args, time.monotonic())
                 r = sm.resultado_volume(await comandar_pi(command))
                 logger.info(f"[{sessao}] volume de fechamento {command} -> {r}")
         except Exception:
@@ -2166,7 +2272,8 @@ async def bot(runner_args: RunnerArguments):
     sessao_turnos = tsn.TurnSession(model=TURN_MODEL if TURN_MODEL_READY[0] else None, model_on=modelo_ligado,
                                     audio=audio_do_turno, stopped=turnos_pi.stopped, tell_pi=avisar_pi,
                                     sessao=sessao, after_end=_depois_do_fim,
-                                    reset_gate=lambda: portao.reset_turn() if portao else _vazio()) \
+                                    reset_gate=lambda: portao.reset_turn() if portao else _vazio(),
+                                    on_empty=lambda t: portao.turno_vazio(t) if portao else None) \
         if turn_cfg.in_scope else None
     if sessao_turnos:
         logger.info(f"turn protocol [{sessao}] sat={satelite_id} model={'on' if modelo_ligado else 'off'}"
@@ -2196,8 +2303,10 @@ async def bot(runner_args: RunnerArguments):
                             guarda_audio, vg.reportar_fail_open, sessao=sessao,
                             avisar=avisar_portao,
                             voz_de_quem_chamou=avisar_quem_chamou,
-                            # Task 12: the room report of the Pi's first turn; None without the protocol = no reference
-                            sala_do_primeiro=lambda: sessao_turnos.final_room(1) if sessao_turnos else None,
+                            # Task 12: the room report of the first request's turn; None without the protocol = no reference
+                            sala_do_primeiro=lambda: sessao_turnos.final_room(portao.turno_do_primeiro)
+                            if sessao_turnos and portao.turno_do_primeiro is not None else None,
+                            aberto_pela_palavra=lambda t: bool(sessao_turnos and sessao_turnos.opened_by_wake(t)),
                             # Task 13: the Pi's turn id of each gate turn (its room report decides learned voices)
                             turno_da_pi=lambda: sessao_turnos.current_turn if sessao_turnos else None) \
         if pi_turns and sm.voice_gate(corpo) else None
@@ -2427,6 +2536,7 @@ if __name__ == "__main__":
 
     registrar_rotas(app_do_runner)
     registrar_recusa_voz(app_do_runner, VOICE_ENABLED_ARQ)
+    registrar_announce_stream(app_do_runner)
     _registrar_ram()
     _carregar_modelo_de_turno()
     ATIVIDADE.start_heartbeat(20)

@@ -92,3 +92,12 @@ def test_watchdog_watches_only_nightly_processes(log, tmp_path):
     outbox = Outbox(str(tmp_path / "notices.json"), clock=lambda: NOW)
     vd.record("gate_threshold", "sat-aaaaaa", 0.25, 0.26, {}, True, "calibration", now=NOW)  # on demand, not nightly
     assert vd.watchdog(outbox, now=NOW + 30 * DAY) == []
+
+
+def test_watchdog_names_every_stale_process(log, tmp_path):
+    outbox = Outbox(str(tmp_path / "notices.json"), clock=lambda: NOW)
+    vd.record("profile_growth", "sat-aaaaaa", 3, 5, {}, True, "daily", now=NOW - 4 * DAY)
+    vd.record("wake_threshold", "sat-aaaaaa", 0.3, 0.3, {}, True, "nightly", now=NOW - 5 * DAY)
+    assert vd.watchdog(outbox, now=NOW) == ["profile_growth", "wake_threshold"]
+    [n] = outbox.due(NOW)
+    assert "o aprendizado das vozes que já conheço" in n["message"] and "o ajuste de quando eu acordo" in n["message"]

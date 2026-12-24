@@ -333,7 +333,7 @@ class WiringTest(unittest.TestCase):
         self.assertNotIn("runner.cancel", body)
 
     def test_a_brain_answer_is_not_spoken_into_a_superseded_session(self):
-        self.assertIn("if not takeover_session.superseded and await sp.esperar_silencio(estado):", self.src)
+        self.assertIn("if not takeover_session.superseded and await sp.esperar_silencio(estado, ", self.src)
 
 
 if __name__ == "__main__":

@@ -92,14 +92,19 @@ def _add_bytes(tar: tarfile.TarFile, arc: str, data: bytes) -> None:
 
 
 def _vault_files(vault, tmp: str) -> list[tuple[str, str]]:
-    """(local file, arcname) for the vault sets the satellite needs; refuses a missing set (never ship without)."""
+    """(local file, arcname) for the vault sets the satellite needs. A missing required set is refused (never ship
+    without it); a missing optional set (VAULT_OPTIONAL: older releases predate it) is logged and skipped.
+    A listed file whose bytes the vault lacks is refused too."""
     manifest = os.path.join(tmp, "vault/manifest.json")
     if not os.path.exists(manifest):
         raise pv.ProvisioningError("vault_error")
     names = [n for n in vault._load(manifest).get("files", {})
              if any(n.startswith(p) and "/" not in n[len(p):] for p in pv.VAULT_FOR_BUNDLE)]
-    if [p for p in pv.VAULT_FOR_BUNDLE if not any(n.startswith(p) for n in names)]:
+    if [p for p in pv.VAULT_FOR_BUNDLE if p not in pv.VAULT_OPTIONAL and not any(n.startswith(p) for n in names)]:
         raise pv.ProvisioningError("vault_error")
+    absent = [p for p in pv.VAULT_OPTIONAL if not any(n.startswith(p) for n in names)]
+    if absent:
+        pv.LOG.info("package: optional vault set absent from this release, skipped: %s", ", ".join(absent))
     vdir = os.path.join(tmp, "_vault")
     try:
         vault.fetch_all(sorted(names), vdir, manifest=manifest)

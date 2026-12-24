@@ -2,7 +2,7 @@
 
 This page tells how a person in one room controls the satellite of another room, and what a taught routine can hold.
 
-Status: after v0.5.1 (branch `feat/room-commands`). Last change: 22/12/2026.
+Status: after v0.5.1 (branch `feat/room-commands`). The closing volume of §7 changed in branch `fix/desk-check-findings`. Last change: 24/12/2026.
 Code: `voice_gateway/rooms.py`, `voice_gateway/bot.py`, `voice_gateway/satelite_modo.py`, `voice_gateway/voice_skills.py`.
 The satellite program does not change.
 Spec: `docs/superpowers/specs/2026-12-22-room-commands-design.md`.
@@ -97,6 +97,12 @@ Spec: `docs/superpowers/specs/2026-12-22-room-commands-design.md`.
 - A volume call that named a room is not in the list of demonstrated calls that goes to the brain.
 - A routine can hold timer, do-not-disturb and message steps. `run_skill` reports them as not run.
 - She can then call those tools herself, with the rules of this page.
+
+The closing volume is the volume step after the last step that `run_skill` runs. Steps that it does not run do not count.
+
+- It applies when her answer ends. If a person cuts the answer, it applies at once.
+- If a person changed the volume on the device or in Home Assistant after the routine started, the satellite skips it.
+- This rule does not see a volume that a person asks for from another room.
 
 ## 8. Logs
 

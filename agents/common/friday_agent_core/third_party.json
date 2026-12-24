@@ -596,6 +596,17 @@
       "stage": 2
     },
     {
+      "name": "aiosendspin",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/aiosendspin/",
+      "mode": "ota",
+      "test": "voice_gateway/test_announce_stream.py in the friday image",
+      "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
+      "board": null,
+      "stage": 2
+    },
+    {
       "name": "openclaw",
       "target": "server",
       "kind": "npm",
@@ -683,6 +694,18 @@
       "board": null,
       "stage": 2,
       "installs": ["/usr/local/bin/sendspin-cli", "/usr/local/lib/systemd/system/sendspin-cli.service", "/usr/local/lib/sysusers.d/sendspin-cli.conf", "/usr/local/share/doc/sendspin-cli/LICENSE", "/usr/local/share/doc/sendspin-cli/README.md", "/usr/local/share/doc/sendspin-cli/contributors.md", "/usr/local/share/doc/sendspin-cli/sendspin-cli.conf.example"]
+    },
+    {
+      "name": "satellite/announce-player/friday-announce-player",
+      "target": "satellite",
+      "kind": "file",
+      "source": "https://github.com/Sendspin/sendspin-cpp-cli (Apache-2.0), release v1.0.1, linux-arm64; vault",
+      "mode": "ota",
+      "test": "satellite/program/test_announce_player.py (a fake player); the silent check of announcements on real satellites",
+      "way_back": "a failed release goes back to the previous release of the satellite (friday-ota-apply)",
+      "board": null,
+      "stage": 2,
+      "installs": ["/opt/friday/current/program/bin/friday-announce-player"]
     },
     {
       "name": "satellite/program/vendor/silero_vad_v6.2.onnx",

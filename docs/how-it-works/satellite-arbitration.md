@@ -2,7 +2,7 @@
 
 This page tells how the house selects one satellite when two or more satellites hear the same wake word.
 
-Status: v0.5.0 (branch `fix/arbiter-same-satellite-reclaim`). Last change: 20/12/2026.
+Status: after v0.5.1. The closed round of §1 is in branch `fix/desk-check-findings`. Last change: 24/12/2026.
 Code: `voice_gateway/arbitration.py`, `voice_gateway/canal_casa.py`, `satellite/program/arbitragem.py`,
 `satellite/program/friday_satelite.py` (`_voz_dbfs`), `satellite/program/detectores.py` (`rms_dbfs`).
 Spec: house document `2026-11-16-satellite-arbitration-design.md` (not in this repository).
@@ -25,7 +25,8 @@ Spec: house document `2026-11-16-satellite-arbitration-design.md` (not in this r
 **Done** (since v0.3.7). The satellite with the loudest adjusted level answers. No setting turns it off.
 
 1. A satellite hears the wake word. It sends a claim only if other satellites are online (presence seen in the last 30 s).
-   Alone, it acts at once and sends the claim only for the log (`record_only`).
+   Alone, it acts at once and sends the claim with `record_only`.
+   If the VM sees other satellites online, this claim makes a closed round. A later claim for the same word is then late.
 2. The VM opens a round of **0.25 s**. The round closes early when every online satellite has sent a claim.
 3. The VM selects the highest adjusted level.
    Satellites less than **1 dB** below it are a tie. Among them, the highest wake word score wins.

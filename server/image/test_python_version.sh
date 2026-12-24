@@ -18,4 +18,10 @@ grep -qi 'bookworm' "$DIR/Dockerfile" \
 grep -Fxq 'audioop-lts==0.2.2' "$LOCK" \
   && ok "lock pins audioop-lts==0.2.2" || erro "voice_gateway/requirements.lock must pin audioop-lts==0.2.2"
 
+grep -Fq '"aiosendspin[server]==14.0.0"' "$DIR/Dockerfile" \
+  && ok "Dockerfile installs aiosendspin[server]==14.0.0" || erro "Dockerfile must install \"aiosendspin[server]==14.0.0\""
+for pin in aiosendspin==14.0.0 cpace==0.1.0 mashumaro==3.23 noiseprotocol==0.3.1 zeroconf==0.154.1; do
+  grep -Fxq "$pin" "$LOCK" && ok "lock pins $pin" || erro "voice_gateway/requirements.lock must pin $pin"
+done
+
 exit "$falhou"

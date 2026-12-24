@@ -57,9 +57,33 @@ class EstadoDaConversa:
         return self.pendentes > 0
 
 
-async def esperar_silencio(estado, minimo=2.0, passo=0.3, dormir=asyncio.sleep):
-    """True no primeiro silêncio com a conversa aberta; False se ela fechar antes."""
+# How long an open turn of the Pi can hold an answer of the brain: TV talk can keep a turn open for a long time.
+ESPERA_FALA_S = 8.0
+
+
+async def esperar_fim_da_fala(falando, prazo=ESPERA_FALA_S, passo=0.1, dormir=asyncio.sleep, relogio=time.monotonic):
+    """Waits while the person has an open turn (`falando()`), `prazo` seconds at most. The voice gate holds that audio,
+    so neither the model nor the transcript shows it yet."""
+    fim = relogio() + prazo
+    while falando() and relogio() < fim:
+        await dormir(passo)
+
+
+async def esperar_silencio(estado, minimo=2.0, passo=0.3, dormir=asyncio.sleep, falando=lambda: False,
+                           relogio=time.monotonic):
+    """True no primeiro silêncio com a conversa aberta; False se ela fechar antes. An open turn of the person
+    (`falando()`) counts as activity, ESPERA_FALA_S at most since she last spoke: TV talk with short pauses must
+    not hold the answer without end."""
+    fim = None
     while estado.aberta:
+        if estado.voz_falando:
+            fim = None
+        if falando():
+            fim = relogio() + ESPERA_FALA_S if fim is None else fim
+            if relogio() < fim:
+                estado.jose_falou()
+            elif not estado.voz_falando:
+                return True
         if estado.silencio(minimo):
             return True
         await dormir(passo)

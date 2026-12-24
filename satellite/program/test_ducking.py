@@ -189,6 +189,24 @@ class TestDuckingDesligado(unittest.TestCase):
         self.assertEqual(w.escritas[-1], 100)
         self.assertNotIn(0, w.escritas)
 
+    def test_switched_off_the_music_does_not_wait_for_restore_s(self):
+        w = Fake()
+        d = MusicDucker(w, restore_s=10.0)
+        d.start(0)
+        tiques(d, True, 1.0, 3.0)
+        d.duck_percent = 0
+        tiques(d, True, 3.05, 3.5, 0.05)
+        self.assertEqual(w.escritas[-1], 100)
+
+    def test_a_stop_right_after_the_switch_off_restores_the_music(self):
+        w = Fake()
+        d = MusicDucker(w)
+        d.start(0)
+        tiques(d, True, 1.0, 3.0)
+        d.duck_percent = 0
+        d.shutdown()
+        self.assertEqual(w.escritas[-1], 100)
+
     def test_switched_on_again_ducks(self):
         w = Fake()
         d = MusicDucker(w, duck_percent=0)
