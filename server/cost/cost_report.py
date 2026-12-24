@@ -1,4 +1,4 @@
-"""Gemini cost report (pt-BR) for F.R.I.D.A.Y.: day, month, range, projection. Spec 2026-10-23."""
+"""Model cost report (pt-BR, Gemini and Claude) for F.R.I.D.A.Y.: day, month, range, projection. Spec 2026-10-23."""
 import argparse
 import calendar
 import json
@@ -10,6 +10,7 @@ from pathlib import Path
 
 import ledger
 import official as off
+import official_anthropic
 import pricing
 
 HISTORY_DAYS = 200
@@ -52,6 +53,7 @@ class Ctx:
         self._usd = defaultdict(float)  # (day, model) -> list price of the usage records
         for r in self.records:
             self._usd[rec_day(r), model_of(r)] += pricing.list_cost_usd(r, self.prices) or 0.0
+        official_anthropic.add_to(self.official, self._usd, self.state)
         self._ratio = {}
         self.unpriced = defaultdict(lambda: [0, 0])  # model -> [calls, tokens]
         self._unpriced_seen = set()
@@ -82,7 +84,8 @@ class Ctx:
             days = [day] if o and o["closed"] else sorted(
                 (d for d in self.official if d < day and self._billed(d, model) is not None), reverse=True)[:RATIO_DAYS]
             self._ratio[key] = (sum(self._billed(d, model) for d in days) / sum(self._usd[d, model] for d in days)
-                                if days else self.factor(day)[0])
+                                if days else official_anthropic.BRL_PER_USD if model.startswith("claude-")
+                                else self.factor(day)[0])
         return self._ratio[key]
 
     def others(self, day):
@@ -168,7 +171,7 @@ def footer(ctx):
     pulled = None
     odir = ctx.state / "official"
     if odir.exists():
-        for f in odir.glob("*.json"):
+        for f in odir.glob("[0-9]*.json"):
             try:
                 p = json.loads(f.read_text()).get("pulled_at")
             except (OSError, ValueError):
@@ -180,6 +183,11 @@ def footer(ctx):
         lines.append(f"Último custo oficial: {t:%d/%m %H:%M}")
     else:
         lines.append("Custo oficial: ainda não disponível (só estimado)")
+    claude = official_anthropic.by_day(ctx.state)
+    if claude:
+        lines.append(f"Custo oficial da Anthropic até: {dm(max(claude))}")
+    elif any(model_of(r).startswith("claude-") for r in ctx.records):
+        lines.append("Custo oficial da Anthropic: ainda não disponível (Claude pelo preço de tabela)")
     if ctx.skipped:
         lines.append(f"Atenção: {ctx.skipped} linha(s) inválida(s) puladas no registro de uso")
     for m, (n, t) in sorted(ctx.unpriced.items()):
@@ -218,6 +226,8 @@ def cmd_day(ctx, args):
     lines = [f"Dia {d:%d/%m/%Y}", f"Total medido, {how}: {brl(est)} em {len(recs)} chamadas"]
     if o:
         lines.append(f"Total oficial: {brl(o['total_brl'])}" + ("" if o["closed"] else " (parcial, o Google ainda corrige)"))
+        if o.get("claude_estimated"):
+            lines.append("  Claude: preço de tabela, sem custo oficial da Anthropic neste dia" + ("" if o["closed"] else " (fora do total oficial)"))
     else:
         lines.append("Total oficial: ainda não disponível para este dia")
     lines.append(factor_line(ctx, d))
