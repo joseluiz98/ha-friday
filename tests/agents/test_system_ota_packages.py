@@ -297,11 +297,9 @@ def test_held_package_stays_and_the_others_go(tmp_path, web, make_deb, keys, box
 
 
 def test_plan_that_removes_a_required_package_is_blocked(tmp_path, web, make_deb, keys, box):
-    # several packages want the new one: with only one, apt 2.8 (the CI runner) keeps the old one, apt 3 (the VM) does not
-    tools = [f"tool{i}" for i in range(6)]
-    web.publish(DEBIAN, keys["vm"], [*(make_deb(t, "2.0", depends="newmixer") for t in tools),
+    web.publish(DEBIAN, keys["vm"], [make_deb("tool", "2.0", depends="newmixer"),
                                      make_deb("newmixer", "1.0", conflicts="oldmixer")])
-    snap = snapshot(installed(*((t, "1.0") for t in tools), ("oldmixer", "1.0")))
+    snap = snapshot(installed(("tool", "1.0"), ("oldmixer", "1.0")))
     box.refresh(snap)
     set_dir = freeze(tmp_path, web, box.candidates(snap, set()))
 

@@ -415,6 +415,7 @@ class AptBox:
                 "Dir::Cache": f"{tmp}/cache/",
                 "APT::Architecture": "arm64",
                 "APT::Architectures": "arm64",
+                "APT::Solver": "internal",            # as the satellites; apt 3.2 has another default and other answers
                 "APT::Get::List-Cleanup": "false",    # one update for each source adds to the same lists
                 "APT::Sandbox::User": "root",         # the _apt user cannot write in our folders
                 "Acquire::Languages": "none",
