@@ -6,7 +6,7 @@ import {
   placeOf, proofCells, proofText, reasonText, resultText, satelliteText, setStateText, splitChanges, stateOf, stateText, stoppedBy, verdict,
 } from "../../custom_components/friday/frontend/system-ota-format.js";
 import { translator } from "../../custom_components/friday/frontend/i18n.js";
-import { HOUR, NOW, change, event, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import { HOUR, NOW, change, event, failedAlone, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
 
 const PT = translator(TEXTS, "pt-BR");
 const EN = translator(TEXTS, "en");
@@ -389,4 +389,49 @@ test("a satellite that installs is not sick: the installation restarts its progr
   }
   const broken = target({ state: "error", reason: "installing", health: "program not answering" });
   assert.equal(verdict(view({ targets: [broken] }), PT).tone, "error");
+});
+
+test("Promote follows the server when it says so", () => {
+  const of = (state, can_promote) => actionsOfSet(set({ state, can_promote }));
+  assert.deepEqual(of("in_proof", true), ["promote", "stop"]);
+  assert.deepEqual(of("in_proof", false), ["stop"]);
+  assert.deepEqual(of("failed", true), ["promote"]);
+  assert.deepEqual(of("failed", false), []);
+  assert.deepEqual(of("stable", true), []);          // it is approved already
+  assert.deepEqual(of("waiting", undefined), ["promote", "stop"]);   // an older server
+  assert.deepEqual(of("failed", undefined), []);
+});
+
+test("a failed set that nobody can prove: told at the top without alarm, only when nothing else is there", () => {
+  const v = verdict(failedAlone(), PT);
+  assert.deepEqual([v.tone, v.waits, v.more.length], ["held", true, 0]);
+  assert.deepEqual(v.action, { action: "promote", set: "2027.01.06" });
+  assert.match(v.body, /falhou/);
+  assert.match(v.body, /ninguém mais pode prov/i);
+  // something else keeps the title, and the page does not say that nothing waits
+  const busy = verdict({ ...failedAlone(), targets: [...failedAlone().targets, target({ state: "waiting", reason: null })] }, PT);
+  assert.notEqual(busy.title, v.title);
+  assert.equal(busy.waits, true);
+  assert.doesNotMatch(busy.body, /Nada espera/);
+  assert.equal(verdict({ ...failedAlone(), targets: [target({ state: "error" }), ...failedAlone().targets] }, PT).tone, "error");
+  // nobody needs that set any more
+  assert.deepEqual([verdict({ ...failedAlone(), targets: [target()] }, PT).title], ["Tudo em dia"]);
+  // an older server
+  const old = failedAlone();
+  delete old.sets[0].can_promote;
+  assert.equal(verdict(old, PT).title, PT("verdict.held"));
+});
+
+test("without an alpha the button at the top never promotes a failed set", () => {
+  const v = verdict(view({ targets: [second({ state: "no_alpha", set: "2027.01.02" })],
+    sets: [set({ state: "failed", can_promote: true }), set({ number: "2027.01.05", state: "waiting", can_promote: true })] }), PT);
+  assert.deepEqual(v.action, { action: "promote", set: "2027.01.05" });
+});
+
+test("the question for a failed set says that it failed", () => {
+  const ask = { action: "promote", set: "2027.01.06" };
+  assert.match(askText(ask, failedAlone(), PT), /FALHOU/);
+  assert.match(askText(ask, failedAlone(), EN), /FAILED/);
+  assert.doesNotMatch(askText(ask, noAlpha(), PT), /FALHOU/);
+  assert.equal(resultText({ ok: true }, ask, failedAlone(), PT), PT("done.promote", { set: "2027.01.06" }));
 });

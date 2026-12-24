@@ -1,6 +1,6 @@
 import {
-  TEXTS, actionMessage, actionsOfSet, askText, changesSummary, channelText, dateText, errorText, eventText, faultText, list,
-  noticeText, placeOf, proofCells, proofText, resultText, satelliteText, setStateText, splitChanges, stillOffered, verdict,
+  TEXTS, actionMessage, actionsOfSet, askText, changesSummary, channelText, dateText, errorText, eventText, faultText, isUnproven,
+  list, noticeText, placeOf, proofCells, proofText, resultText, satelliteText, setStateText, splitChanges, stillOffered, verdict,
 } from "./system-ota-format.js";
 import { translator } from "./i18n.js";
 import { isCompact, showMenuButton } from "./labels-format.js";
@@ -297,10 +297,12 @@ class FridaySystemOta extends HTMLElement {
     }
     const proof = v.proof ? `<div class="proof"><div class="rail" aria-hidden="true">${proofCells(v.proof).map((on) =>
       (on ? '<i class="on"></i>' : "<i></i>")).join("")}</div><b>${esc(proofText(v.proof, t))}</b><span class="small">${esc(t("proof_left"))}</span></div>` : "";
+    // Promote of a set that failed is a choice, not what the page recommends
+    const risky = list(this._view.sets).some((s) => s.number === v.action?.set && isUnproven(s));
     const more = v.more.map((m, i) => `<div class="also"><b>${esc(m.title)}</b><p>${esc(m.body)}</p>${m.action
       ? this._actions([m.action], `also${i}`) : ""}</div>`).join("");
     return `<div class="verdict" data-tone="${v.tone}">${mark(v.tone, 32)}<div><h2>${esc(v.title)}</h2><p>${esc(v.body)}</p></div>
-      <div style="grid-column: ${this._compact ? "1 / -1" : "2"}">${proof}${v.action ? this._actions([v.action], "top", "cta") : ""}${more}</div></div>`;
+      <div style="grid-column: ${this._compact ? "1 / -1" : "2"}">${proof}${v.action ? this._actions([v.action], "top", risky ? "ghost" : "cta") : ""}${more}</div></div>`;
   }
 
   _noticesHtml() {
@@ -340,6 +342,7 @@ class FridaySystemOta extends HTMLElement {
     const open = this._open.has(key);
     const extra = [
       ...(s.severe ? [`<b>${esc(t("severe"))}</b>`] : []),
+      ...(isUnproven(s) ? [esc(t("unproven"))] : []),
       ...list(s.held).map((h) => `${esc(t("held_package", { name: h.name, version: h.version, when: dateText(h.since, language) }))} ${esc(faultText(h.reason, t))}`),
       ...list(s.blocked).map((b) => `${esc(t("left_out", { name: b.name }))} ${esc(faultText(b.reason, t))}`),
     ];

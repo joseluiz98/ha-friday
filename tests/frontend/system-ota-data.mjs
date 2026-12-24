@@ -37,3 +37,8 @@ export const stopped = () => view({
   sets: [set({ state: "stopped", stopped_by: "2027.01.05" }),
     set({ number: "2027.01.05", state: "stopped", stopped_by: "2027.01.05" }), set({ number: "2027.01.02" })],
 });
+// The newest set failed on an alpha satellite that is gone: the server would accept Promote.
+export const failedAlone = () => view({
+  targets: [second({ state: "held", set: "2027.01.02", held: ["openssl"] })],
+  sets: [set({ state: "failed", can_promote: true }), set({ number: "2027.01.02", can_promote: false })],
+});

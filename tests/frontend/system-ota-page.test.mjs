@@ -2,7 +2,7 @@
 // the page's own click listener and only reaches a button that is printed and not disabled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NOW, change, event, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import { NOW, change, event, failedAlone, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
 
 let Page;
 globalThis.HTMLElement = class {
@@ -300,4 +300,20 @@ test("Go back of a satellite that gives no answer promises nothing before it ans
   await settle();
   assert.match(p.text(), /Oficina volta ao conjunto anterior quando voltar a responder/);
   assert.doesNotMatch(p.text(), /assim que ninguém/);
+});
+
+test("a failed set that nobody can prove: a sentence in the set, one Promote, and a question that says FAILED", async () => {
+  const p = await page(failedAlone());
+  assert.match(p.text(), /Conjunto mais novo.*2027\.01\.06.*ninguém mais pode prov/i);
+  const promotes = p.buttons("ask").filter((b) => b.includes('data-action="promote"'));
+  assert.equal(promotes.length, 1);
+  assert.match(promotes[0], /class="ghost"/);        // it is not urgent
+  const noted = await page({ ...failedAlone(), notices: [notice("search_stuck")] });
+  assert.match(noted.buttons("ask").find((b) => b.includes('data-action="promote"')), /class="ghost"/);
+  p.press("ask");
+  assert.match(p.text(), /FALHOU/);
+  assert.deepEqual(p.box.sent, []);
+  p.press("run");
+  await settle();
+  assert.deepEqual(p.box.sent, [{ type: "friday/system_ota/action", action: "promote", set: "2027.01.06" }]);
 });

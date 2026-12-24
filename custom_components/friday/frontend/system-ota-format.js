@@ -11,6 +11,8 @@ export const TEXTS = {
     loading: "Asking the server…",
 
     "verdict.current": "Everything is up to date", "verdict.current.body": "There is nothing to install.",
+    "verdict.unproven": "A set is left without a proof",
+    "verdict.unproven.body": "Set {set} failed on a satellite that is no longer in the proof, and nobody else can prove it. Wait for a newer set, or promote it at your own risk.",
     "verdict.source": "Nothing to install, but a source is missing",
     "verdict.source.body": "The server cannot read one of the update sources, so there can be updates that it does not see.",
     "verdict.in_proof": "An update is in proof",
@@ -98,6 +100,7 @@ export const TEXTS = {
     severe: "It fixes a severe flaw, so its proof takes 24 h and not 48 h.",
     security: "security", new_package: "new", fixes_one: "fixes 1 known flaw", fixes_many: "fixes {n} known flaws",
     show_all: "Show all {n} packages", show_less: "Show less",
+    unproven: "It failed on an alpha satellite that is no longer in the proof, so nobody else can prove it.",
     left_out: "{name} was left out: its source did not deliver the right file. It comes with a later set.",
     held_package: "{name} {version} is held since {when}, because a satellite failed with it. A newer version ends that.",
     "set.waiting": "Waits for its proof", "set.in_proof": "In proof", "set.stable": "Approved for all satellites",
@@ -107,6 +110,7 @@ export const TEXTS = {
 
     "do.promote": "Promote", "do.stop": "Stop the promotion", "do.resume": "Resume", "do.go_back": "Go back",
     "ask.promote": "Set {set} goes to all satellites now, without the end of its proof. If it has a fault, all of them can stop working on the same day.",
+    "ask.promote_failed": "Careful: set {set} FAILED on a satellite. If you promote it, it goes to all satellites now, and they can stop working too.",
     "ask.stop": "Set {set} goes to no other satellite. The later sets with the same packages do not reach the stable satellites either, also when they fix a severe flaw, until you press Resume.",
     "ask.go_back": "{place} installs the previous set again and can be out of service for some minutes. Set {set} is then held for all satellites until there is a newer one.",
     "ask.go_back_away": "{place} gives no answer now. It installs the previous set again when it answers, and can then be out of service for some minutes. Set {set} is held for all satellites until there is a newer one.",
@@ -162,6 +166,8 @@ export const TEXTS = {
     loading: "Consultando o servidor…",
 
     "verdict.current": "Tudo em dia", "verdict.current.body": "Não há nada para instalar.",
+    "verdict.unproven": "Um conjunto ficou sem prova",
+    "verdict.unproven.body": "O conjunto {set} falhou num satélite que saiu da prova, e ninguém mais pode prová-lo. Espere um mais novo ou promova por sua conta e risco.",
     "verdict.source": "Nada para instalar, mas falta uma fonte",
     "verdict.source.body": "O servidor não consegue ler uma das fontes de atualização, então pode haver atualizações que ele não vê.",
     "verdict.in_proof": "Uma atualização está em prova",
@@ -249,6 +255,7 @@ export const TEXTS = {
     severe: "Corrige uma falha grave, por isso a prova dura 24 h e não 48 h.",
     security: "segurança", new_package: "novo", fixes_one: "corrige 1 falha conhecida", fixes_many: "corrige {n} falhas conhecidas",
     show_all: "Mostrar todos os {n} pacotes", show_less: "Mostrar menos",
+    unproven: "Falhou num satélite em alpha que saiu da prova, então ninguém mais pode prová-lo.",
     left_out: "{name} ficou de fora: a fonte não entregou o arquivo certo. Ele vem num conjunto seguinte.",
     held_package: "{name} {version} está retido desde {when}, porque um satélite falhou com ele. Uma versão mais nova resolve.",
     "set.waiting": "Espera a prova", "set.in_proof": "Em prova", "set.stable": "Aprovado para todos os satélites",
@@ -258,6 +265,7 @@ export const TEXTS = {
 
     "do.promote": "Promover", "do.stop": "Parar promoção", "do.resume": "Retomar", "do.go_back": "Voltar",
     "ask.promote": "O conjunto {set} vai agora para todos os satélites, sem terminar a prova. Se ele tiver um defeito, todos podem parar de funcionar no mesmo dia.",
+    "ask.promote_failed": "Atenção: o conjunto {set} FALHOU num satélite. Se você promover, ele vai agora para todos os satélites, e eles também podem parar de funcionar.",
     "ask.stop": "O conjunto {set} não vai para mais nenhum satélite. Os seguintes com os mesmos pacotes também não chegam aos satélites em stable, mesmo os que corrigem falhas graves, até você apertar Retomar.",
     "ask.go_back": "{place} instala de novo o conjunto anterior e pode ficar fora do ar por alguns minutos. O conjunto {set} fica retido para todos os satélites até existir um mais novo.",
     "ask.go_back_away": "{place} não responde agora. O satélite instala de novo o conjunto anterior quando voltar a responder, e aí pode ficar fora do ar por alguns minutos. O conjunto {set} fica retido para todos os satélites até existir um mais novo.",
@@ -384,7 +392,12 @@ export function setStateText(set, t) {
   return say("set", set.state, t);
 }
 
-export const actionsOfSet = (set) => (set.state === "waiting" || set.state === "in_proof" ? ["promote", "stop"] : []);
+const open = (set) => set.state === "waiting" || set.state === "in_proof";
+// The server says if it would accept Promote (an older one does not). An approved set has nothing to promote.
+const canPromote = (set) => (typeof set.can_promote === "boolean" ? set.can_promote && set.state !== "stable" : open(set));
+export const actionsOfSet = (set) => [...(canPromote(set) ? ["promote"] : []), ...(open(set) ? ["stop"] : [])];
+// It failed on an alpha satellite that is gone: only the owner can still let it pass.
+export const isUnproven = (set) => set.state === "failed" && set.can_promote === true;
 
 // Security changes first. A long list shows them and hides the others behind a button.
 export function splitChanges(changes) {
@@ -486,7 +499,15 @@ export function noticeText(notice, view, t) {
 
 const STATES = ["error", "no_alpha", "held", "waiting", "in_proof", "current"];
 const SET_STATES = ["failed", "stopped", "held", "stable", "in_proof", "waiting"];
-const openSet = (view) => list(view?.sets).find((s) => actionsOfSet(s).includes("promote"));
+const openSet = (view) => list(view?.sets).find((s) => open(s) && canPromote(s));
+// `sets` is newest first; a satellite without a set, or with one that is not in the list, has an older one.
+const isNewer = (set, target, view) => {
+  const sets = list(view?.sets);
+  return !sets.slice(0, sets.indexOf(set) + 1).some((n) => n.number === target.set);
+};
+// The newest set that only the owner can let pass, while a satellite still waits for it.
+const unprovenSet = (view) => list(view?.sets).find((n) => isUnproven(n)
+  && list(view?.targets).some((s) => pending(s) && isNewer(n, s, view)));
 
 // What a person must do, the most urgent first: [{tone, title, body, action}].
 function requests(view, t) {
@@ -494,11 +515,11 @@ function requests(view, t) {
   const some = (tone, key, vars = {}, action = null) => ({ tone, title: t(`verdict.${key}`, vars), body: t(`verdict.${key}.body`, vars), action });
   const each = (test, tone, key, vars = () => ({})) => targets.filter(test)
     .map((s) => some(tone, key, { place: placeOf(s.sat_id, view, t), ...vars(s) }));
-  const open = openSet(view);
+  const next = openSet(view);
   return [
     ...each((s) => s.state === "error", "error", "error"),
     ...(targets.some((s) => s.state === "no_alpha")
-      ? [some("you", "no_alpha", {}, open ? { action: "promote", set: open.number } : null)] : []),
+      ? [some("you", "no_alpha", {}, next ? { action: "promote", set: next.number } : null)] : []),
     ...(targets.some((s) => pending(s) && s.state !== "error" && s.reason === "auto_off") ? [some("you", "auto_off")] : []),
     ...each(sick, "you", "sick", (s) => ({ fault: sickText(s, t) })),
     // the voice off stops an installation, a way back and the proof of an alpha
@@ -511,8 +532,7 @@ function requests(view, t) {
 function unsure(view) {
   const targets = list(view?.targets);
   const sets = list(view?.sets);
-  const open = openSet(view);
-  const newerOpen = (s) => open && !sets.slice(0, sets.indexOf(open) + 1).some((n) => n.number === s.set);
+  const unproved = openSet(view);
   return sets.some((s) => !SET_STATES.includes(s.state))
     || list(view?.notices).some((n) => !known(`notice.${n.kind}`))
     || targets.some((s) => !STATES.includes(s.state)
@@ -521,7 +541,7 @@ function unsure(view) {
       || away(s)                                                     // nobody knows how it is
       || voiceOff(s)                                                 // one that has a request does not come here
       // "held" hides a newer set that nobody proves
-      || s.state === "held" && !targets.some((a) => a.channel === "alpha") && newerOpen(s));
+      || s.state === "held" && !targets.some((a) => a.channel === "alpha") && unproved && isNewer(unproved, s, view));
 }
 
 const backs = (view, t) => list(view?.targets).filter(goesBack).map((s) => ({
@@ -538,6 +558,10 @@ function situation(view, t) {
   if (!targets.length) return make("idle", "empty");
   if (targets.some((s) => !STATES.includes(s.state))) return make("idle", "other");
   const having = (state) => targets.filter((s) => s.state === state);
+  const alone = unprovenSet(view);
+  if (alone && !having("waiting").length && !having("in_proof").length) {
+    return { ...make("held", "unproven", t("verdict.unproven.body", { set: alone.number })), action: { action: "promote", set: alone.number } };
+  }
   if (having("held").length) return make("held", "held");
   const waiting = having("waiting");
   if (waiting.length) {
@@ -562,9 +586,9 @@ export function verdict(view, t, language) {
   const going = [...silent(view, t, language), ...backs(view, t)];
   const notices = list(view?.notices).filter((n) => NEEDS_YOU.includes(n.kind)).length;
   const [top, ...more] = [...asked, ...going, ...(asked.length || going.length ? [] : [situation(view, t)])];
-  const waits = asked.length || notices ? true : unsure(view) ? null : false;
+  const waits = asked.length || notices || unprovenSet(view) ? true : unsure(view) ? null : false;
   const last = notices ? t(notices > 1 ? "notices_wait" : "notice_waits", { n: notices }) : waits === false ? t("nothing_waits") : "";
-  const tone = waits && !asked.length ? "you" : waits === null && top.tone === "ok" ? "idle" : top.tone;
+  const tone = notices && !asked.length ? "you" : waits === null && top.tone === "ok" ? "idle" : top.tone;
   return { proof: null, ...top, tone, body: [top.body, last].filter(Boolean).join(" "), more, waits };
 }
 
@@ -575,14 +599,19 @@ export function actionMessage({ action, set, sat_id }) {
 }
 
 // A satellite that gives no answer goes back only when it answers again: "go_back_away" has its own texts.
-const textKey = ({ action, sat_id }, view) =>
-  (action === "go_back" && list(view?.targets).some((s) => s.sat_id === sat_id && away(s)) ? "go_back_away" : action);
+// A set that failed has its own question.
+function textKey({ action, set, sat_id }, view) {
+  if (action === "go_back" && list(view?.targets).some((s) => s.sat_id === sat_id && away(s))) return "go_back_away";
+  return action === "promote" && list(view?.sets).some((s) => s.number === set && s.state === "failed") ? "promote_failed" : action;
+}
 
 export const askText = (ask, view, t) => t(`ask.${textKey(ask, view)}`, { set: ask.set, place: placeOf(ask.sat_id, view, t) });
 
 // The server answers 200 with `ok`, or with the reason why it did nothing. `view` = the page when the person pressed.
 export function resultText(result, action, view, t) {
-  return result?.ok ? say("done", textKey(action, view), t, { set: action.set, place: placeOf(action.sat_id, view, t) }) : say("refusal", result?.error, t);
+  if (!result?.ok) return say("refusal", result?.error, t);
+  const key = textKey(action, view);
+  return say("done", known(`done.${key}`) ? key : action.action, t, { set: action.set, place: placeOf(action.sat_id, view, t) });
 }
 
 // Whether the view still offers what a person is asked to confirm.
