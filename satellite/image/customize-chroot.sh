@@ -75,7 +75,7 @@ PY
   U=$R/system
   visudo -cf $U/sudoers.friday-satellite-agent >/dev/null
   install -m 0440 $U/sudoers.friday-satellite-agent /etc/sudoers.d/friday-satellite-agent
-  for h in friday-wifi-apply friday-agent-apply friday-ota-apply; do install -m 0755 $U/$h /usr/local/sbin/$h; done
+  for h in friday-wifi-apply friday-agent-apply friday-ota-apply friday-system-apply; do install -m 0755 $U/$h /usr/local/sbin/$h; done
   install -d -m 0755 /etc/friday-audio
   install -m 0644 $U/jabra.conf /etc/friday-audio/jabra.conf
   install -m 0644 $U/xvf3800.conf /etc/friday-audio/xvf3800.conf
@@ -85,6 +85,8 @@ PY
   install -D -m 0644 $U/audio-board.conf /etc/systemd/system/sendspin-cli.service.d/audio-board.conf
   install -m 0644 $U/friday-silence.service /etc/systemd/system/friday-silence.service
   install -m 0755 $U/sync_recordings.sh $H/satelite-sync/sync_recordings.sh
+  install -m 0644 $U/friday-system-recover.service /etc/systemd/system/friday-system-recover.service
+  systemctl enable friday-system-recover.service
 else
   # old layout (a manual stage without --package): program in ~/satelite, agent in /opt/friday-satellite-agent
   cp -a $P/programa/. $H/satelite/
@@ -127,6 +129,8 @@ for u in friday-firstboot.service friday-satelite.service friday-satellite-agent
 done
 systemctl enable ssh.service friday-firstboot.service friday-satelite.service friday-satellite-agent.service \
   friday-sync-recordings.timer friday-netwatch.timer
+# only the System OTA installs by itself (spec 2026-12-23 §8.1; migration 0011 does the same on a satellite in use)
+systemctl disable apt-daily.timer apt-daily-upgrade.timer
 
 echo "== ownership and cleanup"
 chown -R jose:jose $H

@@ -29,6 +29,8 @@
         "agents/satellite/friday-agent-apply",
         "agents/satellite/friday-wifi-apply",
         "agents/satellite/friday-ota-apply",
+        "agents/satellite/friday-system-apply",
+        "agents/satellite/friday-system-recover.service",
         "agents/satellite/requirements.lock",
         "agents/common/friday_agent_core",
         "vault/manifest.json",
@@ -47,7 +49,9 @@
         "agents/satellite/sudoers.friday-satellite-agent",
         "agents/satellite/friday-agent-apply",
         "agents/satellite/friday-wifi-apply",
-        "agents/satellite/friday-ota-apply"
+        "agents/satellite/friday-ota-apply",
+        "agents/satellite/friday-system-apply",
+        "agents/satellite/friday-system-recover.service"
       ]
     }
   }

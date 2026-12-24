@@ -1,0 +1,10 @@
+[Unit]
+Description=F.R.I.D.A.Y. System OTA: finish an installation that a start interrupted
+Before=friday-satelite.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/friday-system-apply recover
+
+[Install]
+WantedBy=multi-user.target

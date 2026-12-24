@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""Root helper of the System OTA on a satellite (spec 2026-12-23 §8.1, §12; plan Task 8). Installed as
+/usr/local/sbin/friday-system-apply (root:root 0755); the agent (user jose) runs it through sudoers.
+
+It installs a closed set of Debian packages offline, proves that the satellite works and goes back when it does not.
+
+  friday-system-apply prepare <plan.json> <download-folder>   copies the files of an offer into a folder of root
+  friday-system-apply install <set>    detaches: checks, makes the way back, installs, proves health or goes back
+  friday-system-apply go-back          detaches: goes back from the last installed set (no network)
+  friday-system-apply recover          at start (friday-system-recover.service): repairs dpkg, then detaches the
+                                       rest of an installation that a reboot or a power cut stopped
+
+The outcome is in /var/lib/friday/system-ota.json (0644): {"set","previous","state","step","error","at","before"},
+state = installing | installed | went_back | failed. `failed` with step "check" or "back" means that nothing on the
+system changed. `last` is the set that go-back undoes: an attempt that leaves the system as it was keeps it. `at` is for people only: the clock of a Pi can be wrong. Exit codes: 0 ok, 2 refused/failed.
+Files: /var/lib/friday/system/<set>/{plan.json,new/*.deb,back/*.deb,back/back.json,conf/}.
+The FRIDAY_* variables exist for tests only: sudo's env_reset drops them in production.
+
+It imports nothing from the release outside `prepare`: a pending `recover` must work after the release went back.
+"""
+import contextlib
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+SET = re.compile(r"\d{4}\.\d{2}\.\d{2}(\.\d+)?", re.ASCII)  # = friday_agent_core.system_ota._SET
+HEALTH_LIMIT_S = 180        # = system_ota.HEALTH_LIMIT_S
+HEALTH_AFTER_BOOT_S = 600   # = system_ota.HEALTH_AFTER_BOOT_S
+HEALTH_TIMEOUT_S = int(os.environ.get("FRIDAY_OTA_HEALTH_TIMEOUT", "0"))  # tests only
+AGENT_STABLE_S = int(os.environ.get("FRIDAY_OTA_AGENT_STABLE_S", "20"))
+AGENT_PORT = int(os.environ.get("FRIDAY_OTA_AGENT_PORT", "8701"))
+CAPTURE_RATE = (0.97, 1.03)  # the microphone at real time (spec §8)
+CAPTURE_AGE_S = 30
+SPACE_MARGIN = 500 * 1024 * 1024
+KEEP_SETS = 2
+UNIT = "friday-system-apply"
+# Offline because apt knows no source. No `--no-download`: with it apt 3.0 refuses a local .deb ("Pathname to install is
+# not absolute", seen on Trixie on 23/12).
+APT = ["apt-get", "-y", "--allow-downgrades", "-o", "Dir::Etc::sourcelist=/dev/null",
+       "-o", "Dir::Etc::sourceparts=/dev/null", "-o", "Dpkg::Options::=--force-confdef",
+       "-o", "Dpkg::Options::=--force-confold"]
+
+R = os.environ.get("FRIDAY_OTA_ROOT", "").rstrip("/")
+CURRENT = f"{R}/opt/friday/current"
+VAR = f"{R}/var/lib/friday"
+SETS = f"{VAR}/system"
+STATE = f"{VAR}/system-ota.json"
+KEPT = f"{SETS}/conffiles.json"  # configuration files that are ours, not the package's
+LOCK = f"{R}/run/friday-update.lock"  # shared with friday-ota-apply
+CONFIG = f"{R}/etc/friday-satelite/config.json"
+if os.environ.get("FRIDAY_OTA_FAKE_BIN"):
+    os.environ["PATH"] = os.environ["FRIDAY_OTA_FAKE_BIN"] + os.pathsep + os.environ.get("PATH", "")
+# for every apt and dpkg below, `dpkg --configure -a` included: the hooks of raspi-firmware leave the boot partition
+# alone in this stage
+os.environ.update(DEBIAN_FRONTEND="noninteractive", KERNEL="no", INITRAMFS="no", LC_ALL="C")
+
+
+class Refused(Exception):
+    def __init__(self, step, error=""):
+        super().__init__(f"{step}: {error}")
+        self.step, self.error = step, str(error)[:200]
+
+
+def say(msg):
+    print(f"friday-system-apply: {msg}", flush=True)  # stdout of the unit goes to the journal
+
+
+def run(cmd, **kw):
+    try:
+        return subprocess.run(cmd, check=False, **kw)
+    except OSError as e:
+        return subprocess.CompletedProcess(cmd, 127, "", str(e))
+
+
+def out(cmd, **kw):
+    return run(cmd, capture_output=True, text=True, **kw)
+
+
+# ------------------------------------------------------------------------------------------------- files
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json(path, data, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    fd = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save(st, **fields):
+    """Every step is written before it is done, so that a power cut leaves a state that says what to repair."""
+    st.update(fields, at=time.time())
+    if st["state"] == "installed":
+        st["last"] = {k: st.get(k) for k in ("set", "previous", "before", "reboot")}
+    elif st["state"] == "failed" and st.get("step") not in ("check", "back"):
+        st.pop("last", None)  # the system is in a state that nothing here knows how to undo
+    elif st["state"] == "went_back" and (st.get("last") or {}).get("set") == st.get("set"):
+        st.pop("last", None)
+    write_json(STATE, st)
+    say(f"{st.get('set')}: {st['state']} at {st.get('step') or '-'} {st.get('error') or ''}".rstrip())
+    if os.environ.get("FRIDAY_SYSTEM_CUT") == st.get("step"):  # tests only: the power goes off here
+        os._exit(99)
+
+
+def copy_as_is(src, dest):
+    shutil.copy2(src, dest)
+    info = os.stat(src)
+    with contextlib.suppress(PermissionError):
+        os.chown(dest, info.st_uid, info.st_gid)
+
+
+# ------------------------------------------------------------------------------------------------- dpkg
+def query(name, field):
+    r = out(["dpkg-query", "-W", f"-f=${{{field}}}", name])
+    return r.stdout if r.returncode == 0 else ""
+
+
+def status(name):
+    """The two letters of dpkg, e.g. `ii`; `un` when dpkg does not know the package."""
+    return query(name, "db:Status-Abbrev") or "un "
+
+
+def installed(name):
+    """The version that is installed and whole, else None."""
+    s = status(name)
+    return query(name, "Version") if s[1] == "i" and s[2:3].strip() == "" else None
+
+
+def audit():
+    r = out(["dpkg", "--audit"])
+    return r.stdout.strip() if r.returncode == 0 else r.stderr.strip() or "dpkg --audit failed"
+
+
+def dpkg_busy():
+    """True when apt or dpkg holds its lock (someone works by hand): we wait for another time, never kill."""
+    for name in ("lock-frontend", "lock"):
+        path = f"{R}/var/lib/dpkg/{name}"
+        if not os.path.exists(path):
+            continue
+        with open(path, "a") as f:
+            try:
+                fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            fcntl.lockf(f, fcntl.LOCK_UN)
+    return False
+
+
+def bare(name):
+    return name.split(":")[0]
+
+
+def deb_fields(path):
+    r = out(["dpkg-deb", "-f", path, "Package", "Version", "Architecture"])
+    if r.returncode != 0:
+        return {}
+    return dict(line.split(": ", 1) for line in r.stdout.splitlines() if ": " in line)
+
+
+def configure():
+    return run(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"]).returncode == 0
+
+
+# ------------------------------------------------------------------------------------------------- lock
+@contextlib.contextmanager
+def update_lock(wait=False):
+    """One update of the satellite at a time, OTA or System OTA. The process that does the work holds it."""
+    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+    with open(LOCK, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            raise Refused("check", "another update is running") from None
+        yield
+
+
+def detach(args):
+    r = run(["systemd-run", "--unit", UNIT, "--collect", "--no-block", "--setenv=FRIDAY_SYSTEM_DETACHED=1",
+             *[f"--setenv={k}={v}" for k, v in os.environ.items()
+               if k.startswith(("FRIDAY_OTA_", "FRIDAY_SYSTEM_")) and k != "FRIDAY_SYSTEM_DETACHED"],
+             sys.executable, os.path.realpath(__file__), *args])
+    if r.returncode != 0:
+        raise Refused("check", "systemd-run failed")
+    say(f"{' '.join(args)}: running detached (result in {STATE})")
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------- prepare
+def copy_checked(src, dest, item):
+    """Copies a file that the user can write into a file of root, and checks what arrived, not what was there."""
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise Refused("args", f"{item['name']}: not a plain file")
+        digest, size = hashlib.sha256(), 0
+        with open(dest, "wb") as o:
+            while block := f.read(1 << 20):
+                size += len(block)
+                if size > item["size"]:
+                    break
+                digest.update(block)
+                o.write(block)
+            o.flush()
+            os.fsync(o.fileno())
+    os.chmod(dest, 0o644)
+    if size != item["size"] or digest.hexdigest() != item["sha256"]:
+        raise Refused("args", f"{item['name']}: size or sha256 differs")
+
+
+def prepare(plan_path, folder):
+    sys.path.insert(0, f"{CURRENT}/agent")  # the contract of the running release
+    from friday_agent_core.system_ota import parse_offer
+    try:
+        with open(plan_path, encoding="utf-8") as f:
+            plan = parse_offer(json.load(f))
+    except OSError:
+        raise Refused("args", "plan not readable") from None
+    except ValueError as e:
+        raise Refused("args", f"bad plan ({str(e).split(':')[0]})") from None
+    names = [i["name"] for i in plan["install"]] + plan["remove"]
+    if plan["action"] != "install" or len(set(map(bare, names))) != len(names):
+        raise Refused("args", "not an installation, or a package named twice")
+    arch = out(["dpkg", "--print-architecture"]).stdout.strip()
+    with update_lock():
+        st, number = read_json(STATE), plan["set"]
+        if st.get("state") == "installing" or (st.get("last") or {}).get("set") == number:
+            raise Refused("args", "that set is installed, or an installation is pending")
+        new = f"{SETS}/.{number}.new"
+        shutil.rmtree(new, ignore_errors=True)
+        os.makedirs(f"{new}/new")
+        try:
+            for item in plan["install"]:
+                dest = f"{new}/new/{item['sha256']}.deb"
+                try:
+                    copy_checked(os.path.join(folder, f"{item['sha256']}.deb"), dest, item)
+                except OSError as e:
+                    raise Refused("args", f"{item['name']}: {type(e).__name__}") from None
+                got = deb_fields(dest)
+                want_arch = item["name"].split(":")[1:] or [arch, "all"]
+                if (got.get("Package") != bare(item["name"]) or got.get("Version") != item["version"]
+                        or got.get("Architecture") not in want_arch):
+                    raise Refused("args", f"{item['name']}: the file is another package, version or architecture")
+            write_json(f"{new}/plan.json", plan)
+            shutil.rmtree(f"{SETS}/{number}", ignore_errors=True)
+            os.replace(new, f"{SETS}/{number}")
+        except BaseException:
+            shutil.rmtree(new, ignore_errors=True)
+            raise
+        prune(number)
+    say(f"{number} prepared")
+    return 0
+
+
+def prune(newest=None):
+    """The two newest sets stay, and always those that the state needs for a way back."""
+    def key(n):
+        return [int(x) for x in n.split(".")]
+    names = sorted((n for n in os.listdir(SETS) if SET.fullmatch(n)), key=key)
+    st = read_json(STATE)
+    keep = set(names[-KEEP_SETS:]) | {st.get("set"), (st.get("last") or {}).get("set"), newest}
+    for n in names:
+        if n not in keep:
+            shutil.rmtree(f"{SETS}/{n}", ignore_errors=True)
+
+
+# ------------------------------------------------------------------------------------------------- checks
+def load_plan(number):
+    plan = read_json(f"{SETS}/{number}/plan.json")
+    if plan.get("set") != number:
+        raise Refused("check", "set not prepared")
+    return plan
+
+
+def check_machine():
+    if dpkg_busy():
+        raise Refused("check", "dpkg is in use")
+    if audit():
+        raise Refused("check", "dpkg has unfinished work")  # repaired at the next start, never in the middle of a day
+    r = out(["vcgencmd", "get_throttled"])
+    try:
+        low = int(r.stdout.strip().split("=")[1], 16) & 1
+    except (IndexError, ValueError):
+        raise Refused("check", "voltage cannot be read") from None
+    if low:
+        raise Refused("check", "low voltage")
+
+
+def apt_args(files, removes):
+    return ["install", *files, *[f"{n}-" for n in removes]]
+
+
+def apt_would_exceed(files, removes, planned_install, planned_remove):
+    """What apt would do beyond the plan (a dependency that it solves by removing something, for example). The way
+    back only knows the plan, so anything else is refused before it happens."""
+    r = out(APT + ["-s"] + apt_args(files, removes))
+    if r.returncode != 0:
+        return "apt cannot install the set"
+    ok = {"Inst": set(map(bare, planned_install)), "Remv": set(map(bare, planned_remove))}
+    extra = [bare(w[1]) for w in (line.split() for line in r.stdout.splitlines())
+             if len(w) > 1 and w[0] in ok and bare(w[1]) not in ok[w[0]]]
+    return f"apt would also change {', '.join(sorted(set(extra)))}" if extra else ""
+
+
+def forward(number, plan):
+    """(files, removes) of the installation."""
+    files = [f"{SETS}/{number}/new/{i['sha256']}.deb" for i in plan["install"]]
+    return files, [n for n in plan["remove"] if status(n)[1] not in "nc"]
+
+
+def check_install(number, plan):
+    check_machine()
+    changed = [i["name"] for i in plan["install"] if installed(i["name"]) not in (None, i["version"])]
+    leaving = [n for n in plan["remove"] if installed(n) is not None]
+    if plan["kind"] == "bootstrap":
+        if changed or leaving:
+            raise Refused("check", "a bootstrap only adds packages")
+    elif (changed or leaving) and not shutil.which("dpkg-repack"):
+        raise Refused("check", "dpkg-repack is missing")
+    size = sum(i["size"] for i in plan["install"])
+    size += sum(int(query(n, "Installed-Size") or 0) * 1024 for n in changed + leaving)
+    free = os.environ.get("FRIDAY_SYSTEM_FREE_BYTES")  # tests only
+    free = int(free) if free else shutil.disk_usage(R or "/").free
+    if free < 2 * size + SPACE_MARGIN:
+        raise Refused("check", "no space")
+    files, removes = forward(number, plan)
+    why = apt_would_exceed(files, removes, [i["name"] for i in plan["install"]], plan["remove"])
+    if why:
+        raise Refused("check", why)
+
+
+# ------------------------------------------------------------------------------------------------- way back
+def versions_before(plan):
+    return {n: installed(n) for n in [i["name"] for i in plan["install"]] + plan["remove"]}
+
+
+def versions_after(plan):
+    return {**{i["name"]: i["version"] for i in plan["install"]}, **{n: None for n in plan["remove"]}}
+
+
+def make_way_back(number, before, plan):
+    """The files of the installed versions, on the card, before anything changes."""
+    want = versions_after(plan)
+    reinstall = sorted(n for n, v in before.items() if v is not None and v != want[n])
+    remove = sorted(n for n, v in before.items() if v is None and want[n] is not None)
+    base = f"{SETS}/{number}"
+    new = f"{base}/back.new"
+    shutil.rmtree(new, ignore_errors=True)
+    os.makedirs(new)
+    arch = out(["dpkg", "--print-architecture"]).stdout.strip()
+    for name in reinstall:
+        work = f"{new}/work"
+        os.makedirs(work)
+        r = out(["dpkg-repack", name], cwd=work)
+        made = glob.glob(f"{work}/*.deb")
+        got = deb_fields(made[0]) if len(made) == 1 else {}
+        # dpkg-repack 1.54 exits 0 when it fails: only the file it made tells
+        if (r.returncode != 0 or "problems found" in r.stderr or got.get("Package") != bare(name)
+                or got.get("Version") != before[name] or got.get("Architecture") not in (arch, "all")):
+            raise Refused("back", f"cannot repack {name}")
+        os.replace(made[0], f"{new}/{name}.deb")
+        shutil.rmtree(work)
+    write_json(f"{new}/back.json", {"reinstall": reinstall, "remove": remove})
+    shutil.rmtree(f"{base}/back", ignore_errors=True)
+    os.replace(new, f"{base}/back")
+
+
+def back_files(number):
+    """back.json of a set when every file that it names is there, else None."""
+    base = f"{SETS}/{number}/back"
+    back = read_json(f"{base}/back.json")
+    if "reinstall" not in back or not all(os.path.isfile(f"{base}/{n}.deb") for n in back["reinstall"]):
+        return None
+    return back
+
+
+def save_conffiles(number, names):
+    """Keeps a copy of the configuration files that we or the owner changed. dpkg-repack packs them as they are, so
+    after a way back dpkg takes them for the package's own and the next upgrade would replace them: the list of them
+    stays for good."""
+    kept = read_json(KEPT)
+    for name in names:
+        for line in query(name, "Conffiles").splitlines():
+            words = line.split()
+            if len(words) < 2 or words[-1] == "obsolete":
+                continue
+            path, md5 = words[0], words[1]
+            with contextlib.suppress(OSError), open(R + path, "rb") as f:
+                if hashlib.md5(f.read()).hexdigest() != md5:  # noqa: S324 - the sum that dpkg keeps
+                    kept[path] = name
+    write_json(KEPT, kept)
+    folder = f"{SETS}/{number}/conf"
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    index = {}
+    for n, (path, owner) in enumerate(sorted(kept.items())):
+        if owner in names and os.path.isfile(R + path):
+            copy_as_is(R + path, f"{folder}/{n}")
+            index[path] = str(n)
+    write_json(f"{folder}/index.json", index)
+
+
+def restore_conffiles(number):
+    folder = f"{SETS}/{number}/conf"
+    for path, n in read_json(f"{folder}/index.json").items():
+        os.makedirs(os.path.dirname(R + path), exist_ok=True)
+        copy_as_is(f"{folder}/{n}", f"{R}{path}.friday-new")
+        os.replace(f"{R}{path}.friday-new", R + path)
+
+
+def matches(want):
+    return all(installed(n) == v for n, v in want.items()) and not audit()
+
+
+def put_back(number, before):
+    """apt, offline, with the repacked files; dpkg as the last resort. True when the old versions are back."""
+    back = back_files(number)
+    if back is None:
+        return False
+    if audit():
+        configure()
+    base = f"{SETS}/{number}/back"
+    files = [f"{base}/{n}.deb" for n in back["reinstall"] if installed(n) != before.get(n)]
+    removes = [n for n in back["remove"] if status(n)[1] not in "nc"]
+    if files or removes:
+        why = apt_would_exceed(files, removes, back["reinstall"], back["remove"])
+        if not why:
+            # waits for the lock: here there is nothing better to do than to finish
+            why = run(APT + ["-o", "DPkg::Lock::Timeout=600"] + apt_args(files, removes)).returncode
+        if why or not matches(before):
+            say(f"apt did not go back ({why}): dpkg")
+            if files:
+                run(["dpkg", "-i", "--force-downgrade", "--force-confdef", "--force-confold", *files])
+            if removes:
+                run(["dpkg", "--remove", *removes])
+            configure()
+    return matches(before)
+
+
+# ------------------------------------------------------------------------------------------------- health
+def _status():
+    url = os.environ.get("FRIDAY_OTA_STATUS_URL")
+    token = ""
+    if not url:
+        with open(CONFIG, encoding="utf-8") as f:
+            cfg = json.load(f)
+        url = f"http://127.0.0.1:{cfg.get('porta_local', 8700)}/status"
+        token = cfg.get("senha_porta_local", "")
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status, json.load(r)
+
+
+def _program_ok():
+    try:
+        code, st = _status()
+    except Exception:  # noqa: BLE001 - a program dying mid-answer (IncompleteRead, BadStatusLine...) is unhealthy
+        return False, "program not answering"
+    if code != 200 or not isinstance(st, dict) or "estado" not in st:
+        return False, "program status"
+    if not st.get("palavras_carregadas"):
+        return False, "no wake word loaded"
+    if st.get("net_exhausted") is True:
+        return False, "no network"
+    return True, ""
+
+
+def _agent_port_ok():
+    try:
+        with socket.create_connection(("127.0.0.1", AGENT_PORT), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+def capture_ok():
+    try:
+        st = _status()[1]
+        rate, age = st.get("captura_taxa"), st.get("captura_idade_s")
+        return CAPTURE_RATE[0] <= rate <= CAPTURE_RATE[1] and age < CAPTURE_AGE_S
+    except Exception:  # noqa: BLE001 - no number is not health
+        return False
+
+
+def healthy(want, limit):
+    """The health of the OTA, plus the microphone at real time, plus the versions that should be installed."""
+    if not matches(want):
+        return False, "versions differ"
+    end = time.monotonic() + (HEALTH_TIMEOUT_S or limit)
+    agent_since, why = None, "timeout"
+    while time.monotonic() < end:
+        active = run(["systemctl", "is-active", "-q", "friday-satellite-agent"]).returncode == 0
+        agent_since = (agent_since or time.monotonic()) if active and _agent_port_ok() else None
+        ok, why = _program_ok()
+        if not active:
+            why = "agent not active"
+        elif agent_since is None:
+            why = "agent port closed"
+        elif ok and not capture_ok():
+            why = "microphone not at real time"
+        elif ok and time.monotonic() - agent_since >= AGENT_STABLE_S:
+            return True, ""
+        time.sleep(2)
+    return False, why
+
+
+def restart():
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "restart", "friday-satelite", "friday-satellite-agent"])
+
+
+def reboot():
+    return run(["systemctl", "reboot"]).returncode == 0
+
+
+# ------------------------------------------------------------------------------------------------- the two ways
+def way_back(st, why):
+    """Puts the old versions back, restarts and proves it. At most one more reboot and two tries: never a loop."""
+    number, before = st["set"], st["before"]
+    tries = st.get("back_tries", 0) + 1
+    changed = not matches(before)
+    save(st, state="installing", step="return", error=why, back_tries=tries)
+    if tries > 2:
+        save(st, state="failed", step="return")
+        return 2
+    if not put_back(number, before):
+        save(st, state="failed", step="return")
+        return 2
+    restore_conffiles(number)
+    os.sync()
+    if st.get("reboot") and changed and not st.get("back_rebooted"):
+        save(st, step="return_reboot", back_rebooted=True)
+        if reboot():
+            return 0
+    save(st, step="return_restart")
+    restart()
+    return prove_back(st, HEALTH_LIMIT_S)
+
+
+def prove_back(st, limit):
+    save(st, step="return_health", return_checks=st.get("return_checks", 0) + 1)
+    ok, why = healthy(st["before"], limit)
+    if ok:
+        save(st, state="went_back", step="")
+        return 0 if st.get("error") == "go-back" else 2
+    save(st, state="failed", step="health", error=why)
+    return 2
+
+
+def prove(st, plan, limit):
+    save(st, step="health", checks=st.get("checks", 0) + 1)
+    ok, why = healthy(versions_after(plan), limit)
+    if not ok:
+        return way_back(st, why)
+    save(st, state="installed", step="", error="")
+    prune()
+    return 0
+
+
+def guarded(st, work):
+    """An unexpected error after the first change still leads back; it is recorded, never silent."""
+    try:
+        return work()
+    except Exception as e:  # noqa: BLE001
+        say(f"error: {type(e).__name__}")
+        try:
+            return way_back(st, type(e).__name__)
+        except Exception as e2:  # noqa: BLE001
+            save(st, state="failed", step="return", error=type(e2).__name__)
+            return 2
+
+
+def install(number, detached):
+    if not SET.fullmatch(number):
+        raise Refused("args", "bad set number")
+    if (read_json(STATE).get("last") or {}).get("set") == number:
+        say(f"{number} is already installed")  # a second run would replace its way back with an empty one
+        return 0
+    if not detached:
+        with update_lock():  # seen by the caller; released before the unit that does the work starts
+            if read_json(STATE).get("state") == "installing":
+                raise Refused("check", "an installation is pending")
+            check_install(number, load_plan(number))
+        return detach(["install", number])
+    st = {"set": number, "state": "installing", "step": "", "error": "", "before": {}}
+    try:
+        with update_lock():
+            old = read_json(STATE)
+            st.update(last=old.get("last"), previous=(old.get("last") or {}).get("set") or old.get("previous"))
+            if old.get("state") == "installing":
+                raise Refused("check", "an installation is pending")
+            try:
+                plan = load_plan(number)
+                save(st, step="check", reboot=plan.get("reboot", False))
+                check_install(number, plan)
+                save(st, step="back", before=versions_before(plan))
+                make_way_back(number, st["before"], plan)
+                save_conffiles(number, [n for n, v in st["before"].items() if v is not None])
+            except Refused:
+                raise
+            except Exception as e:  # noqa: BLE001 - nothing has changed yet
+                raise Refused(st["step"] or "check", type(e).__name__) from None
+            os.sync()  # the way back is on the card before the first change
+            return guarded(st, lambda: apply(st, plan))
+    except Refused as e:
+        old = read_json(STATE)
+        if old.get("state") != "installing" or st["step"]:  # never over another one's pending state
+            st.setdefault("last", old.get("last"))
+            st.setdefault("previous", (old.get("last") or {}).get("set") or old.get("previous"))
+            save(st, state="failed", step=e.step, error=e.error)
+        say(f"refused at {e.step}: {e.error}")
+        return 2
+
+
+def apply(st, plan):
+    save(st, step="apt")
+    files, removes = forward(st["set"], plan)
+    if run(APT + apt_args(files, removes)).returncode != 0:
+        configure()
+        return way_back(st, "apt failed")
+    restore_conffiles(st["set"])
+    os.sync()
+    if st["reboot"]:
+        save(st, step="reboot")
+        return 0 if reboot() else way_back(st, "reboot failed")
+    save(st, step="restart")
+    restart()
+    return prove(st, plan, HEALTH_LIMIT_S)
+
+
+def go_back(detached):
+    def target():
+        st = read_json(STATE)
+        last = st.get("last") or {}
+        if st.get("state") == "installing" or not SET.fullmatch(str(last.get("set"))):
+            raise Refused("check", "no installed set to go back from")
+        if back_files(last["set"]) is None:
+            raise Refused("check", "the files of the way back are not there")
+        check_machine()
+        return {**last, "state": "installing", "step": "", "error": "", "last": last}
+
+    with update_lock():
+        st = target()
+        if detached:
+            save_conffiles(st["set"], [n for n, v in st["before"].items() if v is not None])
+            return guarded(st, lambda: way_back(st, "go-back"))
+    return detach(["go-back"])
+
+
+def recover(detached):
+    """An installation that a reboot or a power cut stopped. The unit calls it at every start."""
+    st = read_json(STATE)
+    if not detached:
+        if run(["systemctl", "is-active", "-q", UNIT]).returncode == 0:
+            return 0
+        with contextlib.suppress(Refused), update_lock():
+            if audit():
+                say("repairing dpkg")
+                configure()
+        # the health check can take 10 min: the start of the satellite does not wait for it
+        return detach(["recover"]) if st.get("state") == "installing" else 0
+    with update_lock(wait=True):
+        st = read_json(STATE)
+        if st.get("state") != "installing":
+            return 0
+        step = st.get("step")
+        if step in ("check", "back"):
+            save(st, state="went_back", error="interrupted before any change")
+            return 0
+
+        def work():
+            if step in ("apt", "return"):
+                configure()
+                return way_back(st, st.get("error") or "interrupted")
+            if str(step).startswith("return_"):
+                if st.get("return_checks", 0) >= 2:
+                    save(st, state="failed", step="health", error="the health check never ended")
+                    return 2
+                return prove_back(st, HEALTH_AFTER_BOOT_S)
+            if st.get("checks", 0) >= 2:
+                return way_back(st, "the health check never ended")
+            return prove(st, load_plan(st["set"]), HEALTH_AFTER_BOOT_S)
+
+        return guarded(st, work)
+
+
+def main(argv):
+    detached = os.environ.get("FRIDAY_SYSTEM_DETACHED") == "1"
+    try:
+        if len(argv) == 3 and argv[0] == "prepare":
+            return prepare(argv[1], argv[2])
+        if len(argv) == 2 and argv[0] == "install":
+            return install(argv[1], detached)
+        if argv == ["go-back"]:
+            return go_back(detached)
+        if argv == ["recover"]:
+            return recover(detached)
+    except Refused as e:
+        say(f"refused at {e.step}: {e.error}")
+        return 2
+    except Exception as e:  # noqa: BLE001
+        say(f"failed: {type(e).__name__}")
+        return 2
+    say("usage: prepare <plan.json> <folder> | install <set> | go-back | recover")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

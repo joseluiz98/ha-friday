@@ -18,9 +18,12 @@ may run code as root; the path checks below are robustness against mistakes, not
 
 The outcome of `activate` is in /var/lib/friday/ota.json (0644): {"tag","previous","state","stage","error","at"},
 state = activating | installed | rolled_back | failed. Exit codes: 0 ok, 2 refused/failed (nothing switched).
+activate, rollback and recover share /run/friday-update.lock with friday-system-apply.
 FRIDAY_OTA_ROOT / FRIDAY_OTA_FAKE_BIN / FRIDAY_OTA_STATUS_URL / FRIDAY_OTA_HEALTH_TIMEOUT / FRIDAY_OTA_AGENT_STABLE_S
 exist for tests only: sudo's env_reset drops them in production.
 """
+import contextlib
+import fcntl
 import glob
 import json
 import os
@@ -53,6 +56,7 @@ DOWNLOADS = f"{R}/var/lib/friday/ota/downloads"
 CONFIG = f"{R}/etc/friday-satelite/config.json"
 SONS = f"{R}/home/jose/satelite/sons"
 LEGACY_VENV = f"{R}/home/jose/oww"
+LOCK = f"{R}/run/friday-update.lock"  # shared with friday-system-apply: one update of the satellite at a time
 # system/ file -> where it goes (mode); anything else in system/ is ignored
 SYSTEM = {
     ".service": (f"{R}/etc/systemd/system", 0o644), ".timer": (f"{R}/etc/systemd/system", 0o644),
@@ -62,7 +66,7 @@ SYSTEM = {
     "audio-board.conf": (f"{R}/etc/systemd/system/sendspin-cli.service.d", 0o644),
     "sync_recordings.sh": (f"{R}/home/jose/satelite-sync", 0o755),
     "friday-agent-apply": (f"{R}/usr/local/sbin", 0o755), "friday-wifi-apply": (f"{R}/usr/local/sbin", 0o755),
-    "friday-ota-apply": (f"{R}/usr/local/sbin", 0o755),
+    "friday-ota-apply": (f"{R}/usr/local/sbin", 0o755), "friday-system-apply": (f"{R}/usr/local/sbin", 0o755),
 }
 SUDOERS_SRC, SUDOERS_DEST = "sudoers.friday-satellite-agent", f"{R}/etc/sudoers.d/friday-satellite-agent"
 # spec 2026-11-18 §3: what an activation overwrote or created, so a way back restores it
@@ -97,6 +101,18 @@ def check_tag(tag):
 def inside(path, base):
     real = os.path.realpath(path)
     return real == os.path.realpath(base) or real.startswith(os.path.realpath(base) + os.sep)
+
+
+@contextlib.contextmanager
+def update_lock(wait=False):
+    """Held by the process that does the work, not by the one that starts it."""
+    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+    with open(LOCK, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            raise Refused("lock", "another update is running") from None
+        yield
 
 
 def read_state():
@@ -425,7 +441,14 @@ def activate(tag, detached=False):
         say(f"{tag} is already the active release")  # never overwrites `previous` (the real way back)
         return 0
     if not detached:  # the agent that asked is restarted below: the work must not belong to it
+        with update_lock():  # the caller learns now that another update is running
+            pass
         return _detach(["activate", tag])
+    with update_lock(wait=True):
+        return _activate(tag, release)
+
+
+def _activate(tag, release):
     previous = None
     try:
         write_state(tag=tag, previous=current_tag(), state="activating")
@@ -479,11 +502,15 @@ def rollback(detached=False):
     if not prev or prev == current_tag() or not os.path.isdir(os.path.join(RELEASES, prev)):
         raise Refused("rollback", "no previous release")  # seen by the caller, before detaching
     if not detached:
+        with update_lock():
+            pass
         return _detach(["rollback"])
-    prev = st.get("previous")
-    if not prev or not os.path.isdir(os.path.join(RELEASES, prev)):
-        raise Refused("rollback", "no previous release")
-    _back(st.get("tag"), prev, "manual", "")
+    with update_lock(wait=True):
+        st = read_state()
+        prev = st.get("previous")
+        if not prev or not os.path.isdir(os.path.join(RELEASES, prev)):
+            raise Refused("rollback", "no previous release")
+        _back(st.get("tag"), prev, "manual", "")
     return 0
 
 
@@ -497,6 +524,11 @@ def recover(detached=False):
         return 0  # the activation is still running
     if not detached:
         return _detach(["recover"])
+    with update_lock(wait=True):
+        return _recover()
+
+
+def _recover():
     st = read_state()
     if st.get("state") != "activating":
         return 0
