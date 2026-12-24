@@ -312,6 +312,10 @@ def group(sat: str, now: float, threshold: float, enrolled: list) -> dict:
             if stale:
                 os.remove(os.path.join(_dir(sat), name + ".json"))
                 removed.append(name)
+        # a group that a learned voice already covers (its older windows expired, say) is not a new voice
+        learned = [v for v in (_unit(p["vector"]) for p in profiles(sat).values()) if v is not None]
+        pending_now = [g for g in pending_now if not any(
+            len(v) == len(g["vector"]) and _dot(v, g["vector"]) >= LEARNED_THRESHOLD for v in learned)]
         state["pending"] = _pending(state.get("pending"), pending_now, now, onde, notices)
         _save_state(sat, state)
     new_profiles = len(profiles(sat))

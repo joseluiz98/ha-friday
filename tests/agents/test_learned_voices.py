@@ -327,3 +327,14 @@ def test_notice_texts_portuguese():
     for kind in ("voice_learned", "voice_merged", "voice_pending"):
         t = texto(kind, {})
         assert not any(w in t.lower() for w in ("satélite", "modelo", "servidor"))
+
+
+def test_no_pending_notice_for_a_voice_already_learned(env):
+    _feed_voice(A, convs=3, days=2)
+    _group(2)
+    for c in range(2):
+        _collect("late%d" % c, _day(20), [A, A])
+    lv.touch(SAT, "voz_1", now=_now(25))                   # still heard: the profile stays
+    res = _group(32)                                       # the first windows expired: 4 left, "almost"
+    assert res["measures"]["pending"] == 0 and list(lv.profiles(SAT)) == ["voz_1"]
+    assert _group(39)["notices"] == []
