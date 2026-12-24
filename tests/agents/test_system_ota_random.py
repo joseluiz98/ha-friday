@@ -175,6 +175,15 @@ class House:
         sat.installing = True
         sat.status()
         sat.installing = False
+        if self.r.random() < 0.4:            # the server was off meanwhile: that is no silence of the satellite
+            before = set(self.w.store.data["devices"][sat.id]["doubts"])
+            self.saved = json.dumps(self.w.store.data)
+            self.w.now += self.r.choice([16 * 60, 3 * HOUR])
+            self.restart()
+            self.w.ota.watch()
+            assert set(self.w.store.data["devices"][sat.id]["doubts"]) <= before, "blamed for a stop of the server"
+            self.act(sat, offer, luck=0.9)
+            return
         self.w.now += 16 * 60
         self.w.ota.watch()
         self.broke(sat, offer)

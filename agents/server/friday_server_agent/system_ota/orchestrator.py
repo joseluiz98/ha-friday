@@ -47,6 +47,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         self._auto, self._reminder, self._room = auto_install, next_reminder_at, room_of
         self._required, self._busy, self._clock = required_for, ota_busy, clock
         self._fetch, self._page, self._wake = fetch, page, wake
+        self._started = clock()
         self._work, self._sending = threading.Lock(), threading.Lock()
         self._planning = threading.Lock()        # one plan at a time: the other request thread stays free
         self._plans: dict[tuple, pk.Plan] = {}   # apt is slow and a satellite asks every few minutes

@@ -29,7 +29,7 @@ def failed(search: dict | None, group: list[str], deps: dict[str, list[str]]) ->
         rest = [n for n in search["group"] if n not in group]
         search["queue"][:0] = [rest] if rest else []
         search.update(group=[], set=None)
-    first, second = split(group, {k: set(v) for k, v in search["deps"].items()})
+    first, second = split(group, search["deps"])
     last = search["tries"] >= GUILTY_TRIES
     if second and not last:
         search["queue"][:0] = [first, second]

@@ -1534,3 +1534,80 @@ def test_the_same_refusal_in_a_row_is_one_line_of_the_history(world):
     assert lines == ["dpkg is in use", "low voltage", "dpkg is in use"]
     assert len([e for e in world.store.events() if e["result"] == "refused"]) == 5
     assert len(notices(world, "refused")) == 1
+
+
+# ---- packages that need each other are tried together
+
+def tied(world, monkeypatch):
+    """apt installs these two only together, as when each needs the exact version of the other."""
+    pair_, real = {"tool", "libthing1"}, world.apt._changes
+
+    def changes(snap, available, held, required):
+        found = real(snap, available, held, required)
+        return [c for c in found if c.name not in pair_] if held & pair_ else found
+
+    monkeypatch.setattr(world.apt, "_changes", changes)
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_packages_that_need_each_other_are_not_separated_for_ever(world, monkeypatch, known):
+    tied(world, monkeypatch)
+    if known:
+        world.apt.deps = {"tool": ["libthing1"], "libthing1": ["tool"]}
+    world.apt.upstream["other"] = "1.0"
+    more = {**BASE, "other": "1.0"}
+    alpha, stable = world.sat(installed=more), world.sat("sat-stable", "stable", installed=more)
+    world.newer(tool="2.0", libthing1="2.0", other="2.0")
+    number = world.close()
+    fail(world, alpha)
+    world.ota._note_cannot_repack("sat-alpha", "tool", world.ota._offered(
+        world.store.data["devices"]["sat-alpha"], number))
+    live(world, 30, [alpha, stable])                   # one of the two cannot be tried now
+    assert alpha.installed["tool"] == alpha.installed["libthing1"] == "1.0"
+    if known:
+        assert ["libthing1", "tool"] in [sorted(g) for g in world.store.data["search"]["queue"]]
+    world.now += 7 * DAY_S                             # its way back is tried again
+    alpha.status()
+    live(world, 80, [alpha, stable])
+    assert alpha.installed["tool"] == alpha.installed["libthing1"] == "2.0"
+    assert stable.installed == alpha.installed and world.store.data["search"] is None
+
+
+def test_packages_that_only_go_together_and_fail_are_held_in_the_end(world, monkeypatch):
+    tied(world, monkeypatch)                           # and no dependency says so
+    alpha, stable, _ = pair(world, tool="2.0", libthing1="2.0")
+    live(world, 24 * 8, [alpha, stable], bad=lambda sat, offer: "went_back" if "tool" in names(offer) else None)
+    assert world.held() == {"tool", "libthing1"} and world.store.data["search"] is None
+    assert stable.installed["tool"] == "1.0"
+
+
+# ---- the silence after a reboot
+
+def test_the_time_that_the_server_was_off_is_not_silence_of_the_satellite(world):
+    world.apt.reboot = True
+    alpha, _, number = pair(world)
+    offer = alpha.status()
+    alpha.installing = True
+    alpha.status()
+    world.now += 3 * HOUR                              # a power cut of the server
+    world.start()
+    world.ota.watch()
+    world.now += 14 * 60
+    world.ota.watch()
+    assert world.sent == [] and not world.failed(number) and world.ota.overall() != "error"
+    alpha.installing = False
+    alpha.apply(offer)
+    assert target(world, "sat-alpha")["state"] == "in_proof"
+
+
+def test_a_satellite_that_stays_silent_after_a_start_of_the_server_is_told(world):
+    world.apt.reboot = True
+    alpha, _, number = pair(world)
+    alpha.status()
+    alpha.installing = True
+    alpha.status()
+    world.now += 3 * HOUR
+    world.start()
+    world.now += 16 * 60
+    world.ota.watch()
+    assert world.failed(number) and len(texts(world, "não respondeu")) == 1

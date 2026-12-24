@@ -5,7 +5,7 @@ the wrong time after a power cut) never reach these rules.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 
 from friday_agent_core.system_ota import (
@@ -113,11 +113,8 @@ def suspects(failed: list[str], proofs: dict[str, Proof], sets: list[str]) -> li
     return [n for n in sets if n in out]
 
 
-def split(packages: list[str], deps: dict[str, set[str]]) -> tuple[list[str], list[str]]:
-    """Two groups of about the same size. A package stays in the group of what it needs (within the list).
-
-    The second group is empty when the set cannot be divided: one package, or packages that all depend on each other.
-    """
+def components(packages: list[str], deps: dict[str, Iterable[str]]) -> list[list[str]]:
+    """The packages in the smallest groups that keep each one with what it needs (within the list)."""
     names = sorted(set(packages))
     parent = {n: n for n in names}
 
@@ -134,9 +131,17 @@ def split(packages: list[str], deps: dict[str, set[str]]) -> tuple[list[str], li
     groups: dict[str, list[str]] = {}
     for n in names:
         groups.setdefault(find(n), []).append(n)
+    return list(groups.values())
+
+
+def split(packages: list[str], deps: dict[str, Iterable[str]]) -> tuple[list[str], list[str]]:
+    """Two groups of about the same size. A package stays in the group of what it needs (within the list).
+
+    The second group is empty when the set cannot be divided: one package, or packages that all depend on each other.
+    """
     first: list[str] = []
     second: list[str] = []
-    for group in sorted(groups.values(), key=lambda g: (-len(g), g[0])):
+    for group in sorted(components(packages, deps), key=lambda g: (-len(g), g[0])):
         (first if len(first) <= len(second) else second).extend(group)
     return sorted(first), sorted(second)
 

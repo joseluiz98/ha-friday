@@ -150,8 +150,9 @@ class SystemOtaLook:
 
     def _tries(self) -> list[tuple[list[str], list[str]]]:
         """[(group, satellites that must try it)]: the open try, or the groups that can be tried now. An open try that
-        cannot go on goes back to the queue. A package that waits for a satellite that cannot try does not hold the
-        rest of its group."""
+        cannot go on goes back to the queue. A package that waits for a satellite that cannot try holds only what
+        depends on it, not the rest of its group. Last come all of them together: apt may refuse each group alone because
+        of a tie that `Depends` does not say."""
         search = self.store.data["search"]
         if not search:
             return []
@@ -165,7 +166,7 @@ class SystemOtaLook:
             search = self.store.data["search"]
         tries, queue = [], []
         for group in search["queue"] if search else []:
-            part = [n for n in group if self._testers([n])]
+            part = [n for tied in pr.components(group, search["deps"]) if self._testers(tied) for n in tied]
             if part and not self._stopped(group):
                 tries.append((part, self._testers(part)))
                 queue += [part, rest] if (rest := [n for n in group if n not in part]) else [part]
@@ -173,6 +174,9 @@ class SystemOtaLook:
                 queue.append(group)
         if tries:
             search["queue"] = queue
+        if len(tries) > 1:
+            together = sorted(n for group, _ in tries for n in group)
+            tries.append((together, self._testers(together)))
         return tries
 
     def _severe_again(self, snaps, devices, errors) -> None:
@@ -270,8 +274,7 @@ class SystemOtaLook:
                 self._set_proof(number, severe=record["severe"])
             if group:
                 if not search["set"]:
-                    search["queue"].remove(group)
-                    search["queue"].insert(0, group)
+                    search["queue"] = [group] + [g for g in search["queue"] if not set(g) <= set(group)]
                 suspects.opened(search, number, wanted)
                 self._save_search(search)
             elif search:
@@ -380,7 +383,8 @@ class SystemOtaLook:
             data = self.store.data
             for sat_id, d in self._seen().items():
                 reboot = d["reboot"]
-                if reboot and not reboot["told"] and now - d["last_seen"] > NO_ANSWER_S:
+                if reboot and not reboot["told"] and now - max(d["last_seen"], self._started) > NO_ANSWER_S:
+                    # nobody could answer a server that was off
                     if not d["go_back"]:     # a way back has its own verdict
                         self._broke(sat_id, d, reboot["set"], reboot["kind"], "no answer")
                     reboot["told"] = True
