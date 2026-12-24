@@ -197,6 +197,10 @@ class House:
             self.stopped.add(number)
 
     def locks(self):
+        """dpkg-repack cannot pack a package any more, or what kept it from that has passed."""
+        if self.locked and self.r.random() < 0.4:
+            self.locked.discard(self.r.choice(sorted(self.locked)))
+            return
         sat = self.r.choice(self.sats)
         name = self.r.choice(sorted(sat.installed))
         self.locked.add((sat.id, name, sat.installed[name]))
@@ -292,7 +296,7 @@ class House:
         return self.r.choices([self.status, self.newer, self.look, self.owner, self.health, self.away, self.time,
                                 self.restart, self.watch, self.channel, self.both_fail, self.dead_after_reboot,
                                 self.replaced, self.stop_the_try, self.locks],
-                               [4, 3, 5, 1.5, 1.5, 1, 7, 1, 1, 0.5, 2, 0.7, 0.2, 0.3, 0.3])[0]
+                               [4, 3, 5, 1.5, 1.5, 1, 7, 1, 1, 0.5, 2, 0.7, 0.2, 0.3, 0.6])[0]
 
     def step(self):
         event, self.next = self.next, self.choose()
@@ -305,10 +309,12 @@ class House:
 
     def settle(self):
         """The satellites work, nothing new comes, and the owner does nothing but undo a stop. Every alpha that is
-        there must then clear, or see held, each version that failed on it, unless a newer one took its place."""
+        there must then clear, or see held, each version that failed on it, unless a newer one took its place. No
+        package stays held because it could not be repacked."""
         for number in sorted(self.stopped):
             self.w.ota.action("resume", number)
         self.stopped.clear()
+        self.locked.clear()
         self.w.apt.broken, self.off = set(), set()
         for sat in self.sats:
             sat.health = "ok"
@@ -335,10 +341,10 @@ class House:
         for sat in self.sats:
             for key in data["devices"][sat.id]["doubts"] if sat.channel == "alpha" else []:
                 name, version = key.split(" ")
-                if self.w.apt.upstream[name] == version and name not in data["cannot_repack"] \
+                if self.w.apt.upstream[name] == version \
                         and data["held"].get(name, {}).get("version") != version:
                     left.append((sat.id, key))
-        return left
+        return left + [name for name, note in data["cannot_repack"].items() if not note["over"]]
 
 
 @pytest.mark.parametrize("part", range(10))

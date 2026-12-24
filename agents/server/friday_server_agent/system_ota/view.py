@@ -114,7 +114,7 @@ class SystemOtaView:
         with self.store.lock:
             data, numbers, proofs = self.store.data, self.store.numbers(), self._proofs()
             paused, held, barred = self._paused(proofs), self._holds(), self._barred(proofs)
-            alone = set(data["cannot_repack"])          # the newest set shows them too: it was closed without them
+            alone = set(self._cannot_repack())          # the newest set shows them too: it was closed without them
             waiting = {n for group in (data["search"] or {}).get("queue", []) for n in group}
             targets, audit = [], {}
             for sat_id, d in sorted(self._seen().items()):

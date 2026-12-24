@@ -1437,16 +1437,89 @@ def test_a_failure_does_not_blame_a_package_that_had_no_way_back(world):
     assert world.held() == {"libthing1"}
 
 
-def test_the_telegram_after_14_days_says_that_there_is_no_way_back(world):
-    alpha, stable, first = pair(world)
-    cannot(alpha, "tool")
-    for _ in range(3):
-        world.now += 5 * DAY_S
-        alpha.status()
+def days(world, count, sat, name, stuck=True):
+    """The satellite lives on, and refuses each set that changes the package while it is `stuck`. Gives the days on which
+    it refused."""
+    refused = []
+    for day in range(count):
+        for _ in range(3):
+            world.ota.look()
+            offer = sat.status()
+            if offer["action"] == "install" and name in names(offer) and stuck:
+                sat.report("refused", offer["set"], f"cannot repack {name}", stage="back")
+                refused.append(day)
+            elif offer["action"] == "install":
+                sat.apply(offer)
+            sat.status()
         world.ota.watch()
+        world.now += DAY_S
+    return refused
+
+
+def test_a_cause_that_passed_ends_the_hold_without_a_way_back(world):
+    alpha, stable, first = pair(world, tool="2.0", libthing1="2.0")
+    cannot(alpha, "tool")
+    days(world, 6, alpha, "tool", stuck=False)
+    assert alpha.installed["libthing1"] == "2.0" and alpha.installed["tool"] == "1.0"
+    days(world, 3, alpha, "tool", stuck=False)
+    assert alpha.installed["tool"] == "2.0" and target(world, "sat-alpha")["held"] == []
+    assert world.store.data["cannot_repack"] == {}
+
+
+def test_a_package_that_is_really_stuck_is_tried_each_week_and_told_after_14_days(world):
+    world.apt.upstream["other"] = "1.0"
+    alpha = world.sat(installed={**BASE, "other": "1.0"})
+    world.newer(tool="2.0", libthing1="2.0")
+    world.close()
+    cannot(alpha, "tool")
+    since = world.store.data["cannot_repack"]["tool"]["since"]
+    for week in range(3):                              # something else comes each week, so the sets go on without it
+        world.newer(other=f"{week + 2}.0")
+        refused = days(world, 7, alpha, "tool")
+        assert alpha.installed["other"] == f"{week + 2}.0"
+        assert week == 0 or refused and refused[0] == 0
+    assert world.store.data["cannot_repack"]["tool"]["since"] == since
     assert texts(world, "14 dias") == [
         "F.R.I.D.A.Y.: tool está retido há 14 dias nas atualizações do sistema. Motivo: o satélite não consegue guardar "
         "uma cópia da versão atual para voltar atrás."]
+    assert [n["since"] for n in notices(world, "held_14_days")] == [since]
+
+
+def test_a_severe_flaw_tries_the_package_at_once_and_once_for_each_version(world):
+    alpha, stable, first = pair(world, tool="2.0", libthing1="2.0")
+    world.flaws.severe = {"tool"}
+    cannot(alpha, "tool")                              # this version was tried
+    second = world.close()
+    assert world.store.record(second)["severe"] is False
+    alpha.apply(alpha.status())
+    assert world.close() is None
+    for version in ("3.0", "4.0"):
+        world.newer(tool=version, libthing1=version)
+        number = world.close()
+        assert world.store.record(number)["severe"] and "tool" in names(alpha.status())
+        cannot(alpha, "tool")
+        rest = world.close()                           # refused again: held again, and the rest goes on
+        assert [c["name"] for c in world.store.record(rest)["changes"]] == ["libthing1"]
+        assert world.close() is None
+        alpha.apply(alpha.status())
+        world.now += DAY_S                             # the daily limit is for the normal sets
+        alpha.status()
+    world.newer(tool="5.0")
+    assert world.close()
+    alpha.apply(alpha.status())                        # the cause has passed
+    assert alpha.installed["tool"] == "5.0"
+    alpha.status()
+    world.ota.watch()
+    assert world.store.data["cannot_repack"] == {}
+
+
+def test_a_normal_newer_version_does_not_try_the_package_before_a_week(world):
+    alpha, stable, first = pair(world, tool="2.0", libthing1="2.0")
+    cannot(alpha, "tool")
+    world.close()
+    alpha.apply(alpha.status())
+    world.newer(tool="3.0")
+    assert world.close() is None
 
 
 # ---- each refused try is reported

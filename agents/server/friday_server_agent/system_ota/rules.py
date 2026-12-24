@@ -32,6 +32,7 @@ AWAY_S = DAY_S                      # an alpha that is off this long tries nothi
 REFUSALS = 3                        # what a satellite refuses this often does not happen
 TOLD_KEPT = 20
 NO_WAY_BACK = "no_way_back"         # the reason of a held package that a satellite cannot repack; the page translates it
+REPACK_AGAIN_S = 7 * DAY_S          # then a package that could not be repacked is tried again
 _CANNOT = ("blocked", "plan_failed", "auto_off")   # the last answer to a satellite that cannot install now
 
 _NEW_DEVICE = {
@@ -171,7 +172,7 @@ class SystemOtaRules:
         held = set(d["held_sets"]) | (self._barred(proofs) if d["channel"] == "stable"
                                       else set(self.store.data["held_sets"]))
         ahead = [n for n in numbers if not d["set"] or number_key(n) > number_key(d["set"])]
-        mine = {name for name, note in self.store.data["cannot_repack"].items() if note["sat"] == sat_id}
+        mine = {name for name, note in self._cannot_repack().items() if note["sat"] == sat_id}
         if mine and any(not proofs[n].failed and not mine & self._names_of(n) for n in ahead):
             ahead = [n for n in ahead if not mine & self._names_of(n)]     # it would refuse the others again
         while (n := pr.target_for(d["channel"], ahead, proofs, held)) and not self._changes_here(sat_id, n):
@@ -216,26 +217,38 @@ class SystemOtaRules:
     def _note_cannot_repack(self, sat_id: str, name: str, offered: dict | None) -> bool:
         """The satellite cannot make a copy of the version that it has of this package, so it refuses every set that
         changes it (spec §8.1). The package is held for all, and the rest goes on in a new set. This says nothing about
-        the new version: no failure, no doubt. False when it was known already."""
-        has = (self._installed(sat_id) or {}).get(name)
-        if has is None or name in self.store.data["cannot_repack"]:
+        the new version: no failure, no doubt. False when it is held already.
+
+        The cause can pass, and a held package never gets another version by itself. So a hold is `over` after a week,
+        and the package is tried again. `since` stays the first refusal of this satellite and version."""
+        has, before = (self._installed(sat_id) or {}).get(name), self.store.data["cannot_repack"].get(name)
+        if has is None or before and not before["over"]:
             return False
-        self.store.data["cannot_repack"][name] = {
-            "sat": sat_id, "has": has, "version": (offered or {}).get("names", {}).get(name), "since": self._clock(),
-            "reason": NO_WAY_BACK, "told": False}
+        note = {"sat": sat_id, "has": has, "since": self._clock(), "reason": NO_WAY_BACK, "told": False}
+        if before and (before["sat"], before["has"]) == (sat_id, has):
+            note = before
+        note.update(version=(offered or {}).get("names", {}).get(name), refused_at=self._clock(), over=False)
+        self.store.data["cannot_repack"][name] = note
         return True
 
+    def _cannot_repack(self) -> dict[str, dict]:
+        """The packages that are held now because they have no way back."""
+        return {name: note for name, note in self.store.data["cannot_repack"].items() if not note["over"]}
+
     def _end_cannot_repack(self) -> None:
-        """Over when the satellite has another version of the package, or is gone."""
+        """Forgotten when the satellite has another version of the package, or is gone. Tried again after a week."""
         seen, notes = self._seen(), self.store.data["cannot_repack"]
         for name, note in list(notes.items()):
             if note["sat"] not in seen or (self._installed(note["sat"]) or {}).get(name) != note["has"]:
                 del notes[name]
                 self._wake()
+            elif not note["over"] and self._clock() - note["refused_at"] >= REPACK_AGAIN_S:
+                note["over"] = True
+                self._wake()
 
     def _holds(self) -> dict[str, dict]:
         """Every held package, for the owner: {name: {version, since, reason, told}}."""
-        return {**self.store.data["cannot_repack"], **{n: self.store.data["held"][n] for n in self._held_names()}}
+        return {**self._cannot_repack(), **{n: self.store.data["held"][n] for n in self._held_names()}}
 
     # ---- doubts: versions that failed on an alpha
 
@@ -273,7 +286,7 @@ class SystemOtaRules:
         of them cannot now, when the owner stopped a set with one of its packages, or when a package has no way back.
         One that is gone keeps its doubt, and that keeps the version out of stable, but it does not keep the others
         from trying."""
-        if self._stopped(group) or set(group) & set(self.store.data["cannot_repack"]):
+        if self._stopped(group) or set(group) & set(self._cannot_repack()):
             return None
         out = set()
         for name in group:

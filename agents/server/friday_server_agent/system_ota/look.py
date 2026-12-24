@@ -77,6 +77,7 @@ class SystemOtaLook:
         self._asked = self._answered = False
         readable = self._refresh(snaps, errors)
         self._debian(snaps, full)
+        self._severe_again(readable, seen, errors)
         self._close(readable, seen, errors)
         if self._answered:
             self._blind_looks = 0
@@ -109,15 +110,17 @@ class SystemOtaLook:
         return {s: snap for s, snap in snaps.items()
                 if repr((sorted(snap.sources.items()), sorted(snap.keyrings.items()))) not in failed}
 
-    def _candidates(self, snaps, devices, errors, pinned: set[str], waits: set[str] = frozenset()) -> dict[str, list]:
-        """sat_id -> what apt offers it, without `waits`, the versions that failed and the suspects in `pinned` (a newer
-        version of a suspect is another matter). A satellite that fails is noted and left out."""
+    def _candidates(self, snaps, devices, errors, pinned: set[str], waits: set[str] = frozenset(),
+                    again: set[str] = frozenset()) -> dict[str, list]:
+        """sat_id -> what apt offers it, without `waits`, the versions that failed, the packages without a way back
+        (except `again`) and the suspects in `pinned` (a newer version of a suspect is another matter). A satellite that
+        fails is noted and left out."""
         out = {}
         for sat_id, snap in snaps.items():
             self._asked = True
             required = list(self._required(devices[sat_id]["board"]))
             with self.store.lock:
-                left_out = set(waits) | set(self.store.data["cannot_repack"])
+                left_out = set(waits) | (set(self._cannot_repack()) - again)
             try:
                 while True:
                     found = self.apt.candidates(snap, left_out, required)
@@ -141,7 +144,7 @@ class SystemOtaLook:
         search = self.store.data["search"] or {}
         return repr(([search.get(k) for k in ("queue", "group", "set")],
                      {n: h["version"] for n, h in self.store.data["held"].items()},
-                     sorted(self.store.data["cannot_repack"]),
+                     sorted(self._cannot_repack()),
                      [n for n, p in self._proofs().items() if p.failed],
                      [sorted(d["doubts"]) for d in self.store.data["devices"].values()]))
 
@@ -172,6 +175,23 @@ class SystemOtaLook:
             search["queue"] = queue
         return tries
 
+    def _severe_again(self, snaps, devices, errors) -> None:
+        """A severe flaw does not wait a week: each new version that fixes one is tried once more on a satellite that
+        could not repack what it has."""
+        with self.store.lock:
+            held, pinned = self._cannot_repack(), suspects.names(self.store.data["search"])
+        if not held:
+            return
+        found = self._candidates(snaps, devices, errors, pinned, again=set(held))
+        union = [c for cands in found.values() for c in cands]
+        self._read_flaws(union, snaps)
+        for c in union:
+            tried = held[c.name]["version"] if c.name in held else None      # the version of the last refusal
+            if tried and newer(c.new, tried) and self.flaws.classify(c)[1]:
+                with self.store.lock:
+                    if c.name in self.store.data["cannot_repack"]:
+                        self.store.data["cannot_repack"][c.name]["over"] = True
+
     def _close(self, snaps, devices, errors) -> None:
         with self.store.lock:
             if self._judging():    # its set would close again under a new number
@@ -179,7 +199,7 @@ class SystemOtaLook:
             numbers, proofs = self.store.numbers(), self._proofs()
             newest = next((n for n in reversed(numbers) if not proofs[n].failed), None)
             known = self.store.record(newest)["index"] if newest else {}
-            if newest and self._names_of(newest) & set(self.store.data["cannot_repack"]):
+            if newest and self._names_of(newest) & set(self._cannot_repack()):
                 known = {}         # a satellite cannot install this set: the rest of it closes again
             tries = self._tries()
             if any(s not in devices for _, testers in tries for s in testers):
