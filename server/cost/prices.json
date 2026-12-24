@@ -11,5 +11,8 @@
   ],
   "gemini-4-live": [
     {"effective_from": "2026-12-01", "input_text": 0.75, "input_audio": 3.00, "cache_read": null, "output_text": 4.50, "output_audio": 12.00}
+  ],
+  "claude-haiku-5-5": [
+    {"effective_from": "2026-01-01", "input_text": 0.10, "input_audio": null, "cache_read": 0.01, "cache_write_5m": 0.125, "cache_write_1h": 0.20, "output_text": 0.50, "output_audio": null, "long_prompt": {"over": 100000, "factor": 5}}
   ]
 }

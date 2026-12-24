@@ -1,4 +1,4 @@
-# Voice clip labels (Rótulos de voz)
+# Voice clip labels Page
 
 This page tells how a person labels short voice clips, and where the labels go.
 
