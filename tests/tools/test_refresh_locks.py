@@ -114,6 +114,27 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(changes, [])
         self.assertEqual(texts, {})
 
+    def test_uv_is_asked_for_final_versions_and_binary_wheels_except_the_source_only_names(self):
+        done = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(rl.subprocess, "run", return_value=done) as run:
+            rl.uv_compile("numpy>=2.4.6\n", "x86_64-manylinux_2_40")
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[argv.index("--prerelease") + 1], "explicit")
+        self.assertEqual(argv[argv.index("--only-binary") + 1], ":all:")
+        self.assertEqual(argv[argv.index("--no-binary") + 1], "docopt")
+        self.assertEqual(argv[argv.index("--exclude-newer") + 1], "7 days")
+        self.assertEqual(argv[argv.index("--python-platform") + 1], "x86_64-manylinux_2_40")
+
+    def test_a_final_version_in_the_lock_never_becomes_a_pre_release(self):
+        repo = self.repo({"voice_gateway/requirements.lock": "numpy==2.4.6\n"}, items=[item("numpy")])
+        with self.assertRaises(rl.RefreshError):
+            rl.plan_group(repo.root, SERVER, FakeUv("numpy==2.5.0rc1\n"))
+
+    def test_a_pre_release_in_the_lock_may_stay_one(self):
+        repo = self.repo({"voice_gateway/requirements.lock": "numpy==2.5.0rc1\n"}, items=[item("numpy")])
+        changes, _ = rl.plan_group(repo.root, SERVER, FakeUv("numpy==2.5.0rc1\n"))
+        self.assertEqual(changes, [])
+
     def test_uv_missing_is_a_clear_exit_two(self):
         with mock.patch.object(rl.shutil, "which", return_value=None), \
                 mock.patch.object(rl.sys, "stderr"):

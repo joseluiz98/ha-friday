@@ -21,6 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = "agents/common/friday_agent_core/third_party.json"
 # openwakeword asks for tflite-runtime, which has no build for Python 3.13; the satellite does not use it.
 OVERRIDES = "tflite-runtime ; sys_platform == 'never'\n"
+# Libraries that have only a source package: uv builds them (no wheel to take), and their names are the only exception
+# to `--only-binary :all:`, which keeps uv from choosing a version that would need a build on the Pi.
+SOURCE_ONLY = {"docopt": "no wheel is published for it; it is a small pure-Python package"}
+PRE_RELEASE_RE = re.compile(r"(?:a|b|c|rc|alpha|beta|dev)\d")
 
 
 class Group(NamedTuple):
@@ -55,7 +59,8 @@ def uv_compile(requirements: str, platform: str) -> str:
         overrides.write_text(OVERRIDES, encoding="utf-8")
         done = subprocess.run(
             ["uv", "pip", "compile", str(source), "--override", str(overrides), "--python-version", "3.13",
-             "--python-platform", platform, "--exclude-newer", "7 days", "--prerelease", "disallow",
+             "--python-platform", platform, "--exclude-newer", "7 days", "--prerelease", "explicit",
+             "--only-binary", ":all:", *[arg for name in sorted(SOURCE_ONLY) for arg in ("--no-binary", name)],
              "--no-header", "--no-annotate"],
             capture_output=True, text=True, check=False)
     if done.returncode:
@@ -109,6 +114,8 @@ def plan_group(root: Path, group: Group, compile_fn: CompileFn) -> tuple[list[st
             new = answer[name]
             if version_key(new) < version_key(version):
                 raise RefreshError(f"{lock}: {name} {version} would go down to {new}")
+            if PRE_RELEASE_RE.search(new) and not PRE_RELEASE_RE.search(version):
+                raise RefreshError(f"{lock}: {name} {version} would become the pre-release {new}")
             if new != version:
                 m = PIN_RE.match(lines[index])
                 lines[index] = lines[index][:m.start("version")] + new + lines[index][m.end("version"):]
