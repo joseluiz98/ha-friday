@@ -1362,6 +1362,17 @@ def cannot(sat, name):
     return offer
 
 
+def test_a_full_card_holds_no_package(world):
+    alpha, _, number = pair(world)
+    alpha.status()
+    alpha.report("refused", number, "no space", stage="check")
+    alpha.status()
+    assert world.close() is None and target(world, "sat-alpha")["held"] == []
+    assert not world.store.data["cannot_repack"] and not world.failed(number) and world.sent == []
+    world.now += HOUR
+    assert alpha.status()["set"] == number
+
+
 def test_a_package_without_a_way_back_is_held_and_the_rest_goes_on(world):
     alpha, stable, first = pair(world, tool="2.0", libthing1="2.0")
     world.flaws.severe = {"libthing1"}

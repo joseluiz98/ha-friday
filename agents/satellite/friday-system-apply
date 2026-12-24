@@ -397,6 +397,16 @@ def check_not_failed(st):
         raise Refused("check", "the last installation failed: a person must look first")
 
 
+def free_bytes():
+    fake = os.environ.get("FRIDAY_SYSTEM_FREE_BYTES")  # tests only: a number, or a file that has it
+    if not fake:
+        return shutil.disk_usage(R or "/").free
+    if fake.startswith("/"):
+        with open(fake, encoding="utf-8") as f:
+            fake = f.read()
+    return int(fake)
+
+
 def check_plan(number, plan):
     """What the way back needs: a tool to make it and room for it."""
     changed = [i["name"] for i in plan["install"] if installed(i["name"]) not in (None, i["version"])]
@@ -408,9 +418,7 @@ def check_plan(number, plan):
         raise Refused("check", "dpkg-repack is missing")
     size = sum(i["size"] for i in plan["install"])
     size += sum(int(query(n, "Installed-Size") or 0) * 1024 for n in changed + leaving)
-    free = os.environ.get("FRIDAY_SYSTEM_FREE_BYTES")  # tests only
-    free = int(free) if free else shutil.disk_usage(R or "/").free
-    free += sum(map(os.path.getsize, glob.glob(f"{SETS}/{number}/back/*.deb")))  # `size` counts these files already
+    free = free_bytes() + sum(map(os.path.getsize, glob.glob(f"{SETS}/{number}/back/*.deb")))  # `size` counts these files already
     if free < 2 * size + SPACE_MARGIN:
         raise Refused("check", "no space")
 
@@ -456,7 +464,10 @@ def make_way_back(base, before, plan):
         # dpkg-repack 1.54 exits 0 when it fails: only the file it made tells
         if (r.returncode != 0 or "problems found" in r.stderr or got.get("Package") != bare(name)
                 or got.get("Version") != before[name] or got.get("Architecture") not in (arch, "all")):
-            raise Refused("back", f"cannot repack {name}")
+            full = free_bytes() < SPACE_MARGIN  # before its own files go
+            shutil.rmtree(new, ignore_errors=True)
+            # the server holds a package that cannot be repacked, for all satellites: a full card is no such case
+            raise Refused("check", "no space") if full else Refused("back", f"cannot repack {name}")
         os.replace(made[0], f"{new}/{name}.deb")
         shutil.rmtree(work)
     write_json(f"{new}/back.json", {"reinstall": reinstall, "remove": remove, "before": before})
@@ -466,8 +477,9 @@ def make_way_back(base, before, plan):
 
 
 def back_ahead(base, plan):
-    """The way back in the preparation. A package that cannot be repacked refuses the set here already. What can pass
-    (dpkg in use, low voltage, no room yet) leaves it to `install`, which looks again: the files need no new download."""
+    """The way back in the preparation. A package that cannot be repacked, or a card that fills meanwhile, refuses the
+    set here already. What can pass (dpkg in use, low voltage, no room yet) leaves it to `install`, which looks
+    again: the files need no new download."""
     try:
         check_machine()
         check_plan(plan["set"], plan)

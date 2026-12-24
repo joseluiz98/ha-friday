@@ -85,6 +85,12 @@ elif name == "dpkg-deb":
         print(f"{k}: {d[k]}")
 elif name == "dpkg-repack":
     pkg = args[-1]
+    if flag("card_fills"):  # something else writes on the card: the copy is cut, and dpkg-deb fails
+        with open(T + "/card_fills") as f, open(os.environ["FRIDAY_SYSTEM_FREE_BYTES"], "w") as free:
+            free.write(f.read())
+        open(pkg + ".deb", "w").close()
+        print("dpkg-deb: error: failed to write", file=sys.stderr)
+        sys.exit(0)
     if flag("repack_fails_" + pkg):
         print("warning: problems found processing " + pkg, file=sys.stderr)
         sys.exit(0)  # the real tool says success too
@@ -1038,6 +1044,33 @@ def test_a_package_without_a_way_back_is_found_in_the_preparation(env):
     r = helper(env, "prepare", str(make_plan(env)), str(env["dl"]))
     assert r.returncode == 2 and "refused at back: cannot repack old-thing" in r.stdout, r.stdout
     assert not [p for p in (env["root"] / "var/lib/friday/system").iterdir()]  # nothing half made stays
+
+
+@pytest.mark.parametrize("path", ["prepare", "install"])
+@pytest.mark.parametrize("left", [0, 500 * 1024 * 1024 - 1, 500 * 1024 * 1024])
+def test_a_card_that_fills_during_the_copy_does_not_blame_the_package(env, path, left):
+    """The server holds a package that cannot be repacked, for all satellites. A full card says nothing about it."""
+    free = env["tmp"] / "free_bytes"
+    free.write_text(str(10 ** 12))
+    env["env"]["FRIDAY_SYSTEM_FREE_BYTES"] = str(free)
+    wanted = "refused at check: no space" if left < 500 * 1024 * 1024 else "refused at back: cannot repack alpha-lib"
+    if path == "install":
+        prepare(env)
+        drop_back(env)
+    (env["tmp"] / "card_fills").write_text(str(left))
+    if path == "prepare":
+        r = helper(env, "prepare", str(make_plan(env)), str(env["dl"]))
+    else:
+        r = helper(env, "install", SET, detached=True)
+        assert (state(env)["state"], wanted) == ("refused", f"refused at {state(env)['step']}: {state(env)['error']}")
+    assert r.returncode == 2 and wanted in r.stdout, r.stdout
+    assert not changes(env) and db(env) == BEFORE
+    assert not list((env["root"] / "var/lib/friday/system").rglob("back.new"))  # its room is given back
+    (env["tmp"] / "card_fills").unlink()
+    free.write_text(str(10 ** 12))
+    if path == "prepare":
+        prepare(env)
+    assert helper(env, "install", SET, detached=True).returncode == 0, state(env)
 
 
 def test_what_a_cut_preparation_left_is_removed_by_the_next_one(env):
