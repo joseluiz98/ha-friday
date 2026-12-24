@@ -48,9 +48,16 @@ class TestAprendizado(unittest.TestCase):
         f = _pronto()
         self.assertEqual(f.aprendeu(_aprendido(195.0), T0 + 1), [])
         ev = f.aprendeu(_aprendido(220.0), T0 + 2)
-        self.assertEqual(ev, [{"aviso": "listen_beam_moved", "from_deg": 195.0, "to_deg": 220.0, "t": T0 + 2}])
+        self.assertEqual(ev, [{"aviso": "listen_beam_moved", "from_deg": 178.0, "to_deg": 220.0, "t": T0 + 2}])
         self.assertEqual(set(ev[0]), {"aviso", "from_deg", "to_deg", "t"})
         self.assertEqual(f.theta_deg, 220.0)
+
+    def test_a_drift_in_small_steps_is_announced(self):
+        f = _pronto()  # told: 178
+        events = []
+        for i, deg in enumerate((185.0, 195.0, 205.0), 1):
+            events += f.aprendeu(_aprendido(deg), T0 + i)
+        self.assertEqual(events, [{"aviso": "listen_beam_moved", "from_deg": 178.0, "to_deg": 205.0, "t": T0 + 3}])
 
     def test_losing_the_direction_keeps_the_announced_one(self):
         f = _pronto()
