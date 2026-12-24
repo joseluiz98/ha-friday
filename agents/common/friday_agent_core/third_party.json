@@ -855,6 +855,20 @@
       "board": null,
       "stage": 2,
       "installs": ["/srv/friday/state/speaker-gate/ecapa_voxceleb.onnx"]
+    },
+    {
+      "name": "agents/server/friday_server_agent/system_ota/raspberrypi-archive-keyring.asc",
+      "target": "server",
+      "kind": "file",
+      "source": "https://archive.raspberrypi.com/debian/pool/main/r/raspberrypi-archive-keyring/raspberrypi-archive-keyring_2025.1+rpt1_all.deb (public key of the Raspberry Pi archive, fingerprint CF8A1AF502A2AA2D763BAE7E82B129927FA3303E, the same as https://archive.raspberrypi.com/debian/raspberrypi.gpg.key; checked 23/12/2026)",
+      "mode": "ota",
+      "test": "tests/agents/test_system_ota_http.py checks the fingerprint",
+      "way_back": "a failed release goes back to the previous agent sources (server_install.py)",
+      "board": null,
+      "stage": 1,
+      "installs": [
+        "/opt/friday/agent/friday_server_agent/system_ota/raspberrypi-archive-keyring.asc"
+      ]
     }
   ]
 }
