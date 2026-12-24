@@ -130,7 +130,7 @@ class SystemOtaView:
                     "proof": {"done_s": int(proof.healthy_s),
                               "total_s": PROOF_SEVERE_S if proof.severe else PROOF_S} if running else None,
                     "held": sorted(set(d["held_sets"]) | set(held) | waiting | stops),
-                    "can_go_back": self._can_go_back(d), "health": d["health"],
+                    "can_go_back": self._can_go_back(d), "health": d["said"],
                     "reason": self._reason(d), "last_seen": d["last_seen"],
                     "away": self._clock() - d["last_seen"] > AWAY_S,
                     "blocked": _OUR_PATH.sub("(file)", d["blocked"]) if d["blocked"] else None})
