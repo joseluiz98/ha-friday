@@ -500,7 +500,7 @@ def parts(tmp_path, **kw):
 def test_build_gives_the_real_parts(tmp_path):
     system = sv.build(**parts(tmp_path))
     assert (tmp_path / "state").is_dir() and (tmp_path / "files").is_dir()
-    assert system.apt.keyrings["raspberry"] == sv.RASPBERRY_KEYRING
+    assert system.box.keyrings["raspberry"] == sv.RASPBERRY_KEYRING
     assert system.flaws._compare is sv.versions.compare
     assert system._required("xvf3800") == third_party.required_packages(third_party.load(), "xvf3800")
     assert system.overall() == "current"

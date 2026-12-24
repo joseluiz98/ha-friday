@@ -19,10 +19,8 @@ from friday_agent_core.system_ota import (
 
 from .. import satellite_names
 from ..ota import notify as nt
-from . import packages as pk
 from . import proof as pr
 from . import suspects
-from .versions import newer
 
 HEALTHY = "ok"                      # the `health` of a satellite that works
 VOICE_OFF = "voice_off"             # the owner switched the voice off: it proves nothing, and it is not a fault
@@ -37,9 +35,10 @@ _CANNOT = ("blocked", "plan_failed", "auto_off")   # the last answer to a satell
 
 _NEW_DEVICE = {
     "channel": "stable", "set": None, "previous": None, "can_back": False, "board": None, "model": None,
+    "said": HEALTHY,          # the health as the satellite says it; `health` is what this part hears (lanes.py)
     "health": HEALTHY, "installing": False, "last_seen": 0, "sha": None, "snapshot_sha": None, "unbound": False,
-    "stale": False, "has_repack": True, "audit": None, "history": [], "installed_count": 0, "held_sets": [],
-    "offered": None, "earlier": [], "no_change": None, "go_back": None, "fault_since": None,
+    "stale": False, "has_repack": True, "audit": None, "history": [], "installed_count": 0, "installed_at": 0,
+    "held_sets": [], "offered": None, "earlier": [], "no_change": None, "go_back": None, "fault_since": None,
     "silence": None,          # what it installs or goes back from: with no answer for too long, the owner is told
     "broken": None, "blocked": None, "reason": None, "waiting_since": None, "install_requested": False,
     "pressed": False, "refused": 0, "refused_at": 0, "refused_why": "", "report_ids": [], "boot_id": None,
@@ -94,14 +93,14 @@ class SystemOtaRules:
         if number:
             d["held_sets"] = [n for n in d["held_sets"] if number_key(n) > number_key(number)]
 
-    def _snapshot(self, sat_id: str) -> pk.Snapshot:
-        return pk.snapshot_from_wire(self.store.read_snapshot(sat_id))
+    def _snapshot(self, sat_id: str):
+        return self.box.snapshot(self.store.read_snapshot(sat_id))
 
     def _installed(self, sat_id: str) -> dict[str, str] | None:
         """The packages of a satellite in its last list, or None without one."""
         if sat_id not in self._packages:
             try:
-                self._packages[sat_id] = pk.installed_packages(self._snapshot(sat_id).status)
+                self._packages[sat_id] = self.box.installed(self._snapshot(sat_id))
             except (OSError, ValueError):
                 return None
         return self._packages[sat_id]
@@ -114,7 +113,7 @@ class SystemOtaRules:
             return True
         if name not in installed:
             return name in self._required(self._device(sat_id)["board"])
-        return newer(version, installed[name])
+        return self.box.newer(version, installed[name])
 
     def _changes_here(self, sat_id: str, number: str) -> bool:
         """The set still has something for this satellite. apt has the last word: it may have found nothing."""
@@ -152,6 +151,10 @@ class SystemOtaRules:
     def _versions_of(self, number: str) -> set[tuple[str, str]]:
         return {(c["name"], c["new"]) for c in self.store.record(number)["changes"]}
 
+    def unproven(self, number: str | None) -> bool:
+        proof = self._proofs().get(number)
+        return proof is not None and not pr.proven(proof)
+
     def _paused(self, proofs: dict[str, pr.Proof]) -> dict[str, str]:
         """{set: the stopped set that pauses it}."""
         return pr.paused(proofs, self._names_of)
@@ -188,13 +191,13 @@ class SystemOtaRules:
     def _held_back(self, name: str, version: str) -> bool:
         """This version, or a newer one of the package, failed. Never installed again, also from an older set."""
         held = self.store.data["held"].get(name)
-        return bool(held) and not newer(version, held["version"])
+        return bool(held) and not self.box.newer(version, held["version"])
 
     def _hold(self, names: list[str], error: str, versions: dict[str, str]) -> None:
         for name in names:
             before = self.store.data["held"].get(name)
             version = versions[name]
-            if before and newer(before["version"], version):
+            if before and self.box.newer(before["version"], version):
                 version = before["version"]
             if before and not before["over"]:
                 before["version"] = version
@@ -209,7 +212,7 @@ class SystemOtaRules:
             if not proofs[n].failed:
                 for c in self.store.record(n)["changes"]:
                     held = self.store.data["held"].get(c["name"])
-                    if held and not held["over"] and newer(c["new"], held["version"]):
+                    if held and not held["over"] and self.box.newer(c["new"], held["version"]):
                         held["over"] = True
                 return
 
@@ -259,13 +262,13 @@ class SystemOtaRules:
         for d in self.store.data["devices"].values():
             for key in d["doubts"]:
                 package, version = key.split(" ")
-                if package == name and (found is None or newer(version, found)):
+                if package == name and (found is None or self.box.newer(version, found)):
                     found = version
         return found
 
     def _suspected(self, name: str, version: str) -> bool:
         doubt = self._doubt(name)
-        return doubt is not None and not newer(version, doubt)
+        return doubt is not None and not self.box.newer(version, doubt)
 
     def _gone(self, d: dict) -> bool:
         """It can never clear a doubt: it was taken away, or it is not alpha any more."""
@@ -296,7 +299,8 @@ class SystemOtaRules:
                 if f"{name} {version}" not in d["doubts"] or self._gone(d):
                     continue
                 has = (self._installed(sat_id) or {}).get(name)
-                if not self._able(d) or has and newer(has, version):   # with a newer one it says nothing of this one
+                # with a newer one it says nothing of this one
+                if not self._able(d) or has and self.box.newer(has, version):
                     return None
                 out.add(sat_id)
         return sorted(out) or None
@@ -413,8 +417,7 @@ class SystemOtaRules:
                     self.store.event(sat_id=sat_id, set=back["set"], result="freed", error=back["error"],
                                      trigger="fault")
             return
-        proof = self._proofs().get(d["set"])
-        if d["health"] in (HEALTHY, VOICE_OFF) or d["channel"] != "alpha" or proof is None or pr.proven(proof):
+        if d["health"] in (HEALTHY, VOICE_OFF) or d["channel"] != "alpha" or not self.unproven(d["set"]):
             d["fault_since"] = None
             return
         d["fault_since"] = d["fault_since"] or now
@@ -493,9 +496,9 @@ class SystemOtaRules:
         def suspect(n: str) -> None:
             for c in self.store.record(n)["changes"]:
                 if installed is not None and (c["name"] not in installed
-                                              or n != number and newer(c["new"], installed[c["name"]])):
+                                              or n != number and self.box.newer(c["new"], installed[c["name"]])):
                     continue       # it never ran this, so it cannot blame it
-                if c["name"] not in versions or newer(c["new"], versions[c["name"]]):
+                if c["name"] not in versions or self.box.newer(c["new"], versions[c["name"]]):
                     versions[c["name"]] = c["new"]
 
         if not offered:
