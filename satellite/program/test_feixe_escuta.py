@@ -253,6 +253,15 @@ class TestRelogio(unittest.TestCase):
 
 
 class TestConversaEConfig(unittest.TestCase):
+    def test_a_conversation_during_a_pause_keeps_the_reason_of_the_pause(self):
+        f = _pronto()
+        f.saude(None, 0.0, False, T0)  # dead worker: paused
+        f.conversa(True)
+        self.assertFalse(f.quer_ligado(T0 + 1))
+        f.conversa(False)
+        self.assertFalse(f.quer_ligado(T0 + 2))
+        self.assertEqual(f.motivo_desligado, "worker_dead")
+
     def test_conversation_turns_it_off_without_notice(self):
         f = _pronto()
         f.conversa(True)

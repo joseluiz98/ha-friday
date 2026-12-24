@@ -146,6 +146,7 @@ class FeixeEscuta:
         if self.retentar_em is not None:
             if agora < self.retentar_em:
                 self.ligado = False
+                self.motivo_desligado = self._pause_reason  # a conversation in the pause wrote its own
                 return False
             self.retentar_em = None
             self._journal.append({"listen_beam_resume": self._pause_reason})
