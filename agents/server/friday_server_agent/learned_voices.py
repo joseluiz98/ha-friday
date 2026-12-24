@@ -184,15 +184,34 @@ def touch(sat: str, name: str, now: float | None = None) -> None:
         _lock.release()
 
 
-def forget(sat: str, name: str) -> bool:
+def forget(sat: str, name: str, threshold: float) -> bool:
+    """Delete a learned voice and its windows, or the next night pass learns it again from them. The windows are the
+    groups that would make this voice (grouped as `group` does, at the gate `threshold`) and any window at
+    ENROLLED_BLOCK or more of it. New conversations can teach the voice again."""
     if not NAME.match(name):
         return False
+    path = os.path.join(_dir(sat), name + ".json")
     with _lock:
+        p = sg._read_profile(path)
+        voice = _unit(p["vector"]) if p and isinstance(p.get("vector"), list) else None
         try:
-            os.remove(os.path.join(_dir(sat), name + ".json"))
-            return True
+            os.remove(path)
         except OSError:
             return False
+        if voice is None:
+            return True
+        rows = collected(sat)
+        same = [r for r in rows if len(r["vector"]) == len(voice)]
+        vectors = [_unit(r["vector"]) or r["vector"] for r in same]
+        drop = {i for i, v in enumerate(vectors) if _dot(v, voice) >= ENROLLED_BLOCK}
+        for g in _clusters(vectors, threshold) if vectors else []:
+            centre = _centre([same[i] for i in g])
+            if centre is not None and _dot(centre, voice) >= LEARNED_THRESHOLD:
+                drop.update(g)
+        if drop:
+            gone = {id(same[i]) for i in drop}
+            _rewrite(sat, [r for r in rows if id(r) not in gone])
+        return True
 
 
 def listing(sat: str) -> list[dict]:

@@ -976,7 +976,7 @@ def main(argv: list[str] | None = None) -> int:
             for row in learned_voices.listing(args.sat):
                 print(json.dumps(row, ensure_ascii=False))
             return 0
-        if not args.name or not learned_voices.forget(args.sat, args.name):
+        if not args.name or not learned_voices.forget(args.sat, args.name, SpeakerGate().threshold(args.sat)):
             print("learned voice not found", file=sys.stderr)
             return 1
         print("forgot %s on %s" % (args.name, args.sat))
