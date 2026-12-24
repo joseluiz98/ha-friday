@@ -1792,6 +1792,7 @@ async def bot(runner_args: RunnerArguments):
             await params.result_callback({"erro": "não existe habilidade com esse id", "ids": [s.get("id") for s in lista]})
             return
         asked = vs.requested_volume(params.arguments)
+        started = time.monotonic()
         if asked is not None:  # o volume pedido agora também substitui um que ainda esperava o fim da fala
             volume_set[0] = True  # e vale para o resto da conversa; nesta execução quem manda é o `volume=`
             deferred_volume.clear()
@@ -1831,7 +1832,7 @@ async def bot(runner_args: RunnerArguments):
             if takeover_session.superseded:
                 return False, to.NOT_RUN_TEXT
             try:
-                deferred_volume.add(sm.args_volume(args))
+                deferred_volume.add(dict(sm.args_volume(args), since=started))
             except ValueError as e:
                 return False, str(e)
             return True, ""
@@ -1904,7 +1905,7 @@ async def bot(runner_args: RunnerArguments):
             for args in pending:
                 if takeover_session.superseded or not estado.aberta or volume_set[0]:
                     return
-                command = dict(args, acao="volume")
+                command = vs.closing_command(args, time.monotonic())
                 r = sm.resultado_volume(await comandar_pi(command))
                 logger.info(f"[{sessao}] volume de fechamento {command} -> {r}")
         except Exception:

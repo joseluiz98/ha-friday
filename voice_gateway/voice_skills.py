@@ -418,6 +418,14 @@ def run_results(planned, outcomes, name="", description=""):
     return {"skill": name, "description": description, "steps": passos}
 
 
+def closing_command(args, now):
+    """The satellite command of a closing volume. `since` = when the routine started: the satellite skips the volume
+    when a person changed it on the device or in the app after that."""
+    args = dict(args)
+    since = args.pop("since")
+    return dict(args, acao="volume", unless_hand_changed_s=round(now - since, 1))
+
+
 class DeferredVolume:
     """Passos de volume que esperam o fim da fala dela. Saem uma vez só, quando depois do último `add` ela começou a
     falar (ou já falava nele), o modelo marcou a resposta como completa e a voz dela está parada (os dois últimos em qualquer ordem). Uma

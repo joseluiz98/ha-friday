@@ -408,6 +408,12 @@ class TestDeferredVolume(unittest.TestCase):
         self.assertEqual((self.d.voice_started(), self.d.voice_stopped(), self.d.reply_complete()), (None, [], []))
 
 
+class TestClosingCommand(unittest.TestCase):
+    def test_carries_the_age_of_the_routine(self):
+        self.assertEqual(vs.closing_command({"percentual": 60, "since": 100.0}, 112.5),
+                         {"acao": "volume", "percentual": 60, "unless_hand_changed_s": 12.5})
+
+
 class TestExecutePlan(unittest.TestCase):
     """A execução do run_skill: o que roda já, o que espera e um volume que a pessoa pede enquanto roda."""
 
