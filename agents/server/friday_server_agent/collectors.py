@@ -331,4 +331,5 @@ def capabilities(proxmox: bool) -> list[dict]:
         s("ota_alpha_promotion", "Alpha promotion", device_class="timestamp", icon="mdi:timer-sand", **diag),
         s("ota_alpha_promotion_allowed", "Alpha promotion", platform="switch", category="config",
           icon="mdi:rocket-launch"),
+        s("system_ota_status", "System OTA status", icon="mdi:package-up", **diag),
     ]

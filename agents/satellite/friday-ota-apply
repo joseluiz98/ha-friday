@@ -11,17 +11,22 @@ is the symlink /opt/friday/current. Data never lives in a release (~/modelos, ~/
                                       `current`, restarts, proves health; or switches back and restarts
   friday-ota-apply rollback           back to the previous release (manual / diagnostics; detached)
   friday-ota-apply recover            an activation cut by a reboot goes back (the agent runs it at start)
-  friday-ota-apply prune              keep only current and previous (the two good versions)
+  friday-ota-apply prune              keep only current and previous (the two good versions); the agent runs it after an
+                                      installation, and it puts the system files that an older helper did not know
 
 Trust: the package's migrations and system/ files run as root by design (spec §9), so whoever may call this helper
 may run code as root; the path checks below are robustness against mistakes, not a security boundary.
 
 The outcome of `activate` is in /var/lib/friday/ota.json (0644): {"tag","previous","state","stage","error","at"},
 state = activating | installed | rolled_back | failed. Exit codes: 0 ok, 2 refused/failed (nothing switched).
+activate, rollback, recover and prune share /run/friday-update.lock with friday-system-apply; activate also waits for the
+end of a system installation.
 FRIDAY_OTA_ROOT / FRIDAY_OTA_FAKE_BIN / FRIDAY_OTA_STATUS_URL / FRIDAY_OTA_HEALTH_TIMEOUT / FRIDAY_OTA_AGENT_STABLE_S
 exist for tests only: sudo's env_reset drops them in production.
 """
 import contextlib
+import fcntl
+import filecmp
 import glob
 import json
 import os
@@ -49,11 +54,13 @@ OPT = f"{R}/opt/friday"
 RELEASES = f"{OPT}/releases"
 CURRENT = f"{OPT}/current"
 STATE = f"{R}/var/lib/friday/ota.json"
+SYSTEM_STATE = f"{R}/var/lib/friday/system-ota.json"  # written by friday-system-apply
 MIGRATIONS = f"{R}/var/lib/friday/migrations.json"
 DOWNLOADS = f"{R}/var/lib/friday/ota/downloads"
 CONFIG = f"{R}/etc/friday-satelite/config.json"
 SONS = f"{R}/home/jose/satelite/sons"
 LEGACY_VENV = f"{R}/home/jose/oww"
+LOCK = f"{R}/run/friday-update.lock"  # shared with friday-system-apply: one update of the satellite at a time
 # system/ file -> where it goes (mode); anything else in system/ is ignored
 SYSTEM = {
     ".service": (f"{R}/etc/systemd/system", 0o644), ".timer": (f"{R}/etc/systemd/system", 0o644),
@@ -63,7 +70,8 @@ SYSTEM = {
     "audio-board.conf": (f"{R}/etc/systemd/system/sendspin-cli.service.d", 0o644),
     "sync_recordings.sh": (f"{R}/home/jose/satelite-sync", 0o755),
     "friday-agent-apply": (f"{R}/usr/local/sbin", 0o755), "friday-wifi-apply": (f"{R}/usr/local/sbin", 0o755),
-    "friday-ota-apply": (f"{R}/usr/local/sbin", 0o755),
+    "friday-ota-apply": (f"{R}/usr/local/sbin", 0o755), "friday-system-apply": (f"{R}/usr/local/sbin", 0o755),
+    "friday-error-light": (f"{R}/usr/local/sbin", 0o755),  # spec 2026-12-23 §12
 }
 SUDOERS_SRC, SUDOERS_DEST = "sudoers.friday-satellite-agent", f"{R}/etc/sudoers.d/friday-satellite-agent"
 # spec 2026-11-18 §3: what an activation overwrote or created, so a way back restores it
@@ -100,6 +108,29 @@ def check_tag(tag):
 def inside(path, base):
     real = os.path.realpath(path)
     return real == os.path.realpath(base) or real.startswith(os.path.realpath(base) + os.sep)
+
+
+@contextlib.contextmanager
+def update_lock(wait=False):
+    """Held by the process that does the work, not by the one that starts it."""
+    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+    with open(LOCK, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            raise Refused("lock", "another update is running") from None
+        yield
+
+
+def check_no_system_install():
+    """A system installation that a reboot stopped holds no lock until its recovery runs; the state says it."""
+    try:
+        with open(SYSTEM_STATE, encoding="utf-8") as f:
+            pending = json.load(f).get("state") == "installing"
+    except (OSError, ValueError):
+        return
+    if pending:
+        raise Refused("lock", "a system installation is pending")
 
 
 def read_state():
@@ -363,8 +394,7 @@ def _restore_helper(tag):
             pass
 
 
-def _install_system(release):
-    plan = _system_plan(release)
+def _install_files(plan):
     sudoers = next((src for src, dest, _m in plan if dest == SUDOERS_DEST), None)
     if sudoers:  # checked before anything is installed: a bad sudoers locks the agent out
         r = run(["visudo", "-cf", sudoers], capture_output=True)
@@ -380,6 +410,10 @@ def _install_system(release):
         except OSError:
             _remove_quietly(dest + ".new")
             raise
+
+
+def _install_system(release):
+    _install_files(_system_plan(release))
     sons = os.path.join(release, "program", "sons")  # sounds are data: merged, never deleted
     if os.path.isdir(sons):
         for root, _d, files in os.walk(sons):
@@ -480,7 +514,15 @@ def activate(tag, detached=False):
         say(f"{tag} is already the active release")  # never overwrites `previous` (the real way back)
         return 0
     if not detached:  # the agent that asked is restarted below: the work must not belong to it
+        with update_lock():  # the caller learns now that another update is running
+            check_no_system_install()
         return _detach(["activate", tag])
+    with update_lock(wait=True):
+        check_no_system_install()
+        return _activate(tag, release)
+
+
+def _activate(tag, release):
     previous = current_tag()
     try:
         write_state(tag=tag, previous=previous, state="activating")
@@ -565,11 +607,15 @@ def rollback(detached=False):
     if not prev or prev == current_tag() or not os.path.isdir(os.path.join(RELEASES, prev)):
         raise Refused("rollback", "no previous release")  # seen by the caller, before detaching
     if not detached:
+        with update_lock():
+            pass
         return _detach(["rollback"])
-    prev = st.get("previous")
-    if not prev or not os.path.isdir(os.path.join(RELEASES, prev)):
-        raise Refused("rollback", "no previous release")
-    _back(st.get("tag"), prev, "manual", "")
+    with update_lock(wait=True):
+        st = read_state()
+        prev = st.get("previous")
+        if not prev or not os.path.isdir(os.path.join(RELEASES, prev)):
+            raise Refused("rollback", "no previous release")
+        _back(st.get("tag"), prev, "manual", "")
     return 0
 
 
@@ -583,6 +629,11 @@ def recover(detached=False):
         if run(["systemctl", "is-active", "-q", UNIT]).returncode == 0:
             return 0  # the activation is still running
         return _detach(["recover"])
+    with update_lock(wait=True):
+        return _recover()
+
+
+def _recover():
     st = read_state()
     if st.get("state") != "activating":
         return 0
@@ -608,6 +659,31 @@ STALE_STAGE_S = 6 * 3600  # a stage takes ~15 min on a Pi 3 (wheels included)
 def _vkey(tag):
     m = re.match(r"^v(\d+)\.(\d+)\.(\d+)", tag)
     return tuple(int(x) for x in m.groups()) if m else (-1,)
+
+
+def _complete_system():
+    """The helper that activated this release can be older than it, with a table that does not know every file of
+    system/. A migration puts those once; after a release that went back it does not run again."""
+    st = read_state()
+    if st.get("state") != "installed" or st.get("tag") != current_tag():
+        return
+    plan = [(src, dest, mode) for src, dest, mode in _system_plan(CURRENT)
+            if not (os.path.isfile(dest) and filecmp.cmp(src, dest, shallow=False))]
+    if plan:
+        _install_files(plan)
+        run(["systemctl", "daemon-reload"])
+
+
+def prune_after_install():
+    with update_lock(wait=True):  # the activation that just ended, or a system installation
+        code = 0
+        try:
+            _complete_system()
+        except Exception as e:  # noqa: BLE001 - the release works: the next one tries again
+            say(f"system files not completed: {type(e).__name__}")
+            code = 2
+        prune()
+        return code
 
 
 def prune():
@@ -645,7 +721,7 @@ def main(argv):
         if argv == ["recover"]:
             return recover(detached)
         if argv == ["prune"]:
-            return prune()
+            return prune_after_install()
     except Refused as e:
         say(f"refused at {e.stage}: {e.error}")
         return 2

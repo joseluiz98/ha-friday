@@ -73,6 +73,7 @@ jobs:
           fetch-depth: 0
       - run: python3 scripts/sweep.py
       - run: python3 scripts/sweep.py --history .
+      - run: python3 scripts/check_third_party.py
 
   release-notes:
     if: github.event_name == 'pull_request'

@@ -90,7 +90,8 @@ class Base(unittest.TestCase):
         self.rounds += 1
         args = dict(run=fake, now=lambda: self.t[0], state_path=self.state_path, cfg_path=self.cfg,
                     sons=os.path.join(self.d, "sons"), sleep=lambda s: None, http_get=self.http_get,
-                    boot_path=self.boot_path, uptime_path=self.up_path, sys_root=self.sys_root)
+                    boot_path=self.boot_path, uptime_path=self.up_path, sys_root=self.sys_root,
+                    var=self.d)
         args.update(kw)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -220,6 +221,27 @@ class PassoTest(Base):
         self.assertEqual(r["action"], "none")
         self.assertEqual(f.sudo(), [])
         self.assertEqual(f.played(), [])
+
+    def test_an_installation_skips_like_a_conversation_but_not_for_ever(self):
+        # 24/12: a reboot in the middle of apt or of an OTA leaves half an installation
+        for name, state in (("system-ota.json", "installing"), ("ota.json", "activating")):
+            with self.subTest(name):
+                shutil.rmtree(os.path.dirname(self.state_path), ignore_errors=True)
+                json.dump({"state": state, "at": self.t[0]}, open(os.path.join(self.d, name), "w"))
+                f = Fake(ping_code=1)
+                for _ in range(4):
+                    r = self.step(f)
+                self.assertEqual((r["action"], f.sudo()), ("none", []))
+                self.t[0] += netwatch.INSTALL_BUSY_S  # the file is stuck: the network must be able to come back
+                for _ in range(4):
+                    self.step(f)
+                self.assertIn(["sudo", "systemctl", "reboot"], f.sudo())
+                os.remove(os.path.join(self.d, name))
+
+    def test_a_finished_or_unreadable_result_file_does_not_skip(self):
+        for text in (json.dumps({"state": "installed", "at": self.t[0]}), "{", "[]", '{"state": "installing"}'):
+            open(os.path.join(self.d, "system-ota.json"), "w").write(text)
+            self.assertIs(netwatch.update_installing(self.t[0], self.d), False)
 
     def test_boot_grace_skips(self):
         self.set_uptime(60)

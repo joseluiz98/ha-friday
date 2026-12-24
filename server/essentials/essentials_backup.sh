@@ -3,7 +3,7 @@
 # Entra: o workspace, o openclaw.json com os segredos trocados por "REDACTED" e todo *.sqlite de home/.openclaw (cópia
 # consistente pelo `.backup`, com as tabelas de credenciais esvaziadas e VACUUM, para não sobrar nada nas páginas livres).
 # Fica fora: secrets/, cache/, state/ (tokens do canal da casa; entra só state/skills/skills.json, o registro das
-# habilidades ensinadas à voz; mais o portão de voz, o registro de decisões e os rótulos de voz), credenciais, cache/tmp/logs/media do OpenClaw.
+# habilidades ensinadas à voz; mais o portão de voz, o registro de decisões, os rótulos de voz e o System OTA), credenciais, cache/tmp/logs/media do OpenClaw.
 # Os segredos só existem no backup do HDD (vzdump da VM). Guarda os FRIDAY_BACKUP_KEEP (3) mais novos.
 # Sem o /share montado sai com erro sem tocar no destino (o Samba fora não pode virar "backup vazio").
 set -eu
@@ -56,6 +56,17 @@ fi
 if [ -f "$ROOT/state/labels/labels.ndjson" ]; then
   mkdir -p "$W/tree/state/labels"
   cp -p "$ROOT/state/labels/labels.ndjson" "$W/tree/state/labels/"
+fi
+
+# System OTA (spec 2026-12-23 §13.3): o estado, o registro de cada conjunto, os eventos e a lista de pacotes de cada
+# satélite. Arquivo por arquivo: copiar a pasta inteira falharia se um .tmp sumisse no meio. Os pacotes ficam fora.
+SO=$ROOT/state/system-ota
+if [ -d "$SO" ]; then
+  for f in "$SO"/state.json "$SO"/events.ndjson "$SO"/sets/*.json "$SO"/snapshots/*.gz; do
+    [ -f "$f" ] || continue
+    mkdir -p "$W/tree/state/system-ota/$(dirname "${f#"$SO"/}")"
+    cp -p "$f" "$W/tree/state/system-ota/${f#"$SO"/}"
+  done
 fi
 
 jq 'def secret: test("token|secret|password|apikey|api_key"; "i");

@@ -37,3 +37,4 @@ It also checks that `docs/release-notes/next.md` has the notes of the change (`d
 
 1. A test uses the real module, not a copy of it. A copy stays green when the original changes.
 2. Names in test data are invented. Do not copy a name from the house.
+3. A new third-party item (package, library, binary, model, firmware) is in `agents/common/friday_agent_core/third_party.json` with its mode, test and way back.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Static checks of a customised, still-mounted image (called by build.sh; also usable alone):
-#   MNT=/path/to/mounted/rootfs SUDO=sudo ./verify_image.sh
+#   MNT=/path/to/mounted/rootfs SUDO=sudo APT_LIST=payload/apt-packages.txt ./verify_image.sh
 # Prints only names and counts, never a value. Exit 1 on the first group of failures.
 set -uo pipefail
 MNT=${MNT:?mounted rootfs}
@@ -12,13 +12,15 @@ has() { $SUDO test -e "$MNT$1" || bad "missing $1"; }
 echo "-- files"
 if $SUDO test -L "$MNT/opt/friday/current"; then  # versioned layout (OTA, plan 2026-11-10 Task 12)
   C=/opt/friday/current; PROG=$C/program; PY=$C/venv/bin/python; AGENT=$C/agent
-  for f in $C/.complete $C/manifest.json $C/venv/bin/python /usr/local/sbin/friday-ota-apply /var/lib/friday/migrations.json; do
+  for f in $C/.complete $C/manifest.json $C/venv/bin/python /usr/local/sbin/friday-ota-apply /usr/local/sbin/friday-system-apply /usr/local/sbin/friday-error-light /var/lib/friday/migrations.json; do
     has "$f"; done
   # the announcement player comes in the release package (program/bin, 0644; the program copies it with 0755)
   $SUDO test -s "$MNT$PROG/bin/friday-announce-player" || bad "announcement player missing or empty ($PROG/bin)"
   [ "$($SUDO env TMPDIR=/tmp chroot "$MNT" stat -c %U /var/lib/friday/ota/downloads 2>/dev/null)" = jose ] || bad "downloads folder must be jose's"
   $SUDO grep -q "/opt/friday/current/venv/bin/python" "$MNT/etc/systemd/system/friday-satelite.service" || bad "program unit not on current"
   $SUDO grep -q "friday-ota-apply" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-ota-apply"
+  $SUDO grep -q "friday-system-apply" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-system-apply"
+  $SUDO test -L "$MNT/etc/systemd/system/multi-user.target.wants/friday-system-recover.service" || bad "friday-system-recover.service not enabled"
   $SUDO test -e "$MNT/home/jose/satelite/friday_satelite.py" && bad "code in ~/satelite (data only on the versioned layout)"
 else
   PROG=/home/jose/satelite; PY=/home/jose/oww/bin/python; AGENT=/opt/friday-satellite-agent
@@ -46,6 +48,17 @@ $SUDO grep -q 'SystemMaxUse=500M' "$MNT/etc/systemd/journald.conf.d/50-persisten
 [ "$($SUDO grep -c '^ssh-' "$MNT/home/jose/.ssh/authorized_keys" 2>/dev/null)" = 1 ] || bad "authorized_keys must hold exactly the HA key"
 $SUDO grep -q 'idVendor}=="2886"' "$MNT/etc/udev/rules.d/99-respeaker.rules" || bad "udev rule"
 $SUDO grep -q 'idVendor}=="0b0e"' "$MNT/etc/udev/rules.d/70-jabra-satelite.rules" || bad "Jabra udev rule"
+
+echo "-- apt packages of the inventory"  # the list that stage.sh writes from third_party.json
+if [ -s "${APT_LIST:-}" ]; then
+  while read -r p; do
+    [ -n "$p" ] || continue
+    # </dev/null: chroot would otherwise eat the rest of the list
+    $SUDO env TMPDIR=/tmp chroot "$MNT" dpkg -s "$p" </dev/null >/dev/null 2>&1 || bad "package $p is not installed"
+  done < "$APT_LIST"
+else
+  bad "APT_LIST not given or empty (build.sh passes payload/apt-packages.txt)"
+fi
 
 echo "-- units enabled"
 for u in friday-firstboot friday-satelite friday-satellite-agent; do
@@ -78,7 +91,7 @@ n=$($SUDO find "$MNT/etc/ssh" -name 'ssh_host_*' 2>/dev/null | wc -l)
 
 echo "-- python (arm64 venv, run under qemu)"
 $SUDO env TMPDIR=/tmp chroot "$MNT" $PY -c \
-  "import spake2, usb, libusb_package, openwakeword, zeroconf, cryptography, aiohttp, numpy, onnxruntime" 2>/dev/null \
+  "import spake2, usb, libusb_package, openwakeword, zeroconf, cryptography, aiohttp, numpy, onnxruntime, aiortc, av, scipy, threadpoolctl" 2>/dev/null \
   || bad "venv imports failed"
 $SUDO env TMPDIR=/tmp chroot "$MNT" $PY -c "import sys; sys.path.insert(0,'$PROG'); import ring, firstboot, comandos, maestro" \
   2>/dev/null || bad "program modules do not import"

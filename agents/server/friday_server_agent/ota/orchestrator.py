@@ -926,6 +926,27 @@ class Orchestrator:
             self.store.data["auto_install"] = bool(enabled)
             self.store.save()
 
+    def busy(self, sat_id: str | None) -> bool:
+        """Asked by the System OTA, which waits for the OTA. With a satellite: an OTA is ready or installing for it,
+        or the server changes. A stopped OTA (held for the server, exhausted, waiting for a retry, automatic updates
+        off) is not busy, else it would stop the System OTA too. With None: the VM installs or builds an image."""
+        with self.store.lock:
+            changing = isinstance(self.store.data["server_ota"].get("run"), dict)
+        if sat_id is None:
+            return changing or (self.images is not None and self.images.building())
+        if changing:
+            return True
+        with self.store.lock:
+            d = self.store.data["devices"].get(sat_id)
+            if not d or d.get("waiting_server_since") is not None:
+                return False
+            tag = self.target(d.get("channel", "stable"))
+            if not tag or tag == d.get("installed") or not _newer(tag, d.get("installed")):
+                return False
+            if d.get("install_requested"):
+                return True
+            return self.store.auto_install and retry.may_try(self.store.attempts(sat_id), tag, self._clock())
+
     def server_entity(self) -> dict:
         """State of the server's `update` entity (integration `update` platform, plan Task 17)."""
         with self.store.lock:

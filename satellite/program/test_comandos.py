@@ -310,6 +310,16 @@ class TestProvisionamento(unittest.TestCase):
         r, ef = self.run_(acao="server_down", on="yes")
         self.assertEqual((r["ok"], ef), (False, []))
 
+    def test_system_error(self):
+        r, ef = self.run_(acao="system_error", on=True)
+        self.assertEqual((r["ok"], ef), (True, [("system_error", True)]))
+        r, ef = self.run_(acao="system_error", on=1)
+        self.assertEqual((r["ok"], ef), (False, []))
+
+    def test_ring_redraw(self):
+        r, ef = self.run_(acao="ring_redraw")
+        self.assertEqual((r["ok"], ef), (True, [("ring_redraw", None)]))
+
     def test_legacy_ring_error_is_a_flash(self):
         r, ef = self.run_(acao="ring", state="error")
         self.assertEqual((r["ok"], ef), (True, [("anel_flash", None)]))

@@ -95,10 +95,11 @@ export function kindLabel(kind, t) {
   return hit ? t(hit[1]) : String(kind ?? "");
 }
 
+// The date in the format of the person's own region ("en-GB" is not "en"); h23, or midnight can show as 24:05.
 export function clipTitle(clip, language) {
   const d = new Date(clip.at);
   const when = Number.isNaN(d.getTime()) ? String(clip.at ?? "")
-    : d.toLocaleString(pickLanguage(language), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+    : d.toLocaleString(language || "en", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
   return when;
 }
 

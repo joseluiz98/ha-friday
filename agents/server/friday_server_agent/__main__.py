@@ -29,6 +29,7 @@ from . import models as modelsmod
 from . import provisioning as provmod
 from . import voices as voicesmod
 from . import reminders as remmod
+from . import satellite_names
 from . import voice_switch as vsw
 from .ota import github as otagh
 from .ota import http as otahttp
@@ -46,6 +47,8 @@ from .ota import server_install as otasrv
 from .ota import repo as otarepo
 from .ota import store as otastore
 from .dockerlog import friday_log
+from .system_ota import http as sysotahttp
+from .system_ota import service as sysota
 from friday_agent_core.ota.constants import POLL_GITHUB_S
 
 LOG = logging.getLogger("friday_server_agent")
@@ -358,9 +361,18 @@ async def main() -> None:
     bundles = provmod.BundleStore(consolidate=voicesmod.consolidate, package_for_update=orch.package_for_update)
     cmd_handlers = cmds.make_handlers(_log_tail, cmds.compose_restart, lambda m, d: core.push_log(m, d), read_activity)
 
+    async def system_ota_push(changes: dict) -> None:
+        state.update(changes)
+        await core.push_state(changes, "agent")
+
+    system_ota = sysota.Service(lambda wake: sysota.build(
+        auto_install=lambda: ota_store.auto_install, next_reminder_at=remmod.next_at, room_of=satellite_names.room,
+        ota_busy=orch.busy, notifier=notifier, wake=wake), push=system_ota_push)
+
     async def press_dispatch(cmd: dict) -> dict:
         if cmd.get("key") == "ota_check_now":
             kick(True)
+            system_ota.check_now()
             return {"ok": True}
         if cmd.get("key") == "image_build":
             out = await asyncio.to_thread(orch.image_build, None)
@@ -413,6 +425,8 @@ async def main() -> None:
 
     tasks.append(otaloop.run(orch.poll, ota_kick, POLL_GITHUB_S, after=ota_state_push))
 
+    tasks.append(system_ota.run())
+
     async def idle_loop():  # continuous idle for heavy server updates (HEAVY_IDLE_S)
         while True:
             try:
@@ -428,6 +442,7 @@ async def main() -> None:
     tasks.append(learned_loop(speaker_gate, notices))  # Task 13: learned voices grouped once a night  # Task 11b: room wake rates queued by the voice learning, run at night
     app = core.app()
     otahttp.add_routes(app, orch, lambda: status_token)  # satellites: their own tokens; request_install: status token
+    sysotahttp.add_routes(app, system_ota, orch.tokens.check, lambda: token)  # satellites and the System OTA page
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer
     wakerates.add_routes(app, orch.tokens.check)  # Task 11b: upload (queued for the night) and result, satellite bearer
     spkgate.add_routes(app, speaker_gate, outbox=notices, check=orch.tokens.check)  # scoring: localhost; calibration: OTA bearer

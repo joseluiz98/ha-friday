@@ -52,6 +52,17 @@ cp "$S/image/requirements.lock" "$OUT/"
 cp -a "$S/image/files" "$OUT/"
 cp "$S/sendspin/sendspin-cli.conf" "$OUT/sendspin/"
 echo "$VERSION" > "$OUT/FRIDAY_VERSION"
+# the image's apt packages: the common satellite items of third_party.json (spec §10), plain names for customize-chroot.sh
+# (it runs in the chroot, where python3 may not exist before apt)
+python3 -I - "$A/common/friday_agent_core/third_party.py" > "$OUT/apt-packages.txt" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("third_party", sys.argv[1])
+tp = importlib.util.module_from_spec(spec); spec.loader.exec_module(tp)
+names = tp.required_packages(tp.load(*sys.argv[2:]), None)   # no argument: the inventory next to the module
+if not names:
+    sys.exit("no apt packages in the inventory")
+print("\n".join(names))
+PY
 if [ -n "$PACKAGE" ]; then cp "$PACKAGE" "$OUT/release.tar.gz"; fi
 
 # nothing from the house

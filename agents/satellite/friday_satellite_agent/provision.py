@@ -430,7 +430,7 @@ class Provisioner:
             res = await self._restart_program()
             if res.get("ok"):
                 return "done"
-            if res.get("error") != "conversation_open":
+            if res.get("error") not in ("conversation_open", "updating"):
                 return "failed"
             await self._sleep(5)
         return "deferred"

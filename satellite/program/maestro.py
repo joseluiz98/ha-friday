@@ -59,6 +59,11 @@ class Ajustes:
     only_wake_word_interrupts: bool = False
 
 
+# while the ring shows `updating` she opens no conversation (the update restarts the program); the limit is so that a
+# lost `off` cannot leave her deaf
+UPDATING_BLOCK_MAX_S = 45 * 60
+
+
 def _chave(nome):
     """Nome de timer sem acento, caixa nem espaço sobrando (o mesmo critério de `timers._chave`)."""
     t = unicodedata.normalize("NFKD", nome or "").encode("ascii", "ignore").decode()
@@ -100,6 +105,8 @@ class Maestro:
         # (speech already over, or sound left running by a closed conversation): the program must not take it as the
         # caller speaking (direction history)
         self.start_replays_ended_speech = False
+        # an update is installing (ring `updating` from outside); outside _zerar. The program's capture reads the flag
+        self.updating_block, self._updating_since = False, None
         self._zerar()
 
     def _zerar(self):
@@ -154,8 +161,18 @@ class Maestro:
                 "fila_entregas": len(self._fila_entregas), "fila_anuncios": len(self._fila_anuncios),
                 "net_exhausted": self.rede_esgotada}
 
+    def updating(self, on: bool, agora: float) -> None:
+        """The outside ring state `updating` went on or off. The time counts from the first `on` of a series: sending
+        it again does not renew it."""
+        if not on:
+            self.updating_block, self._updating_since = False, None
+        elif self._updating_since is None:
+            self.updating_block, self._updating_since = True, agora
+
     def evento(self, nome: str, agora: float, valor=None) -> list:
         self.start_replays_ended_speech = False
+        if self.updating_block and agora - self._updating_since >= UPDATING_BLOCK_MAX_S:
+            self.updating_block = False
         acoes = self._trata(nome, agora, valor)
         if self._sem_fim:
             acoes = [a for a in acoes if a != ("som", "fim")]
@@ -181,7 +198,7 @@ class Maestro:
         espelha as guardas de `_trata` para a palavra; quem muda lá muda aqui (test_palavra_agiria_matches_evento).
         O teste da palavra e a gravação do cadastro são da Pi e nunca disputam, embora o `evento` os trate."""
         e = self.estado
-        if e in (TESTE_PALAVRA, CADASTRO) or self.mudo is not False:
+        if e in (TESTE_PALAVRA, CADASTRO) or self.mudo is not False or self.updating_block:
             return False
         if e in (ALARME, ANUNCIO):  # a palavra encerra o alarme/anúncio e abre a conversa
             return True
@@ -554,6 +571,8 @@ class Maestro:
         e = self.estado
         if nome in ("fala_comecou", "fala_parou"):  # before any state returns early
             self._sound_running = nome == "fala_comecou"
+        if nome == "palavra" and self.updating_block:  # any word, in any state: it opens and cuts nothing
+            return []
         if nome == "tique":
             if self._recado_fim is not None and agora >= self._recado_fim:
                 # parou = quando ela de fato parou: os prazos contam dali
@@ -732,7 +751,7 @@ class Maestro:
                 return self._verde_no_protocolo(agora)
             if e in ABERTO:
                 return self._cortar(agora, "botao")
-            if self.mudo is not False:
+            if self.mudo is not False or self.updating_block:
                 return []
             return self._abrir(agora, "botao" if e == PARADA else self._abertura["como_abriu"])
         if nome == "conectou":

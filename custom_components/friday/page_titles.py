@@ -18,17 +18,20 @@ STATIC_URL = "/friday_frontend"  # the folder the dashboard cards and the pages 
 # English first, then pt-BR. A page with no title here cannot be registered.
 TITLES: dict[str, dict[str, str]] = {
     "labels": {"en": "Voice clip labels", "pt-BR": "Rótulos de voz"},
+    "system_ota": {"en": "System OTA", "pt-BR": "System OTA"},  # a product name: the same in both
 }
 
 # url_path -> the listener of that page, so a page is listened to once
 _LISTENERS_KEY = f"{DOMAIN}_page_title_listeners"
 
 
+def text_language(language: str) -> str:
+    """The language of our texts for a Home Assistant language: any Portuguese is pt-BR, any other is English."""
+    return "pt-BR" if language.split("-")[0].lower() == "pt" else "en"
+
+
 def page_title(page: str, language: str) -> str:
-    """The title of `page` in `language`: any Portuguese is pt-BR, any other language is English."""
-    texts = TITLES[page]
-    is_portuguese = language.split("-")[0].lower() == "pt"
-    return texts["pt-BR"] if is_portuguese else texts["en"]
+    return TITLES[page][text_language(language)]
 
 
 async def _register(hass: HomeAssistant, *, page: str, url_path: str, webcomponent: str, script: str,

@@ -21,7 +21,7 @@ from . import diagnostics as diagmod
 from . import eq as eqmod
 from . import hardware as hw
 from . import local, negatives, ota, wake_rates, pairing, provision, recordings, server_watch
-from . import ring_preview, room_sensors, usb_watch
+from . import ring_preview, room_sensors, system_ota, usb_watch
 from . import wifi
 from .announce import Keeper, lan_ip as _lan_ip
 from . import power as power_mod
@@ -98,6 +98,9 @@ class VoiceSwitch:
             LOG.warning("voice on wait failed: %s", type(err).__name__)
 
     async def set(self, enabled: bool) -> dict:
+        if self.power.updating():
+            await self._refresh("ha")
+            return {"ok": False, "error": "updating"}
         for t in self._tasks:
             t.cancel()  # a newer command replaces a pending wait
         self._tasks.clear()
@@ -230,7 +233,8 @@ async def main() -> None:
         except Exception as err:  # noqa: BLE001 - a failed read must not break the wait
             LOG.warning("refresh during wait failed: %s", type(err).__name__)
 
-    power = Power(program_state=lambda: memo["state"].get("program_state"), log=power_log, sleep=sleep_and_refresh)
+    power = Power(program_state=lambda: memo["state"].get("program_state"), log=power_log, sleep=sleep_and_refresh,
+                  updating=lambda: system.updating())
     preview = ring_preview.RingPreview(program.command, lambda: memo["state"].get("program_state"))
     voice = VoiceSwitch(power, lambda origin: refresh(origin))
     memo["state"]["voice_enabled"] = power_mod.voice_running(memo["state"]["program_state"])
@@ -245,6 +249,16 @@ async def main() -> None:
 
     updater = ota.OtaClient(sat_id, program, on_change=ota_changed, legacy_version=cap.VERSION)
     memo["state"].update(updater.entity_state())
+
+    async def system_changed() -> None:
+        changes = system.entity_state()
+        memo["state"].update(changes)
+        await core.push_state(changes, "agent")
+
+    system = system_ota.SystemOtaClient(sat_id, updater, streaming=system_ota.moonlight_running, board=board,
+                                        model=cap.model_for_board(board), voice_off=lambda: not power.enabled,
+                                        on_change=system_changed)
+    memo["state"].update(system.entity_state())
 
     prov = provision.Provisioner(
         etc_dir=ETC_DIR, config_path=CONFIG, ssh_dir=os.path.expanduser("~/.ssh"), program_dir=PROGRAM_DIR,
@@ -280,6 +294,8 @@ async def main() -> None:
         return res
 
     async def do_ota_install(cmd: dict) -> dict:
+        if (cmd.get("key") or _args(cmd).get("key")) == system_ota.KEY:
+            return system.request_install()
         return updater.request_install()
 
     async def do_ota_set_credentials(cmd: dict) -> dict:
@@ -319,7 +335,7 @@ async def main() -> None:
 
     def capabilities() -> list[dict]:
         return (cap.controls_from_config(memo["cfg"] or {}, memo["ww"], board=board) + cap.room_descriptors(room.keys)
-                + equalizer.descriptors() + ota.OtaClient.descriptors())
+                + equalizer.descriptors() + ota.OtaClient.descriptors() + system.descriptors())
 
     async def room_state(values: dict) -> None:
         memo["state"].update(values)
@@ -588,13 +604,13 @@ async def main() -> None:
     try:
         k71 = hw.UndervoltageCounter(path=os.path.expanduser("~/.friday-agent/usb71.json"), match="error -71")
         tasks = [poll(), midnight(), hardware_loop(), room_loop(), timers_watch(),
-                 server_watch.ServerWatch(CONFIG, program).run(), keeper.run(), updater.run(),
+                 server_watch.ServerWatch(CONFIG, program).run(), keeper.run(), updater.run(), system.run(),
                  # 14 (tv-proof): owner notices drained on every connect and every 60 s; calibration retry on connect
                  notices.notice_loop(core, outbox, every_s=60.0, on_connect=calibration_on_connect),
                  # 17/11: USB watchdog of the XVF3800 (does nothing on the Jabra)
                  usb_watch.run(lambda: cap.read_board(os.path.join(ETC_DIR, "audio_board")), program, core,
                                k71.sample, usb_watch.UsbWatch(), lambda: power_mod.run_command(power_mod.REBOOT),
-                               state=memo["state"])]
+                               state=memo["state"], installing=system.updating)]
         if pairable:
             tasks.append(speak_code())
         await asyncio.gather(*tasks)

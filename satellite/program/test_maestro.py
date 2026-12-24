@@ -38,6 +38,61 @@ class TestAbrir(Base):
         self.assertEqual(self.m.estado, "ouvindo")
 
 
+class TestWhileUpdating(Base):
+    """Spec 2026-12-23 §7: while the ring shows `updating`, a wake word or the button opens no conversation; a time
+    limit so that a lost `off` cannot leave her deaf."""
+    MAX = 45 * 60
+
+    def test_no_word_and_no_button_opens_a_conversation(self):
+        self.m.updating(True, 0.0)
+        for word in ("friday", "sexta_feira"):
+            self.assertEqual(self.m.evento("palavra", 1.0, {"wake_word": word}), [])
+            self.assertFalse(self.m.palavra_agiria({"wake_word": word}))
+        self.assertEqual(self.m.evento("botao", 2.0, "verde"), [])
+        self.assertEqual(self.m.estado, "parada")
+
+    def test_off_ends_it_at_once(self):
+        self.m.updating(True, 0.0)
+        self.m.updating(False, 1.0)
+        self.assertIn("conectar", [a[0] for a in self.m.evento("palavra", 2.0)])
+
+    def test_it_ends_by_itself_45_minutes_after_the_first_updating(self):
+        self.m.updating(True, 100.0)
+        self.m.updating(True, 100.0 + self.MAX - 10)  # sent again: the time does not start again
+        self.m.evento("tique", 100.0 + self.MAX - 1)
+        self.assertTrue(self.m.updating_block)
+        self.m.evento("tique", 100.0 + self.MAX)
+        self.assertFalse(self.m.updating_block)
+        self.m.updating(True, 100.0 + self.MAX + 5)  # still the same series
+        self.assertFalse(self.m.updating_block)
+        self.assertIn("conectar", [a[0] for a in self.m.evento("palavra", 100.0 + self.MAX + 6)])
+
+    def test_a_new_series_after_off_blocks_again(self):
+        self.m.updating(True, 0.0)
+        self.m.updating(False, self.MAX + 1)
+        self.m.updating(True, self.MAX + 2)
+        self.assertTrue(self.m.updating_block)
+
+    def test_the_word_does_not_cut_an_alarm_or_a_recado_and_alarms_still_ring(self):
+        self.m.updating(True, 0.0)
+        acoes = self.m.evento("timer_venceu", 1.0, {"id": "t1", "nome": None, "duracao_s": 60})
+        self.assertIn(("alarme", "tocar"), acoes)
+        self.assertEqual(self.m.evento("palavra", 2.0, {"wake_word": "friday"}), [])
+        self.assertEqual(self.m.estado, "alarme")
+        self.assertTrue(self.m.evento("botao", 3.0, "verde"))  # the button still stops it: it opens nothing
+        self.assertEqual(self.m.estado, "parada")
+
+    def test_a_reminder_still_rings(self):
+        self.m.updating(True, 0.0)
+        self.assertEqual(self.m.campainha("e1", 1.0, tipo="lembrete")[0], "vou_abrir")
+
+    def test_the_button_still_cuts_a_conversation_that_was_already_open(self):
+        self.abrir_e_conectar()
+        self.m.updating(True, 2.0)
+        self.assertIn("cortar", [a[0] for a in self.m.evento("botao", 3.0, "verde")])
+        self.assertEqual(self.m.evento("botao", 4.0, "verde"), [])  # ... but does not open it again
+
+
 class TestEsperaInicial(Base):
     def test_sem_fala_em_4s_fecha(self):
         self.abrir_e_conectar()

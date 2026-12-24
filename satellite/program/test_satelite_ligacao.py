@@ -554,6 +554,50 @@ class TestComandos(Base):
         linhas = [l for l in saida.getvalue().splitlines() if "server_down" in l]
         self.assertEqual(len(linhas), 2)
 
+    async def test_system_error_reaches_the_ring(self):
+        vistos = []
+        self.s.anel = types.SimpleNamespace(set_system_error=vistos.append)
+        for on in (True, False):
+            self.s.comando_porta({"acao": "system_error", "on": on})
+        self.assertEqual(vistos, [True, False])
+
+    async def test_ring_redraw_reaches_the_ring(self):
+        vistos = []
+        self.s.anel = types.SimpleNamespace(redraw=lambda: vistos.append(True))
+        self.assertTrue(self.s.comando_porta({"acao": "ring_redraw"})["ok"])
+        self.assertEqual(vistos, [True])
+
+    async def test_status_says_whether_the_system_error_light_is_asked(self):
+        """friday-error-light leaves the ring alone when the program already shows this error."""
+        self.assertFalse(self.s.estado_publico()["system_error"])
+        self.s.comando_porta({"acao": "system_error", "on": True})
+        self.assertTrue(self.s.estado_publico()["system_error"])
+
+    async def test_updating_from_outside_stops_the_wake_words_and_logs_once(self):
+        import io, contextlib
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            for _ in range(2):
+                self.s.comando_porta({"acao": "ring", "state": "updating"})
+            self.assertTrue(self.s.maestro.updating_block)
+            self.s.evento("palavra", {"wake_word": "friday"})
+        self.assertEqual(self.s.maestro.estado, "parada")
+        self.assertEqual(F.conexoes, [])
+        self.assertEqual(saida.getvalue().count("wake_words_off"), 1)
+        self.s.comando_porta({"acao": "ring", "state": "off"})
+        self.assertFalse(self.s.maestro.updating_block)
+
+    async def test_a_preview_of_updating_blocks_nothing(self):
+        self.s.comando_porta({"acao": "ring", "state": "updating", "preview": True})
+        self.assertFalse(self.s.maestro.updating_block)
+
+    async def test_capture_scores_no_word_while_updating(self):
+        """Nothing scored: no activation, no missed and no refused word is recorded."""
+        import inspect
+        fonte = inspect.getsource(fs.Satelite.captura)
+        skip = fonte.index("if self.microfone_aberto or cad or self.maestro.updating_block:")
+        self.assertLess(skip, fonte.index("pred = notas_simples(palavra.predict(x))"))
+
     async def test_status_publishes_the_capture_rate(self):
         """Task 5 (xvf3800-support): `captura_taxa` (3 casas) e `captura_idade_s` (monotônico, revisão I5) no /status; None até a 1ª janela."""
         e = self.s.estado_publico()

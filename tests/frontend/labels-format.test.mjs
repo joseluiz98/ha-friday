@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  KINDS, QUESTIONS, TEXTS, kindLabel, clipSubtitle, answersComplete, labelMessage, nextUnlabelled, base64ToBytes, errorText, scrollToClip,
+  KINDS, QUESTIONS, TEXTS, kindLabel, clipSubtitle, clipTitle, answersComplete, labelMessage, nextUnlabelled, base64ToBytes, errorText, scrollToClip,
 } from "../../custom_components/friday/frontend/labels-format.js";
 import { translator } from "../../custom_components/friday/frontend/i18n.js";
 
@@ -176,4 +176,14 @@ test("scrollToClip asks the card to scroll to its start, instantly with reduced 
     { block: "start", behavior: "smooth" }, { block: "start", behavior: "auto" }, { block: "start", behavior: "smooth" },
   ]);
   assert.equal(scrollToClip({ querySelector: () => null }, {}), false);
+});
+
+test("the date of a clip uses the region of the person, and midnight is 00", () => {
+  const seen = [];
+  const real = Date.prototype.toLocaleString;
+  Date.prototype.toLocaleString = function (language, options) { seen.push([language, options.hourCycle]); return "x"; };
+  try {
+    for (const l of ["en-GB", "pt-BR", undefined]) clipTitle({ at: "2026-12-01T00:05:09-03:00" }, l);
+  } finally { Date.prototype.toLocaleString = real; }
+  assert.deepEqual(seen, [["en-GB", "h23"], ["pt-BR", "h23"], ["en", "h23"]]);
 });

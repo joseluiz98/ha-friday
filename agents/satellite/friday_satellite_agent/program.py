@@ -49,5 +49,5 @@ class ProgramClient:
 
     async def command(self, body: dict) -> dict:
         """POST /command: provisioning commands (play_phrases, ring, ring_countdown, wake_word_test, open_presentation,
-        server_down)."""
+        server_down, system_error, ring_redraw)."""
         return await self._call("POST", "/command", body)
