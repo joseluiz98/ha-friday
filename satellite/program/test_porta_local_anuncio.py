@@ -7,6 +7,7 @@ if importlib.util.find_spec("aiohttp") is None:  # the Pi venv and CI have it; a
 from aiohttp.test_utils import TestClient, TestServer
 import configuracao as c
 import porta_local
+from maestro import Ajustes, Maestro
 
 WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 40
 
@@ -194,6 +195,26 @@ class TestSync(Base):
     async def test_without_the_function_the_route_does_not_exist(self):
         r = await self.cli.get("/announce_player", headers=self.h)
         self.assertEqual(r.status, 404)
+
+
+class TestEndedId(Base):
+    async def test_a_resend_of_an_ended_announcement_writes_no_file(self):
+        maestro = Maestro(Ajustes())
+        app = porta_local.criar_app(self.p, lambda: {}, lambda n: None, anuncio_dir=self.pasta,
+                                    anuncio_fn=lambda aid, idade_s=0, sync=False: maestro.anuncio(aid, 0.0)[0],
+                                    anuncio_tem_fn=maestro.anuncio_conhecido)
+        cli = TestClient(TestServer(app)); await cli.start_server()
+        headers = dict(self.h, **{"X-Announcement-Id": "abcd1234"})
+        try:
+            r = await cli.post("/announce", data=WAV, headers=headers)
+            self.assertEqual(await r.json(), {"resposta": "vou_tocar"})
+            maestro.evento("botao", 3.0)
+            os.unlink(os.path.join(self.pasta, "abcd1234.wav"))  # the program does this for the action
+            r = await cli.post("/announce", data=WAV, headers=headers)
+            self.assertEqual(await r.json(), {"resposta": "na_fila"})
+        finally:
+            await cli.close()
+        self.assertEqual(os.listdir(self.pasta), [])
 
 
 class TestSemFuncao(Base):

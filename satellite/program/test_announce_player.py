@@ -223,7 +223,7 @@ class TestInstallAndArguments(Base):
     async def test_the_log_of_a_child_that_lives_long_is_capped(self):
         self.assertEqual(AnnouncePlayer.LOG_MAX_BYTES, 1024 * 1024)
         player = await self.started()
-        player.LOG_MAX_BYTES = 1000
+        player.LOG_MAX_BYTES, player.LOG_CHECK_S = 1000, 0
         path = os.path.join(self.folder, "player.log")
         for _ in range(2):
             await self.hook_free("spam")  # 2.9 kB each
@@ -233,6 +233,16 @@ class TestInstallAndArguments(Base):
         # appended at the new end: a child that kept its old offset would leave a long file of zeros
         self.assertEqual(os.path.getsize(path), 100 * len("cannot connect, trying again\n"))
         self.assertEqual(len(self.pids()), 1)
+
+    async def test_the_size_of_the_log_is_checked_once_a_minute(self):
+        now, checks = [0.0], []
+        player = self.make(clock=lambda: now[0])
+        player._cap_log = lambda: checks.append(now[0])
+        await player.start()
+        for instant, seen in ((0.0, []), (59.0, []), (60.0, [60.0]), (119.0, [60.0]), (120.0, [60.0, 120.0])):
+            now[0] = instant
+            await asyncio.sleep(0.2)
+            self.assertEqual(checks, seen, instant)
 
     async def test_pair_token_uses_the_same_empty_config(self):
         player = await self.started()

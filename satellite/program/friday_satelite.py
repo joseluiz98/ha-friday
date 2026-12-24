@@ -80,7 +80,8 @@ PASTA_PLAYER_ANUNCIOS = "/home/jose/announce-player"
 BINARIO_PLAYER_ANUNCIOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "friday-announce-player")
 PORTA_STREAM_ANUNCIOS = 8937
 ANUNCIO_ESPERA_INICIO_S = 4.0  # sem o início até aqui, o satélite toca o próprio arquivo
-ANUNCIO_FOLGA_FIM_S = 5.0  # somado a campainha + fala: limite do fim e tempo do player parado sobre um arquivo
+ANUNCIO_FOLGA_FIM_S = 5.0  # somado a campainha + fala: limite do fim do stream
+ANUNCIO_FOLGA_ARQUIVO_S = 1.0  # somado a campainha + fala: tempo do player parado sobre um arquivo
 ANUNCIO_CORTE_S = 5.0
 MODELO_VERIFICADOR = "/home/jose/modelos/friday_verificador.pkl"  # spec 2026-10-15 D13
 # D16: sem os WAVs das falas da aprendizagem, a Pi usa os sons de sempre
@@ -1111,7 +1112,7 @@ class Satelite:
         try:
             caminhos, duracao = self._duracao_anuncio(anuncio_id)
             # nunca stream e arquivo juntos: o player fica parado enquanto o arquivo soa
-            self._calar_player(duracao + ANUNCIO_FOLGA_FIM_S)
+            self._calar_player(duracao + ANUNCIO_FOLGA_ARQUIVO_S)
             self._anuncio_no_player = False
             self._registrar_audio(anuncio_id, "file")
             for c in caminhos:
@@ -1301,10 +1302,11 @@ class Satelite:
     def anuncio(self, anuncio_id, idade_s=0, sync=False):
         """POST /announce (spec 2026-11-20): o WAV já está em ANUNCIOS; o maestro decide tocar, enfileirar ou calar.
         `idade_s` = há quanto tempo o bot recebeu o pedido (os 5 min contam de lá)."""
+        repetido = self.maestro.anuncio_conhecido(anuncio_id)
         resposta, acoes = self.maestro.anuncio(anuncio_id, time.monotonic(), ocupado=self._claim_pendente,
                                                idade_s=idade_s, sync=sync and self.player.running)
         print(json.dumps({"anuncio": anuncio_id, "resposta": resposta, "estado": self.maestro.estado}), flush=True)
-        if resposta == "calado":  # não perturbe: o maestro não toca nem enfileira, então o arquivo não tem dono
+        if resposta == "calado" and not repetido:  # não perturbe: o maestro não toca nem enfileira, então o arquivo não tem dono
             acoes = [("registrar_anuncio", {"id": anuncio_id, "resultado": "calado"}),
                      ("anuncio_apagar", anuncio_id)]
         for tipo, arg in acoes:
@@ -2797,7 +2799,7 @@ async def principal():
     await porta_local.iniciar(CFG, s.estado_publico, s.ao_mudar_config, s.cfg["porta_local"], s.campainha,
                              palavras_fn=s.palavras_carregadas, comando_fn=s.comando_porta, musica_fn=s._musica_agora,
                              anuncio_fn=s.anuncio, anuncio_dir=ANUNCIOS,
-                             anuncio_tem_fn=s.maestro.tem_anuncio, timer_voz_dir=TIMER_VOZ,
+                             anuncio_tem_fn=s.maestro.anuncio_conhecido, timer_voz_dir=TIMER_VOZ,
                              timer_ativo_fn=s.timer_ativo, announce_token_fn=s.player.token)
     print(json.dumps({"iniciado": s.sid}), flush=True)
     player_start = asyncio.ensure_future(s.player.start())  # numa tarefa: o programa nunca espera o player

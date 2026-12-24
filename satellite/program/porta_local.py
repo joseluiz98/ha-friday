@@ -89,8 +89,8 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
             return web.json_response({"erro": "não é WAV"}, status=400)
         pasta = anuncio_dir or pasta_anuncios()
         destino = os.path.join(pasta, aid + ".wav")
-        # Reenvio do mesmo id (o POST do add-on estourou o prazo depois de a Pi receber): o arquivo que o maestro já
-        # tem, na fila ou tocando, não é regravado nem apagado aqui; o maestro responde "na_fila".
+        # Reenvio do mesmo id (o POST do add-on estourou o prazo depois de a Pi receber): de um id que o maestro já
+        # conhece (na fila, tocando ou encerrado) o arquivo não é gravado nem apagado aqui; ele ficaria sem dono.
         ja_tem = bool(anuncio_tem_fn and anuncio_tem_fn(aid))
         if not ja_tem:
             os.makedirs(pasta, exist_ok=True)

@@ -22,6 +22,7 @@ POLL_S = 0.05
 class AnnouncePlayer:
     TOKEN_TIMEOUT_S = 5.0
     LOG_MAX_BYTES = 1024 * 1024
+    LOG_CHECK_S = 60
 
     def __init__(self, source: str, folder: str, server: str, name: str, port: int = 8948,
                  output: str = "voice", log=print, sleep=asyncio.sleep, clock=time.monotonic):
@@ -130,12 +131,15 @@ class AnnouncePlayer:
                 if proc is None:
                     continue
                 self._spawn_failed, begun = False, self._clock()
+                checked = begun
                 while True:
                     with self._lock:
                         code, killed = proc.poll(), self._killed
                     if code is not None:
                         break
-                    self._cap_log()
+                    if self._clock() - checked >= self.LOG_CHECK_S:
+                        checked = self._clock()
+                        self._cap_log()
                     await asyncio.sleep(POLL_S)
                 if self._clock() - begun >= STABLE_S:
                     wait = RESTART_MIN_S

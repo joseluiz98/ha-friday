@@ -197,6 +197,7 @@ class TestSaidaLimpa(unittest.TestCase):
         import inspect
         src = inspect.getsource(fs.principal)
         self.assertIn("announce_token_fn=s.player.token", src)
+        self.assertIn("anuncio_tem_fn=s.maestro.anuncio_conhecido", src)
         self.assertLess(src.index("porta_local.iniciar"), src.index("s.player.start()"))
         self.assertLess(src.index("s.encerrar()"), src.index("s.player.close()"))
 
@@ -709,6 +710,23 @@ class TestAnuncio(AnnouncementBase):
         self.assertIn({"anuncio": {"id": "abcd1234", "resultado": "expirado"}},
                       [json.loads(l) for l in saida.getvalue().splitlines()])
 
+    async def test_resend_after_the_end_does_nothing(self):
+        for dnd, answer in ((False, "na_fila"), (True, "calado")):
+            with self.subTest(dnd=dnd):
+                aid = "abcd1234" if not dnd else "efgh5678"
+                F.sons.clear()
+                self._fala(aid)
+                self.s.maestro.nao_perturbe = dnd
+                self.s.anuncio(aid)
+                await self._acabar()
+                sounds = list(F.sons)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(self.s.anuncio(aid), answer)
+                self.assertIsNone(self.s._anuncio_tarefa)
+                self.assertEqual(F.sons, sounds)
+                self.assertEqual([line["anuncio"] for line in map(json.loads, out.getvalue().splitlines())], [aid])
+
     async def test_anuncio_apagar_remove_o_arquivo_e_ignora_ausente(self):
         arq = self._fala()
         self.s._agir("anuncio_apagar", "abcd1234")
@@ -796,8 +814,8 @@ class TestSyncedAnnouncement(AnnouncementBase):
     def audio(self):
         return [(line["anuncio"], line["audio"]) for line in self.lines() if "audio" in line]
 
-    def announce(self):
-        answer = self.s.anuncio("abcd1234", sync=True)
+    def announce(self, aid="abcd1234"):  # a new id each time: an ended one is not played again
+        answer = self.s.anuncio(aid, sync=True)
         self.task = self.s._anuncio_tarefa
         return answer
 
@@ -819,7 +837,7 @@ class TestSyncedAnnouncement(AnnouncementBase):
         self.player.no_start = True
         self.announce()
         await self._acabar()
-        self.assertEqual(self.order, ["arm", ("silence", 0.04 + 5), "file", "file"])
+        self.assertEqual(self.order, ["arm", ("silence", 0.04 + 1), "file", "file"])
         self.assertEqual(F.sons, ["anuncio_a.wav", "abcd1234.wav"])
         self.assertEqual(self.audio(), [("abcd1234", "file")])
         self.assertEqual(self.s.maestro.estado, "parada")
@@ -831,7 +849,7 @@ class TestSyncedAnnouncement(AnnouncementBase):
         self.player.no_start = True
         self.announce()
         await asyncio.sleep(0.01)
-        self.assertEqual(self.player.silenced, [65.0])  # the hold covers the whole file (chime + speech + 5)
+        self.assertEqual(self.player.silenced, [61.0])  # the hold covers the whole file (chime + speech + 1)
         self.player.started.set()  # late
         self.player.ended.set()
         await asyncio.sleep(0.01)
@@ -849,11 +867,11 @@ class TestSyncedAnnouncement(AnnouncementBase):
         self.assertEqual(self.player.silenced, [5.0])  # it may still sound, and nothing cuts it at rest
 
     async def test_wake_word_silences_the_player_at_once(self):
-        for started in (False, True):
+        for aid, started in (("abcd1234", False), ("efgh5678", True)):
             with self.subTest(started=started):
-                self._fala()
+                self._fala(aid)
                 self.player.silenced.clear()
-                self.assertEqual(self.announce(), "pronto")
+                self.assertEqual(self.announce(aid), "pronto")
                 if started:
                     self.player.started.set()
                 await asyncio.sleep(0.01)
@@ -861,9 +879,9 @@ class TestSyncedAnnouncement(AnnouncementBase):
                 self.assertEqual(self.player.silenced, [5.0])  # with no await in between
                 await asyncio.sleep(0.01)
                 self.assertTrue(self.task.cancelled())
-                self.assertEqual(F.sons.count("abcd1234.wav"), 0)
+                self.assertEqual(F.sons.count(aid + ".wav"), 0)
                 self.assertNotEqual(self.s.maestro.estado, "anuncio")
-                self.assertEqual(self.audio()[-1], ("abcd1234", "stream" if started else "cut"))
+                self.assertEqual(self.audio()[-1], (aid, "stream" if started else "cut"))
                 self.s.evento("encerrar")
         self.assertEqual([audio for _, audio in self.audio()], ["cut", "stream"])  # one line each
 
@@ -890,17 +908,17 @@ class TestSyncedAnnouncement(AnnouncementBase):
             end(name, value)
 
         self.s.evento = event
-        for sync in (True, False):
+        for aid, sync in (("abcd1234", True), ("efgh5678", False)):
             with self.subTest(sync=sync):
-                with open(self.speech, "wb") as f:
+                with open(self._fala(aid), "wb") as f:
                     f.write(b"RIFF broken")
                 self.order.clear()
-                self.s.anuncio("abcd1234", sync=sync)
+                self.s.anuncio(aid, sync=sync)
                 await self._acabar()
                 self.assertEqual([x for x in self.order if x != "arm"], [("silence", 5.0), "anuncio_fim"])
                 self.assertEqual((F.sons, self.s.maestro.estado), ([], "parada"))
         self.curto.start()
-        self.assertEqual(self.audio(), [("abcd1234", "error")] * 2)
+        self.assertEqual(self.audio(), [("abcd1234", "error"), ("efgh5678", "error")])
 
     async def test_a_failure_while_the_stream_plays_silences_the_player(self):
         async def broken(timeout):
@@ -917,9 +935,9 @@ class TestSyncedAnnouncement(AnnouncementBase):
         self.curto.start()
         self.assertEqual(self.s.anuncio("abcd1234"), "vou_tocar")
         await asyncio.sleep(0.01)
-        self.assertEqual(self.order, [("silence", 65.0), "file", "file"])  # never stream and file together
+        self.assertEqual(self.order, [("silence", 61.0), "file", "file"])  # never stream and file together
         self.s.evento("botao")
-        self.assertEqual(self.player.silenced, [65.0])
+        self.assertEqual(self.player.silenced, [61.0])
 
     async def test_cut_of_the_fallback_file_keeps_the_hold(self):
         self.curto.stop()
@@ -929,7 +947,7 @@ class TestSyncedAnnouncement(AnnouncementBase):
         self.announce()
         await asyncio.sleep(0.01)
         self.s.evento("botao")
-        self.assertEqual(self.player.silenced, [65.0])
+        self.assertEqual(self.player.silenced, [61.0])
 
     async def test_a_satellite_without_a_running_player_answers_as_today(self):
         self.player.running = False

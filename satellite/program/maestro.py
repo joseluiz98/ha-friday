@@ -11,6 +11,7 @@ ALARME = "alarme"  # spec 2026-10-12 §2: timer vencido tocando
 CADASTRO = "cadastro"  # spec 2026-10-15 D15–D20: a Pi conduz a gravação do programa de aprendizagem de voz
 TESTE_PALAVRA = "teste_palavra"  # spec 2026-11-05 §6.4: a Pi confere a palavra de ativação (duas vezes) na instalação
 ANUNCIO = "anuncio"  # spec 2026-11-20: anúncio da casa (campainha + fala) tocando; só a palavra ativa e o botão cortam
+ANUNCIOS_LEMBRADOS = 20
 ABERTO = (CONECTANDO, OUVINDO)
 TESTE_SEM_PALAVRA_S = 15.0  # sem nenhuma palavra por tanto tempo: "o microfone está mudo?" (uma vez)
 RECADO_PAUSA_S = 1.5  # v0.3.7: pausa dentro do recado (bot-stopped/started na mesma resposta)
@@ -84,6 +85,7 @@ class Maestro:
         self._alarme = None  # {"timer", "inicio"} do alarme em curso
         self._fila_alarmes, self._fila_entregas = [], []  # timers vencidos esperando; (id, instante) de entregas
         self._fila_anuncios, self._anuncio = [], None  # (id, instante) de anúncios esperando; id do que está tocando
+        self._anuncios_encerrados = {}  # id -> resposta a um reenvio; só os últimos ANUNCIOS_LEMBRADOS
         self._cadastro = None  # {"nome", "id"} agendado na conversa ou em gravação; fora de _zerar
         self._teste = None  # {"inicio", "fim", "contagem", "avisou"} do teste da palavra; fora de _zerar
         # spec 2026-11-08 (rede), 2026-11-21: sem rede há >= 2 min (o netwatch registra o início da queda, com o Pi
@@ -205,10 +207,14 @@ class Maestro:
         incluídos): os 5 min contam de lá."""
         if self.tem_anuncio(anuncio_id):  # reenvio do mesmo id (o POST do add-on estourou o prazo): já é nosso
             return "na_fila", []
+        if anuncio_id in self._anuncios_encerrados:  # reenvio depois do fim ou do corte: não soa de novo
+            return self._anuncios_encerrados[anuncio_id], []
         if self.nao_perturbe:
+            self._encerrar_anuncio(anuncio_id, "calado")
             return "calado", []
         idade = max(0.0, float(idade_s or 0))
         if idade >= self.a.anuncio_max_s:  # chegou velho (reenvio tardio): não toca nem enfileira
+            self._encerrar_anuncio(anuncio_id)
             return "expirado", [("anuncio_apagar", anuncio_id),
                                 ("registrar_anuncio", {"id": anuncio_id, "resultado": "expirado"})]
         if (ocupado or self.estado != PARADA or self._alarme is not None or self.mudo is None
@@ -220,6 +226,15 @@ class Maestro:
     def tem_anuncio(self, anuncio_id: str) -> bool:
         """O anúncio está na fila ou tocando agora (o arquivo <id>.wav tem dono)."""
         return anuncio_id == self._anuncio or any(aid == anuncio_id for aid, _ in self._fila_anuncios)
+
+    def anuncio_conhecido(self, anuncio_id: str) -> bool:
+        """Na fila, tocando ou já encerrado: um reenvio não grava o arquivo de novo."""
+        return self.tem_anuncio(anuncio_id) or anuncio_id in self._anuncios_encerrados
+
+    def _encerrar_anuncio(self, anuncio_id, resposta="na_fila"):
+        self._anuncios_encerrados[anuncio_id] = resposta
+        if len(self._anuncios_encerrados) > ANUNCIOS_LEMBRADOS:
+            del self._anuncios_encerrados[next(iter(self._anuncios_encerrados))]
 
     def _tocar_anuncio(self, anuncio_id, sync=False):
         self.estado, self._anuncio = ANUNCIO, anuncio_id
@@ -241,6 +256,7 @@ class Maestro:
             else:
                 self._fila_anuncios = espera + self._fila_anuncios[n + 1:]
                 return acoes + self._filtrar(self._tocar_anuncio(aid))
+            self._encerrar_anuncio(aid, "calado" if resultado == "calado" else "na_fila")
             acoes += [("anuncio_apagar", aid), ("registrar_anuncio", {"id": aid, "resultado": resultado})]
         self._fila_anuncios = espera
         return acoes
@@ -248,12 +264,14 @@ class Maestro:
     def _fim_anuncio(self, agora, anuncio_id):
         if anuncio_id != self._anuncio:
             return []  # resto de um anúncio já cortado (palavra/botão)
+        self._encerrar_anuncio(anuncio_id)
         self._anuncio, self.estado = None, PARADA
         return [("volume_alerta", False), ("luz", self._repouso()), ("anuncio_apagar", anuncio_id)] + \
             self._proxima_da_fila(agora)
 
     def _parar_anuncio(self):
         aid, self._anuncio, self.estado = self._anuncio, None, PARADA
+        self._encerrar_anuncio(aid)
         return aid
 
     # ---- transições

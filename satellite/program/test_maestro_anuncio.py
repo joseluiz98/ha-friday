@@ -249,6 +249,65 @@ class TestAnuncio(Base):
         self.assertEqual(self.m.publico()["fila_anuncios"], 1)
 
 
+class TestEndedIds(Base):
+    """A resend of an announcement that already ended must not sound again."""
+
+    def test_resend_of_a_cut_announcement_is_not_played(self):
+        self.m.anuncio(A1, 0.0)
+        self.m.evento("botao", 3.0)
+        self.assertEqual(self.m.anuncio(A1, 7.0), ("na_fila", []))
+        self.assertEqual((self.m.estado, self.m.publico()["fila_anuncios"]), ("parada", 0))
+
+    def test_resend_of_one_cut_by_the_word_is_not_queued(self):
+        self.m.anuncio(A1, 0.0)
+        self.m.evento("palavra", 3.0, {"wake_word": "friday"})
+        self.assertEqual(self.m.anuncio(A1, 7.0), ("na_fila", []))
+        self.assertEqual(self.m.publico()["fila_anuncios"], 0)
+
+    def test_resend_of_a_finished_announcement_is_not_played(self):
+        self.m.anuncio(A1, 0.0)
+        self.m.evento("anuncio_fim", 7.0, A1)
+        self.assertEqual(self.m.anuncio(A1, 15.0), ("na_fila", []))
+        self.assertEqual(self.m.anuncio(A1, 16.0, sync=True), ("na_fila", []))
+        self.assertEqual(self.m.estado, "parada")
+
+    def test_resend_of_a_silenced_one_stays_silent_after_dnd_ends(self):
+        self.m.evento("nao_perturbe", 0.0, True)
+        self.assertEqual(self.m.anuncio(A1, 1.0), ("calado", []))
+        self.m.evento("nao_perturbe", 2.0, False)
+        self.assertEqual(self.m.anuncio(A1, 16.0), ("calado", []))
+        self.assertEqual(self.m.estado, "parada")
+
+    def test_resend_of_an_expired_announcement_has_no_action(self):
+        self.assertEqual(self.m.anuncio(A1, 0.0, idade_s=300)[0], "expirado")
+        self.assertEqual(self.m.anuncio(A1, 15.0), ("na_fila", []))
+
+    def test_resend_of_one_dropped_from_the_queue_is_not_played(self):
+        for dnd, answer in ((True, "calado"), (False, "na_fila")):
+            with self.subTest(dnd=dnd):
+                m = Maestro(Ajustes())
+                m.evento("palavra", 0.0)
+                m.anuncio(A1, 0.5)
+                if dnd:
+                    m.evento("nao_perturbe", 1.0, True)
+                m.evento("encerrar", 301.0 if not dnd else 5.0)
+                m.evento("tique", 302.0 if not dnd else 5.5)
+                self.assertEqual(m.anuncio(A1, 303.0), (answer, []))
+
+    def test_the_memory_holds_the_last_20_ids(self):
+        ids = [f"id{n:06d}" for n in range(25)]
+        for n, aid in enumerate(ids):
+            self.m.anuncio(aid, float(n))
+            self.m.evento("anuncio_fim", n + 0.5, aid)
+        self.assertEqual([self.m.anuncio_conhecido(aid) for aid in ids], [False] * 5 + [True] * 20)
+
+    def test_queued_and_playing_ids_are_known(self):
+        self.m.anuncio(A1, 0.0)
+        self.m.anuncio(A2, 1.0)
+        self.assertEqual((self.m.anuncio_conhecido(A1), self.m.anuncio_conhecido(A2)), (True, True))
+        self.assertFalse(self.m.anuncio_conhecido("zzzz9999"))
+
+
 class TestSync(Base):
     """Spec 2026-12-23: with the header and a free satellite the sound comes from the common stream."""
     WAIT = [("volume_alerta", True), ("luz", "falando"), ("anuncio_esperar", A1)]
