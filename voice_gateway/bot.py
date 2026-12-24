@@ -5,6 +5,8 @@ Rodado pelo run.sh do add-on openclaw_poc:
 """
 
 import asyncio
+import contextlib
+import functools
 import json
 import os
 import random
@@ -83,6 +85,7 @@ import usage_ledger as ul
 import activity as act
 import local_config
 import time
+import wave
 from retencao import RetencaoDeAudio
 from pipecat.frames.frames import InputAudioRawFrame
 from pipecat.frames.frames import FunctionCallInProgressFrame, FunctionCallResultFrame, OutputAudioRawFrame, TTSStoppedFrame, TTSTextFrame
@@ -571,6 +574,85 @@ def _cliente_tts_anuncio():
 
 _tarefas_timer_voz: set = set()  # referência forte: uma tarefa solta pode ser coletada no meio
 
+# Announcements in sync (spec 2026-12-23 §7). install.sh puts the chime next to the code.
+ANNOUNCE_STREAM_DIR = "/srv/friday/state/announce-stream"
+ANNOUNCE_CHIME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "announce_chime.wav")
+ANNOUNCE_STREAM = None  # announce_stream.AnnounceStream while the server runs
+
+
+@functools.cache
+def ler_campainha(path: str) -> bytes | None:
+    """PCM 48 kHz stereo S16LE of the announcement chime, read once; None (and one warning) when it cannot be used."""
+    try:
+        with wave.open(path, "rb") as w:
+            if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (48000, 2, 2):
+                raise ValueError("not 48 kHz stereo 16-bit")
+            return w.readframes(w.getnframes())
+    except (OSError, EOFError, ValueError, wave.Error) as e:
+        logger.warning(f"announce: chime not usable, announcements go without the stream ({type(e).__name__}: {e})")
+        return None
+
+
+async def fetch_announce_players() -> dict:
+    """{satellite id: pairing token} of the announcement players that answer now. The token is never logged."""
+    deps = DepsAnuncio(REGISTRO_SATELITES.current())
+
+    async def ask(sid, sat):
+        tried = []
+        for origin in (lambda: sat.get("ip"), lambda: deps.ip_wifi(sid)):
+            try:
+                ip = origin()
+                ip = await ip if asyncio.iscoroutine(ip) else ip
+                if not ip or ip in tried:
+                    continue
+                tried.append(ip)
+                timeout = aiohttp.ClientTimeout(sock_connect=1.5, total=3.0)
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.get(f"http://{ip}:8700/announce_player",
+                                           headers={"Authorization": f"Bearer {sat['senha']}"}) as resp:
+                        if resp.status != 200:
+                            return sid, None
+                        return sid, (await resp.json(content_type=None)).get("token")
+            except Exception:
+                continue
+        return sid, None
+
+    answers = await asyncio.gather(*(ask(sid, sat) for sid, sat in deps.satelites.items()))
+    return {sid: token for sid, token in answers if token}
+
+
+async def start_announce_stream(fetch_player):
+    """The announcement server, or None. The voice starts in every case: an image without the library, a port in use
+    or a missing address only leave announcements on the file path."""
+    try:
+        import announce_stream
+        stream = announce_stream.AnnounceStream(ANNOUNCE_STREAM_DIR, local_config.get("FRIDAY_VM_IP"),
+                                                fetch_player=fetch_player)
+        await stream.start()
+    except Exception as e:
+        logger.warning(f"announce: stream off ({type(e).__name__}: {e})")
+        return None
+    return stream
+
+
+def registrar_announce_stream(app):
+    """Starts and closes the announcement server with the app, around the lifespan that the app already has."""
+    existing = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        global ANNOUNCE_STREAM
+        async with existing(app) as state:
+            ANNOUNCE_STREAM = await start_announce_stream(fetch_announce_players)
+            try:
+                yield state
+            finally:
+                stream, ANNOUNCE_STREAM = ANNOUNCE_STREAM, None
+                if stream is not None:
+                    await stream.close()
+
+    app.router.lifespan_context = lifespan
+
 
 class DepsAnuncio:
     """IO real de anuncios.anunciar (POST /announce)."""
@@ -580,20 +662,28 @@ class DepsAnuncio:
     def __init__(self, satelites: dict):
         self.satelites = satelites
 
+    @property
+    def stream(self):
+        return ANNOUNCE_STREAM
+
+    def campainha(self):
+        return ler_campainha(ANNOUNCE_CHIME)
+
     def ajustes_tts(self):
         return vs_cfg.tts(vs_cfg.ler())  # a cada anúncio: o que o HA muda vale sem reiniciar
 
     async def tts(self, ajustes, texto):
         return await an.falar(_cliente_tts_anuncio(), ajustes, texto)
 
-    async def enviar(self, ip, senha, anuncio_id, wav, idade_s):
+    async def enviar(self, ip, senha, anuncio_id, wav, idade_s, sync=False):
         """Resposta da Pi; 404 (programa antigo) = sem_suporte; outro HTTP de erro = erro. Só falha de conexão/prazo levanta."""
         conectar, total = an.prazo_envio(len(wav))
+        headers = {"Authorization": f"Bearer {senha}", "X-Announcement-Id": anuncio_id,
+                   "X-Announcement-Age": str(idade_s), "Content-Type": "audio/wav"}
+        if sync:
+            headers["X-Announcement-Sync"] = "1"
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(sock_connect=conectar, total=total)) as session:
-            async with session.post(f"http://{ip}:8700/announce", data=wav,
-                                    headers={"Authorization": f"Bearer {senha}", "X-Announcement-Id": anuncio_id,
-                                             "X-Announcement-Age": str(idade_s),
-                                             "Content-Type": "audio/wav"}) as resp:
+            async with session.post(f"http://{ip}:8700/announce", data=wav, headers=headers) as resp:
                 if resp.status == 404:
                     return "sem_suporte"
                 if resp.status != 200:
@@ -2427,6 +2517,7 @@ if __name__ == "__main__":
 
     registrar_rotas(app_do_runner)
     registrar_recusa_voz(app_do_runner, VOICE_ENABLED_ARQ)
+    registrar_announce_stream(app_do_runner)
     _registrar_ram()
     _carregar_modelo_de_turno()
     ATIVIDADE.start_heartbeat(20)

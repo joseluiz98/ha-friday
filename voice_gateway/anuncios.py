@@ -3,6 +3,8 @@
 Texto fixo → TTS do Gemini (voz, modelo e ritmo da fonte única `voice_settings.tts`) → WAV 48 kHz estéreo (cache por
 sha256 de voz+modelo+ritmo+texto) → todos os satélites pedidos, em paralelo, no IP do cabo e depois no do Wi-Fi.
 A resposta sai em até 18 s do pedido; quem não respondeu (conexão recusada/prazo/ainda enviando) fica `reenviando` e o bot tenta de novo a cada 15 s por até 300 s.
+Com dois ou mais satélites de player ligado, campainha + fala saem num stream só (announce_stream.py, spec 2026-12-23
+§7): um anúncio em sincronia por vez, e o satélite que responde `pronto` espera o som pelo stream.
 Lógica com IO injetado (deps): roda sem Pipecat e sem rede (test_anuncios.py); quem liga isto ao servidor é o bot.py."""
 import asyncio
 import hashlib
@@ -25,8 +27,16 @@ PRIMEIRA_RODADA_S = 18.0  # a resposta sai até aqui (a integração espera 30 s
 CACHE_LIMITE = 100
 CACHE_VERSAO = "v2"  # v1 entries hold WAV headers played as audio (click/hiss); never served again
 RESPOSTAS_DA_PI = ("vou_tocar", "na_fila", "calado", "expirado")
+JANELA_INICIO_S = 1.5  # depois do primeiro "pronto", quanto o stream ainda espera pelos outros
+PRONTO_VALE_S = 3.0  # o satélite espera o stream por 4 s: um "pronto" mais velho não entra
+ORDEM_MAX_S = 300.0  # quem esperou a vez mais que isto, contado do pedido, expira
+LARGADA_MAX_S = 8.0  # um play() preso não pode segurar a vez para sempre
+FOLGA_FIM_S = 5.0  # a vez dura no máximo a campainha, a fala e esta folga, mesmo que `done` não termine
+BYTES_POR_SEGUNDO = 48000 * 4
 
-_em_curso: set = set()  # referência às tarefas de reenvio (o laço só guarda referência fraca)
+_em_curso: set = set()  # referência às tarefas em segundo plano (o laço só guarda referência fraca)
+_ordem = asyncio.Lock()  # do primeiro envio de um anúncio em sincronia até o fim do som
+_na_ordem = 0  # quantos têm a vez ou a esperam: o Lock sozinho parece livre enquanto passa ao próximo da fila
 
 
 def prazo_envio(tamanho: int) -> tuple[float, float]:
@@ -194,10 +204,11 @@ async def falar(client, tts: dict, texto: str) -> tuple[bytes, dict]:
     return pcm, _tokens_da_resposta(resp)
 
 
-async def _enviar_uma(deps, sid: str, anuncio_id: str, wav: bytes, t0: float):
+async def _enviar_uma(deps, sid: str, anuncio_id: str, wav: bytes, t0: float, sync: bool = False):
     """IP do cabo e, se ele não responder, o do Wi-Fi. Resposta da Pi, ou None se nenhum IP respondeu. Cada tentativa
     leva a idade do pedido (segundos inteiros desde t0): a Pi conta os 5 min do pedido, não do recebimento."""
     sat = deps.satelites[sid]
+    extra = {"sync": True} if sync else {}
     tentados = []
     for origem in (lambda: sat.get("ip"), lambda: deps.ip_wifi(sid)):
         try:
@@ -209,13 +220,15 @@ async def _enviar_uma(deps, sid: str, anuncio_id: str, wav: bytes, t0: float):
             continue
         tentados.append(ip)
         try:
-            return await deps.enviar(ip, sat["senha"], anuncio_id, wav, max(0, int(deps.agora() - t0)))
+            return await deps.enviar(ip, sat["senha"], anuncio_id, wav, max(0, int(deps.agora() - t0)), **extra)
         except Exception:
             continue
     return None
 
 
 def _resposta_valida(r) -> str:
+    if r == "pronto":  # esperando o stream: para quem pediu, é o mesmo que vai tocar
+        return "vou_tocar"
     return r if r in RESPOSTAS_DA_PI or r in ("sem_suporte", "erro") else "erro"
 
 
@@ -243,7 +256,152 @@ async def _reenviar(deps, sid: str, anuncio_id: str, wav: bytes, t0: float, prim
                     "fim_em": round(deps.agora(), 1)})
 
 
+def _plano(deps, ids: list[str]) -> tuple[set, bytes | None, str | None]:
+    """(satélites de player ligado, campainha, motivo). Com motivo, o anúncio segue o caminho de hoje."""
+    stream = getattr(deps, "stream", None)
+    if stream is None:
+        return set(), None, "off"
+    if len(ids) < 2:
+        return set(), None, "one_satellite"
+    try:
+        ligados = stream.connected() & set(ids)
+        if len(ligados) < 2:
+            return set(), None, "not_connected"
+        campainha = deps.campainha()
+    except Exception as e:
+        logging.warning(f"announce: stream unavailable: {type(e).__name__}")
+        return set(), None, "stream_error"
+    if not campainha:
+        return set(), None, "no_chime"
+    return ligados, campainha, None
+
+
+def _sair_da_ordem() -> None:
+    global _na_ordem
+    _na_ordem -= 1
+    _ordem.release()
+
+
+def _em_segundo_plano(coroutine) -> asyncio.Task:
+    tarefa = asyncio.create_task(coroutine)
+    _em_curso.add(tarefa)
+    tarefa.add_done_callback(_em_curso.discard)
+    return tarefa
+
+
+async def _esperar_largada(deps, tarefas: list, algum_pronto: asyncio.Event, prazo: float) -> None:
+    """Até todas as primeiras tentativas acabarem, ou JANELA_INICIO_S depois do primeiro "pronto"; nunca além do
+    `prazo` da 1ª rodada. Não cancela as tentativas."""
+    todas = asyncio.create_task(asyncio.wait(tarefas))
+    primeiro = asyncio.create_task(algum_pronto.wait())
+    try:
+        await asyncio.wait([todas, primeiro], timeout=max(0.0, prazo - time.monotonic()),
+                           return_when=asyncio.FIRST_COMPLETED)
+        if primeiro.done() and not todas.done():
+            janela = getattr(deps, "janela_s", JANELA_INICIO_S)
+            await asyncio.wait([todas], timeout=max(0.0, min(janela, prazo - time.monotonic())))
+    finally:
+        todas.cancel()
+        primeiro.cancel()
+
+
+async def _tocar_em_sincronia(deps, tarefas: dict, prontos: dict, algum_pronto: asyncio.Event, prazo: float,
+                              wav: bytes, campainha: bytes, largada: asyncio.Future) -> None:
+    """Dá a largada do stream e só termina com o som. `largada` recebe o campo `sync` do registro."""
+    try:
+        await _esperar_largada(deps, list(tarefas.values()), algum_pronto, prazo)
+        agora = deps.agora()
+        ids = [sid for sid in tarefas if sid in prontos and agora - prontos[sid] < PRONTO_VALE_S]
+        if not ids:
+            largada.set_result({"reason": "nobody_ready"})
+            return
+        with wave.open(io.BytesIO(wav), "rb") as w:
+            pcm = campainha + w.readframes(w.getnframes())
+        tocando = await asyncio.wait_for(deps.stream.play(ids, pcm), getattr(deps, "largada_max_s", LARGADA_MAX_S))
+        largada.set_result({"satellites": tocando.satellites, "start_delay_ms": tocando.start_delay_ms})
+        limite = len(pcm) / BYTES_POR_SEGUNDO + getattr(deps, "folga_fim_s", FOLGA_FIM_S)
+        try:
+            await asyncio.wait_for(asyncio.shield(tocando.done), limite)  # cancelar `done` cortaria o som
+        except TimeoutError:
+            logging.warning("announce: the stream did not end in time, the next announcement does not wait for it")
+    except Exception as e:
+        logging.warning(f"announce: stream failed: {type(e).__name__}")
+
+
+async def _primeira_rodada(deps, ids: list[str], anuncio_id: str, wav: bytes, t0: float, inicio: float,
+                           plano: tuple) -> tuple[dict, dict]:
+    """Primeira tentativa em todos: (resposta por satélite, campo `sync`). Com plano de stream, quem chama já tem a
+    vez, e ela é devolvida aqui dentro, quando o som termina.
+
+    O orçamento é contado desde `inicio` (TTS incluído): passou dele, quem ainda não respondeu vira `reenviando` e a
+    tentativa em curso continua em segundo plano (não é cancelada: a Pi pode já estar recebendo)."""
+    ligados, campainha, motivo = plano
+    prontos: dict[str, float] = {}  # sid -> quando respondeu "pronto"
+    algum_pronto = asyncio.Event()
+
+    async def uma(sid):
+        try:
+            r = await _enviar_uma(deps, sid, anuncio_id, wav, t0, sync=sid in ligados)
+        except Exception:
+            return None
+        if r == "pronto" and sid in ligados:
+            prontos[sid] = deps.agora()
+            algum_pronto.set()
+        return r
+
+    prazo = inicio + getattr(deps, "primeira_rodada_s", PRIMEIRA_RODADA_S)
+    tarefas = {sid: asyncio.create_task(uma(sid)) for sid in ids}
+    largada = None
+    if motivo is None:
+        largada = asyncio.get_running_loop().create_future()
+
+        def fim(_):
+            if not largada.done():
+                largada.set_result({"reason": "stream_error"})
+            _sair_da_ordem()
+
+        # Tarefa própria: um satélite lento não segura a largada.
+        _em_segundo_plano(_tocar_em_sincronia(
+            deps, tarefas, prontos, algum_pronto, prazo, wav, campainha, largada)).add_done_callback(fim)
+    await asyncio.wait(list(tarefas.values()), timeout=max(0.0, prazo - time.monotonic()))
+    resultado = {}
+    for sid, tarefa in tarefas.items():
+        r = tarefa.result() if tarefa.done() else "pendente"
+        if r is None or r == "pendente":
+            resultado[sid] = "reenviando"
+            _em_segundo_plano(_reenviar(deps, sid, anuncio_id, wav, t0, None if r is None else tarefa))
+        else:
+            resultado[sid] = _resposta_valida(r)
+    return resultado, await asyncio.shield(largada) if largada else {"reason": motivo}
+
+
+async def _esperar_a_vez(deps, ids: list[str], anuncio_id: str, wav: bytes, t0: float) -> None:
+    """Segundo plano de um anúncio em sincronia que chegou com outro tocando. Quem pediu já recebeu `na_fila`: o que
+    acontece depois vai para o log."""
+    global _na_ordem
+    try:
+        await _ordem.acquire()
+    except BaseException:
+        _na_ordem -= 1
+        raise
+    if deps.agora() - t0 > ORDEM_MAX_S:
+        _sair_da_ordem()
+        resultado, sync = {sid: "expirado" for sid in ids}, None
+    else:
+        plano = _plano(deps, ids)  # os players podem ter mudado durante a espera
+        if plano[2] is not None:
+            _sair_da_ordem()  # o caminho de hoje não precisa da vez
+        resultado, sync = await _primeira_rodada(deps, ids, anuncio_id, wav, t0, time.monotonic(), plano)
+    for sid, resposta in resultado.items():
+        if resposta != "reenviando":  # esses o _reenviar registra
+            deps.registrar({"tipo": "anuncio_final", "id": anuncio_id, "satelite": sid, "resposta": resposta,
+                            "fim_em": round(deps.agora(), 1)})
+    if sync:
+        deps.registrar({"tipo": "anuncio_sync", "id": anuncio_id, "sync": sync})
+
+
 async def anunciar(corpo, deps) -> dict:
+    global _na_ordem
     texto, pedidos = validar(corpo, deps.satelites)  # ValueError → 400, sem TTS
     ids = [i for i in pedidos if i in deps.satelites]
     sem = {i: "sem_satelite" for i in pedidos if i not in deps.satelites}
@@ -281,27 +439,17 @@ async def anunciar(corpo, deps) -> dict:
         except Exception:
             logging.warning("announce: could not write the usage", exc_info=True)
 
-    async def uma(sid):
-        try:
-            return await _enviar_uma(deps, sid, anuncio_id, wav, t0)
-        except Exception:
-            return None
-
-    # Orçamento da 1ª rodada, contado desde o pedido (TTS incluído): passou dele, quem ainda não respondeu vira
-    # `reenviando` e a tentativa em curso continua em segundo plano (não é cancelada: a Pi pode já estar recebendo).
-    tarefas = {sid: asyncio.create_task(uma(sid)) for sid in ids}
-    restante = max(0.0, getattr(deps, "primeira_rodada_s", PRIMEIRA_RODADA_S) - (time.monotonic() - inicio))
-    await asyncio.wait(list(tarefas.values()), timeout=restante)
-    resultado = {}
-    for sid, tarefa in tarefas.items():
-        r = tarefa.result() if tarefa.done() else "pendente"
-        if r is None or r == "pendente":
-            resultado[sid] = "reenviando"
-            t = asyncio.create_task(_reenviar(deps, sid, anuncio_id, wav, t0, None if r is None else tarefa))
-            _em_curso.add(t)
-            t.add_done_callback(_em_curso.discard)
-        else:
-            resultado[sid] = _resposta_valida(r)
+    plano = _plano(deps, ids)
+    em_sincronia = plano[2] is None
+    if em_sincronia and _na_ordem:
+        _na_ordem += 1
+        _em_segundo_plano(_esperar_a_vez(deps, ids, anuncio_id, wav, t0))
+        resultado = {sid: "na_fila" for sid in ids}
+    else:
+        if em_sincronia:
+            _na_ordem += 1
+            await _ordem.acquire()  # livre: não cede o laço
+        resultado, linha["sync"] = await _primeira_rodada(deps, ids, anuncio_id, wav, t0, inicio, plano)
     resultado.update(sem)
     linha["satelites"] = resultado
     deps.registrar(linha)
@@ -309,6 +457,6 @@ async def anunciar(corpo, deps) -> dict:
 
 
 async def aguardar_pendentes() -> None:
-    """Testes: espera os reenvios em andamento."""
+    """Testes: espera o que corre em segundo plano."""
     while _em_curso:
         await asyncio.gather(*list(_em_curso), return_exceptions=True)
