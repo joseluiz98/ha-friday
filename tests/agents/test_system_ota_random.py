@@ -39,6 +39,7 @@ class House:
         self.version, self.new = 1, 0
         self.failed, self.stopped, self.promoted = set(), set(), set()
         self.doubts = {}            # (sat, package, version) that failed on an alpha -> when it installed it again
+        self.locked = set()         # (sat, package, version) that dpkg-repack cannot pack
         self.log = []
         self.next = self.choose()
 
@@ -128,7 +129,11 @@ class House:
                     sat.health = "ok"
                 sat.report("went_back", self.r.choice([number, None]))
             return
-        if luck < 0.1:
+        locked = [i["name"] for i in offer["install"]
+                  if (sat.id, i["name"], sat.installed.get(i["name"])) in self.locked]
+        if locked and offer["kind"] == "set":
+            sat.report("refused", number, f"cannot repack {locked[0]}", stage="back")
+        elif luck < 0.1:
             sat.report("refused", number, "no space")
         elif luck < 0.3:
             self.broke(sat, offer)
@@ -190,6 +195,11 @@ class House:
         number = (self.w.store.data["search"] or {}).get("set")
         if number and self.w.ota.action("stop", number)["ok"]:
             self.stopped.add(number)
+
+    def locks(self):
+        sat = self.r.choice(self.sats)
+        name = self.r.choice(sorted(sat.installed))
+        self.locked.add((sat.id, name, sat.installed[name]))
 
     def newer(self):
         self.version += 1
@@ -281,8 +291,8 @@ class House:
     def choose(self):
         return self.r.choices([self.status, self.newer, self.look, self.owner, self.health, self.away, self.time,
                                 self.restart, self.watch, self.channel, self.both_fail, self.dead_after_reboot,
-                                self.replaced, self.stop_the_try],
-                               [4, 3, 5, 1.5, 1.5, 1, 7, 1, 1, 0.5, 2, 0.7, 0.2, 0.3])[0]
+                                self.replaced, self.stop_the_try, self.locks],
+                               [4, 3, 5, 1.5, 1.5, 1, 7, 1, 1, 0.5, 2, 0.7, 0.2, 0.3, 0.3])[0]
 
     def step(self):
         event, self.next = self.next, self.choose()
@@ -321,10 +331,14 @@ class House:
 
     def left(self):
         data = self.w.store.data
-        return [(sat.id, key) for sat in self.sats if sat.channel == "alpha"
-                for key in data["devices"][sat.id]["doubts"]
-                if self.w.apt.upstream[key.split(" ")[0]] == key.split(" ")[1]
-                and data["held"].get(key.split(" ")[0], {}).get("version") != key.split(" ")[1]]
+        left = []
+        for sat in self.sats:
+            for key in data["devices"][sat.id]["doubts"] if sat.channel == "alpha" else []:
+                name, version = key.split(" ")
+                if self.w.apt.upstream[name] == version and name not in data["cannot_repack"] \
+                        and data["held"].get(name, {}).get("version") != version:
+                    left.append((sat.id, key))
+        return left
 
 
 @pytest.mark.parametrize("part", range(10))

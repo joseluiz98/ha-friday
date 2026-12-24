@@ -285,7 +285,9 @@ text), `keyrings` (path to base64), `files` (names in the folders of our own fil
  "stage":"health","error":""}
 ```
 
-`result` is `installed`, `went_back`, `failed` or `refused` (nothing changed).
+`result` is `installed`, `went_back`, `failed` or `refused` (nothing changed; each refused try is reported). `refused` at
+stage `back` with the error `cannot repack NAME` means that the installed version of this package has no way back: the
+server holds NAME (`held[].reason` is `no_way_back` in the view) and closes a set without it.
 
 ### Page routes (Home Assistant)
 

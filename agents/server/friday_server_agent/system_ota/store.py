@@ -24,8 +24,8 @@ LOG = logging.getLogger("friday_server_agent.system_ota")
 
 
 def _empty() -> dict:
-    return {"devices": {}, "proofs": {}, "held_sets": [], "held": {}, "search": None, "source_errors": {},
-            "debian": None, "debian_at": 0, "told": [], "pushes": []}
+    return {"devices": {}, "proofs": {}, "held_sets": [], "held": {}, "cannot_repack": {}, "search": None,
+            "source_errors": {}, "debian": None, "debian_at": 0, "told": [], "pushes": []}
 
 
 class SystemStore:

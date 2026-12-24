@@ -471,7 +471,7 @@ async def test_a_failed_download_waits_the_times_of_the_ota(tmp_path):
     assert len(w.http.downloads) == 1 and len(w.http.reports) == 1
     w.now += RETRY_DELAYS_S[0]
     await w.c.step()
-    assert len(w.http.downloads) == 2 and len(w.http.reports) == 1  # the same fault is told once
+    assert len(w.http.downloads) == 2 and len(w.http.reports) == 2  # each try is told: the VM counts them
     for _ in range(len(RETRY_DELAYS_S) + 2):  # it never gives up: "try later"
         w.now += RETRY_DELAYS_S[-1]
         await w.c.step()
@@ -601,6 +601,8 @@ async def test_a_refusal_at_once_is_reported_and_retried_later(tmp_path):
     w.now += RETRY_DELAYS_S[0]
     await w.c.step()
     assert len(w.installs()) == 2 and w.helper.verbs().count("prepare") == 1
+    refused = [r for r in w.http.reports if r["result"] == "refused"]      # the VM counts the tries
+    assert len(refused) == 2 and len({r["id"] for r in refused}) == 2
 
 
 async def test_a_401_drops_the_token_as_the_ota_does(tmp_path):

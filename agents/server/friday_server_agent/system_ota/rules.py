@@ -31,6 +31,7 @@ JUDGE_S = DAY_S                     # a way back after a fault without a verdict
 AWAY_S = DAY_S                      # an alpha that is off this long tries nothing: the updates go on without it
 REFUSALS = 3                        # what a satellite refuses this often does not happen
 TOLD_KEPT = 20
+NO_WAY_BACK = "no_way_back"         # the reason of a held package that a satellite cannot repack; the page translates it
 _CANNOT = ("blocked", "plan_failed", "auto_off")   # the last answer to a satellite that cannot install now
 
 _NEW_DEVICE = {
@@ -170,6 +171,9 @@ class SystemOtaRules:
         held = set(d["held_sets"]) | (self._barred(proofs) if d["channel"] == "stable"
                                       else set(self.store.data["held_sets"]))
         ahead = [n for n in numbers if not d["set"] or number_key(n) > number_key(d["set"])]
+        mine = {name for name, note in self.store.data["cannot_repack"].items() if note["sat"] == sat_id}
+        if mine and any(not proofs[n].failed and not mine & self._names_of(n) for n in ahead):
+            ahead = [n for n in ahead if not mine & self._names_of(n)]     # it would refuse the others again
         while (n := pr.target_for(d["channel"], ahead, proofs, held)) and not self._changes_here(sat_id, n):
             ahead = ahead[:ahead.index(n)]
         return n
@@ -207,6 +211,32 @@ class SystemOtaRules:
                         held["over"] = True
                 return
 
+    # ---- packages without a way back
+
+    def _note_cannot_repack(self, sat_id: str, name: str, offered: dict | None) -> bool:
+        """The satellite cannot make a copy of the version that it has of this package, so it refuses every set that
+        changes it (spec §8.1). The package is held for all, and the rest goes on in a new set. This says nothing about
+        the new version: no failure, no doubt. False when it was known already."""
+        has = (self._installed(sat_id) or {}).get(name)
+        if has is None or name in self.store.data["cannot_repack"]:
+            return False
+        self.store.data["cannot_repack"][name] = {
+            "sat": sat_id, "has": has, "version": (offered or {}).get("names", {}).get(name), "since": self._clock(),
+            "reason": NO_WAY_BACK, "told": False}
+        return True
+
+    def _end_cannot_repack(self) -> None:
+        """Over when the satellite has another version of the package, or is gone."""
+        seen, notes = self._seen(), self.store.data["cannot_repack"]
+        for name, note in list(notes.items()):
+            if note["sat"] not in seen or (self._installed(note["sat"]) or {}).get(name) != note["has"]:
+                del notes[name]
+                self._wake()
+
+    def _holds(self) -> dict[str, dict]:
+        """Every held package, for the owner: {name: {version, since, reason, told}}."""
+        return {**self.store.data["cannot_repack"], **{n: self.store.data["held"][n] for n in self._held_names()}}
+
     # ---- doubts: versions that failed on an alpha
 
     def _doubt(self, name: str) -> str | None:
@@ -240,9 +270,10 @@ class SystemOtaRules:
 
     def _testers(self, group: list[str]) -> list[str] | None:
         """The satellites that must try this group: all that doubt it and are still alphas of the house. None when one
-        of them cannot now, or when the owner stopped a set with one of its packages. One that is gone keeps its doubt,
-        and that keeps the version out of stable, but it does not keep the others from trying."""
-        if self._stopped(group):
+        of them cannot now, when the owner stopped a set with one of its packages, or when a package has no way back.
+        One that is gone keeps its doubt, and that keeps the version out of stable, but it does not keep the others
+        from trying."""
+        if self._stopped(group) or set(group) & set(self.store.data["cannot_repack"]):
             return None
         out = set()
         for name in group:
@@ -287,6 +318,8 @@ class SystemOtaRules:
     def _no_promote(self, number: str, proofs: dict[str, pr.Proof], paused: dict[str, str]) -> str | None:
         """Why the owner cannot promote this set now, or None. One that failed can be promoted only when every
         satellite that doubts it is gone or is not alpha any more: then nobody is left to clear it."""
+        if number in self.store.data["held_sets"]:       # the owner went back from it: it waits for a newer one
+            return "failed"
         if proofs[number].failed:
             keys = {f"{name} {version}" for name, version in self._versions_of(number)}
             doubters = [d for d in self.store.data["devices"].values() if keys & set(d["doubts"])]
@@ -409,17 +442,18 @@ class SystemOtaRules:
         self._guilty(sat_id, d)
 
     def _judge_late(self) -> None:
-        """A satellite that never says how its way back ended does not stop the updates of the house: the set counts as
-        guilty. The satellite still has it, so its way back stays."""
+        """A satellite that never says how its way back ended does not stop the updates of the house: after a day the set
+        counts as guilty. The satellite still has it, so its way back stays, unless it refused it again and again: dpkg
+        in use or low voltage pass in a day."""
         for sat_id, d in self.store.data["devices"].items():
             back = d["go_back"]
-            if not back or back["judged"] or self._clock() - back["since"] < JUDGE_S:
+            if not back or self._clock() - back["since"] < JUDGE_S:
                 continue
-            if back["why"] == "fault":
+            if back["refused"] >= (REFUSALS if back["why"] == "fault" else 1):
+                self._no_way_back(sat_id, d, back["error"])
+            elif back["why"] == "fault" and not back["judged"]:
                 self._failed(sat_id, back["set"], back["error"])
                 back["judged"] = True
-            elif back["refused"]:
-                self._no_way_back(sat_id, d, back["error"])
 
     def _broke(self, sat_id: str, d: dict, number: str, kind: str, error: str) -> None:
         """An installation broke this satellite: for all when it was offered to an alpha, else only for this one."""
@@ -444,8 +478,9 @@ class SystemOtaRules:
 
         def suspect(n: str) -> None:
             for c in self.store.record(n)["changes"]:
-                if installed is not None and c["name"] not in installed:
-                    continue       # it never had this package, so it cannot blame it and could never clear it
+                if installed is not None and (c["name"] not in installed
+                                              or n != number and newer(c["new"], installed[c["name"]])):
+                    continue       # it never ran this, so it cannot blame it
                 if c["name"] not in versions or newer(c["new"], versions[c["name"]]):
                     versions[c["name"]] = c["new"]
 

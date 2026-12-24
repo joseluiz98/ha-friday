@@ -24,7 +24,7 @@ from . import packages as pk
 from . import proof as pr
 from . import web
 from .look import SystemOtaLook
-from .rules import HEALTHY, PROGRAM_DEAD, REFUSALS, VOICE_OFF, SystemOtaRules, new_device
+from .rules import HEALTHY, PROGRAM_DEAD, VOICE_OFF, SystemOtaRules, new_device
 from .view import SystemOtaView
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -32,6 +32,7 @@ REPORT_IDS_KEPT = 50
 HISTORY_KEPT = 20
 OFFERS_KEPT = 3                     # a report can come after the offer of a newer set
 REFUSED_RETRY_S = 3600              # what the satellite refused is offered again after this
+_CANNOT_REPACK = re.compile(r"cannot repack ([a-z0-9][a-z0-9.+-]*)(?::[a-z0-9]+)?")   # as friday-system-apply says it
 _SAT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -282,9 +283,9 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         back = d["go_back"]
         if result == "refused":
             back.update(refused=back["refused"] + 1, retry_at=self._clock() + REFUSED_RETRY_S)
-            if back["refused"] >= REFUSALS:
-                self._no_way_back(sat_id, d, error)
-            return
+            if back["why"] != "fault":
+                back["error"] = error
+            return               # it ends by time (_judge_late), not by a count: what refuses it can pass
         d.update(reboot=None, stale=True)
         if result == "went_back":
             d["late_back"] = None
@@ -301,6 +302,9 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             self._broke(sat_id, d, number, kind, error)
         d.update(reboot=None, stale=True, offer_open=False)
         if result == "refused":     # nothing changed there: no proof, search or failure; the request stays
+            found = _CANNOT_REPACK.fullmatch(error)
+            if found and kind == "set" and self._note_cannot_repack(sat_id, found.group(1), offered):
+                return           # the next set goes without this package, and must not wait for the next try
             d.update(refused=d["refused"] + 1, refused_at=now, refused_why=error)
             return
         if offered:

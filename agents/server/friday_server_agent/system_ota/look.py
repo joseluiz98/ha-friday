@@ -13,6 +13,7 @@ from ..ota import notify as nt
 from . import packages as pk
 from . import proof as pr
 from . import suspects
+from .rules import NO_WAY_BACK
 from .versions import newer
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -65,6 +66,7 @@ class SystemOtaLook:
 
     def _look(self, full: bool) -> None:
         with self.store.lock:
+            self._end_cannot_repack()
             seen = {s: dict(d) for s, d in self._seen().items() if d["snapshot_sha"] and not d["stale"]}
         snaps, errors = {}, {}
         for sat_id in seen:
@@ -113,7 +115,9 @@ class SystemOtaLook:
         out = {}
         for sat_id, snap in snaps.items():
             self._asked = True
-            required, left_out = list(self._required(devices[sat_id]["board"])), set(waits)
+            required = list(self._required(devices[sat_id]["board"]))
+            with self.store.lock:
+                left_out = set(waits) | set(self.store.data["cannot_repack"])
             try:
                 while True:
                     found = self.apt.candidates(snap, left_out, required)
@@ -137,6 +141,7 @@ class SystemOtaLook:
         search = self.store.data["search"] or {}
         return repr(([search.get(k) for k in ("queue", "group", "set")],
                      {n: h["version"] for n, h in self.store.data["held"].items()},
+                     sorted(self.store.data["cannot_repack"]),
                      [n for n, p in self._proofs().items() if p.failed],
                      [sorted(d["doubts"]) for d in self.store.data["devices"].values()]))
 
@@ -174,6 +179,8 @@ class SystemOtaLook:
             numbers, proofs = self.store.numbers(), self._proofs()
             newest = next((n for n in reversed(numbers) if not proofs[n].failed), None)
             known = self.store.record(newest)["index"] if newest else {}
+            if newest and self._names_of(newest) & set(self.store.data["cannot_repack"]):
+                known = {}         # a satellite cannot install this set: the rest of it closes again
             tries = self._tries()
             if any(s not in devices for _, testers in tries for s in testers):
                 return             # its new package list comes with the next status: that is not a missing alpha
@@ -360,11 +367,12 @@ class SystemOtaLook:
                     d["broken"] = reboot["set"]
                     self._tell(nt.format_system_no_answer(reboot["set"], self._name(sat_id)), urgent=True)
             self._judge_late()
-            for name in sorted(self._held_names()):
-                held = data["held"][name]
+            self._end_cannot_repack()
+            for name, held in sorted(self._holds().items()):
                 if not held["told"] and now - held["since"] >= HELD_S:
                     held["told"] = True
-                    self._tell(nt.format_system_held(name, held["reason"]))
+                    self._tell(nt.format_system_held(name, nt.SYSTEM_NO_WAY_BACK if held["reason"] == NO_WAY_BACK
+                                                     else held["reason"]))
             self._severe_without_alpha()
             self.store.save()
         with self._sending:       # two flushes of one queue would send a message two times

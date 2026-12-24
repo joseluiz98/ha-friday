@@ -511,15 +511,19 @@ def test_a_way_back_after_a_fault_waits_unless_the_program_is_dead(world, health
     assert offer["action"] == "go_back" and (offer["not_before"] > 0) is waits
 
 
-def test_a_refused_way_back_waits_and_ends_after_three(world):
+def test_a_way_back_that_is_refused_again_and_again_ends_after_a_day(world):
     alpha, _, number = pair(world)
     alpha.apply(alpha.status())
     assert fault(world, alpha)["action"] == "go_back"
-    for turn in range(3):
+    for turn in range(5):                    # dpkg in use or low voltage for some hours is no reason to give up
         assert alpha.status()["action"] == "go_back"
         alpha.report("refused", number, "low voltage")
         assert alpha.status()["action"] == "none"
         world.now += HOUR
+        world.ota.watch()
+    assert alpha.status()["action"] == "go_back" and world.sent == []
+    world.now += 20 * HOUR
+    world.ota.watch()
     assert alpha.status()["action"] == "none"
     world.ota.watch()
     assert len(texts(world, "a volta também falhou")) == 1
@@ -536,6 +540,8 @@ def test_a_refused_way_back_of_the_owner_does_not_call_the_satellite_broken(worl
         assert alpha.status()["action"] == "go_back"
         alpha.report("refused", number, "low voltage")
         world.now += HOUR
+    assert alpha.status()["action"] == "go_back"
+    world.now += DAY_S
     world.ota.watch()
     assert world.sent == [f"F.R.I.D.A.Y.: oficina não conseguiu voltar atrás da atualização do sistema {number} "
                           "(low voltage) e continua com ela."]
@@ -994,8 +1000,9 @@ def test_the_reason_of_a_way_back_ends_with_it(world, end):
     if end == "done":
         alpha.go_back(before, None)
     else:
-        for _ in range(3):
-            alpha.report("refused", number, "low voltage")
+        alpha.report("refused", number, "low voltage")
+        world.now += DAY_S
+        world.ota.watch()
     assert target(world, "sat-alpha")["reason"] is None        # before its next status
 
 
@@ -1154,6 +1161,8 @@ def test_an_alpha_that_is_well_again_on_the_version_clears_its_doubt(world, how)
         assert fault(world, alpha)["action"] == "go_back"
         for _ in range(3 if how == "refused" else 1):
             alpha.report("refused" if how == "refused" else "failed", number, "low voltage")
+        world.now += DAY_S
+        world.ota.watch()
     assert world.failed(number) and world.store.data["devices"]["sat-alpha"]["doubts"]
     alpha.health = "ok"
     alpha.status()
@@ -1327,3 +1336,128 @@ def test_the_reason_of_a_way_back_ends_when_the_satellite_left_the_set(world):
     alpha.status()                                     # still ill: the verdict takes 10 minutes
     assert world.store.data["devices"]["sat-alpha"]["go_back"]
     assert target(world, "sat-alpha")["reason"] == "up_to_date"
+
+
+def test_a_set_that_the_owner_went_back_from_cannot_be_promoted(world):
+    alpha, stable, number = pair(world)
+    before = dict(alpha.installed)
+    alpha.apply(alpha.status())
+    world.ota.action("go_back", None, "sat-alpha")
+    alpha.status()
+    alpha.go_back(before, None)
+    assert world.ota.action("promote", number) == {"ok": False, "error": "failed"}
+    assert not set_view(world, number)["can_promote"]
+    assert not world.store.data["proofs"][number]["promoted"]
+
+
+# ---- a package that a satellite cannot repack has no way back
+
+def cannot(sat, name):
+    """The helper refuses a set that changes this package."""
+    offer = sat.status()
+    assert name in names(offer), offer
+    sat.report("refused", offer["set"], f"cannot repack {name}", stage="back")
+    sat.status()
+    return offer
+
+
+def test_a_package_without_a_way_back_is_held_and_the_rest_goes_on(world):
+    alpha, stable, first = pair(world, tool="2.0", libthing1="2.0")
+    world.flaws.severe = {"libthing1"}
+    cannot(alpha, "tool")
+    second = world.close()
+    assert [c["name"] for c in world.store.record(second)["changes"]] == ["libthing1"]
+    assert not world.failed(first) and world.store.data["search"] is None
+    assert not world.store.data["devices"]["sat-alpha"]["doubts"]
+    held = {"name": "tool", "version": "2.0", "since": NOON, "reason": "no_way_back"}
+    assert set_view(world, first)["held"] == set_view(world, second)["held"] == [held]
+    assert target(world, "sat-alpha")["held"] == ["tool"] and target(world, "sat-alpha")["state"] == "held"
+    offer = alpha.status()                             # at once: it does not wait an hour as after a refusal
+    assert (offer["set"], names(offer)) == (second, ["libthing1"])
+    alpha.apply(offer)
+    assert world.close() is None                       # and no set after set
+    prove(world, alpha, stable)
+    assert names(stable.status()) == ["libthing1"]
+
+
+def test_the_hold_without_a_way_back_ends_with_another_version(world):
+    alpha, stable, _ = pair(world, tool="2.0", libthing1="2.0")
+    cannot(alpha, "tool")
+    world.close()
+    alpha.apply(alpha.status())
+    world.newer(tool="3.0")
+    assert world.close() is None                       # a newer version there does not help here
+    alpha.installed["tool"] = "1.1"                    # by hand
+    alpha.status()
+    third = world.close()
+    assert target(world, "sat-alpha")["held"] == [] and names(alpha.status()) == ["tool"]
+    assert alpha.status()["set"] == third
+
+
+def test_the_hold_without_a_way_back_ends_when_the_satellite_is_gone(world):
+    alpha, stable, _ = pair(world, tool="2.0", libthing1="2.0")
+    cannot(alpha, "tool")
+    world.close()
+    world.now += 8 * DAY_S
+    stable.status()
+    number = world.close()
+    assert "tool" in {c["name"] for c in world.store.record(number)["changes"]}
+    assert target(world, "sat-stable")["held"] == []
+
+
+def test_a_set_that_cannot_go_without_the_package_is_refused_with_the_notice(world):
+    alpha, stable, number = pair(world)
+    for _ in range(4):
+        alpha.status()
+        alpha.report("refused", number, "cannot repack tool", stage="back")
+        alpha.status()
+        assert world.close() is None
+        world.now += HOUR
+    assert notices(world, "refused")[0]["detail"] == "cannot repack tool"
+    assert target(world, "sat-alpha")["state"] == "held" and not world.failed(number)
+
+
+def test_a_stable_satellite_waits_for_the_set_without_the_package(world):
+    alpha, stable, first = pair(world, tool="2.0", libthing1="2.0")
+    alpha.apply(alpha.status())
+    prove(world, alpha, stable)
+    cannot(stable, "tool")
+    second = world.close()
+    assert stable.status()["action"] == "none" and target(world, "sat-stable")["state"] == "held"
+    prove(world, alpha, stable)
+    assert (stable.status()["set"], names(stable.status())) == (second, ["libthing1"])
+
+
+def test_a_failure_does_not_blame_a_package_that_had_no_way_back(world):
+    alpha, stable, first = pair(world, tool="2.0", libthing1="2.0")
+    cannot(alpha, "tool")
+    world.close()
+    fail(world, alpha)
+    assert list(world.store.data["devices"]["sat-alpha"]["doubts"]) == ["libthing1 2.0"]
+    assert world.held() == {"libthing1"}
+
+
+def test_the_telegram_after_14_days_says_that_there_is_no_way_back(world):
+    alpha, stable, first = pair(world)
+    cannot(alpha, "tool")
+    for _ in range(3):
+        world.now += 5 * DAY_S
+        alpha.status()
+        world.ota.watch()
+    assert texts(world, "14 dias") == [
+        "F.R.I.D.A.Y.: tool está retido há 14 dias nas atualizações do sistema. Motivo: o satélite não consegue guardar "
+        "uma cópia da versão atual para voltar atrás."]
+
+
+# ---- each refused try is reported
+
+def test_the_same_refusal_in_a_row_is_one_line_of_the_history(world):
+    alpha, stable, number = pair(world)
+    for error in ("dpkg is in use", "dpkg is in use", "dpkg is in use", "low voltage", "dpkg is in use"):
+        alpha.status()
+        alpha.report("refused", number, error, stage="check")
+        world.now += HOUR
+    lines = [e["error"] for e in world.ota.view()["history"] if e["result"] == "refused"]
+    assert lines == ["dpkg is in use", "low voltage", "dpkg is in use"]
+    assert len([e for e in world.store.events() if e["result"] == "refused"]) == 5
+    assert len(notices(world, "refused")) == 1

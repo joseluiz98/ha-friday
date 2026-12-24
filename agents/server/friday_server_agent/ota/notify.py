@@ -85,6 +85,9 @@ def format_system_severe_no_alpha(number: str) -> str:
             "prová-la. Promova na página System OTA ou ponha um satélite em alpha.")
 
 
+SYSTEM_NO_WAY_BACK = "o satélite não consegue guardar uma cópia da versão atual para voltar atrás"
+
+
 def format_system_held(items: str, reason: str) -> str:
     return f"F.R.I.D.A.Y.: {items} está retido há 14 dias nas atualizações do sistema. Motivo: {reason}."
 

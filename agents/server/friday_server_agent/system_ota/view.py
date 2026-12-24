@@ -18,6 +18,16 @@ SEARCH_STUCK_S = 3 * DAY_S          # a search for the guilty package that does 
 REFUSED_TOLD = 3                    # this many refusals in a row are a notice
 
 
+def _once(events):
+    """Without the older ones of the same refusal in a row: a satellite reports each try."""
+    last: dict[str, tuple] = {}
+    for e in events:
+        what = tuple(e.get(k) for k in ("result", "set", "stage", "error"))
+        if e.get("result") != "refused" or last.get(e.get("sat_id")) != what:
+            yield e
+        last[e.get("sat_id")] = what
+
+
 class SystemOtaView:
     def _state(self, sat_id: str, d: dict, numbers: list[str]) -> str:
         """The first of STATES that applies. A change that this satellite still lacks is never `current`."""
@@ -32,7 +42,7 @@ class SystemOtaView:
         if d["channel"] == "stable":
             barred = self._barred(proofs)
         if d["held_sets"] or d["blocked"] or newest in barred or any(
-                self._lacks(sat_id, n, data["held"][n]["version"]) for n in self._held_names()) or any(
+                h["version"] and self._lacks(sat_id, n, h["version"]) for n, h in self._holds().items()) or any(
                 self._lacks(sat_id, n, self._doubt(n)) for g in (data["search"] or {}).get("queue", []) for n in g):
             return "held"
         judging = self._judging()
@@ -92,8 +102,7 @@ class SystemOtaView:
                     o["installed_count"] for s, o in data["devices"].items()
                     if s != sat_id and (o["model"], o["board"]) == model):
                 add("first_of_model", sat_id, " / ".join(m for m in model if m), None)
-        for name in sorted(self._held_names()):
-            held = data["held"][name]
+        for name, held in sorted(self._holds().items()):
             if now - held["since"] >= HELD_S:
                 add("held_14_days", None, name, held["since"])
         search = data["search"]
@@ -104,7 +113,8 @@ class SystemOtaView:
     def view(self) -> dict:
         with self.store.lock:
             data, numbers, proofs = self.store.data, self.store.numbers(), self._proofs()
-            paused, held, barred = self._paused(proofs), self._held_names(), self._barred(proofs)
+            paused, held, barred = self._paused(proofs), self._holds(), self._barred(proofs)
+            alone = set(data["cannot_repack"])          # the newest set shows them too: it was closed without them
             waiting = {n for group in (data["search"] or {}).get("queue", []) for n in group}
             targets, audit = [], {}
             for sat_id, d in sorted(self._seen().items()):
@@ -119,7 +129,7 @@ class SystemOtaView:
                     "room": self._room(sat_id), "channel": d["channel"], "set": d["set"], "state": state,
                     "proof": {"done_s": int(proof.healthy_s),
                               "total_s": PROOF_SEVERE_S if proof.severe else PROOF_S} if running else None,
-                    "held": sorted(set(d["held_sets"]) | held | waiting | stops),
+                    "held": sorted(set(d["held_sets"]) | set(held) | waiting | stops),
                     "can_go_back": self._can_go_back(d), "health": d["health"],
                     "reason": self._reason(d), "last_seen": d["last_seen"],
                     "away": self._clock() - d["last_seen"] > AWAY_S,
@@ -137,9 +147,10 @@ class SystemOtaView:
                     "number": n, "closed_at": record["closed_at"], "state": state, "severe": record["severe"],
                     "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
                     "stopped_by": paused.get(n), "can_promote": self._no_promote(n, proofs, paused) is None,
-                    "held": [{"name": name, **{k: data["held"][name][k] for k in ("version", "since", "reason")}}
-                             for name in sorted(self._names_of(n) & held)]})
+                    "held": [{"name": name, **{k: held[name][k] for k in ("version", "since", "reason")}}
+                             for name in sorted(self._names_of(n) & set(held)
+                                                | (alone if n == numbers[-1] else set()))]})
             history = [{k: e.get(k) for k in ("at", "sat_id", "set", "part", "result", "stage", "error", "trigger")}
-                       for e in reversed(self.store.events())]
+                       for e in _once(reversed(self.store.events()))]
             return json.loads(json.dumps({"targets": targets, "sets": sets, "history": history, "audit": audit,
                                           "notices": self._notices()}))

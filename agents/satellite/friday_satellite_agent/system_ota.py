@@ -243,15 +243,13 @@ class SystemOtaClient:
 
     async def _nothing_changed(self, what: str, number: str, stage: str, error: str) -> None:
         """A download, a preparation or a start that changed nothing: try again later with the times of the OTA,
-        without end (dpkg in use or low voltage pass), and tell each fault once."""
+        without end (dpkg in use or low voltage pass). The VM hears of each try: it counts them."""
         LOG.warning("System OTA %s %s refused at %s: %s", what, number, stage, error)
         last = self.data.get("refused") or {}
         failures = last.get("failures", 0) + 1 if last.get("what") == f"{what}:{number}" else 1
         self._retry_at = self._clock() + RETRY_DELAYS_S[min(failures, len(RETRY_DELAYS_S)) - 1]
-        record = {"what": f"{what}:{number}", "stage": stage, "error": error}
-        if any(last.get(k) != v for k, v in record.items()):
-            self._queue(number, "refused", stage, error)
-        self.data["refused"] = {**record, "failures": failures}
+        self._queue(number, "refused", stage, error)
+        self.data["refused"] = {"what": f"{what}:{number}", "failures": failures}
         self._save()
         await self._flush()
 
