@@ -2,7 +2,7 @@
 
 This page tells how music plays on a satellite: the Music Assistant player, its fixed identity, its settings, and the audio path to the speaker.
 
-Status: after v0.5.1 (branch `feat/satellite-music-identity`). Last change: 24/12/2026.
+Status: v0.5.2 (branch `feat/satellite-music-identity`). Last change: 24/12/2026.
 Code: `custom_components/friday/music_link.py`, `custom_components/friday/music_settings.py`, `satellite/program/firstboot.py`,
 `satellite/migrations/0010_music_id.sh`, `satellite/sendspin/sendspin-cli.conf`, `satellite/audio/jabra.conf`, `satellite/audio/xvf3800.conf`,
 `satellite/program/ducking.py`, `satellite/program/music_wake.py`, `voice_gateway/music_state.py`.

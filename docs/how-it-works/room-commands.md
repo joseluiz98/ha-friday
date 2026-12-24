@@ -2,7 +2,7 @@
 
 This page tells how a person in one room controls the satellite of another room, and what a taught routine can hold.
 
-Status: after v0.5.1 (branch `feat/room-commands`). The closing volume of §7 changed in branch `fix/desk-check-findings`. Last change: 24/12/2026.
+Status: v0.5.2 (branches `feat/room-commands` and `fix/desk-check-findings`). Last change: 24/12/2026.
 Code: `voice_gateway/rooms.py`, `voice_gateway/bot.py`, `voice_gateway/satelite_modo.py`, `voice_gateway/voice_skills.py`.
 The satellite program does not change.
 Spec: `docs/superpowers/specs/2026-12-22-room-commands-design.md`.

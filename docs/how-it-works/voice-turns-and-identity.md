@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: after v0.5.1. The new code of §3.2 is in branch `docs/doa-word-window`. It is not in a release. The changes of 24/12 are in branch `fix/desk-check-findings`. §7 is in branch `feat/system-ota-packages`. Last change: 24/12/2026.
+Status: v0.5.2 (branches `docs/doa-word-window`, `fix/desk-check-findings` and `feat/system-ota-packages`). Last change: 24/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
