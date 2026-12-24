@@ -58,13 +58,15 @@ def read_enabled(path: str) -> bool:
 
 class Power:
     def __init__(self, runner=run_command, path: str = DEFAULT_PATH, program_state=lambda: "idle",
-                 sleep=asyncio.sleep, log=None, show_runner=run_show) -> None:
+                 sleep=asyncio.sleep, log=None, show_runner=run_show,
+                 updating=lambda: False) -> None:
         self._run = runner
         self._show = show_runner
         self.path = path
         self._state = program_state
         self._sleep = sleep
         self._log = log
+        self.updating = updating  # an update installs: a reboot or a stop would cut it or make its health check fail
         self.enabled = read_enabled(path)
 
     def persist(self, enabled: bool) -> None:
@@ -119,6 +121,8 @@ class Power:
         return {"ok": True} if code == 0 else {"ok": False, "error": "command_failed"}
 
     async def reboot(self) -> dict:
+        if self.updating():
+            return {"ok": False, "error": "updating"}
         if self._state() == "conversation":
             return {"ok": False, "error": "conversation_open"}
         if self._log:
@@ -129,6 +133,8 @@ class Power:
         return self._result(await self._run(REBOOT))
 
     async def restart_program(self) -> dict:
+        if self.updating():
+            return {"ok": False, "error": "updating"}
         if self._state() == "conversation":
             return {"ok": False, "error": "conversation_open"}
         return self._result(await self._run(RESTART))

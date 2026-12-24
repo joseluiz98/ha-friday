@@ -98,6 +98,9 @@ class VoiceSwitch:
             LOG.warning("voice on wait failed: %s", type(err).__name__)
 
     async def set(self, enabled: bool) -> dict:
+        if self.power.updating():
+            await self._refresh("ha")
+            return {"ok": False, "error": "updating"}
         for t in self._tasks:
             t.cancel()  # a newer command replaces a pending wait
         self._tasks.clear()
@@ -230,7 +233,8 @@ async def main() -> None:
         except Exception as err:  # noqa: BLE001 - a failed read must not break the wait
             LOG.warning("refresh during wait failed: %s", type(err).__name__)
 
-    power = Power(program_state=lambda: memo["state"].get("program_state"), log=power_log, sleep=sleep_and_refresh)
+    power = Power(program_state=lambda: memo["state"].get("program_state"), log=power_log, sleep=sleep_and_refresh,
+                  updating=lambda: system.updating())
     preview = ring_preview.RingPreview(program.command, lambda: memo["state"].get("program_state"))
     voice = VoiceSwitch(power, lambda origin: refresh(origin))
     memo["state"]["voice_enabled"] = power_mod.voice_running(memo["state"]["program_state"])
@@ -606,7 +610,7 @@ async def main() -> None:
                  # 17/11: USB watchdog of the XVF3800 (does nothing on the Jabra)
                  usb_watch.run(lambda: cap.read_board(os.path.join(ETC_DIR, "audio_board")), program, core,
                                k71.sample, usb_watch.UsbWatch(), lambda: power_mod.run_command(power_mod.REBOOT),
-                               state=memo["state"])]
+                               state=memo["state"], installing=system.updating)]
         if pairable:
             tasks.append(speak_code())
         await asyncio.gather(*tasks)

@@ -1243,3 +1243,82 @@ async def test_an_updating_off_that_did_not_arrive_is_sent_again(tmp_path, path)
     await w.c.step()
     await w.c.step()
     assert w.program.commands.count(off) == 1
+
+
+# ------------------------------------------------------------------------------------------- final review, 24/12
+async def test_updating_is_true_for_both_updates_and_ends_by_itself(tmp_path):
+    w = World(tmp_path, none_offer())
+    assert w.c.updating() is False
+    w.result("installing")
+    assert w.c.updating() is True and w.c.busy() is True
+    w.now += system_ota.INSTALL_BUSY_S
+    assert w.c.updating() is False  # a stuck result file does not keep our watchdogs off
+    w.result("installed", at=2.0)
+    assert w.c.updating() is False
+    w.ota.data["activating"] = {"tag": "v9.9.9", "at": 0, "before": None}
+    assert w.c.updating() is True and w.c.busy() is False
+    w.now += system_ota.INSTALL_BUSY_S
+    assert w.c.updating() is False
+    w.ota.data.pop("activating")
+    await w.c.step()
+    w.ota.data["activating"] = {"tag": "v9.9.9", "at": 0, "before": None}
+    assert w.c.updating() is True  # another one counts from its own start
+
+
+async def test_it_reports_at_each_step_of_a_long_installation(tmp_path):
+    """The VM calls 15 min of silence a dead satellite, whatever the helper does meanwhile."""
+    w = World(tmp_path, offer(manual=True))
+    await w.c.step()
+    w.result("installing", at=2.0, step="back")
+    w.http.statuses.clear()
+    for _ in range(100):
+        w.now += ota.ACTIVATING_POLL_S
+        await w.c.step()
+    assert [s["installing"] for s in w.http.statuses] == [True] * 100 and w.c.data["activating"]
+
+
+async def test_a_package_without_a_way_back_is_told_from_the_preparation(tmp_path):
+    w = World(tmp_path)
+    w.helper.rc["prepare"] = (2, "friday-system-apply: refused at back: cannot repack libdemo\n")
+    await w.c.step()
+    r = w.http.reports[-1]
+    assert (r["result"], r["stage"], r["error"]) == ("refused", "back", "cannot repack libdemo")
+    assert not w.installs() and "updating" not in rings(w)
+
+
+@pytest.mark.parametrize("manual, status, starts", [
+    (False, {**IDLE, "captura_taxa": 0.5}, False), (True, {**IDLE, "captura_taxa": 0.5}, True), (False, None, True)])
+async def test_a_way_back_after_a_fault_waits_for_the_reminder(tmp_path, manual, status, starts):
+    go = {**none_offer("owner" if manual else "fault"), "action": "go_back", "set": SET, "kind": "set",
+          "manual": manual, "not_before": 600}
+    w = World(tmp_path, go)
+    w.program.st, w.stopped = status, status is None
+    w.result("installed")
+    await w.c.step()
+    assert (w.helper.calls == [["go-back"]]) is starts
+    if not starts:
+        w.now += 601
+        w.http.offer = {**go, "not_before": 0}
+        await w.c.step()
+        assert w.helper.calls == [["go-back"]]
+
+
+async def test_no_password_of_a_source_leaves_the_satellite(tmp_path):
+    w = World(tmp_path, none_offer())
+    folder = w.root / "etc/apt/sources.list.d"
+    (folder / "own.list").write_text("deb [arch=arm64] https://user:se@cret@own-host/x stable main\n")
+    (folder / "own.sources").write_text("URIs: http://token@own-host/y\n  https://u:p@other-host/\n")
+    await w.c.step()
+    sent = w.http.uploads[0].sources
+    assert sent["own.list"] == "deb [arch=arm64] https://own-host/x stable main\n"
+    assert sent["own.sources"] == "URIs: http://own-host/y\n  https://other-host/\n"
+
+
+async def test_the_set_after_a_bootstrap_installs_as_the_owner_pressed(tmp_path):
+    w = World(tmp_path, offer(kind="bootstrap", manual=True))
+    w.c.request_install()
+    await w.c.step()
+    w.result("installed", at=2.0)
+    w.http.offer = offer(manual=True)  # the VM keeps the press
+    await w.c.step()
+    assert len(w.installs()) == 2

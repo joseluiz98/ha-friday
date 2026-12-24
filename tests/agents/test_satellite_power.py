@@ -213,3 +213,10 @@ async def test_start_command_failure_is_reported_without_waiting(tmp_path):
     p._run = fail
     assert await p.set_voice(True) == {"ok": False, "error": "command_failed"}
     assert sleeps == []
+
+
+async def test_an_update_that_installs_refuses_reboot_and_restart(tmp_path):
+    p, runner, _, _ = make(tmp_path, updating=lambda: True)
+    assert await p.reboot() == {"ok": False, "error": "updating"}
+    assert await p.restart_program() == {"ok": False, "error": "updating"}
+    assert runner.calls == []

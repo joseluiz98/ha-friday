@@ -90,6 +90,15 @@ async def test_off_shows_real_state_during_courtesy_wait(tmp_path):
     assert calls == [pw.STOP] and memo["voice_enabled"] is False
 
 
+@pytest.mark.parametrize("asked", [False, True])
+async def test_the_switch_is_refused_while_an_update_installs(tmp_path, asked):
+    sw, power, prog, memo, pushed, calls, refresh = make_switch(tmp_path, "idle", intent_on=not asked)
+    power.updating = lambda: True
+    assert await sw.set(asked) == {"ok": False, "error": "updating"}
+    assert calls == [] and power.enabled is not asked  # nor is it remembered for later
+    assert memo["voice_enabled"] is True  # HA shows again what is true
+
+
 async def test_set_on_publishes_what_is_true_not_what_was_asked(tmp_path):
     sw, power, prog, memo, pushed, calls, refresh = make_switch(tmp_path, None, intent_on=False)
     await refresh("agent")

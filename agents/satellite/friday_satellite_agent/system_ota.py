@@ -42,12 +42,13 @@ BOOT_ID = "/proc/sys/kernel/random/boot_id"
 FINAL = ("installed", "went_back", "failed", "refused")
 DOWNLOAD_PAUSE_S = 0.02  # after each 64 KiB: about 3 MB/s at most
 SPACE_MARGIN = 500 * 1024 * 1024  # as the helper
-INSTALL_BUSY_S = 3600  # a result file stuck on "installing" holds the OTA back no longer than this
+INSTALL_BUSY_S = 3600  # a result file stuck on "installing" holds the OTA, our watchdogs and buttons back no longer
 MAX_UNSENT = 20
 CAPTURE_RATE = (0.97, 1.03)  # as friday-system-apply: the microphone at real time
 CAPTURE_AGE_S = 30
 _NAME = re.compile(r"[A-Za-z0-9._-]+")  # the file names that the VM takes
 _KEY_PATH = re.compile(r"/?[A-Za-z0-9._+~-]+(/[A-Za-z0-9._+~-]+)*")
+_USER = re.compile(r"(?<=://)[^\s/]*@")  # `user:password@` of a private source: it never leaves the satellite
 _SIGNED_BY = re.compile(r"(?im)(?:signed-by=|^signed-by:[ \t]*)(/[^\s\],]+)")
 
 
@@ -140,7 +141,7 @@ class SystemOtaClient:
         self._fresh_press = False  # a press not yet used to end the pause of a failed try
         self._offer_manual = False  # the VM's last answer asked for it by hand
         self._since = clock()  # when this process first saw the running installation
-        self._busy_since: float | None = None
+        self._busy_since: dict[str, float] = {}  # "system" or "ota" -> when this process first saw it install
         self._wake = asyncio.Event()
         ota_client.other_busy, ota_client.other_pending = self.busy, self.has_update
 
@@ -161,13 +162,19 @@ class SystemOtaClient:
     def _installing(self) -> bool:
         return bool(self.data.get("activating")) or self._result().get("state") == "installing"
 
-    def busy(self) -> bool:
-        if not self._installing():
-            self._busy_since = None
+    def _limited(self, which: str, installing: bool) -> bool:
+        if not installing:
+            self._busy_since.pop(which, None)
             return False
-        if self._busy_since is None:
-            self._busy_since = self._clock()
-        return self._clock() - self._busy_since < INSTALL_BUSY_S
+        return self._clock() - self._busy_since.setdefault(which, self._clock()) < INSTALL_BUSY_S
+
+    def busy(self) -> bool:
+        return self._limited("system", self._installing())
+
+    def updating(self) -> bool:
+        """The System OTA or the OTA installs now: our own watchdogs and the buttons of HA must not cut it."""
+        ota_installs = self._limited("ota", bool(self.ota.data.get("activating")))
+        return self.busy() or ota_installs
 
     def has_update(self) -> bool:
         latest = self.data.get("latest")
@@ -367,6 +374,7 @@ class SystemOtaClient:
             name, text = os.path.basename(path), _text(path)
             if text is None or not _NAME.fullmatch(name):
                 continue
+            text = _USER.sub("", text)
             doc["sources"][name] = text
             for key in _SIGNED_BY.findall(text):
                 if not _KEY_PATH.fullmatch(key) or {".", ".."} & set(key.split("/")):
@@ -526,12 +534,13 @@ class SystemOtaClient:
             await self._start("install", number, ["install", number], st, safe, offer["kind"])
 
     async def _go_back(self, offer: dict) -> None:
-        """Without the 30 min and on a sick satellite too: it is the cure. Never in a conversation."""
+        """Without the 30 min and on a sick satellite too: it is the cure. Never in a conversation. After a fault it waits
+        for a reminder of the next hour, except with a dead program, which cannot say it; the owner's does not wait."""
         number = offer["set"]
         if number != self.installed_set() or self.ota.data.get("activating") or not self._may_try("go_back", number):
             return
         async def safe(st: dict | None) -> bool:
-            if self._voice_off():
+            if self._voice_off() or st is not None and not offer["manual"] and self._clock() < self._not_before:
                 return False
             return self.ota._safe(st, True) or (st is None and await self.ota._program_stopped())
 
@@ -553,6 +562,7 @@ class SystemOtaClient:
         self.data["latest"], self.data["notes"] = latest, notes
 
     async def step(self) -> None:
+        self.updating()  # sees the end of one installation, so that the next one gets its own time limit
         await self._red_light()  # first: the lights need no VM
         await self._updating_light()
         if not self.ota.has_credentials() or not os.path.exists(self.helper_path):
