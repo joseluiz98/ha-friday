@@ -30,7 +30,9 @@ step "hypervisor vzdump hook" bash hypervisor/test_vzdump_hook.sh
 step "ota scripts" bash ota/test_self_update.sh
 step "release number guard" python3 scripts/public_surface.py
 rsync -az --delete --exclude __pycache__ --exclude .git ./ "$VM:$ALL/"
+# FRIDAY_TEST_IMAGE names the image to test (a build that is not running yet); the default is the running container's.
+if [ -n "${FRIDAY_TEST_IMAGE:-}" ]; then IMAGE_EXPR=$FRIDAY_TEST_IMAGE; else IMAGE_EXPR='$(sudo docker inspect --format {{.Config.Image}} friday)'; fi
 step "voice gateway (friday image, production workspace)" ssh -o BatchMode=yes "$VM" \
-  'sudo docker run --rm --entrypoint /opt/pc/bin/python -e FRIDAY_LOCAL_CONFIG=/w/local.example.env -v /srv/friday:/srv/friday -v $HOME/'"$ALL"'/voice_gateway:/w -w /w "$(sudo docker inspect --format {{.Config.Image}} friday)" -m unittest -q'
+  'sudo docker run --rm --entrypoint /opt/pc/bin/python -e FRIDAY_LOCAL_CONFIG=/w/local.example.env -v /srv/friday:/srv/friday -v $HOME/'"$ALL"'/voice_gateway:/w -w /w "'"$IMAGE_EXPR"'" -m unittest -q'
 step "server tools (VM)" ssh -o BatchMode=yes "$VM" 'cd '"$ALL"'/server && export FRIDAY_LOCAL_CONFIG=$HOME/'"$ALL"'/voice_gateway/local.example.env && for d in status cataloger cost browser; do (cd $d && python3 -m unittest -q) || exit 1; done && for t in essentials/test_*.sh image/test_*.sh; do bash "$t" >/dev/null || { echo "$t"; exit 1; }; done'
 [ "$fail" = 0 ] && echo "ALL GREEN" || { echo "SOME SUITE FAILED" >&2; exit 1; }
