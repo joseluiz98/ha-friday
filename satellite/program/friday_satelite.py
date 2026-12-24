@@ -802,6 +802,7 @@ class Satelite:
             if self._calibracao is not None:  # Tarefa 13: uma conversa aborta a captura da calibração
                 self._calibracao = None
                 print(json.dumps({"calibracao": "cancelada", "motivo": "conversa"}), flush=True)
+                self._emitir_avisos([{"aviso": "calibration_refused", "reason": "conversation"}])
             arg = self._escuta_ao_conectar(arg)  # Tarefa 12: conversa aberta: o feixe de escuta sai do ar
             self._linha_modo(pi, motivo, desbloqueado)
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa

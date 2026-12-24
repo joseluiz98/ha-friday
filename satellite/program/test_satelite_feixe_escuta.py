@@ -701,6 +701,15 @@ class TestTarefa13(Base2):
         self.assertIn(("calibracao", {"arquivo": caminho, "segundos": 60, "device": "Sala de teste"}),
                       self.s.emissor.eventos)
 
+    async def test_a_calibration_cancelled_by_a_conversation_gives_a_notice_with_the_reason(self):
+        self.ligar_escuta()
+        self.s.cfg["comodo"] = "Sala de teste"
+        self.s._calibracao = [b"\x01\x00"] * 10
+        self.s._agir("conectar", None)
+        self.s._agir("conectar", None)  # nothing left to cancel
+        self.assertEqual([d for t, d in self.s.emissor.eventos if d.get("aviso") == "calibration_refused"],
+                         [{"aviso": "calibration_refused", "reason": "conversation", "device": "Sala de teste"}])
+
     async def test_conversa_aborta_a_captura_com_uma_linha(self):
         self.ligar_escuta()
         self.s._calibracao = [b"\x01\x00"] * 10

@@ -185,6 +185,13 @@ def test_texto_is_one_sentence_per_kind():
         assert msg.count(". ") == 0 and msg.endswith("."), (kind, msg)
 
 
+def test_texto_calibration_cancelled_by_a_conversation_gives_the_reason():
+    assert texto("calibration_refused", {"device": "satélite da sala", "reason": "conversation"}) == (
+        "O satélite da sala não mudou a sensibilidade: uma conversa começou durante a gravação, "
+        "então aperte o botão de novo."
+    )
+
+
 def test_texto_uses_device_name_else_generic():
     assert texto("routing_fallback", {"device": "satélite da sala"}).startswith("O satélite da sala")
     assert texto("routing_fallback", {}).startswith("O satélite ")
