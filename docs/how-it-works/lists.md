@@ -101,5 +101,6 @@ A list name matches without case, accents, plural endings, articles, "lista", "m
 1. **Live test.** **Planned.** The owner tests on both satellites before the release goes to stable.
    The creation of a list by voice was not tested on the real Home Assistant.
 2. **Taught routines.** A routine taught by demonstration does not learn the new tools.
-3. **Stop using the lists of the Echo.** **Planned** (spec 22/12). The default list has its new name, and the open items
-   of the Alexa lists are in the lists with the same name (checked 24/12). One Alexa list has no such list.
+3. **Stop using the lists of the Echo.** **Planned** (spec 22/12). The house steps are done (checked 24/12).
+   The default list has its new name. The open items of the Alexa lists are in the lists with the same name.
+   One Alexa list has no such list, so its items were not copied.
