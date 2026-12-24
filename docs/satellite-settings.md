@@ -11,7 +11,7 @@ Code: `agents/satellite/friday_satellite_agent/capabilities.py` (keys and ranges
 ## End-of-speech pause (`end_of_speech_pause`, Pi key `end_of_speech_pause_s`)
 
 **What it does.** The pause after which the satellite ends a turn by itself. Default 0.8 s. Range 0.5 to 2.0 s.
-In a conversation that uses the turn protocol, the VM decides the end of the turn, and this pause is not used.
+In a conversation that uses the turn protocol, the VM decides the end of the turn. This pause then only restarts the count of the continuous sound cutoff.
 The satellite uses it in the other conversations, and when the VM does not answer the protocol in time.
 The rule is in [voice-turns-and-identity.md §1](how-it-works/voice-turns-and-identity.md#1-end-of-turn).
 
@@ -23,8 +23,9 @@ It exists so that TV, music or noise that the speech detector takes for a voice 
 Default: 15 s. Range: 0, or 5 to 120 s. Origin: R13 of the satellite media spec (21/10).
 
 **How the count works.**
-- The count starts when the detector hears speech start. It starts again at each pause that the detector notices.
+- The count starts when the detector hears speech start. It starts again at each pause of the length of "End-of-speech pause" or more.
 - Speech that started before the conversation opened (one breath: "Friday, turn on the…") counts. Speech that started during her answer counts too.
+- Sound that continues from the last conversation into the next one counts too. It does not teach the listening direction.
 - A request that still waits for the brain is never cut by this limit.
 - In two-beam mode, the voice of the caller starts the count again (see below).
 
@@ -126,13 +127,13 @@ A value above 50 in the saved settings of the satellite (edited by hand) counts 
 The switch keeps the last level and turns on with it.
 The "Ducking level" number is next to the switch on the device page.
 If you move the number while the switch is off, ducking turns on. The switch shows on when the satellite has stored the level.
-If you turn the switch off while the music is low, the music goes back to 100% by itself.
+If you turn the switch off while the music is low, the music goes back to 100% at once.
 
 **If the mixer write fails.** The satellite keeps the level it wants. It tries again each second until the music is correct.
 It logs `music_duck_error` at the first failure, then at most each 30 s.
 
 **When the program stops.** On a clean stop (`systemctl stop`, an update, or a fatal error) the satellite sets the music back to 100% before it exits.
-It tries once. A failure is logged once as `music_restore_error` and does not hold the exit. With the switch off, it does not touch the music.
+It tries once. A failure is logged once as `music_restore_error` and does not hold the exit. With the switch off, it restores only music that it lowered.
 A crash or a power cut cannot do this. The program sets the music to 100% again when it starts.
 
 ## Wake word threshold (`wakeword_<name>_sensitivity`, Pi keys `limiar_palavra` and `limiar_palavra_manual`)

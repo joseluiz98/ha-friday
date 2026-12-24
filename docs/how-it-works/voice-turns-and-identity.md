@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: after v0.5.1. The new code of §3.2 is in branch `docs/doa-word-window`. It is not in a release. Last change: 22/12/2026.
+Status: after v0.5.1. The new code of §3.2 is in branch `docs/doa-word-window`. It is not in a release. The changes of 24/12 are in branch `fix/desk-check-findings`. Last change: 24/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
@@ -45,7 +45,7 @@ Other rules:
 
 - **Grace: 3.0 s** (owner, 15/12). After the wake word, the system waits 3.0 s for the request to start.
   - Speech counts only from the wake word end + 0.3 s. Two speech frames (160 ms) start the request.
-  - If no request starts in 3.0 s, the turn ends as an empty wake.
+  - If no request starts in 3.0 s, the turn ends as an empty wake. An empty wake does not count as the first request.
   - During the grace, the Pi silence limit is 3.0 s. After the request starts, it is 2.0 s again.
   - Reason: a person can pause 2.4 s after "Friday" (dialogue 104). 5 s was rejected as premature (owner, 15/12).
 - **Green button (MK1 only; the MK2 has no buttons):** while the caller speaks, the VM ends the turn at once (`green`). The conversation stays open.
@@ -54,6 +54,9 @@ Other rules:
   While it waits, it holds a pause up to 2.0 s, so a breath after "Friday" does not end the turn.
 - **Switch:** write `off` in `/srv/friday/state/turn-model-mode` on the VM to stop the model. The VM reads it at the start of each conversation.
   With `off`, the turn ends after 0.8 s of pause. A missing file counts as `on`.
+- **Cut answer:** the wake word or the green button cuts her answer and keeps the conversation open, also while music plays.
+- **Reminder:** the conversation of a reminder closes when she completes it. Without that mark, it closes after 8 s of silence.
+- **Answer of the brain:** it waits while a person speaks. It waits 8 s at most, because TV talk can keep a turn open.
 - The messages between the Pi and the VM are in [protocol.md, Turn protocol](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages).
 
 Results (replay): "Friday" + pause in one turn 31/36 (before: 1/36). Dialogues split 5/40, p90 end delay 1.41 s.
@@ -164,6 +167,18 @@ How it treats the end of a turn:
 4. The new turn then waits for that score, for 1 s at most. The new audio stays in order and is not lost.
 5. VoiceAnchor sends or drops the stopped turn by its score. Then it opens the new turn.
 
+Which turns it does not drop:
+
+- The first request of the conversation, with or without a known voice.
+- The first part of a turn that the wake word or the green button opened. This includes a request that cuts her answer.
+
+How it treats the audio of a follow-up:
+
+- It drops the audio when 6 s have no accepted window. It keeps the last 1.5 s for the next part, because a sentence can start there.
+- If the score of a later window arrives first, it removes nothing from the start.
+
+Each failure of VoiceAnchor and each recovery makes a notice. The server agent sends one notice of each type per hour at most.
+
 Reason: before this rule, a new turn made the stopped turn fail open at once. TV speech could go to the assistant.
 MK2, 18/12 to 20/12: 6 turns failed open this way. In the 4 turns checked, the score came 25 to 87 ms later.
 
@@ -195,10 +210,12 @@ MK2, 18/12 to 20/12: 6 turns failed open this way. In the 4 turns checked, the s
 
 Without it, the gate drops a follow-up turn that matches no profile.
 
+In this section and in §3.2, "first turn" is the first turn that is not an empty wake.
+
 1. The gateway keeps the vector of each window that the gate scored in the first turn of the conversation.
 2. At each follow-up window, the gateway makes the anchor. It is the mean of these vectors, with length 1.
 3. The gateway makes the anchor only if all of these conditions are true:
-   - the first turn has at least one scored window (this means at least 1.5 s of speech);
+   - the first turn has at least one scored window (this means at least 1.5 s of audio);
    - the Pi has stopped the first turn;
    - the first turn is in a quiet room (Names);
    - the first turn was not cut and restarted by a new turn id.
@@ -341,7 +358,7 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 | `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. One notice. It sends again only after the group grows. | Done (push and Telegram) |
 | `profiles_changed` | The set of enrolled people changes | Done (push and Telegram) |
 | `voice_process_stale` | A nightly voice process wrote no decision for 3 days (4.4) | Done (push and Telegram) |
-| `threshold_calibrated` / `calibration_refused` | A voice calibration set a new gate threshold / was refused (the notice names the satellite by its room; with no room, by the name the owner gave the device in Home Assistant; with neither, by its id) | Done (push and Telegram) |
+| `threshold_calibrated` / `calibration_refused` | A voice calibration set a new gate threshold / was refused, or a conversation cancelled the recording of 60 s (the notice names the satellite by its room; with no room, by the name the owner gave the device in Home Assistant; with neither, by its id) | Done (push and Telegram) |
 | `wake_threshold_changed` / `wake_threshold_no_room_audio` | Wake word threshold changed / less than 34 h of ambient (§2) | Done (push only: the satellite sends them to Home Assistant, not through the VM) |
 | `wake_threshold_braked` / `wake_threshold_not_judged` | The rule stopped at the brake / a word has no validated cut (§2) | Done (push and Telegram, owner 15/12) |
 | Profile changed much | — | Not planned now (owner, 15/12) |
