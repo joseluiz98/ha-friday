@@ -1,6 +1,8 @@
 """Satellite root helper friday-ota-apply and migration 0001 (plan 2026-11-10 Task 13), run as real processes in a
 fake root (FRIDAY_OTA_ROOT) with fake systemctl/systemd-run/visudo/chown (FRIDAY_OTA_FAKE_BIN)."""
 import http.server
+import importlib.machinery
+import importlib.util
 import io
 import json
 import os
@@ -481,3 +483,76 @@ def test_prune_keeps_only_current_snapshot(env):
     (root / SNAP / "v0.0.9").mkdir()
     assert helper(env, "prune").returncode == 0
     assert sorted(p.name for p in (root / SNAP).iterdir()) == ["v0.2.0"]
+
+
+# ---- desk check 2026-12: a rollback cut by a power loss is finished, not forgotten
+class PowerCut(BaseException):
+    pass
+
+
+def _module(env, monkeypatch):
+    """The helper as a module, to cut it at a chosen point."""
+    monkeypatch.setenv("PATH", os.environ["PATH"])  # the helper prepends the fake bin folder
+    for k, v in env["env"].items():
+        if k.startswith("FRIDAY_OTA_"):
+            monkeypatch.setenv(k, v)
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    loader = importlib.machinery.SourceFileLoader("friday_ota_apply_under_test", str(HELPER))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def _cut(*_a, **_k):
+    raise PowerCut
+
+
+def _activated_with_old_system_files(env):
+    root = env["root"]
+    installed_current(env)
+    (root / "etc/systemd/system").mkdir(parents=True)
+    (root / "etc/systemd/system/friday-satelite.service").write_text("old")
+    (root / "usr/local/sbin").mkdir(parents=True)
+    (root / "usr/local/sbin/friday-ota-apply").write_text("old-helper")
+    staged(env, "v0.2.0", system={"friday-satelite.service": "new", "friday-ota-apply": "new-helper"})
+    assert helper(env, "activate", "v0.2.0", detached=True).returncode == 0
+
+
+def _finished(env):
+    root = env["root"]
+    assert state(env)["state"] == "rolled_back" and current(env) == "releases/v0.1.0"
+    assert (root / "etc/systemd/system/friday-satelite.service").read_text() == "old"
+    assert (root / "usr/local/sbin/friday-ota-apply").read_text() == "old-helper"
+
+
+def test_a_rollback_cut_before_the_switch_is_finished_by_recover(env, monkeypatch):
+    _activated_with_old_system_files(env)
+    cut = _module(env, monkeypatch)
+    monkeypatch.setattr(cut, "_switch", _cut)
+    with pytest.raises(PowerCut):
+        cut._back("v0.2.0", "v0.1.0", "health", "no wake word loaded")
+    assert state(env)["state"] == "activating"
+    assert (env["root"] / "usr/local/sbin/friday-ota-apply").read_text() == "new-helper"
+    assert helper(env, "recover", detached=True).returncode == 0
+    _finished(env)
+    assert state(env)["error"] == "no wake word loaded"
+
+
+def test_a_rollback_cut_after_the_switch_still_reports_rolled_back(env, monkeypatch):
+    _activated_with_old_system_files(env)
+    cut = _module(env, monkeypatch)
+    write = cut.write_state
+
+    def power_goes(**fields):
+        if fields["state"] == "rolled_back":
+            raise PowerCut
+        write(**fields)
+
+    monkeypatch.setattr(cut, "write_state", power_goes)
+    with pytest.raises(PowerCut):
+        cut._back("v0.2.0", "v0.1.0", "health", "x")
+    assert state(env)["state"] == "activating" and current(env) == "releases/v0.1.0"
+    # the old helper is not back yet: the one on the card must be able to finish
+    assert (env["root"] / "usr/local/sbin/friday-ota-apply").read_text() == "new-helper"
+    assert helper(env, "recover", detached=True).returncode == 0
+    _finished(env)

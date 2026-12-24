@@ -67,6 +67,8 @@ SYSTEM = {
 SUDOERS_SRC, SUDOERS_DEST = "sudoers.friday-satellite-agent", f"{R}/etc/sudoers.d/friday-satellite-agent"
 # spec 2026-11-18 §3: what an activation overwrote or created, so a way back restores it
 SNAPSHOTS = f"{R}/var/lib/friday/ota/system-backup"
+# the snapshot holds the previous helper, which may be unable to finish a cut way back: restored after the final state
+HELPER = f"{R}/usr/local/sbin/friday-ota-apply"
 AUDIO_DESTS = [f"{R}/{d}" for d in (  # the 0005 destinations: files a migration alone may create
     "usr/local/sbin/friday-audio-select", "etc/friday-audio/jabra.conf",
     "etc/friday-audio/xvf3800.conf", "etc/udev/rules.d/90-friday-audio.rules",
@@ -283,9 +285,15 @@ def _snapshot(tag, dests):
     os.replace(tmp, os.path.join(base, "snapshot.json"))
 
 
+def _copy_back(src, dest):
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    shutil.copy2(src, dest + ".new")
+    os.replace(dest + ".new", dest)
+
+
 def _restore(tag):
-    """Puts back what the activation of `tag` overwrote and removes what it created. False when no snapshot exists
-    (an activation run by an older apply): nothing is changed."""
+    """Puts back what the activation of `tag` overwrote and removes what it created, the helper excepted
+    (`_restore_helper`). False when no snapshot exists (an activation run by an older apply): nothing is changed."""
     base = os.path.join(SNAPSHOTS, tag or "")
     try:
         with open(os.path.join(base, "snapshot.json"), encoding="utf-8") as f:
@@ -295,11 +303,9 @@ def _restore(tag):
     root = R or "/"
     for rel in snap.get("saved", []):
         src, dest = os.path.join(base, "files", rel), os.path.join(root, rel)
-        if not os.path.isfile(src):
+        if not os.path.isfile(src) or rel == _rel(HELPER):
             continue
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copy2(src, dest + ".new")
-        os.replace(dest + ".new", dest)
+        _copy_back(src, dest)
     for rel in snap.get("created", []):
         dest = os.path.join(root, rel)
         if os.path.lexists(dest):
@@ -311,6 +317,15 @@ def _restore(tag):
         except OSError:
             pass
     return True
+
+
+def _restore_helper(tag):
+    src = os.path.join(SNAPSHOTS, tag or "", "files", _rel(HELPER))
+    if os.path.isfile(src):
+        try:
+            _copy_back(src, HELPER)
+        except OSError:  # the newer helper stays
+            pass
 
 
 def _install_system(release):
@@ -454,16 +469,19 @@ def activate(tag, detached=False):
 
 
 def _back(tag, previous, stage, why):
-    """Switches back to `previous` and restarts. The state is written BEFORE the restart: when the caller is the agent,
+    """Switches back to `previous` and restarts. Until the switch is done the state is `activating`, stage `rollback`,
+    so `recover` finishes a cut way back. The final state is written BEFORE the restart: when the caller is the agent,
     its restart may end this process too."""
     if previous and os.path.isdir(os.path.join(RELEASES, previous)):
-        write_state(tag=tag, previous=previous, state="rolled_back", stage=stage, error=why)
+        write_state(tag=tag, previous=previous, state="activating", stage="rollback", error=why)
         try:
             _restore(tag)
         except Exception:  # noqa: BLE001 - a half restore never blocks the switch back
             pass
         try:
             _switch(previous)
+            write_state(tag=tag, previous=previous, state="rolled_back", stage=stage, error=why)
+            _restore_helper(tag)
             _restart()
         except Exception as e:  # noqa: BLE001
             write_state(tag=tag, previous=previous, state="failed", stage="rollback", error=type(e).__name__)
@@ -500,12 +518,16 @@ def recover(detached=False):
     st = read_state()
     if st.get("state") != "activating":
         return 0
+    if st.get("stage") == "rollback":  # cut during a way back
+        _back(st.get("tag"), st.get("previous"), "interrupted", st.get("error", ""))
+        return 0
     if st.get("tag") != current_tag():  # cut before the switch: system files may already be new
         try:
             _restore(st.get("tag"))
         except Exception:  # noqa: BLE001 - recorded below either way
             pass
         write_state(tag=st.get("tag"), previous=st.get("previous"), state="failed", stage="interrupted")
+        _restore_helper(st.get("tag"))
         return 0
     _back(st.get("tag"), st.get("previous"), "interrupted", "")
     return 0
