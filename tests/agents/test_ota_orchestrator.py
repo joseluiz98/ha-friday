@@ -1337,3 +1337,13 @@ def test_satellite_download_that_exhausts_an_alpha_says_it_left_alpha(tmp_path):
         w.orch.report({"sat_id": "sat-0000a1", "tag": "v0.4.0", "result": "failed", "stage": "download", "error": "x"})
     assert w.store.soak()["v0.4.0"].failed
     assert len(w.pushed) == 1 and "saiu do canal alpha" in w.pushed[0]
+
+
+def test_the_image_waits_for_the_server(tmp_path):
+    w = World(tmp_path, [rel("v0.4.0")], own="v0.3.0")
+    w.orch.images = FakeImages()
+    w.orch.poll()
+    assert w.orch.images.started == [] and not w.store.data["server_ota"].get("image_auto")
+    w.agent_at("v0.4.0")
+    w.orch.poll()
+    assert w.orch.images.started == ["v0.4.0"] and w.store.data["server_ota"]["image_auto"] == "v0.4.0"

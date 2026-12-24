@@ -538,7 +538,8 @@ class Orchestrator:
         if self._manifest(sha) is None:
             return  # a release older than the OTA cannot make an image that updates itself
         out = self.image_build(tag)
-        if out.get("ok") or out.get("error") not in ("busy", "server_busy"):
+        # server_older is a wait too: nothing was built, and the server's agent gets there
+        if out.get("ok") or out.get("error") not in ("busy", "server_busy", "server_older"):
             with self.store.lock:
                 self.store.data["server_ota"]["image_auto"] = tag
                 self.store.save()
