@@ -351,3 +351,14 @@ def test_merge_takes_a_voice_at_035_when_the_gate_threshold_is_higher(env):
     person = _u(0.37, 0.929, 0, 0)                        # cos 0.37 to the learned voice, under 0.30 + 0.10
     assert lv.merge_on_enrolment(SAT, "ana", person, 0.30) == ["voz_1"]
     assert lv.profiles(SAT) == {} and lv.collected(SAT) == []
+
+
+def test_no_pending_notice_for_a_voice_already_learned(env):
+    _feed_voice(A, convs=3, days=2)
+    _group(2)
+    for c in range(2):
+        _collect("late%d" % c, _day(20), [A, A])
+    lv.touch(SAT, "voz_1", now=_now(25))                   # still heard: the profile stays
+    res = _group(32)                                       # the first windows expired: 4 left, "almost"
+    assert res["measures"]["pending"] == 0 and list(lv.profiles(SAT)) == ["voz_1"]
+    assert _group(39)["notices"] == []

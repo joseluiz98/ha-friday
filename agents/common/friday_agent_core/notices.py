@@ -2,8 +2,8 @@
 
 A notice is a sentence the owner must hear about something the house did on its own. Each one is written to disk at
 once, sent when the link to Home Assistant is up, and replayed after a reconnect. Notices of the same kind that
-arrive within `min_gap_s` of the last one sent merge into a single pending notice (count adds up, data is the latest,
-first_at is kept). Notices older than `max_age_s` are dropped. Never logs notice contents.
+arrive within `min_gap_s` of the last one sent go out as a single notice with the sentence of each subject (a
+satellite, a word, a voice, a process): the same subject merges (count adds up, data is the latest, first_at is kept). Notices whose last occurrence is older than `max_age_s` are dropped. Never logs notice contents.
 """
 
 from __future__ import annotations
@@ -38,6 +38,13 @@ KINDS = (
 
 _LOG = logging.getLogger(__name__)
 
+# what a notice is about: two notices of a kind merge only when all of these are equal
+_SUBJECT = ("device", "word", "name", "person", "process")
+
+
+def _subject(data: dict) -> tuple:
+    return tuple(data.get(k) for k in _SUBJECT)
+
 
 def _sujeito(data: dict) -> str:
     device = data.get("device")
@@ -70,6 +77,14 @@ def _hora(value: Any) -> str | None:
     return text or None
 
 
+# why the satellite paused its listening side (satellite/program/feixe_escuta.py), in plain words
+_PAUSE_WHY = {
+    "overload_rate": "porque não estava conseguindo acompanhar o som",
+    "overload_queue": "porque estava demorando demais para processar o som",
+    "worker_dead": "porque a leitura da direção parou",
+}
+
+
 def _num(value: Any) -> str:
     """0.55 -> 0,55 (decimal comma; no trailing zeros)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -93,19 +108,22 @@ def texto(kind: str, data: dict) -> str:
         if data.get("state") == "off":
             quando = _hora(data.get("retry_at"))
             pauses = data.get("pauses")
+            why = _PAUSE_WHY.get(data.get("reason"))
+            why = f", {why}" if why else ""
             if pauses is not None:
                 again = f"; tenta de novo às {quando}" if quando else ""
-                return f"{s} pausou {pauses} vezes na última hora os ajustes automáticos do lado de escuta{again}."
-            ate = f" até {quando}" if quando else ""
-            return f"{s} pausou os ajustes automáticos do lado de escuta{ate}."
+                return f"{s} pausou {pauses} vezes na última hora os ajustes automáticos do lado de escuta{why}{again}."
+            ate = (f", até {quando}" if why else f" até {quando}") if quando else ""
+            return f"{s} pausou os ajustes automáticos do lado de escuta{why}{ate}."
         return f"{s} voltou a ajustar sozinho o lado de escuta."
     if kind == "routing_fallback":
         return f"{s} não conseguiu escolher de que lado escutar e usou o ajuste padrão."
     if kind == "profiles_changed":
         people = data.get("people") or []
+        onde = f" {_onde(data)}" if data.get("device") else ""
         if not people:
-            return "Atualizei o reconhecimento de voz da casa."
-        return f"Atualizei o reconhecimento de voz de {_lista(people)}."
+            return f"Atualizei o reconhecimento de voz{onde or ' da casa'}."
+        return f"Atualizei o reconhecimento de voz de {_lista(people)}{onde}."
     if kind == "threshold_calibrated":
         windows = data.get("windows")
         base = f", com base em {windows} trechos de conversa" if windows is not None else ""
@@ -184,6 +202,10 @@ def _voz(name) -> str:
     return str(name or "sem nome").replace("_", " ")
 
 
+def _last_at(item: dict) -> float:
+    return item.get("last_at", item["first_at"])
+
+
 def _parse(raw: Any) -> tuple[list[dict], dict[str, float]]:
     """Validate the on-disk shape. Raises ValueError on anything unexpected."""
     if not isinstance(raw, dict):
@@ -230,9 +252,10 @@ class Outbox:
         self._prune(now)
         for item in self._pending:
             # merge only into a pending notice no consumer has been handed yet; a handed-out one may be mid-send
-            if item["kind"] == kind and not item.get("handed"):
+            if item["kind"] == kind and not item.get("handed") and _subject(item["data"]) == _subject(data):
                 item["count"] += 1
                 item["data"] = dict(data)
+                item["last_at"] = now
                 break
         else:
             self._pending.append(
@@ -252,22 +275,29 @@ class Outbox:
         if now is None:
             now = self._clock()
         changed = self._prune(now)
-        out = []
+        ready: dict[str, list[dict]] = {}
         for item in self._pending:
             last = self._sent.get(item["kind"])
-            if last is not None and now < last + self._min_gap_s:
-                continue
-            if not item.get("handed"):
-                item["handed"] = True  # stays pending until sent(); an unacknowledged one is handed out again
-                changed = True
+            if last is None or now >= last + self._min_gap_s:
+                ready.setdefault(item["kind"], []).append(item)
+        out = []
+        for kind, items in ready.items():  # one notice of a kind, whatever the number of subjects
+            batch = items[0]["id"]
+            for item in items:
+                if not item.get("handed") or item.get("batch") != batch:
+                    item["handed"] = True  # stays pending until sent(); an unacknowledged one is handed out again
+                    item["batch"] = batch
+                    changed = True
+            latest = max(reversed(items), key=_last_at)
             out.append(
                 {
-                    "id": item["id"],
-                    "kind": item["kind"],
-                    "data": dict(item["data"]),
-                    "count": item["count"],
-                    "first_at": item["first_at"],
-                    "message": texto(item["kind"], item["data"]),
+                    "id": batch,
+                    "kind": kind,
+                    "data": dict(latest["data"]),
+                    "count": sum(i["count"] for i in items),
+                    "subjects": len(items),
+                    "first_at": min(i["first_at"] for i in items),
+                    "message": " ".join(texto(kind, i["data"]) for i in items),
                 }
             )
         if changed:
@@ -280,7 +310,7 @@ class Outbox:
         now = self._clock()
         keep = []
         for item in self._pending:
-            if item["id"] in wanted:
+            if item["id"] in wanted or item.get("batch") in wanted:
                 self._sent[item["kind"]] = now
             else:
                 keep.append(item)
@@ -289,7 +319,7 @@ class Outbox:
 
     def _prune(self, now: float) -> bool:
         before = (len(self._pending), len(self._sent))
-        self._pending = [i for i in self._pending if now - i["first_at"] <= self._max_age_s]
+        self._pending = [i for i in self._pending if now - _last_at(i) <= self._max_age_s]
         self._sent = {k: ts for k, ts in self._sent.items() if now - ts <= self._max_age_s}
         return before != (len(self._pending), len(self._sent))
 

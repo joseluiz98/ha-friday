@@ -644,7 +644,9 @@ async def enroll_pass(gate: SpeakerGate, outbox: Outbox, sats: list, voices_root
                 _log_decision("enrolment", sat, len(before), len(people),
                               {"profiles": len(people), "windows": sum(people.values())}, "voices changed")
                 if set(people) != before:
-                    outbox.add("profiles_changed", {"people": sorted(people)})
+                    from . import learned_voices  # noqa: PLC0415
+
+                    outbox.add("profiles_changed", {"people": sorted(people), "device": learned_voices.device(sat)})
                 await asyncio.to_thread(_merge_learned, gate, outbox, sat)
             lines = await asyncio.to_thread(drift_lines, gate, sat, drift, today)
             for line in lines:

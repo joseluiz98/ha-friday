@@ -125,6 +125,8 @@ Limits:
 - At idle the focused beams show θL, not the caller. Only the free beam is evidence of the caller at the wake word.
 - The satellite compares θL with the direction last told to the owner. A difference of more than 20° sends the event
   `listen_beam_moved`. This is the notice "listen direction moved". Slow changes count too.
+- The third pause of the second beam in one hour gives a notice. The notice says why: the satellite could not keep up
+  with the sound, it took too long to process the sound, or the process stopped.
 - MK2 measured (07/12 to 17/12): locked callers were a median of 39° from θL. 56% were more than 30° from θL. θL moved from 185° to 155° in one week.
 - θL is not a lock target. A lock on θL when there are too few readings was tested and taken out of v0.5.0 (owner, 17/12). See §9, item 1.
 

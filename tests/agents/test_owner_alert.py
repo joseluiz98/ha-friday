@@ -175,3 +175,13 @@ def test_drain_without_also_is_unchanged(tmp_path):
     ob = _outbox(tmp_path)
     ob.add("profiles_changed", {"people": ["Ana"]})
     assert asyncio.run(nt.drain(FakeCore(), ob)) == 1
+
+
+async def test_two_subjects_carry_no_times_suffix(tmp_path):
+    sent = []
+
+    async def send(text):
+        sent.append(text)
+
+    await oa.make_mirror(send)({"kind": "voice_merged", "message": "A. B.", "count": 2, "subjects": 2})
+    assert sent == ["A. B."]

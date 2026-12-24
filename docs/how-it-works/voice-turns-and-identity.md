@@ -367,8 +367,8 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 |---|---|---|
 | `voice_learned` | A new learned voice ("Aprendi uma voz nova em Living Room (voz 2): 6 trechos em 3 conversas, de 12/12 a 14/12.") | Done (push and Telegram) |
 | `voice_merged` | A learned voice joins a person ("A voz que eu chamava de voz 2 é de Ana; juntei as duas.") | Done (push and Telegram) |
-| `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. One notice. It sends again only after the group grows. | Done (push and Telegram) |
-| `profiles_changed` | The set of enrolled people changes | Done (push and Telegram) |
+| `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. A group that a learned voice already covers gives no notice. One notice. It sends again only after the group grows. | Done (push and Telegram) |
+| `profiles_changed` | The set of enrolled people of a satellite changes. The notice names the room. | Done (push and Telegram) |
 | `voice_process_stale` | A nightly voice process wrote no decision for 3 days (4.4) | Done (push and Telegram) |
 | `threshold_calibrated` / `calibration_refused` | A voice calibration set a new gate threshold / was refused, or a conversation cancelled the recording of 60 s (the notice names the satellite by its room; with no room, by the name the owner gave the device in Home Assistant; with neither, by its id) | Done (push and Telegram) |
 | `wake_threshold_changed` / `wake_threshold_no_room_audio` | Wake word threshold changed / less than 34 h of ambient (§2) | Done (push only: the satellite sends them to Home Assistant, not through the VM) |
@@ -383,7 +383,9 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
   the brain sends it.
 - Telegram is extra. If it fails, the agent writes one log line (no text, no token) and the push stays as it went.
   The notice is not sent again.
-- The same limits as the push apply: one notice of a kind per hour, with a count when the same kind came again.
+- The same limits as the push apply: one notice of a kind per hour.
+  The notice says one sentence for each subject: a satellite, a word, a voice or a process.
+  The same subject again adds to the count. A notice expires 7 days after its last occurrence.
 - Telegram goes out only while Home Assistant is connected, because it follows the push.
 - Naming order for a notice from the VM about a satellite:
   1. the room the satellite sent;
@@ -392,7 +394,7 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 
   The integration copies the name of item 2 into
   `satellites.json`, and the VM reads it from the bot's copy of the file. This applies to the calibration notices, the
-  wake word brake notices, the learned-voice notices and `voice_gate_fail_open`.
+  wake word brake notices, the learned-voice notices, `profiles_changed` and `voice_gate_fail_open`.
 - Notices that the satellites send on their own do not pass through the VM. They have push only. They name the room, or
   "o satélite" when the satellite has no room.
 - `voice_learned`, `voice_merged` and `voice_pending` name the satellite with the same order (the room comes from the

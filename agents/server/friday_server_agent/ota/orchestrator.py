@@ -207,8 +207,8 @@ class Orchestrator:
                     except ValueError:
                         continue
                     # satellite results only: the server's own install event is about archive.tar, not this package
-                    if (isinstance(e, dict) and e.get("tag") == tag
-                            and (e.get("event") in RESULTS or e.get("event") == "install_requested")
+                    # a request is not a download: it holds nothing (spec 2026-11-18 §2, no bypass)
+                    if (isinstance(e, dict) and e.get("tag") == tag and e.get("event") in RESULTS
                             and str(e.get("device") or "").startswith("sat-")):
                         return True
         except OSError:
@@ -538,7 +538,8 @@ class Orchestrator:
         if self._manifest(sha) is None:
             return  # a release older than the OTA cannot make an image that updates itself
         out = self.image_build(tag)
-        if out.get("ok") or out.get("error") not in ("busy", "server_busy"):
+        # server_older is a wait too: nothing was built, and the server's agent gets there
+        if out.get("ok") or out.get("error") not in ("busy", "server_busy", "server_older"):
             with self.store.lock:
                 self.store.data["server_ota"]["image_auto"] = tag
                 self.store.save()
