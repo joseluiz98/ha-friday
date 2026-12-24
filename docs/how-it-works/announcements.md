@@ -120,7 +120,9 @@ The stream has the chime of the gateway. The installer of the gateway takes it f
 - After a request for tokens that matches no player, the next request waits 10 s. Otherwise the minimum is 2 s.
 - The token is never in a log.
 - The gateway keeps its identity and its pairings in a private folder of its state.
-- If one of these files is not readable, the gateway keeps it as `<name>.bad`. It starts without it and pairs again.
+- If one of these files is damaged, the gateway keeps it as `<name>.bad`. It starts without it and pairs again.
+- A new identity also removes all pairings, because a player refuses a pairing of another identity.
+- If the gateway has no permission to read a file, the announcement server stays off. No file changes.
 - If the player stops, the program starts it again. The wait grows from 1 s to 60 s. The program continues to work.
 - The release package of the satellite carries the player. An older release has none, and the satellite plays its own file.
 - If the announcement server does not start, the voice starts all the same. Announcements then use own files.
