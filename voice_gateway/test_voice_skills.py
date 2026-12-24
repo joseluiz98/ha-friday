@@ -361,15 +361,21 @@ class TestDeferredVolume(unittest.TestCase):
         self.assertEqual(self.d.reply_complete(), [self.A, self.B])
         self.assertEqual(self.d.reply_complete(), [])
 
-    def test_voice_before_add_does_not_count(self):
+    def test_voice_already_running_counts(self):
         d = vs.DeferredVolume()
-        d.voice_started()
+        d.voice_started()  # "on my way", and the reading follows without a stop
         d.add(self.A)
         self.assertEqual(d.reply_complete(), [])
-        self.assertEqual(d.voice_stopped(), [])  # era a fala que já estava em curso
+        self.assertEqual(d.voice_stopped(), [self.A])
+
+    def test_voice_that_ended_before_add_does_not_count(self):
+        d = vs.DeferredVolume()
         d.voice_started()
         d.voice_stopped()
-        self.assertEqual(d.reply_complete(), [self.A])
+        d.add(self.A)
+        self.assertEqual(d.reply_complete(), [])
+        d.voice_started()
+        self.assertEqual(d.voice_stopped(), [])
 
     def test_clear_empties(self):
         self.d.voice_started()

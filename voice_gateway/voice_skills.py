@@ -420,7 +420,7 @@ def run_results(planned, outcomes, name="", description=""):
 
 class DeferredVolume:
     """Passos de volume que esperam o fim da fala dela. Saem uma vez só, quando depois do último `add` ela começou a
-    falar, o modelo marcou a resposta como completa e a voz dela está parada (os dois últimos em qualquer ordem). Uma
+    falar (ou já falava nele), o modelo marcou a resposta como completa e a voz dela está parada (os dois últimos em qualquer ordem). Uma
     pausa numa resposta longa não tem a marca, e uma marca de antes de ela começar a falar não conta."""
 
     def __init__(self):
@@ -429,7 +429,7 @@ class DeferredVolume:
 
     def add(self, args):
         self._pending.append(dict(args))
-        self._started = self._complete = False
+        self._started, self._complete = self._speaking, False  # speech that already runs gets no second start
 
     def clear(self):
         self._pending, self._started, self._complete = [], False, False
