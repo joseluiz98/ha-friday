@@ -463,3 +463,24 @@ def test_package_refuses_a_release_without_any_sounds(tmp_path, monkeypatch):
     with pytest.raises(pv.ProvisioningError) as e:
         pk.build_satellite(archive, "v9.9.9", SHA, pv._vault(), str(tmp_path / "pkg"))
     assert e.value.code == "vault_error"
+
+
+def test_package_refuses_a_listed_player_whose_blob_is_missing(src):
+    """The manifest lists the player but the vault lacks its bytes: refused, nothing written (never a silent skip)."""
+    archive, _, tmp = src
+    _put_announce_player(tmp / "haos")
+    entry = json.loads((tmp / "release/vault/manifest.json").read_text())["files"]["satellite/announce-player/friday-announce-player"]
+    (tmp / "vault" / "sha256" / entry["sha256"]).unlink()
+    out = tmp / "pkg"
+    with pytest.raises(pv.ProvisioningError) as e:
+        pk.build_satellite(archive, "v9.9.9", SHA, pv._vault(), str(out))
+    assert e.value.code == "vault_error"
+    assert not list(out.glob("*.tar.gz")) if out.exists() else True
+
+
+def test_package_logs_an_absent_optional_set_once(src, caplog):
+    archive, _, tmp = src
+    with caplog.at_level("INFO", logger="friday_server_agent"):
+        pk.build_satellite(archive, "v9.9.9", SHA, pv._vault(), str(tmp / "pkg"))
+    msgs = [r.getMessage() for r in caplog.records if "optional vault set absent" in r.getMessage()]
+    assert len(msgs) == 1 and "satellite/announce-player/" in msgs[0]
