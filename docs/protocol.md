@@ -225,3 +225,78 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
     default; elsewhere `music` is always false).
 - **Model switch and log line.** The switch file on the VM and the gateway log line of each end are in
   [voice-turns-and-identity.md](how-it-works/voice-turns-and-identity.md#1-end-of-turn) (§1 and §6).
+
+## System OTA
+
+Operating system packages of the satellites (spec `docs/superpowers/specs/2026-12-23-system-ota-design.md`). It is
+apart from the software update (`/v1/ota/*`), which does not change. The routes are on both ports of the server agent;
+a satellite uses the HTTPS port and the pinned certificate of the OTA. Field names, limits and value checks are in
+`agents/common/friday_agent_core/system_ota.py`.
+
+The clock of a satellite is never read: every time on the wire is a number of seconds from now. A set number is
+`YYYY.MM.DD` or `YYYY.MM.DD.n`.
+
+### Satellite routes
+
+The bearer is the satellite's OTA token, and it must belong to the `sat_id` of the request (else `401`).
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /v1/system/status` | status (JSON) | offer (JSON) |
+| `PUT /v1/system/packages?sat_id=` | package list: gzip JSON, at most 4 MB (`413`) | `{"ok": true}` |
+| `GET /v1/system/file/{sha256}?sat_id=` | | the file; `404` when it is not part of the offer to this satellite |
+| `POST /v1/system/report` | report (JSON) | `{"ok": true}`; `"duplicate": true` for an id that already came |
+
+A bad body is `400`. `503` means "ask again later": the System OTA did not start, or it did not answer in 8 s. The
+satellite keeps a report until it gets `200`.
+
+**Status**, every 2 minutes:
+
+```json
+{"sat_id":"sat-0a1b2c","channel":"alpha","set":null,"packages_sha256":"<64 hex>","board":"xvf3800",
+ "model":"Raspberry Pi 3","health":"ok","installing":false,"booted_at_boot_id":"<id>","install_requested":true}
+```
+
+`health` is `ok`, `voice_off` or a text that names the fault. `install_requested` is there only after the owner pressed
+Install on the satellite's entity.
+
+**Offer:**
+
+```json
+{"action":"install","set":"2027.01.06.1","kind":"set",
+ "install":[{"name":"tool","version":"2.0","sha256":"<64 hex>","size":1234,"url":"/v1/system/file/<sha256>?sat_id=sat-0a1b2c"}],
+ "remove":[],"reboot":false,"manual":false,"not_before":0,"reason":"","latest":"2027.01.06.1",
+ "notes":[{"name":"tool","old":"1.0","new":"2.0","security":false}]}
+```
+
+`action` is `none`, `install` or `go_back`; `kind` is `set` or `bootstrap` (only the tool for the way back). `old` is
+empty for a package that the satellite does not have. `reason` says why the action is `none`: `send_packages` (send the
+list, then ask again), `installing`, `voice_off`, `up_to_date`, `changed` (ask again), `ota`, `plan_failed`, `blocked`,
+`daily_limit`, `refused`, `auto_off`, `unhealthy`. With a `go_back` it is `owner` or `fault`. With an `install` it is
+empty, or `reminder` when `not_before` waits for one.
+
+**Package list** (the gzip JSON): `status` and `extended_states` (the dpkg and apt files), `sources` (file name to
+text), `keyrings` (path to base64), `files` (names in the folders of our own files that no package owns).
+
+**Report:**
+
+```json
+{"id":"<unique>","sat_id":"sat-0a1b2c","set":"2027.01.06.1","part":"packages","result":"installed",
+ "stage":"health","error":""}
+```
+
+`result` is `installed`, `went_back`, `failed` or `refused` (nothing changed).
+
+### Page routes (Home Assistant)
+
+The bearer is the agent token.
+
+- `GET /v1/system/view`: `{"targets":[...],"sets":[...],"history":[...],"audit":{...},"notices":[...]}`
+  (`system_ota/view.py`). States are keys; the page has the texts.
+- `POST /v1/system/action` `{"action":"promote|stop|resume|go_back","set":"<number>","sat_id":"<for go_back>"}`:
+  `200` with `{"ok":true}`, or with `{"ok":false,"error":...}` for a refusal: `unknown_set`, `failed`, `stopped`,
+  `cannot_go_back`, `installing`. `400` only for a request that is not one of these: `unknown_action`, `bad_request`.
+
+The server agent also has the sensor `system_ota_status` (the worst state of all satellites: `error`, `held`,
+`no_alpha`, `waiting`, `in_proof`, `current`; `error` too when the System OTA itself fails). The button
+`Check for updates` also reads the package sources again.

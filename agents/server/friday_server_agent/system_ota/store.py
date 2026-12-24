@@ -35,6 +35,7 @@ class SystemStore:
         self.lock = threading.RLock()
         self._numbers: list[str] | None = None
         self._records: dict[str, dict] = {}   # a record never changes; do not change what record() gives
+        self.damaged = False   # the history was lost: the status sensor says so until the agent starts again
         self.data = self._load()
 
     def _load(self) -> dict:
@@ -53,6 +54,7 @@ class SystemStore:
             pass
         except (OSError, ValueError, AttributeError):   # keep the bad file for a person; start clean
             data = _empty()
+            self.damaged = True
             backup = f"{path}.corrupt-{int(self._clock())}"
             try:
                 os.replace(path, backup)

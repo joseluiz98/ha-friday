@@ -216,6 +216,8 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         """What the set changes on this satellite, or the reason why nobody can say now."""
         if self._busy(None):
             return "ota"
+        if self._work.locked():     # a look has apt for minutes: the satellite asks again, it does not wait
+            return "changed"
         try:
             snap = self._snapshot(sat_id)
             if kind == "bootstrap":
