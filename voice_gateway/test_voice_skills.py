@@ -414,6 +414,16 @@ class TestClosingCommand(unittest.TestCase):
                          {"acao": "volume", "percentual": 60, "unless_hand_changed_s": 12.5})
 
 
+class TestStepsThatDoNotRun(unittest.TestCase):
+    def test_a_step_that_does_not_run_does_not_bring_the_volume_forward(self):
+        skill = {"steps": [ha(), vol(numero=2), {"tool": "alternar_nao_perturbe", "args": {}}]}
+        self.assertEqual(whens(vs.run_plan(skill, MCP)), ["now", "after_reply", "now"])
+
+    def test_only_volume_runs_so_it_applies_at_once(self):
+        skill = {"steps": [vol(numero=2), {"tool": "alternar_nao_perturbe", "args": {}}]}
+        self.assertEqual(whens(vs.run_plan(skill, MCP)), ["now", "now"])
+
+
 class TestExecutePlan(unittest.TestCase):
     """A execução do run_skill: o que roda já, o que espera e um volume que a pessoa pede enquanto roda."""
 

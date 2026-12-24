@@ -349,7 +349,8 @@ def run_plan(skill, mcp_names, volume=None, volume_already_set=False, can_set_vo
     """Uma entrada por passo: se o bot age nele (`run`) e quando (`when`: "now", "after_reply" ou "skip"). `volume` é o
     pedido para esta execução: vai primeiro e substitui os de volume da habilidade; a receita guardada não muda."""
     steps = skill.get("steps", [])
-    others = [i for i, p in enumerate(steps) if p["tool"] != VOLUME_TOOL]
+    # only a step that runs here holds a volume: the others the model calls after this result
+    others = [i for i, p in enumerate(steps) if p["tool"] != VOLUME_TOOL and p["tool"] in mcp_names]
     last_other = others[-1] if others else None
     planned = []
     for i, p in enumerate(steps):
