@@ -237,3 +237,27 @@ def test_wwt_install_without_satellites_writes_no_path_unit(tmp_path):
     r = _run("tools/wakeword/wwt/install.sh", env)
     assert r.returncode == 0, r.stderr
     assert not (sd / "friday-wwt-featcache.path").exists() and (sd / "friday-wwt-featcache.timer").exists()
+
+
+def test_the_lock_hash_is_written_only_after_pip(tmp_path):
+    """agents/server/install.sh with a false pip; the false python3 stops it before it reaches /etc and systemd."""
+    agent, secrets, bin_dir = tmp_path / "agent", tmp_path / "secrets", tmp_path / "bin"
+    bin_dir.mkdir()
+    (agent / "venv" / "bin").mkdir(parents=True)
+    (agent / "friday_agent_core").mkdir()
+    mark = agent / "friday_agent_core" / "LOCK_SHA256"
+    pip = agent / "venv" / "bin" / "pip"
+    stubs = {bin_dir / "python3": '#!/bin/sh\n[ "$2" = "import ensurepip" ]\n',
+             agent / "venv" / "bin" / "python": "#!/bin/sh\necho token\n", pip: "#!/bin/sh\nexit 1\n"}
+    for path, text in stubs.items():
+        path.write_text(text)
+        path.chmod(0o755)
+    env = {"FRIDAY_AGENT_DIR": str(agent), "FRIDAY_SECRETS_DIR": str(secrets), "FRIDAY_VERSION_LINE": LINE,
+           "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    mark.write_text("of the set before\n")
+    assert _run("agents/server/install.sh", env).returncode != 0
+    assert not mark.exists()  # a failed pip leaves no claim about what the agent has
+    pip.write_text("#!/bin/sh\nexit 0\n")
+    _run("agents/server/install.sh", env)
+    lock = (ROOT / "agents" / "server" / "requirements.lock").read_bytes()
+    assert mark.read_text().strip() == hashlib.sha256(lock).hexdigest()

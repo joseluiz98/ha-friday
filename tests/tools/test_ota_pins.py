@@ -1,8 +1,8 @@
 """The ota pins that a requirements file repeats must equal the lock and the image's pip install line.
 
-Each row of OTA_PAIRS is (requirements file, lock file). A Dockerfile that still pins inline is compared to its file
-(DOCKERFILE_OF); a Dockerfile that reads the file with `-r` has nothing to compare. A Dependabot PR that moves one of the
-copies therefore fails until the others move too.
+Each row of OTA_PAIRS is (requirements file, lock file). Each pin that a Dockerfile still writes inline is compared to its file
+(DOCKERFILE_OF); what it reads with `-r` has nothing to compare. A Dependabot PR that moves one of the copies therefore
+fails until the others move too.
 """
 import re
 import sys
@@ -24,7 +24,7 @@ def _dockerfile_pip_pins(text):
     """(normalized name, extras, version) of each pin on a logical line that runs pip install."""
     out = []
     for _, line in ctp._logical_lines(text):
-        if "pip install" in line:
+        if "pip install" in line and not line.lstrip().startswith("#"):
             out.extend((ctp.norm(m[1]), m[2] or "", m[3]) for m in PIN_IN_LINE.finditer(line))
     return out
 
@@ -43,9 +43,6 @@ def ota_problems(root, requirements, lock, dockerfile=None):
     if dockerfile is None:
         return problems
     text = (root / dockerfile).read_text(encoding="utf-8")
-    joined = " ".join(line for _, line in ctp._logical_lines(text) if "pip install" in line)
-    if re.search(r"-r\s+\S*" + re.escape(Path(requirements).name), joined):
-        return problems  # the Dockerfile reads the file: the file is the only copy
     for name, extras, version in _dockerfile_pip_pins(text):
         if req_pins.get(name) != (extras, version):
             problems.append(f"{dockerfile}: {name}{extras}=={version} is not the line of {requirements} "
@@ -84,6 +81,18 @@ class OtaPinTests(unittest.TestCase):
     def test_an_image_that_reads_the_file_with_dash_r_passes(self):
         files = {"req.txt": "pipecat-ai[google,webrtc]==1.12.0\n", "lock.lock": "pipecat-ai==1.12.0\n",
                  "Dockerfile": "RUN /opt/pc/bin/pip install -c /x -r requirements-ota.txt\n"}
+        root = self.tree(files)
+        self.assertEqual(ota_problems(root, "req.txt", "lock.lock", "Dockerfile"), [])
+
+    def test_an_inline_pin_beside_dash_r_is_still_compared(self):
+        files = {"req.txt": "pipecat-ai==1.12.0\n", "lock.lock": "pipecat-ai==1.12.0\n",
+                 "Dockerfile": 'RUN /x/pip install -c /y -r requirements-ota.txt "pipecat-ai==1.11.0"\n'}
+        root = self.tree(files)
+        self.assertTrue(ota_problems(root, "req.txt", "lock.lock", "Dockerfile"))
+
+    def test_a_commented_pip_line_is_ignored(self):
+        files = {"req.txt": "pipecat-ai==1.12.0\n", "lock.lock": "pipecat-ai==1.12.0\n",
+                 "Dockerfile": '# pip install "pipecat-ai==1.11.0"\nRUN /x/pip install -r requirements-ota.txt\n'}
         root = self.tree(files)
         self.assertEqual(ota_problems(root, "req.txt", "lock.lock", "Dockerfile"), [])
 

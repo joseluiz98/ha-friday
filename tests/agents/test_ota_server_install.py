@@ -31,7 +31,8 @@ def _tar() -> bytes:
     with tarfile.open(fileobj=buf, mode="w") as t:
         for name, data in {"ota/components.sh": (ROOT / "ota" / "components.sh").read_bytes(),
                            "brain/skills/s1/SKILL.md": b"x", "server/systemd/friday-x.timer": b"x",
-                           "ota/self_update.sh": b"#!/bin/sh\n"}.items():
+                           "ota/self_update.sh": b"#!/bin/sh\n",
+                           "agents/server/requirements.lock": b"the lock of the release\n"}.items():
             info = tarfile.TarInfo(name)
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
@@ -103,9 +104,11 @@ class World:
         self.fail_install, self.label, self.image = set(fail_install), image_label, "friday:v0.1.0"
         self.cmds, self.now, self.self_running = [], 1_000_000.0, False
         self.logs, self.compose_hangs, self.fail_rollback = "pronto: abra\n", False, False
+        self.release_label, self.set_label, self.broken = "", "", set()  # broken: images that never become ready
         self.paths = {"root": str(tmp / "ota"), "activity": str(tmp / "activity.json"),
                       "image_dir": str(tmp / "image"), "workspace": str(tmp / "ws"),
-                      "status_url": "http://status"}
+                      "status_url": "http://status", "evidence": str(tmp / "evidence"),
+                      "lock:server-agent": str(tmp / "LOCK_SHA256")}
         for c in VERSIONED:
             p = tmp / "v" / c / "FRIDAY_VERSION"
             p.parent.mkdir(parents=True)
@@ -157,6 +160,10 @@ class World:
         if cmd[:2] == ["docker", "inspect"]:
             if cmd[2] == "friday":
                 return subprocess.CompletedProcess(cmd, 0, self.image + "\n", "")
+            if "friday.set" in cmd[-1]:
+                return subprocess.CompletedProcess(cmd, 0, self.set_label + "\n", "")
+            if "friday.release" in cmd[-1]:
+                return subprocess.CompletedProcess(cmd, 0, f"{self.release_label}|{self.label or ''}\n", "")
             return subprocess.CompletedProcess(cmd, 0, (self.label or "") + "\n", "")
         if cmd[:2] == ["docker", "logs"]:
             return subprocess.CompletedProcess(cmd, 0, self.logs, None)
@@ -174,7 +181,7 @@ class World:
         self.cmds.append(("http", method, url.rsplit("/", 1)[-1]))
         if method == "POST":
             return self.restart_code, None
-        return 200, {"ready": self.ready}
+        return 200, {"ready": self.ready and self.image not in self.broken}
 
     def installs(self):
         return [c[1:] for c in self.cmds if c[0] == "install"]
@@ -412,6 +419,259 @@ def test_nothing_starts_while_the_agent_replaces_itself(tmp_path):
     w = World(tmp_path)
     w.self_running = True
     assert w.inst.apply("v0.3.0", NEW, MANIFEST) == {"result": "deferred", "stage": "self_update"}
+
+
+# ---- the System OTA (spec 2026-12-23 §9): a new image of the same release, and the libraries of the agent
+
+SET = "v0.1.0-s3"
+
+
+def system_world(tmp_path, **kw):
+    w = World(tmp_path, **kw)
+    w.inst.sample_idle()
+    w.now += si.HEAVY_IDLE_S + 1
+    w.write_activity()
+    return w
+
+
+def ups(w):
+    return [c for c in w.cmds if c[:3] == ("docker", "compose", "up")]
+
+
+def rebooted(w, state):
+    """The agent comes back with `state` on disk (after a power cut, or a VM rollback)."""
+    Path(w.store.path).write_text(json.dumps(state))
+    w.store = w.inst.store = st.OtaStore(w.store.path, str(w.tmp / "e2.ndjson"), clock=lambda: w.now)
+
+
+def test_a_system_image_is_switched_after_the_snapshot(tmp_path):
+    w = system_world(tmp_path)
+    assert w.inst.switch_image(SET, "3") == {"result": "installed", "stage": "", "error": ""}
+    create = [c for c in w.snaps.calls if c[0] == "create"][0]
+    assert w.snaps.at_snapshot["server_ota"]["run"]["switched"] is False and create[2] == []
+    assert w.image == f"friday:{SET}" and "run" not in w.store.data["server_ota"]
+    assert ("docker", "rmi", "friday:v0.1.0") not in w.cmds and w.inst.system_result() is None
+    assert w.installs() == []  # the caller built the image
+
+
+def test_a_system_run_goes_back_to_the_previous_image_and_keeps_the_conversations(tmp_path):
+    w = system_world(tmp_path)
+    w.broken = {f"friday:{SET}"}
+    out = w.inst.switch_image(SET, "3")
+    assert (out["result"], out["stage"]) == ("rolled_back", "health")
+    assert w.image == "friday:v0.1.0" and "rollback" not in [c[0] for c in w.snaps.calls]
+    assert "run" not in w.store.data["server_ota"]
+
+
+def test_the_snapshot_is_used_when_the_image_does_not_come_back(tmp_path):
+    w = system_world(tmp_path)
+    w.broken = {f"friday:{SET}", "friday:v0.1.0"}
+    out = w.inst.switch_image(SET, "3")
+    assert [c for c in w.snaps.calls if c[0] == "rollback"][0][2] is True
+    assert len(ups(w)) == 2  # the previous image was tried first
+    assert (out["result"], out["stage"]) == ("failed", "rollback")  # here the VM did not stop
+    # in the house it stops inside the task: it boots with the disk of the snapshot and tells the reason
+    rebooted(w, w.snaps.at_snapshot)
+    assert w.inst.recover() is None
+    got = w.inst.system_result()
+    assert (got["result"], got["stage"], got["tag"], got["number"]) == ("rolled_back", "health", SET, "3")
+
+
+def test_an_ota_still_goes_back_with_the_snapshot_first(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile"], ready=False)
+    w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)
+    order = [c[0] for c in w.snaps.calls if c[0] == "rollback"] + [w.image]
+    assert order == ["rollback", "friday:v0.1.0"]
+    cmds = [c[:3] for c in w.cmds]
+    assert cmds.count(("docker", "compose", "up")) == 2 and w.inst.system_result() is None
+
+
+@pytest.mark.parametrize("how", ["no_client", "not_ready", "create_fails"])
+def test_no_snapshot_no_change(tmp_path, how):
+    w = system_world(tmp_path, snapshots=how != "no_client")
+    if how == "not_ready":
+        w.snaps.readiness_value = prx.Readiness(False, "missing_privileges", ("VM.Snapshot",))
+    if how == "create_fails":
+        def boom(name):
+            raise RuntimeError("500")
+        w.snaps.create = boom
+    out = w.inst.switch_image(SET, "3")
+    assert out["result"] == "blocked" and out["error"]
+    assert ups(w) == [] and w.image == "friday:v0.1.0" and "run" not in w.store.data["server_ota"]
+
+
+def test_a_system_switch_waits_for_a_safe_moment(tmp_path):
+    w = World(tmp_path)
+    assert w.inst.switch_image(SET, "3") == {"result": "deferred", "stage": "heavy_idle", "error": ""}
+    assert w.snaps.calls == []
+    assert w.inst.switch_image(SET, "3", manual=True)["result"] == "installed"
+    w.busy_flag = True
+    w.write_activity()
+    assert w.inst.switch_image("v0.1.0-s4", "4", manual=True)["stage"] == "busy"
+    w.busy_flag = False
+    w.write_activity()
+    w.self_running = True
+    assert w.inst.switch_image("v0.1.0-s4", "4", manual=True)["stage"] == "self_update"
+    w.self_running = False
+    w.store.data["server_ota"]["run"] = {"tag": "v0.3.0"}
+    assert w.inst.switch_image("v0.1.0-s4", "4", manual=True)["stage"] == "pending_run"
+
+
+def test_a_conversation_during_the_snapshot_defers_the_switch(tmp_path):
+    w = system_world(tmp_path)
+    create = w.snaps.create
+
+    def talk(name):
+        w.busy_flag = True
+        w.write_activity()
+        return create(name)
+
+    w.snaps.create = talk
+    assert w.inst.switch_image(SET, "3")["stage"] == "busy"
+    assert ups(w) == [] and "run" not in w.store.data["server_ota"]
+
+
+class PowerCut(BaseException):
+    """Not an Exception: nothing in the installer may catch it, as nothing survives a power cut."""
+
+
+@pytest.mark.parametrize("step", ["snapshot", "switch", "health", "rolling_back"])
+def test_a_power_cut_in_each_step_of_the_switch(tmp_path, step):
+    w = system_world(tmp_path)
+    if step == "rolling_back":
+        w.broken = {f"friday:{SET}"}
+
+    def cut(*a, **kw):
+        raise PowerCut
+
+    inst = w.inst
+    original = inst._compose_up
+    if step == "snapshot":
+        w.snaps.create = cut
+    elif step == "switch":
+        inst._compose_up = cut
+    elif step == "health":
+        inst.healthy = cut
+    else:
+        inst._compose_up = lambda tag, recreate=False: cut() if recreate else original(tag)
+    with pytest.raises(PowerCut):
+        inst.switch_image(SET, "3")
+    w.inst = si.ServerInstaller(w.store, Repo(()), w.snaps, lambda: "tok", run=w.run, http=w.http,
+                                log_tail=lambda: "", clock=lambda: w.now, sleep=w.sleep, paths=w.paths)
+    rebooted(w, json.loads(Path(w.store.path).read_text()))
+    w.snaps.__dict__.pop("create", None)
+    assert w.inst.recover() is None
+    got = w.inst.system_result()
+    assert got["result"] == "rolled_back" and got["stage"] == ("health" if step == "rolling_back" else "interrupted")
+    assert w.image == "friday:v0.1.0" and "run" not in w.store.data["server_ota"]
+    assert "rollback" not in [c[0] for c in w.snaps.calls]
+
+
+def test_recover_recreates_the_previous_container_so_that_its_health_is_new(tmp_path):
+    w = system_world(tmp_path)
+    w.store.data["server_ota"] = {"run": {"tag": SET, "kind": "system", "number": "3", "done": ["container"],
+                                          "component": "container", "stage": "switch", "switched": True,
+                                          "prev": {}, "prev_image": "friday:v0.1.0", "snapshot": None}}
+    w.inst.recover()
+    assert ups(w)[-1][-1] == "--force-recreate"  # after a power cut the old one may already run: no new "pronto:"
+
+
+def test_the_ota_never_hears_of_a_system_run(tmp_path):
+    w = system_world(tmp_path)
+    w.store.data["server_ota"] = {"run": {"tag": SET, "kind": "system", "number": "3", "done": ["container"],
+                                          "component": "container", "stage": "switch", "switched": True,
+                                          "prev": {}, "prev_image": "friday:v0.1.0", "snapshot": None}}
+    assert w.inst.recover() is None and w.inst.absorb_self_result() is None
+    assert w.store.data["server"] == {} and "attempts" not in w.store.data["server_ota"]
+    assert "integration_target" not in w.store.data["server_ota"]
+
+
+def test_the_outcome_survives_a_restart_and_is_given_once(tmp_path):
+    w = system_world(tmp_path)
+    w.store.data["server_ota"] = {"run": {"tag": SET, "kind": "system", "number": "3", "done": ["container"],
+                                          "component": "container", "stage": "switch", "switched": True,
+                                          "prev": {}, "prev_image": "friday:v0.1.0", "snapshot": None}}
+    w.inst.recover()
+    rebooted(w, json.loads(Path(w.store.path).read_text()))
+    assert w.inst.system_result()["result"] == "rolled_back"
+    rebooted(w, json.loads(Path(w.store.path).read_text()))
+    assert w.inst.system_result() is None
+
+
+def test_the_installed_release_comes_from_the_label(tmp_path):
+    w = World(tmp_path)
+    w.image, w.release_label, w.set_label = f"friday:{SET}", "v0.1.0", "3"
+    assert w.inst.installed_line("container") == f"v0.1.0 {OLD}"
+    assert w.inst.system_set() == "3"
+
+
+def test_an_old_image_without_labels_still_works(tmp_path):
+    w = World(tmp_path)
+    assert w.inst.installed_line("container") == f"v0.1.0 {OLD}"
+    assert w.inst.system_set() is None
+    w.label = ""
+    assert w.inst.installed_line("container") == ""
+
+
+def test_an_ota_after_a_system_image_plans_as_before(tmp_path):
+    w = World(tmp_path, changed=["voice_gateway/bot.py"])
+    w.image, w.release_label, w.set_label = f"friday:{SET}", "v0.1.0", "3"
+    assert w.inst.plan(NEW, MANIFEST) == ["voice-gateway"]
+    assert w.inst.plan(OLD, MANIFEST) == []
+
+
+# ---- the libraries of the agent
+
+LOCK = "aiohttp==9.9.9\n"
+
+
+def test_renew_agent_uses_the_same_release_with_another_lock(tmp_path):
+    w = World(tmp_path)
+    assert w.inst.renew_agent(LOCK, "3") == {"result": "handed_off"}
+    run = [c for c in w.cmds if c[0] == "systemd-run"][0]
+    new_dir, old_dir = Path(w.paths["root"], "self", "new"), Path(w.paths["root"], "self", "old")
+    line = f"v0.1.0 {OLD}"
+    assert run[6:12] == (str(new_dir), line, str(old_dir), line, str(Path(w.paths["root"], "self.json")),
+                         str(HEALTH_TIMEOUT_S))
+    assert (new_dir / "agents/server/requirements.lock").read_text() == LOCK
+    assert (old_dir / "agents/server/requirements.lock").read_text() == "the lock of the release\n"
+    assert w.store.data["server_ota"]["run"]["kind"] == "system"
+    w.self_running = True
+    assert w.inst.recover() is None
+    assert w.inst.renew_agent(LOCK, "3")["result"] == "deferred"
+
+
+@pytest.mark.parametrize("result", ["installed", "rolled_back"])
+def test_the_ota_never_hears_of_an_agent_renewal(tmp_path, result):
+    w = World(tmp_path)
+    w.inst.renew_agent(LOCK, "3")
+    Path(w.paths["root"], "self.json").write_text(json.dumps({"tag": "v0.1.0", "result": result, "stage": ""}))
+    assert w.inst.recover() is None and w.inst.absorb_self_result() is None
+    assert w.store.data["server"] == {} and "integration_target" not in w.store.data["server_ota"]
+    got = w.inst.system_result()
+    assert (got["result"], got["component"], got["number"]) == (result, "server-agent", "3")
+    assert "run" not in w.store.data["server_ota"] and not Path(w.paths["root"], "self.json").exists()
+
+
+def test_a_silent_agent_renewal_is_a_failure_for_the_system_ota_only(tmp_path):
+    w = World(tmp_path)
+    w.inst.renew_agent(LOCK, "3")
+    assert w.inst.recover() is None  # unit gone, no result file
+    assert (w.inst.system_result() or {})["result"] == "failed" and w.installs() == []
+
+
+def test_renew_agent_that_cannot_start_changes_nothing(tmp_path):
+    w = World(tmp_path)
+    Path(w.paths["version:server-agent"]).write_text("unknown\n")
+    assert w.inst.renew_agent(LOCK, "3")["result"] == "failed"
+    assert "run" not in w.store.data["server_ota"] and w.inst.system_result() is None
+
+
+def test_the_agent_lock_is_what_the_install_wrote(tmp_path):
+    w = World(tmp_path)
+    assert w.inst.agent_lock() == ""
+    Path(w.paths["lock:server-agent"]).write_text("abc\n")
+    assert w.inst.agent_lock() == "abc"
 
 
 # ---- the orchestrator drives the installer toward the server channel's target
