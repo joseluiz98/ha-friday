@@ -1,6 +1,6 @@
 """friday-satelite: liga Jabra, palavra, maestro e conexão (spec 2026-10-05). Serviço systemd na Pi.
 Registro: uma linha JSON por abertura no journald (sem áudio, nunca)."""
-import asyncio, collections, datetime, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request, wave
+import asyncio, collections, datetime, glob, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request, wave
 import aiohttp
 import numpy as np
 from openwakeword.model import Model
@@ -76,6 +76,7 @@ TIMER_GENERICO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sons"
 ANUNCIOS = os.environ.get("FRIDAY_ANNOUNCE_DIR", "/home/jose/anuncios")  # spec 2026-11-20: <id>.wav, apagado depois
 MODELO_VERIFICADOR = "/home/jose/modelos/friday_verificador.pkl"  # spec 2026-10-15 D13
 # D16: sem os WAVs das falas da aprendizagem, a Pi usa os sons de sempre
+ESPERAS_AVISO_INTERROMPIDO = (10, 30, 60, 120, 300, 600)  # s antes de cada tentativa de avisar o que se perdeu
 SONS_RESERVA = {"intro": "inicio", "mudar_lugar": "inicio", "fala_livre": "inicio", "fim": "fim", "cancelada": "erro"}
 
 
@@ -1140,6 +1141,30 @@ class Satelite:
         except Exception as e:
             resultado = type(e).__name__
         print(json.dumps({"aviso_bot": corpo.get("tipo"), "resultado": resultado}), flush=True)
+        return resultado
+
+    def _limpar_aprendizagem_interrompida(self):
+        """Na partida: gravação ou treino que um reinício cortou. Devolve o nome de quem precisa ficar sabendo."""
+        nomes = self.vozes.limpar_novos()  # Review Focus 4
+        for orfao in glob.glob(os.path.join(pw.MODELOS, ".verificador-*.pkl")):  # do treino que não terminou
+            try:
+                os.remove(orfao)
+            except OSError:
+                pass
+        if nomes:
+            print(json.dumps({"aprendizagem": "pastas_novas_apagadas", "n": len(nomes)}), flush=True)
+        return nomes
+
+    async def _avisar_interrompidas(self, nomes, esperas=ESPERAS_AVISO_INTERROMPIDO):
+        """Logo depois da partida a rede ou o outro lado podem não estar de pé: tenta de novo, menos quando recusam."""
+        for nome in nomes:
+            corpo = {"tipo": "cadastro_voz", "nome": nome, "aprovado": False, "numeros": {},
+                     "motivo": "reiniciei antes de terminar de aprender; é só pedir de novo"}
+            for espera in esperas:
+                await asyncio.sleep(espera)
+                resultado = await self._avisar_bot(corpo)
+                if isinstance(resultado, int) and resultado < 500:
+                    break
 
     async def _post_musica(self, query):
         """POST /satellite_media na VM (mesmo padrão do /satellite_alert): resposta {"ok": bool, "title"?}."""
@@ -1254,6 +1279,7 @@ class Satelite:
             dur = {k: self._duracao_wav(self._som_aprendizagem(k)) for k in falas}
             self._cad = {"nome": a["nome"], "id": a["id"], "pasta": pasta, "gravador": cadastro.Gravador(pasta),
                          "palavras": palavras_, "roteiro": cadastro.Roteiro(dur, time.monotonic(), palavras_)}
+            self.vozes.anotar_nome(pasta, a["nome"])
             print(json.dumps({"aprendizagem": "inicio", "id": a["id"]}), flush=True)
             self.emissor.emitir("conversa", {"estado": "aberta"})  # 05/11: para o HA, a gravação continua a conversa
         elif arg in ("cancelar", "interromper"):
@@ -2716,9 +2742,7 @@ async def principal():
     except cfgmod.ConfiguracaoIncompleta as e:
         print(json.dumps({"erro_fatal": str(e)}, ensure_ascii=False), flush=True)
         raise SystemExit(2)
-    n = s.vozes.limpar_novos()  # Review Focus 4: gravação ou treino interrompidos por um reinício
-    if n:
-        print(json.dumps({"aprendizagem": "pastas_novas_apagadas", "n": n}), flush=True)
+    interrompidas = s._limpar_aprendizagem_interrompida()
     s.arranque_do_anel()
     s.volume.iniciar()  # M5: aplica o volume gravado (o último real, da voz ou do botão)
     s.evento("nao_perturbe_inicial", s.cfg["nao_perturbe"])  # arranque: aplica o estado, sem som de confirmação
@@ -2753,6 +2777,8 @@ async def principal():
                              anuncio_tem_fn=s.maestro.tem_anuncio, timer_voz_dir=TIMER_VOZ,
                              timer_ativo_fn=s.timer_ativo)
     print(json.dumps({"iniciado": s.sid}), flush=True)
+    # só agora: o aviso também é falado aqui, e para isso a porta local precisa estar de pé
+    aviso_interrompidas = asyncio.ensure_future(s._avisar_interrompidas(interrompidas))  # noqa: F841 - guarda a tarefa
     s.carregar_timers()
     s._limpar_timer_voz()
     while not morreu.is_set() and not parar.is_set():

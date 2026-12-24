@@ -285,6 +285,44 @@ class TestResultadoDizQuemFalta(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((item["sem"], item["primeira"]), (["Ana"], False))
 
 
+class TestAprendizagemInterrompida(unittest.IsolatedAsyncioTestCase):
+    """Desk-check B9: a restart in the middle of a voice learning deletes the recording and tells the person."""
+
+    async def test_deletes_the_leftovers_and_returns_the_names(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        vozes = fs.cadastro.Vozes(os.path.join(t.name, "vozes"))
+        pasta = vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 1))
+        os.makedirs(pasta)
+        orfao, bom = os.path.join(t.name, ".verificador-friday-x.pkl"), os.path.join(t.name, "friday_verificador.pkl")
+        for c in (orfao, bom):
+            open(c, "w").close()
+        with mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
+            nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
+        self.assertEqual(nomes, ["Bia"])
+        self.assertFalse(os.path.exists(pasta) or os.path.exists(orfao))
+        self.assertTrue(os.path.exists(bom))
+
+    async def _avisar(self, respostas, esperas=(0, 0, 0, 0)):
+        corpos = []
+
+        async def avisar_bot(corpo):
+            corpos.append(corpo)
+            return respostas.pop(0)
+
+        await fs.Satelite._avisar_interrompidas(types.SimpleNamespace(_avisar_bot=avisar_bot), ["Bia"], esperas)
+        return corpos
+
+    async def test_tries_again_until_the_server_takes_it(self):
+        corpos = await self._avisar(["ClientConnectorError", 503, 200, 200])
+        self.assertEqual(len(corpos), 3)
+        self.assertEqual((corpos[0]["tipo"], corpos[0]["nome"], corpos[0]["aprovado"]), ("cadastro_voz", "Bia", False))
+        self.assertEqual(corpos[0]["motivo"], "reiniciei antes de terminar de aprender; é só pedir de novo")
+
+    async def test_stops_at_a_refusal_and_after_the_last_wait(self):
+        self.assertEqual(len(await self._avisar([401, 200])), 1)
+        self.assertEqual(len(await self._avisar(["TimeoutError"] * 4)), 4)
+
+
 class TestTreinoUsaAPaciencia(unittest.TestCase):
     """Desk-check B5: the test of a word uses the patience that the detector of the house uses."""
 

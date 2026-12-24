@@ -299,12 +299,27 @@ class Vozes:
             shutil.rmtree(destino)
         os.rename(pasta_nova, destino)
 
+    def anotar_nome(self, pasta_nova, nome):
+        """Quem está gravando: se um reinício interromper, o aviso diz o nome (a pessoa nova ainda não tem ficha)."""
+        with open(os.path.join(pasta_nova, "nome.txt"), "w") as f:
+            f.write(nome)
+
     def limpar_novos(self):
-        """Na partida (D: Pi reiniciada no meio): apaga as gravações que nunca passaram pelo portão."""
-        n = 0
+        """Na partida (D: Pi reiniciada no meio): apaga as gravações que nunca passaram pelo portão e devolve o nome de
+        quem as fez, um por pessoa."""
+        nomes = []
         for d in self._pessoas():
-            for x in os.listdir(os.path.join(self.raiz, d)):
-                if x.startswith("novo_"):
-                    shutil.rmtree(os.path.join(self.raiz, d, x), ignore_errors=True)
-                    n += 1
-        return n
+            base = os.path.join(self.raiz, d)
+            novas = sorted(x for x in os.listdir(base) if x.startswith("novo_"))
+            if not novas:
+                continue
+            nome = (self._ficha(d) or {}).get("nome")
+            try:
+                with open(os.path.join(base, novas[-1], "nome.txt")) as f:
+                    nome = f.read().strip() or nome
+            except OSError:
+                pass
+            nomes.append(nome or d.replace("_", " ").title()[:20])
+            for x in novas:
+                shutil.rmtree(os.path.join(base, x), ignore_errors=True)
+        return nomes

@@ -108,10 +108,27 @@ class TestVozes(unittest.TestCase):
             p2 = v.pasta_nova("bia", agora); os.makedirs(p2)
             v.descartar(p2)
             self.assertFalse(os.path.exists(p2))
-            p3 = v.pasta_nova("jose", agora); os.makedirs(p3)
-            self.assertEqual(v.limpar_novos(), 1)
+            p3 = v.pasta_nova("caio", agora); os.makedirs(p3)
+            self.assertEqual(v.limpar_novos(), ["Caio"])  # sem ficha nem nome anotado: o id
             self.assertFalse(os.path.exists(p3))
             self.assertIsNone(v.aceitas_de("ninguem"))
+
+    def test_limpar_novos_diz_o_nome_de_quem_perdeu_a_gravacao(self):
+        with tempfile.TemporaryDirectory() as d:
+            v, agora = ca.Vozes(d), datetime.datetime(2026, 10, 15, 18, 0)
+            p = v.pasta_nova("ines", agora); os.makedirs(p)
+            v.anotar_nome(p, "Inês")
+            v.aprovar("bia", "Bia", self._pasta(v, "bia", agora), {"aceitas": 9}, agora)
+            self._pasta(v, "bia", agora + datetime.timedelta(days=1))
+            self._pasta(v, "bia", agora + datetime.timedelta(days=2))
+            self.assertEqual(v.limpar_novos(), ["Bia", "Inês"])
+            self.assertEqual(v.limpar_novos(), [])
+
+    @staticmethod
+    def _pasta(v, ident, agora):
+        p = v.pasta_nova(ident, agora)
+        os.makedirs(p)
+        return p
 
     def test_aprovar_de_novo_substitui_o_anterior(self):
         with tempfile.TemporaryDirectory() as d:
@@ -131,7 +148,7 @@ class TestVozes(unittest.TestCase):
                 open(os.path.join(p, n), "w").close()
                 v.guardar_reprovado("jose", p)
             self.assertEqual(os.listdir(os.path.join(d, "jose", "reprovado")), ["b.wav"])
-            self.assertEqual(v.limpar_novos(), 0)
+            self.assertEqual(v.limpar_novos(), [])
             self.assertEqual(v.listar(), [])
 
     def test_pastas_com_sublinhado_nao_sao_pessoas(self):
