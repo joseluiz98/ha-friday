@@ -32,7 +32,10 @@ FIRST_COMMIT_TIMEOUT_S = 5.0
 CLOSE_TIMEOUT_S = 2.0
 STOP_TIMEOUT_S = 5.0  # `done` ends after the group stops, and the next announcement waits for `done`
 FETCH_INTERVAL_S = 2.0  # any device in the network can connect, and a fetch asks every satellite
+FETCH_MISS_INTERVAL_S = 10.0  # after a fetch with no match: an unknown device must not keep the satellites busy
 FETCH_TIMEOUT_S = 15.0
+RETRY_FIRST_S = 15.0  # a player that stays connected raises no event, so its pairing is tried again on a timer
+RETRY_MAX_S = 600.0
 
 log = logging.getLogger("announce_stream")
 
@@ -58,26 +61,63 @@ def _duration_us(pcm: bytes) -> int:
     return len(pcm) // FRAME_BYTES * 1_000_000 // FORMAT.sample_rate
 
 
+async def _gone_within(gone: asyncio.Event, seconds: float) -> bool:
+    try:
+        async with asyncio.timeout(seconds):
+            await gone.wait()
+    except TimeoutError:
+        return False
+    return True
+
+
 def _write_private(path: str, data: bytes) -> None:
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")  # mkstemp creates it 0600
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
 
 
+def _set_aside(path: str, error: Exception) -> None:
+    os.replace(path, path + ".bad")
+    os.chmod(path + ".bad", 0o600)
+    # the type only: the file holds secrets
+    log.warning("%s is not readable (%s), kept as .bad; the server starts without it",
+                os.path.basename(path), type(error).__name__)
+
+
+async def _open_pairings(path: str) -> FileServerPairingStore:
+    try:
+        return await FileServerPairingStore.open(path)
+    except OSError:
+        raise
+    except Exception as error:  # the library raises several types for a damaged file
+        _set_aside(path, error)
+        return await FileServerPairingStore.open(path)
+
+
 def _load_state(state_dir: str) -> tuple[Identity, dict[str, str]]:
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
     os.chmod(state_dir, 0o700)
     key_path = os.path.join(state_dir, "identity.key")
+    identity = None
     try:
         with open(key_path, "rb") as f:
             identity = Identity.from_private_bytes(f.read())
     except FileNotFoundError:
+        pass
+    except ValueError as error:
+        _set_aside(key_path, error)
+    if identity is None:
         identity = Identity.generate()
+        # a pairing is bound to the identity: a player refuses the handshake of a new one that offers an old pairing
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(state_dir, "pairings.json"))
         _write_private(key_path, identity.private_bytes)
     players = {}
     try:
@@ -103,6 +143,9 @@ class AnnounceStream:
         self._fetch_lock = asyncio.Lock()
         self._next_fetch: asyncio.Task | None = None  # the fetch that has not asked the satellites yet
         self._fetched_at = float("-inf")
+        self._fetch_missed = False  # the last fetch had no token for a player that waited for it
+        # client id -> (the task that tries its pairing again, set when the client leaves)
+        self._retries: dict[str, tuple[asyncio.Task, asyncio.Event]] = {}
         self._map_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
         self._remove_listener = None
@@ -111,7 +154,7 @@ class AnnounceStream:
         self._done: asyncio.Task | None = None
 
     async def start(self) -> None:
-        """Raises StreamError, with nothing left running, when the state is corrupt or the port cannot be used."""
+        """Raises StreamError, with nothing left running, when the state or the port cannot be used."""
         try:
             await self._start()
         except Exception as error:
@@ -119,7 +162,7 @@ class AnnounceStream:
 
     async def _start(self) -> None:
         identity, self._players = await asyncio.to_thread(_load_state, self._state_dir)
-        self._store = await FileServerPairingStore.open(os.path.join(self._state_dir, "pairings.json"))
+        self._store = await _open_pairings(os.path.join(self._state_dir, "pairings.json"))
         server = SendspinServer(asyncio.get_running_loop(), identity, SERVER_NAME, pairing_store=self._store)
         self._remove_listener = server.add_event_listener(self._on_event)
         self._server = server  # set first: a player can connect before start_server returns
@@ -143,6 +186,10 @@ class AnnounceStream:
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        retries = [task for task, _ in self._retries.values()]  # after the pairings, which can start one
+        for task in retries:
+            task.cancel()
+        await asyncio.gather(*retries, return_exceptions=True)
         await server.close()
 
     def connected(self) -> set[str]:
@@ -162,6 +209,8 @@ class AnnounceStream:
 
     def _on_event(self, server: SendspinServer, event) -> None:
         if isinstance(event, ClientDisconnectedEvent):
+            if retry := self._retries.pop(event.client_id, None):
+                retry[1].set()
             # The library keeps a player whose link died in its group and replays the stream to it on return.
             if client := server.get_client(event.client_id):
                 self._spawn(client.ungroup())
@@ -187,32 +236,62 @@ class AnnounceStream:
             # The type only: the message of a pairing error could carry the token.
             log.error("announcement player task failed: %s", type(error).__name__)
 
-    async def _pair(self, client_id: str, forget: bool = False) -> None:
+    async def _pair(self, client_id: str, forget: bool = False, retry: bool = False) -> bool:
         lock = self._pairing_locks.setdefault(client_id, asyncio.Lock())
         async with lock:
             if forget:
                 await self._store.remove_record(client_id)
             if client_id in self._players and await self._store.record_by_client_id(client_id) is not None:
-                return
+                return True
             try:
-                await self._pair_unknown(client_id)
+                miss = await self._pair_unknown(client_id)
             except Exception as error:
-                log.warning("pairing an announcement player failed (%s), tried again when it reconnects",
-                            type(error).__name__)
+                miss = f"the attempt failed ({type(error).__name__})"
+            if miss is None:
+                return True
+            later = retry or client_id in self._retries
+            log.log(logging.DEBUG if later else logging.WARNING,
+                    "announcement player not paired: %s; tried again while it stays connected", miss)
+            if not later:
+                self._start_retry(client_id)
+            return False
 
-    async def _pair_unknown(self, client_id: str) -> None:
+    def _start_retry(self, client_id: str) -> None:
+        gone = asyncio.Event()
+        task = asyncio.create_task(self._retry(client_id, gone))
+        self._retries[client_id] = task, gone
+        task.add_done_callback(lambda ended: self._retry_ended(client_id, ended))
+
+    def _retry_ended(self, client_id: str, task: asyncio.Task) -> None:
+        if (entry := self._retries.get(client_id)) and entry[0] is task:
+            del self._retries[client_id]
+        self._task_ended(task)
+
+    async def _retry(self, client_id: str, gone: asyncio.Event) -> None:
+        wait = RETRY_FIRST_S
+        while not await _gone_within(gone, wait):
+            client = self._server.get_client(client_id) if self._server else None
+            if client is None or not client.is_connected or await self._pair(client_id, retry=True):
+                return
+            wait = min(wait * 2, RETRY_MAX_S)
+
+    async def _pair_unknown(self, client_id: str) -> str | None:
+        """None when paired, or why not. The reason never holds a token or a player id."""
         tokens = await self._tokens()
+        malformed = []
         for sid, text in tokens.items():
             try:
                 token = decode_psk_token(text)
             except ValueError:
-                log.warning("satellite %s handed out a malformed pairing token", sid)
+                malformed.append(sid)
                 continue
             if token.client_id == client_id:
                 break
         else:
-            log.info("unknown announcement player, not among %d satellite(s)", len(tokens))
-            return
+            self._fetch_missed = True
+            if malformed:
+                return f"malformed pairing token from {', '.join(malformed)}"
+            return f"unknown player, not among {len(tokens)} satellite(s)"
         async with asyncio.timeout(CONNECT_TIMEOUT_S):
             while not ((client := self._server.get_client(client_id)) and client.is_connected):
                 await asyncio.sleep(0.05)
@@ -235,8 +314,11 @@ class AnnounceStream:
     async def _fetch(self) -> dict[str, str]:
         async with self._fetch_lock:
             loop = asyncio.get_running_loop()
-            await asyncio.sleep(max(0, self._fetched_at + FETCH_INTERVAL_S - loop.time()))
-            self._next_fetch = None
+            # read again after each wait: a miss can be known only after the wait began
+            while (wait := self._fetched_at - loop.time() + (
+                    max(FETCH_INTERVAL_S, FETCH_MISS_INTERVAL_S) if self._fetch_missed else FETCH_INTERVAL_S)) > 0:
+                await asyncio.sleep(wait)
+            self._next_fetch, self._fetch_missed = None, False
             self._fetched_at = loop.time()
             async with asyncio.timeout(FETCH_TIMEOUT_S):
                 return await self._fetch_player()

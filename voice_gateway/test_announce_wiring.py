@@ -204,7 +204,7 @@ class TestFetchPlayers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({(u, h["Authorization"]) for u, h, _ in calls},
                          {(url("192.0.2.15"), "Bearer " + "a" * 43), (url("192.0.2.16"), "Bearer " + "b" * 43),
                           (url("192.0.2.9"), "Bearer " + "b" * 43), (url("192.0.2.17"), "Bearer " + "c" * 43)})
-        self.assertEqual({tuple(sorted(t.items())) for _, _, t in calls}, {(("sock_connect", 1.5), ("total", 3.0))})
+        self.assertEqual({tuple(sorted(t.items())) for _, _, t in calls}, {(("sock_connect", 1.5), ("total", 6.0))})
 
     async def test_all_satellites_are_asked_at_the_same_time(self):
         waiting, everybody = [], asyncio.Event()

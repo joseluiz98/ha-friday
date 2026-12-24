@@ -607,7 +607,7 @@ async def fetch_announce_players() -> dict:
                 if not ip or ip in tried:
                     continue
                 tried.append(ip)
-                timeout = aiohttp.ClientTimeout(sock_connect=1.5, total=3.0)
+                timeout = aiohttp.ClientTimeout(sock_connect=1.5, total=6.0)  # the satellite gives its token 5 s
                 async with aiohttp.ClientSession(timeout=timeout) as session:
                     async with session.get(f"http://{ip}:8700/announce_player",
                                            headers={"Authorization": f"Bearer {sat['senha']}"}) as resp:

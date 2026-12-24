@@ -34,6 +34,7 @@ class Deps:
         self.dormidas = []
         self.stream = None
         self.chime = CHIME
+        self.pausa_entre_s = 0  # the real 1 s has its own test
         self.syncs = []  # (ip, sync) of each request
         self.gates = {}  # ip -> asyncio.Event the satellite waits for before it answers
 
@@ -805,6 +806,11 @@ class TestOrder(SyncBase):
         self.assertEqual(an.FOLGA_FIM_S, 5.0)
         self.deps.chime = bytes(int(0.4 * an.BYTES_POR_SEGUNDO))
         self.deps.folga_fim_s = 0.05
+
+        async def long_speech(ajustes, texto):
+            return bytes(int(0.4 * 48000)), {}  # 0.4 s, 24 kHz mono
+
+        self.deps.tts = long_speech
         starts, play = [], self.stream.play
 
         async def timed(sids, pcm):
@@ -820,9 +826,37 @@ class TestOrder(SyncBase):
                 done.set_result(None)
             await an.aguardar_pendentes()
         length = starts[0][1]
-        self.assertGreater(length, 0.4)
+        self.assertAlmostEqual(length, 0.8, places=2)
         self.assertGreaterEqual(starts[1][0] - starts[0][0], length + 0.05 - 0.01)
         self.assertLess(starts[1][0] - starts[0][0], length + 0.5)
+
+    async def test_the_next_announcement_leaves_a_pause_after_the_end(self):
+        self.assertEqual(an.PAUSA_ENTRE_S, 1.0)
+        self.deps.pausa_entre_s = 0.2
+        await self.request("one")
+        await self.request("two")
+        await until(lambda: self.stream.dones)
+        self.stream.hold = False
+        ended = time.monotonic()
+        self.stream.dones[0].set_result(None)
+        await asyncio.sleep(0.05)
+        third = await asyncio.wait_for(self.request("three"), 0.1)
+        self.assertEqual(third["satelites"], {A: "na_fila", B: "na_fila"})
+        await until(lambda: len(self.deps.enviados) > 2)
+        self.assertGreaterEqual(time.monotonic() - ended, 0.19)
+        await an.aguardar_pendentes()
+
+    async def test_no_pause_when_nothing_played(self):
+        self.deps.pausa_entre_s = 30
+        self.stream.error = RuntimeError("x")
+        with self.assertLogs(level="WARNING"):
+            await self.request("one")
+            await until(lambda: not an._ordem.locked(), limit=0.5)
+        self.stream.error = None
+        self.answers(IP_A, "na_fila")
+        self.answers(IP_B, "na_fila")
+        await self.request("two")  # nobody ready
+        await until(lambda: not an._ordem.locked(), limit=0.5)
 
     async def test_two_waiting_announcements_keep_their_order(self):
         ids = [(await self.request("one"))["id"], (await self.request("two"))["id"],

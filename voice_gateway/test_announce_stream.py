@@ -145,6 +145,7 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
         self.state = os.path.join(folder.name, "state")
         self.tokens, self.fetches, self.fetch_error = {}, 0, None
         self.port = free_port()
+        self.patch("FETCH_MISS_INTERVAL_S", 0)  # the wait after a fetch with no match has its own test
         self.players, self.links = [], []
         self.stream = None
         await self.restart()
@@ -162,6 +163,16 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
         if self.fetch_error:
             raise self.fetch_error
         return dict(self.tokens)
+
+    def patch(self, name, value):
+        patcher = mock.patch.object(announce_stream, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def quick_retries(self, first=0.05, longest=0.2):
+        self.patch("FETCH_INTERVAL_S", 0)
+        self.patch("RETRY_FIRST_S", first)
+        self.patch("RETRY_MAX_S", longest)
 
     async def restart(self):
         if self.stream:
@@ -260,26 +271,132 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
         await until(lambda: self.stream.connected() == {A})
         self.assertEqual(self.state_json("players.json"), {a.id: A})
 
-    async def test_start_with_a_corrupt_state_raises_stream_error_and_starts_nothing(self):
-        await self.join(A)
-        await self.stream.close()
+    async def test_an_unreadable_state_file_is_set_aside_and_the_server_starts_clean(self):
+        self.quick_retries()
+        [a] = await self.join(A)
+        await a.client.disconnect()
         for name, content in (("identity.key", b"short"), ("pairings.json", b"{not json"),
                               ("pairings.json", b"[]"), ("pairings.json", b'{"records": {"x": {}}}')):
+            await self.stream.close()
             path = os.path.join(self.state, name)
-            with open(path, "rb") as f:
-                good = f.read()
             with open(path, "wb") as f:
                 f.write(content)
-            broken = AnnounceStream(self.state, "127.0.0.1", self.port, self.fetch)
-            with self.assertRaises(StreamError, msg=name):
-                await broken.start()
-            self.assertEqual(broken.connected(), set())
-            await broken.close()
-            with socket.socket() as sock:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                sock.bind(("127.0.0.1", self.port))  # nobody listens
-            with open(path, "wb") as f:
-                f.write(good)
+            with self.assertLogs("announce_stream", logging.WARNING) as logs:
+                await self.restart()
+            self.assertEqual(len([line for line in logs.output if name in line]), 1, logs.output)
+            with open(path + ".bad", "rb") as f:
+                self.assertEqual(f.read(), content)  # one file, replaced each time
+            self.assertEqual(stat.S_IMODE(os.stat(path + ".bad").st_mode), 0o600)
+            await a.connect(self.port)
+            await until(lambda: self.stream.connected() == {A})
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            await a.client.disconnect()
+
+    async def test_a_state_file_reaches_the_disk_before_it_takes_the_name(self):
+        calls, fsync, replace = [], os.fsync, os.replace
+
+        def record_fsync(fd):
+            calls.append("fsync")
+            fsync(fd)
+
+        def record_replace(source, target):
+            calls.append("replace")
+            replace(source, target)
+
+        with mock.patch.object(os, "fsync", record_fsync), mock.patch.object(os, "replace", record_replace):
+            announce_stream._write_private(os.path.join(self.state, "x"), b"1")
+        self.assertEqual(calls, ["fsync", "replace"])
+
+    # a first pairing that fails is tried again
+
+    async def test_an_empty_first_fetch_is_tried_again_with_no_reconnect(self):
+        self.quick_retries()
+        a = self.player()
+        self.tokens.clear()
+        with self.assertLogs("announce_stream", logging.DEBUG) as logs:
+            await a.connect(self.port)
+            await until(lambda: self.fetches >= 3)
+            self.tokens[A] = a.token
+            await until(lambda: self.stream.connected() == {A})
+            await until(lambda: not self.stream._retries)
+        warnings = [r for r in logs.records if r.levelno >= logging.WARNING]
+        self.assertEqual(len(warnings), 1, logs.output)
+        for secret in (a.token, a.psk.hex(), a.id):
+            self.assertNotIn(secret, "\n".join(logs.output))
+
+    async def test_every_kind_of_failed_first_pairing_is_tried_again(self):
+        self.quick_retries()
+
+        async def hang():
+            self.fetches += 1
+            await asyncio.Event().wait()
+
+        self.patch("FETCH_TIMEOUT_S", 0.1)
+        for kind in ("error", "timeout", "malformed"):
+            a = self.player()
+            sid = f"sat-{kind}"
+            if kind == "error":
+                self.fetch_error = OSError("no answer")
+            elif kind == "timeout":
+                self.stream._fetch_player = hang
+            else:
+                self.tokens[sid] = "SP:malformed"
+            before = self.fetches
+            await a.connect(self.port)
+            await until(lambda: self.fetches > before)
+            await asyncio.sleep(0.15)
+            self.fetch_error, self.stream._fetch_player = None, self.fetch
+            self.tokens[sid] = a.token
+            await until(lambda: sid in self.stream.connected())
+
+    async def test_the_wait_between_tries_doubles_up_to_the_limit(self):
+        self.assertEqual((announce_stream.RETRY_FIRST_S, announce_stream.RETRY_MAX_S), (15.0, 600.0))
+        self.quick_retries(0.01, 0.04)
+        waits, gone_within = [], announce_stream._gone_within
+
+        async def record(gone, seconds):
+            waits.append(seconds)
+            return await gone_within(gone, seconds)
+
+        self.patch("_gone_within", record)
+        a = self.player()
+        await a.connect(self.port)
+        await until(lambda: len(waits) >= 5)
+        self.assertEqual(waits[:5], [0.01, 0.02, 0.04, 0.04, 0.04])
+        self.assertEqual(len(self.stream._retries), 1)
+
+    async def test_a_retry_ends_when_the_player_leaves_and_at_close(self):
+        self.quick_retries(60, 60)
+        a, b = self.player(), self.player()
+        await a.connect(self.port)
+        await b.connect(self.port)
+        await until(lambda: len(self.stream._retries) == 2)
+        tasks = [task for task, _ in self.stream._retries.values()]
+        await a.client.disconnect()
+        await until(lambda: sum(task.done() for task in tasks) == 1)
+        self.assertEqual(len(self.stream._retries), 1)
+        async with asyncio.timeout(3):
+            await self.stream.close()
+        self.assertTrue(all(task.done() for task in tasks))
+
+    async def test_a_fetch_with_no_match_makes_the_next_one_wait_longer(self):
+        self.patch("FETCH_INTERVAL_S", 0)
+        self.patch("FETCH_MISS_INTERVAL_S", 0.8)
+        times, fetch = [], self.fetch
+
+        async def timed():
+            times.append(asyncio.get_running_loop().time())
+            return await fetch()
+
+        self.stream._fetch_player = timed
+        await self.join(A)
+        await self.join(B)  # after a match, the short interval
+        self.assertLess(times[1] - times[0], 0.6)
+        await self.player().connect(self.port)
+        await until(lambda: len(times) == 3)
+        await asyncio.sleep(0.05)
+        await self.join("sat-late")  # a real player still pairs
+        self.assertGreaterEqual(times[3] - times[2], 0.75)
 
     async def test_start_on_a_busy_port_raises_stream_error(self):
         other = AnnounceStream(self.state, "127.0.0.1", self.port, self.fetch)

@@ -34,6 +34,7 @@ MARGEM_LARGADA_S = 0.1  # quando a largada sai no fim do orçamento, a resposta 
 ORDEM_MAX_S = 300.0  # quem esperou a vez mais que isto, contado do pedido, expira
 LARGADA_MAX_S = 8.0  # um play() preso não pode segurar a vez para sempre
 FOLGA_FIM_S = 5.0  # a vez dura no máximo a campainha, a fala e esta folga, mesmo que `done` não termine
+PAUSA_ENTRE_S = 1.0  # o satélite só sai do anúncio no gancho de fim do player, depois de `done`
 BYTES_POR_SEGUNDO = 48000 * 4
 
 _em_curso: set = set()  # referência às tarefas em segundo plano (o laço só guarda referência fraca)
@@ -338,6 +339,7 @@ async def _tocar_em_sincronia(deps, tarefas: dict, prontos: dict, algum_pronto: 
             await asyncio.wait_for(asyncio.shield(tocando.done), limite)  # cancelar `done` cortaria o som
         except TimeoutError:
             logging.warning("announce: the stream did not end in time, the next announcement does not wait for it")
+        await asyncio.sleep(getattr(deps, "pausa_entre_s", PAUSA_ENTRE_S))
     except Exception as e:
         logging.warning(f"announce: stream failed: {type(e).__name__}")
 
@@ -482,3 +484,4 @@ async def aguardar_pendentes() -> None:
     """Testes: espera o que corre em segundo plano."""
     while _em_curso:
         await asyncio.gather(*list(_em_curso), return_exceptions=True)
+        await asyncio.sleep(0)  # o gather de tarefas já prontas não cede o laço, e é o callback que as tira daqui
