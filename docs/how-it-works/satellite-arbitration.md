@@ -2,7 +2,7 @@
 
 This page tells how the house selects one satellite when two or more satellites hear the same wake word.
 
-Status: v0.5.0 (branch `fix/arbiter-same-satellite-reclaim`). The closed round of §1 is in branch `fix/desk-check-findings`. Last change: 24/12/2026.
+Status: after v0.5.1. The closed round of §1 is in branch `fix/desk-check-findings`. Last change: 24/12/2026.
 Code: `voice_gateway/arbitration.py`, `voice_gateway/canal_casa.py`, `satellite/program/arbitragem.py`,
 `satellite/program/friday_satelite.py` (`_voz_dbfs`), `satellite/program/detectores.py` (`rms_dbfs`).
 Spec: house document `2026-11-16-satellite-arbitration-design.md` (not in this repository).
