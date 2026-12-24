@@ -14,8 +14,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, NamedTuple
+
+try:
+    from packaging.version import Version
+except ImportError:  # the uv environment has packaging; a plain Python may not
+    Version = None
 
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = "agents/common/friday_agent_core/third_party.json"
@@ -44,15 +50,17 @@ GROUPS = (
 PIN_RE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?P<extras>\[[^\]]*\])?==(?P<version>[^\s;#]+)")
 ANSWER_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;#]+)", re.MULTILINE)
 
-CompileFn = Callable[[str, str], str]
+CompileFn = Callable[[str, str, list[str]], str]
 
 
 class RefreshError(Exception):
     pass
 
 
-def uv_compile(requirements: str, platform: str) -> str:
-    """The answer of uv for these requirements on this platform: the newest versions of 7 days ago or older."""
+def uv_compile(requirements: str, platform: str, exempt: list[str]) -> str:
+    """The answer of uv for these requirements on this platform: the newest versions of 7 days ago or older, except
+    the `exempt` names, which may be as new as now (an ota pin that came out this week must still resolve)."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with tempfile.TemporaryDirectory() as tmp:
         source, overrides = Path(tmp, "requirements.in"), Path(tmp, "overrides.txt")
         source.write_text(requirements, encoding="utf-8")
@@ -60,11 +68,13 @@ def uv_compile(requirements: str, platform: str) -> str:
         done = subprocess.run(
             ["uv", "pip", "compile", str(source), "--override", str(overrides), "--python-version", "3.13",
              "--python-platform", platform, "--exclude-newer", "7 days", "--prerelease", "explicit",
+             *[arg for name in sorted(exempt) for arg in ("--exclude-newer-package", f"{name}={now}")],
              "--only-binary", ":all:", *[arg for name in sorted(SOURCE_ONLY) for arg in ("--no-binary", name)],
              "--no-header", "--no-annotate"],
             capture_output=True, text=True, check=False)
     if done.returncode:
-        raise RefreshError(f"uv refused the requirements for {platform}: {done.stderr.strip()}")
+        raise RefreshError(f"uv refused the requirements for {platform}: {done.stderr.strip()}. A floor of a lock "
+                           "younger than 7 days makes it fail: wait for it, or make it an ota item")
     return done.stdout
 
 
@@ -72,8 +82,29 @@ def norm(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def version_key(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in re.findall(r"\d+", version))
+PEP440_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?(?:\.post(\d+))?(?:\.dev(\d+))?$")
+PRE_RANK = {"a": 0, "b": 1, "rc": 2}
+
+
+def _fallback_key(version: str) -> tuple:
+    """Sort key of PEP 440 for a Python without packaging: dev < a < b < rc < final < post, trailing zeros ignored."""
+    m = PEP440_RE.match(version)
+    if not m:
+        raise RefreshError(f"cannot order the version {version}")
+    release = [int(part) for part in m[1].split(".")]
+    while len(release) > 1 and release[-1] == 0:
+        release.pop()
+    if m[2]:
+        pre = (PRE_RANK[m[2]], int(m[3]))
+    elif m[5] and not m[4]:
+        pre = (-1, 0)  # a dev release of the final version comes before the pre-releases
+    else:
+        pre = (3, 0)
+    return (tuple(release), pre, int(m[4]) if m[4] else -1, int(m[5]) if m[5] else float("inf"))
+
+
+def version_key(version: str):
+    return Version(version) if Version else _fallback_key(version)
 
 
 def pins(lines: list[str]) -> dict[int, tuple[str, str, str]]:
@@ -103,7 +134,11 @@ def plan_group(root: Path, group: Group, compile_fn: CompileFn) -> tuple[list[st
                 floors[name] = (extras, version)
     request = "".join(f"{name}{extras}=={version}\n" if name in ota else f"{name}{extras}>={version}\n"
                       for name, (extras, version) in sorted(floors.items()))
-    answer = {norm(name): version for name, version in ANSWER_RE.findall(compile_fn(request, group.platform))}
+    answer = {norm(name): version
+              for name, version in ANSWER_RE.findall(compile_fn(request, group.platform, sorted(ota & set(floors))))}
+    added = sorted(f"{name}=={version}" for name, version in answer.items() if name not in floors)
+    if added:
+        raise RefreshError(f"needs new libraries: {', '.join(added)} (add them to the lock)")
 
     changes, new_texts = [], {}
     for lock, lines in texts.items():

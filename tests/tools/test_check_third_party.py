@@ -52,6 +52,24 @@ class FalseRepo:
         self._tmp.cleanup()
 
 
+def dependabot_gaps(items, declared, dependabot_text):
+    """One line for each ota pip item that no requirements file declares in a folder that dependabot reads."""
+    pip_dirs = {"/" + d.strip("/") for eco, d in
+                re.findall(r'package-ecosystem: "(\w+)"\s+directory: "([^"]+)"', dependabot_text) if eco == "pip"}
+    gaps = []
+    for it in items:
+        if it["kind"] != "pip" or it["mode"] != "ota":
+            continue
+        places = declared.get((ctp.norm(it["name"]), it["target"]), [])
+        if not places:
+            gaps.append(f"{it['name']} ({it['target']}) is in no requirements file")
+        for place in places:
+            folder = "/" + Path(place.split(":", 1)[0]).parent.as_posix()
+            if folder not in pip_dirs:
+                gaps.append(f"{it['name']} ({it['target']}) is in {place}, a folder dependabot does not read")
+    return gaps
+
+
 class CheckTests(unittest.TestCase):
     def repo(self, files, items=(), vault=None):
         r = FalseRepo(files, items, vault)
@@ -311,19 +329,22 @@ class RealInventoryTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(key, self.items)
 
-    def test_each_server_ota_pip_item_is_in_a_requirements_file_that_dependabot_reads(self):
+    def test_each_ota_pip_item_is_in_a_requirements_file_that_dependabot_reads(self):
         text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
-        pip_dirs = {"/" + d.strip("/") for eco, d in re.findall(r'package-ecosystem: "(\w+)"\s+directory: "([^"]+)"', text)
-                    if eco == "pip"}
-        declared = ctp.requirement_uses(ROOT)
-        ota = [it["name"] for it in tp.load() if it["kind"] == "pip" and it["target"] == "server" and it["mode"] == "ota"]
-        self.assertTrue(ota)
-        for name in ota:
-            with self.subTest(name=name):
-                places = declared.get((ctp.norm(name), "server"), [])
-                self.assertTrue(places, f"{name} is in no requirements file")
-                for place in places:
-                    self.assertIn("/" + Path(place.split(":", 1)[0]).parent.as_posix(), pip_dirs, place)
+        self.assertEqual(dependabot_gaps(tp.load(), ctp.requirement_uses(ROOT), text), [])
+
+    def test_an_ota_item_of_any_target_without_a_dependabot_file_is_a_gap(self):
+        text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        items = [{"name": "invented-lib", "kind": "pip", "target": "satellite", "mode": "ota"}]
+        gaps = dependabot_gaps(items, {}, text)
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("invented-lib", gaps[0])
+
+    def test_an_ota_item_in_a_folder_dependabot_does_not_read_is_a_gap(self):
+        text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        items = [{"name": "invented-lib", "kind": "pip", "target": "server", "mode": "ota"}]
+        gaps = dependabot_gaps(items, {("invented-lib", "server"): ["server/image/requirements.txt:1"]}, text)
+        self.assertEqual(len(gaps), 1, gaps)
 
     def test_a_pip_item_that_names_verify_image_is_in_its_import_line(self):
         text = (ROOT / "satellite/image/verify_image.sh").read_text(encoding="utf-8")
