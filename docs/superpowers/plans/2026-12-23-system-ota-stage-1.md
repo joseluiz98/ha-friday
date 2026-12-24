@@ -281,7 +281,7 @@ Order of `install`: check (lock, space, voltage, `dpkg --audit` empty) -> way ba
 
 - **Way back:** `dpkg-repack` for each package that changes or leaves; new packages go to `remove`. A package that cannot be repacked stops the installation before the first change. A `bootstrap` plan needs no `dpkg-repack`, because it only adds.
 - **Free space:** 2 x (download + installed size of the changed packages) + 500 MB.
-- **apt:** `apt-get -y --no-download --allow-downgrades -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=/dev/null -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install <files> <name>-`, with `DEBIAN_FRONTEND=noninteractive`, `KERNEL=no` and `INITRAMFS=no`. The two last ones keep the hooks of `raspi-firmware` away from the boot partition in this stage.
+- **apt:** `apt-get -y --allow-downgrades -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=/dev/null -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install <files> <name>-`, with `DEBIAN_FRONTEND=noninteractive`, `KERNEL=no` and `INITRAMFS=no`. The two last ones keep the hooks of `raspi-firmware` away from the boot partition in this stage. No `--no-download`: with it, apt 3.0 refuses a local `.deb`. The installation stays offline because apt gets no source.
 - **Reboot:** the step is written before it. `recover` runs at start from `friday-system-recover.service` (`Type=oneshot`, `Before=friday-satelite.service`: it only repairs `dpkg` and then starts the detached health check, so a start is never held for minutes; the health check waits up to 10 min and goes back when it fails).
 - **Health:** the check of `friday-ota-apply` + `captura_taxa` between 0.97 and 1.03 with `captura_idade_s` under 30 + the installed versions.
 

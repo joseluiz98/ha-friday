@@ -33,6 +33,14 @@ commit, senão a imagem gerada depois dela a pula. O build trabalha em `/var/lib
 fora de `/srv/friday`, que entra no backup) e apaga tudo no fim, menos a imagem base baixada; a saída completa do
 último build fica em `/srv/friday/state/ota/image-build.log` (0600).
 
+## System OTA na imagem (spec 2026-12-23)
+Os pacotes apt da imagem vêm do inventário `agents/common/friday_agent_core/third_party.json`: o `stage.sh` grava
+`apt-packages.txt` e o `customize-chroot.sh` instala essa lista. **Pacote novo entra no inventário**, não no script.
+A imagem leva `friday-system-apply`, `friday-error-light`, os dois serviços (`friday-system-recover` habilitado) e
+desliga os timers `apt-daily` e `apt-daily-upgrade`. Num satélite em uso, a migração `0011_system_ota.sh` faz o mesmo.
+O `verify_image.sh` confere os pacotes (`APT_LIST`) e esses arquivos. Funcionamento:
+[docs/how-it-works/system-ota.md](../../docs/how-it-works/system-ota.md).
+
 ## Gerar à mão
 1. No HA: `cd /config/tools/satelite/imagem && ./stage.sh [--sendspin-tarball sendspin-cli-0.3.0-linux-arm64.tar.gz]`
    (monta `/tmp/friday-image-payload`, **recusa** se achar dado da casa — `payload_check.py` — e copia para
