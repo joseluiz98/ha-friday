@@ -2,7 +2,7 @@
 // the page's own click listener and only reaches a button that is printed and not disabled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NOW, change, event, failedAlone, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import { NOW, change, doubted, event, failedAlone, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
 
 let Page;
 globalThis.HTMLElement = class {
@@ -322,6 +322,23 @@ test("a package without a way back is in its set with its own sentence, and is n
   const p = await page(view({ sets: [set({ state: "held", can_promote: true,
     held: [{ name: "libdemo1", version: null, since: NOW, reason: "no_way_back" }] })] }));
   assert.match(p.text(), /libdemo1 espera desde/);
-  assert.doesNotMatch(p.text(), /null|no_way_back|Mensagem do sistema|falhou/);
-  assert.equal(p.buttons("ask").length, 0);
+  assert.doesNotMatch(p.text(), /null|no_way_back|Mensagem do sistema|libdemo1[^.]*falhou/);
+});
+
+test("a proven set that a gone satellite holds: a sentence in the set, one quiet Promote, its own question", async () => {
+  const p = await page(doubted());
+  assert.match(p.text(), /Conjunto mais novo.*2027\.01\.06.*passou na prova/i);
+  const promotes = p.buttons("ask").filter((b) => b.includes('data-action="promote"'));
+  assert.equal(promotes.length, 1);
+  assert.match(promotes[0], /class="ghost"/);
+  p.press("ask");
+  assert.match(p.text(), /FALHOU/);
+  assert.deepEqual(p.box.sent, []);
+});
+
+test("the package of an error in the history is text", async () => {
+  const p = await page(view({ history: [event({ result: "refused", stage: "back", error: "cannot repack <b>x</b>" })],
+    notices: [notice("refused", { detail: "cannot repack <b>x</b>" })] }));
+  assert.match(p.text(), /cópia de &lt;b&gt;x/);
+  assert.doesNotMatch(p.html(), /<b>x/);
 });

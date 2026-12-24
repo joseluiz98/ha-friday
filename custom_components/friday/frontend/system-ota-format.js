@@ -13,6 +13,8 @@ export const TEXTS = {
     "verdict.current": "Everything is up to date", "verdict.current.body": "There is nothing to install.",
     "verdict.unproven": "A set is left without a proof",
     "verdict.unproven.body": "Set {set} failed on a satellite that is no longer in the proof, and nobody else can prove it. Wait for a newer set, or promote it at your own risk.",
+    "verdict.doubted": "A set waits for your decision",
+    "verdict.doubted.body": "Set {set} passed its proof on one satellite, but failed on another one. Wait for a newer set, or promote it at your own risk.",
     "verdict.source": "Nothing to install, but a source is missing",
     "verdict.source.body": "The server cannot read one of the update sources, so there can be updates that it does not see.",
     "verdict.in_proof": "An update is in proof",
@@ -87,7 +89,7 @@ export const TEXTS = {
     "fault.interrupted before any change": "It was interrupted before it changed anything.",
     "fault.the health check never ended": "It did not come back well in time.", "fault.lost": "The installation did not start.",
     "fault.agent not active": "One of its programs did not start.", "fault.agent port closed": "One of its programs did not start.",
-    "fault.owner": "You told a satellite to go back from it.", fault_quote: "System message: “{text}”",
+    "fault.owner": "You told a satellite to go back from it.", cannot_repack: "It cannot keep a copy of {name}, so it could not go back.", fault_quote: "System message: “{text}”",
     "blocked.removes": "The set would remove {name}, which this satellite needs. It was not installed.",
     "blocked.changes": "The set would change {name} before there is a way back. It was not installed.",
     "blocked.missing": "The set does not have {name}, which this satellite needs first.",
@@ -101,6 +103,7 @@ export const TEXTS = {
     security: "security", new_package: "new", fixes_one: "fixes 1 known flaw", fixes_many: "fixes {n} known flaws",
     show_all: "Show all {n} packages", show_less: "Show less",
     unproven: "It failed on an alpha satellite that is no longer in the proof, so nobody else can prove it.",
+    doubted: "It passed its proof on one satellite, but failed on another one.",
     left_out: "{name} was left out: its source did not deliver the right file. It comes with a later set.",
     "held.failed": "{name} is held since {when}, because a satellite failed with it. A newer version ends that.",
     "held.no_way_back": "{name} waits since {when}: a satellite cannot keep a copy of the version that it has now, so it could not go back. The other packages are installed. The server tries this one again after 7 days.",
@@ -113,6 +116,7 @@ export const TEXTS = {
     "do.promote": "Promote", "do.stop": "Stop the promotion", "do.resume": "Resume", "do.go_back": "Go back",
     "ask.promote": "Set {set} goes to all satellites now, without the end of its proof. If it has a fault, all of them can stop working on the same day.",
     "ask.promote_failed": "Careful: set {set} FAILED on a satellite. If you promote it, it goes to all satellites now, and they can stop working too.",
+    "ask.promote_doubted": "Careful: set {set} passed its proof on one satellite, but FAILED on another one. If you promote it, it goes to all satellites now, and some can stop working.",
     "ask.stop": "Set {set} goes to no other satellite. The later sets with the same packages do not reach the stable satellites either, also when they fix a severe flaw, until you press Resume.",
     "ask.go_back": "{place} installs the previous set again and can be out of service for some minutes. Set {set} is then held for all satellites until there is a newer one.",
     "ask.go_back_away": "{place} gives no answer now. It installs the previous set again when it answers, and can then be out of service for some minutes. Set {set} is held for all satellites until there is a newer one.",
@@ -174,6 +178,8 @@ export const TEXTS = {
     "verdict.current": "Tudo em dia", "verdict.current.body": "Não há nada para instalar.",
     "verdict.unproven": "Um conjunto ficou sem prova",
     "verdict.unproven.body": "O conjunto {set} falhou num satélite que saiu da prova, e ninguém mais pode prová-lo. Espere um mais novo ou promova por sua conta e risco.",
+    "verdict.doubted": "Um conjunto espera a sua decisão",
+    "verdict.doubted.body": "O conjunto {set} passou na prova num satélite, mas falhou em outro. Espere um mais novo ou promova por sua conta e risco.",
     "verdict.source": "Nada para instalar, mas falta uma fonte",
     "verdict.source.body": "O servidor não consegue ler uma das fontes de atualização, então pode haver atualizações que ele não vê.",
     "verdict.in_proof": "Uma atualização está em prova",
@@ -248,7 +254,7 @@ export const TEXTS = {
     "fault.interrupted before any change": "Foi interrompido antes de mudar qualquer coisa.",
     "fault.the health check never ended": "Não voltou a funcionar bem a tempo.", "fault.lost": "A instalação não começou.",
     "fault.agent not active": "Um dos programas dele não ligou.", "fault.agent port closed": "Um dos programas dele não ligou.",
-    "fault.owner": "Você mandou um satélite voltar atrás dele.", fault_quote: "Mensagem do sistema: “{text}”",
+    "fault.owner": "Você mandou um satélite voltar atrás dele.", cannot_repack: "Não consegue guardar uma cópia de {name}, então não poderia voltar atrás.", fault_quote: "Mensagem do sistema: “{text}”",
     "blocked.removes": "O conjunto removeria {name}, de que este satélite precisa. Não foi instalado.",
     "blocked.changes": "O conjunto mudaria {name} antes de existir um caminho de volta. Não foi instalado.",
     "blocked.missing": "O conjunto não traz {name}, de que este satélite precisa primeiro.",
@@ -262,6 +268,7 @@ export const TEXTS = {
     security: "segurança", new_package: "novo", fixes_one: "corrige 1 falha conhecida", fixes_many: "corrige {n} falhas conhecidas",
     show_all: "Mostrar todos os {n} pacotes", show_less: "Mostrar menos",
     unproven: "Falhou num satélite em alpha que saiu da prova, então ninguém mais pode prová-lo.",
+    doubted: "Passou na prova num satélite, mas falhou em outro.",
     left_out: "{name} ficou de fora: a fonte não entregou o arquivo certo. Ele vem num conjunto seguinte.",
     "held.failed": "{name} está retido desde {when}, porque um satélite falhou com ele. Uma versão mais nova resolve.",
     "held.no_way_back": "{name} espera desde {when}: um satélite não consegue guardar uma cópia da versão que tem agora, então não poderia voltar atrás. Os outros pacotes são instalados. O servidor tenta este de novo depois de 7 dias.",
@@ -274,6 +281,7 @@ export const TEXTS = {
     "do.promote": "Promover", "do.stop": "Parar promoção", "do.resume": "Retomar", "do.go_back": "Voltar",
     "ask.promote": "O conjunto {set} vai agora para todos os satélites, sem terminar a prova. Se ele tiver um defeito, todos podem parar de funcionar no mesmo dia.",
     "ask.promote_failed": "Atenção: o conjunto {set} FALHOU num satélite. Se você promover, ele vai agora para todos os satélites, e eles também podem parar de funcionar.",
+    "ask.promote_doubted": "Atenção: o conjunto {set} passou na prova num satélite, mas FALHOU em outro. Se você promover, ele vai agora para todos os satélites, e algum pode parar de funcionar.",
     "ask.stop": "O conjunto {set} não vai para mais nenhum satélite. Os seguintes com os mesmos pacotes também não chegam aos satélites em stable, mesmo os que corrigem falhas graves, até você apertar Retomar.",
     "ask.go_back": "{place} instala de novo o conjunto anterior e pode ficar fora do ar por alguns minutos. O conjunto {set} fica retido para todos os satélites até existir um mais novo.",
     "ask.go_back_away": "{place} não responde agora. O satélite instala de novo o conjunto anterior quando voltar a responder, e aí pode ficar fora do ar por alguns minutos. O conjunto {set} fica retido para todos os satélites até existir um mais novo.",
@@ -360,6 +368,8 @@ export function dateText(seconds, language) {
 export function faultText(error, t) {
   const text = String(error ?? "").trim();
   if (!text) return "";
+  const [, name] = /^cannot repack (\S+)$/.exec(text) ?? [];
+  if (name) return t("cannot_repack", { name });
   return known(`fault.${text}`) ? t(`fault.${text}`) : t("fault_quote", { text });
 }
 
@@ -405,12 +415,12 @@ export function setStateText(set, t) {
 }
 
 const open = (set) => set.state === "waiting" || set.state === "in_proof";
-// The server says if it would accept Promote (an older one does not). It says yes also for a set that is proven already
-// ("stable", or "held" by the doubt of a satellite): that one has no proof to skip, so it gets no button.
-const canPromote = (set) => (typeof set.can_promote === "boolean" ? set.can_promote && (open(set) || set.state === "failed") : open(set));
+// The server says if it would accept Promote (an older one does not). An approved set has nothing to promote.
+const canPromote = (set) => (typeof set.can_promote === "boolean" ? set.can_promote && set.state !== "stable" : open(set));
 export const actionsOfSet = (set) => [...(canPromote(set) ? ["promote"] : []), ...(open(set) ? ["stop"] : [])];
-// It failed on an alpha satellite that is gone: only the owner can still let it pass.
-export const isUnproven = (set) => set.state === "failed" && set.can_promote === true;
+// It failed on a satellite, and the owner can let it pass: "unproven" = that one is gone and nobody proved the set,
+// "doubted" = another satellite proved it. "" = any other set.
+export const ownRisk = (set) => (set.can_promote === true && { failed: "unproven", held: "doubted" }[set.state]) || "";
 
 // Security changes first. A long list shows them and hides the others behind a button.
 export function splitChanges(changes) {
@@ -538,7 +548,7 @@ const isNewer = (set, target, view) => {
   return !sets.slice(0, sets.indexOf(set) + 1).some((n) => n.number === target.set);
 };
 // The newest set that only the owner can let pass, while a satellite still waits for it.
-const unprovenSet = (view) => list(view?.sets).find((n) => isUnproven(n)
+const riskySet = (view) => list(view?.sets).find((n) => ownRisk(n)
   && list(view?.targets).some((s) => pending(s) && isNewer(n, s, view)));
 
 // What a person must do, the most urgent first: [{tone, title, body, action}].
@@ -590,9 +600,9 @@ function situation(view, t) {
   if (!targets.length) return make("idle", "empty");
   if (targets.some((s) => !STATES.includes(s.state))) return make("idle", "other");
   const having = (state) => targets.filter((s) => s.state === state);
-  const alone = unprovenSet(view);
+  const alone = riskySet(view);
   if (alone && !having("waiting").length && !having("in_proof").length) {
-    return { ...make("held", "unproven", t("verdict.unproven.body", { set: alone.number })), action: { action: "promote", set: alone.number } };
+    return { ...make("held", ownRisk(alone), t(`verdict.${ownRisk(alone)}.body`, { set: alone.number })), action: { action: "promote", set: alone.number } };
   }
   if (having("held").length) return make("held", "held");
   const waiting = having("waiting");
@@ -618,7 +628,7 @@ export function verdict(view, t, language) {
   const going = [...silent(view, t, language), ...backs(view, t)];
   const notices = list(view?.notices).filter((n) => NEEDS_YOU.includes(n.kind)).length;
   const [top, ...more] = [...asked, ...going, ...(asked.length || going.length ? [] : [situation(view, t)])];
-  const waits = asked.length || notices || unprovenSet(view) ? true : unsure(view) ? null : false;
+  const waits = asked.length || notices || riskySet(view) ? true : unsure(view) ? null : false;
   const last = notices ? t(notices > 1 ? "notices_wait" : "notice_waits", { n: notices }) : waits === false ? t("nothing_waits") : "";
   const tone = notices && !asked.length ? "you" : waits === null && top.tone === "ok" ? "idle" : top.tone;
   return { proof: null, ...top, tone, body: [top.body, last].filter(Boolean).join(" "), more, waits };
@@ -631,10 +641,11 @@ export function actionMessage({ action, set, sat_id }) {
 }
 
 // A satellite that gives no answer goes back only when it answers again: "go_back_away" has its own texts.
-// A set that failed has its own question.
+// A set that failed on a satellite has its own question.
 function textKey({ action, set, sat_id }, view) {
   if (action === "go_back" && list(view?.targets).some((s) => s.sat_id === sat_id && away(s))) return "go_back_away";
-  return action === "promote" && list(view?.sets).some((s) => s.number === set && s.state === "failed") ? "promote_failed" : action;
+  const risk = action === "promote" && ownRisk(list(view?.sets).find((s) => s.number === set) ?? {});
+  return risk ? { unproven: "promote_failed", doubted: "promote_doubted" }[risk] : action;
 }
 
 export const askText = (ask, view, t) => t(`ask.${textKey(ask, view)}`, { set: ask.set, place: placeOf(ask.sat_id, view, t) });

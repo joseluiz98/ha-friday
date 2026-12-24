@@ -6,7 +6,7 @@ import {
   placeOf, proofCells, proofText, reasonText, resultText, satelliteText, setStateText, splitChanges, stateOf, stateText, stoppedBy, verdict,
 } from "../../custom_components/friday/frontend/system-ota-format.js";
 import { translator } from "../../custom_components/friday/frontend/i18n.js";
-import { HOUR, NOW, change, event, failedAlone, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import { HOUR, NOW, change, doubted, event, failedAlone, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
 
 const PT = translator(TEXTS, "pt-BR");
 const EN = translator(TEXTS, "en");
@@ -475,6 +475,34 @@ test("the notice of 14 days fits the reason that the view gives", () => {
   }
 });
 
-test("no Promote for a set that is proven already, whatever holds it", () => {
-  for (const state of ["stable", "held", "stopped", "brand_new"]) assert.deepEqual(actionsOfSet(set({ state, can_promote: true })), [], state);
+test("a proven set gets Promote only when something holds it", () => {
+  assert.deepEqual(actionsOfSet(set({ state: "stable", can_promote: true })), []);
+  assert.deepEqual(actionsOfSet(set({ state: "held", can_promote: true })), ["promote"]);
+  assert.deepEqual(actionsOfSet(set({ state: "held", can_promote: false })), []);
+});
+
+test("a proven set that a gone satellite holds: a choice at the top, and a question with both facts", () => {
+  for (const [, t] of BOTH) {
+    const v = verdict(doubted(), t);
+    assert.deepEqual([v.tone, v.waits, v.more.length], ["held", true, 0]);
+    assert.deepEqual(v.action, { action: "promote", set: "2027.01.06" });
+    readable(`${v.title} ${v.body}`, "doubted");
+    assert.notEqual(v.body, verdict(failedAlone(), t).body);       // this one has a proof
+    assert.doesNotMatch(v.body + t("doubted"), /no longer|saiu/);   // the server does not say that the other one is gone
+  }
+  const ask = askText({ action: "promote", set: "2027.01.06" }, doubted(), PT);
+  assert.match(ask, /passou na prova/);
+  assert.match(ask, /FALHOU/);
+  assert.match(askText({ action: "promote", set: "2027.01.06" }, doubted(), EN), /passed its proof.*FAILED/);
+  const busy = verdict({ ...doubted(), targets: [...doubted().targets, target({ state: "waiting", reason: null })] }, PT);
+  assert.equal(busy.title, PT("verdict.held"));       // the order of the states, as for any held set
+  assert.equal(busy.waits, true);
+  assert.doesNotMatch(busy.body, /Nada espera/);
+});
+
+test("a package that cannot be copied is told in the language of the person", () => {
+  assert.match(faultText("cannot repack libdemo1", PT), /cópia.*libdemo1/);
+  assert.match(faultText("cannot repack libdemo1", EN), /copy of libdemo1/);
+  assert.match(noticeText(notice("refused", { detail: "cannot repack libdemo1" }), view(), PT).detail, /cópia/);
+  assert.match(faultText("cannot repack a b", PT), /Mensagem do sistema/);     // not a package name
 });

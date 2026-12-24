@@ -42,3 +42,9 @@ export const failedAlone = () => view({
   targets: [second({ state: "held", set: "2027.01.02", held: ["openssl"] })],
   sets: [set({ state: "failed", can_promote: true }), set({ number: "2027.01.02", can_promote: false })],
 });
+// The newest set passed its proof on one alpha satellite and failed on another one that is gone.
+export const doubted = () => {
+  const v = failedAlone();
+  v.sets[0].state = "held";
+  return v;
+};
