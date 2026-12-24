@@ -12,7 +12,7 @@ has() { $SUDO test -e "$MNT$1" || bad "missing $1"; }
 echo "-- files"
 if $SUDO test -L "$MNT/opt/friday/current"; then  # versioned layout (OTA, plan 2026-11-10 Task 12)
   C=/opt/friday/current; PROG=$C/program; PY=$C/venv/bin/python; AGENT=$C/agent
-  for f in $C/.complete $C/manifest.json $C/venv/bin/python /usr/local/sbin/friday-ota-apply /usr/local/sbin/friday-system-apply /var/lib/friday/migrations.json; do
+  for f in $C/.complete $C/manifest.json $C/venv/bin/python /usr/local/sbin/friday-ota-apply /usr/local/sbin/friday-system-apply /usr/local/sbin/friday-error-light /var/lib/friday/migrations.json; do
     has "$f"; done
   [ "$($SUDO env TMPDIR=/tmp chroot "$MNT" stat -c %U /var/lib/friday/ota/downloads 2>/dev/null)" = jose ] || bad "downloads folder must be jose's"
   $SUDO grep -q "/opt/friday/current/venv/bin/python" "$MNT/etc/systemd/system/friday-satelite.service" || bad "program unit not on current"

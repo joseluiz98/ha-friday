@@ -121,6 +121,12 @@ def write_json(path, data, mode=0o644):
         os.close(fd)
 
 
+def start_error_light():
+    """Spec §12: draws the red light while our program does not answer, and ends by itself. `--no-block`: nothing at
+    start may wait."""
+    run(["systemctl", "start", "--no-block", "friday-error-light.service"])
+
+
 def save(st, **fields):
     """Every step is written before it is done, so that a power cut leaves a state that says what to repair."""
     st.update(fields, at=time.time())
@@ -131,6 +137,8 @@ def save(st, **fields):
     elif st["state"] == "went_back" and (st.get("last") or {}).get("set") == st.get("set"):
         st.pop("last", None)
     write_json(STATE, st)
+    if st["state"] == "failed":
+        start_error_light()
     say(f"{st.get('set')}: {st['state']} at {st.get('step') or '-'} {st.get('error') or ''}".rstrip())
     if os.environ.get("FRIDAY_SYSTEM_CUT") == st.get("step"):  # tests only: the power goes off here
         os._exit(99)
@@ -740,6 +748,8 @@ def recover(detached):
     if not detached:
         if run(["systemctl", "is-active", "-q", UNIT]).returncode == 0:
             return 0
+        if st.get("state") == "failed":
+            start_error_light()
         # The start of the satellite waits for this unit, so nothing here may wait: a postinst that `dpkg
         # --configure` runs and that starts a later unit would wait for a job that waits for this one. The repair and
         # the health check (up to 10 min) go to the detached unit.

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""The red light of a satellite that cannot work after a System OTA, when our program is not there to draw it (spec
+2026-12-23 §12; plan Task 10). Installed as /usr/local/sbin/friday-error-light (root:root 0755);
+friday-system-apply starts friday-error-light.service when an installation ends as `failed`, and at each start while
+it stays so.
+
+It is alone on purpose: standard library and python3-usb, nothing of a release, which may be what does not work. It
+waits for the program before it draws, and ends when the program answers (the program then draws the light itself,
+told by the agent) or the result is no longer `failed`. It holds no USB device between writes. Never SAVE anything in
+the board. The FRIDAY_OTA_ROOT variable exists for tests only.
+"""
+import glob
+import json
+import os
+import struct
+import subprocess
+import time
+import urllib.request
+
+R = os.environ.get("FRIDAY_OTA_ROOT", "").rstrip("/")
+STATE = f"{R}/var/lib/friday/system-ota.json"  # the result of friday-system-apply
+CONFIG = f"{R}/etc/friday-satelite/config.json"
+WAIT_S = 60    # for the program to start, before we draw
+CHECK_S = 10
+# XVF3800, as the vendor's xvf_host.py writes: a vendor OUT transfer with wValue = command, wIndex = resource.
+# The look is the low level of the persistent error of ring.py.
+XVF_ID = {"idVendor": 0x2886, "idProduct": 0x001A}
+VENDOR_OUT, LED_SERVICER, LED_EFFECT, LED_COLOR = 0x40, 20, 12, 16
+EFFECT_OFF, EFFECT_SINGLE = 0, 3
+RED = 0x400000
+# Jabra: HID report 3. Its red LED exists only for mute, so this is the alarm light of hardware.BITS_DO_ANEL
+JABRA_ERROR = 0x10
+
+
+def say(msg):
+    print(f"friday-error-light: {msg}", flush=True)
+
+
+class Xvf:
+    def __init__(self, core, util):
+        self._core, self._util = core, util
+
+    def _write(self, *writes):
+        try:
+            dev = self._core.find(**XVF_ID)  # looked up each time: a board that reset is a new device
+            if dev is None:
+                return
+            try:
+                for command, payload in writes:
+                    dev.ctrl_transfer(VENDOR_OUT, 0, command, LED_SERVICER, payload, 1000)
+            finally:
+                self._util.dispose_resources(dev)
+        except Exception as e:  # noqa: BLE001 - the next check tries again
+            say(f"board not written: {type(e).__name__}")
+
+    def on(self):
+        self._write((LED_COLOR, struct.pack("<I", RED)), (LED_EFFECT, bytes([EFFECT_SINGLE])))
+
+    def off(self, open_mic=False):
+        self._write((LED_EFFECT, bytes([EFFECT_OFF])))
+
+
+def jabra_node():
+    for folder in sorted(glob.glob(f"{R}/sys/class/hidraw/hidraw*")):
+        try:
+            with open(f"{folder}/device/uevent", encoding="utf-8", errors="replace") as f:
+                if "HID_NAME=Jabra" in f.read():
+                    return f"{R}/dev/{os.path.basename(folder)}"
+        except OSError:
+            continue
+    return None
+
+
+def record():
+    """One second of the microphone, None when it cannot be had (in use, or gone)."""
+    try:
+        r = subprocess.run(["arecord", "-q", "-D", "default", "-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw",
+                            "-d", "1"], capture_output=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def mic_open():
+    """A report without the mute bit opens a microphone that the mute button closed, so we write only when we hear
+    something: a muted Jabra gives exact digital zeros."""
+    pcm = record()
+    return bool(pcm and any(pcm))
+
+
+class Jabra:
+    def __init__(self):
+        self._lit = None  # the device that holds our report: written once, so the microphone is not asked each time
+
+    def _report(self, node, bits):
+        try:
+            fd = os.open(node, os.O_WRONLY)
+            try:
+                os.write(fd, bytes([3, bits, 0]))
+            finally:
+                os.close(fd)
+            return True
+        except OSError as e:
+            say(f"Jabra not written: {type(e).__name__}")
+            return False
+
+    def on(self):
+        node = jabra_node()
+        try:
+            key = (node, os.stat(node).st_ino) if node else None
+        except OSError:
+            key = None
+        if key is None or key == self._lit:
+            return
+        if mic_open() and self._report(node, JABRA_ERROR):
+            self._lit = key
+
+    def off(self, open_mic=False):
+        """`open_mic`: the program already said that the microphone is open."""
+        node = jabra_node()
+        if self._lit and node and (open_mic or mic_open()) and self._report(node, 0):
+            self._lit = None
+
+
+def find_light():
+    """The same order as ring.make_ring: the XVF3800, else the Jabra; None without either."""
+    try:
+        import usb.core  # python3-usb; only the XVF3800 needs it
+        import usb.util
+        if usb.core.find(**XVF_ID) is not None:
+            return Xvf(usb.core, usb.util)
+    except Exception as e:  # noqa: BLE001 - no library, or no libusb
+        say(f"no USB library: {type(e).__name__}")
+    return Jabra() if jabra_node() else None
+
+
+def program():
+    """The status of the satellite program, None while it does not answer."""
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            cfg = json.load(f)
+        token = cfg.get("senha_porta_local", "")
+        req = urllib.request.Request(f"http://127.0.0.1:{cfg.get('porta_local', 8700)}/status",
+                                     headers={"Authorization": f"Bearer {token}"} if token else {})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            st = json.loads(r.read())
+    except Exception:  # noqa: BLE001 - down, dying mid-answer or half started
+        return None
+    return st if isinstance(st, dict) else None
+
+
+def failed():
+    try:
+        with open(STATE, encoding="utf-8") as f:
+            return json.load(f).get("state") == "failed"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def watch(light, program=program, failed=failed, clock=time.monotonic, sleep=time.sleep):
+    draw_from, drawn = clock() + WAIT_S, False
+    while failed():
+        st = program()
+        if st is not None:
+            # the program draws from here on: a muted one, or one that already shows this error, keeps the ring
+            if drawn and st.get("mudo") is False and not st.get("system_error"):
+                light.off(open_mic=True)
+            return
+        if clock() >= draw_from:
+            light.on()
+            drawn = True
+        sleep(CHECK_S)
+    if drawn:
+        light.off()
+
+
+def main():
+    light = find_light()
+    if light is None:
+        say("no board (or no python3-usb for it): no light")
+        return 0
+    watch(light)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

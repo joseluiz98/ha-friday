@@ -554,6 +554,36 @@ def test_a_program_that_does_not_work_after_the_way_back_is_failed(env, status):
     assert (state(env)["state"], state(env)["step"], db(env)) == ("failed", "health", BEFORE)
 
 
+# ------------------------------------------------------------------------------------------- the red light
+LIGHT = ["start", "--no-block", "friday-error-light.service"]
+
+
+def lights(env):
+    return [c["args"] for c in calls(env, "systemctl") if c["args"] == LIGHT]
+
+
+@pytest.mark.parametrize("how", ["apt_back_fails", "after_change.json"])
+def test_a_failed_end_starts_the_error_light_and_so_does_each_start_after(env, how):
+    if how == "apt_back_fails":
+        (env["tmp"] / "bad_version").write_text("1.1-1")
+        (env["tmp"] / "apt_back_fails").touch()
+        (env["tmp"] / "dpkg_i_fails").touch()
+    else:
+        (env["tmp"] / how).write_text(json.dumps({"palavras_carregadas": []}))
+    install(env)
+    assert state(env)["state"] == "failed" and len(lights(env)) == 1
+    assert helper(env, "recover").returncode == 0
+    assert len(lights(env)) == 2
+
+
+def test_a_way_back_that_works_starts_no_light(env):
+    (env["tmp"] / "bad_version").write_text("1.1-1")
+    install(env)
+    assert state(env)["state"] == "went_back"
+    assert helper(env, "recover").returncode == 0
+    assert not lights(env)
+
+
 # ------------------------------------------------------------------------------------------- recover never blocks
 def test_recover_at_start_leaves_dpkg_to_the_detached_unit(env):
     """A postinst that starts a later unit would wait for a job that waits for this unit."""
@@ -972,7 +1002,9 @@ def test_the_old_helper_fixture_is_the_released_one():
 
 
 NEW_FILES = {"usr/local/sbin/friday-system-apply": ("friday-system-apply", 0o755),
-             "etc/systemd/system/friday-system-recover.service": ("friday-system-recover.service", 0o644)}
+             "etc/systemd/system/friday-system-recover.service": ("friday-system-recover.service", 0o644),
+             "usr/local/sbin/friday-error-light": ("friday-error-light", 0o755),
+             "etc/systemd/system/friday-error-light.service": ("friday-error-light.service", 0o644)}
 
 
 def _release(env, tag):
@@ -1027,7 +1059,7 @@ def test_migration_runs_twice(env):
 def test_image_and_release_carry_the_new_files():
     release = json.loads((ROOT / "ota/release.json").read_text())["package"]["satellite"]
     chroot = (ROOT / "satellite/image/customize-chroot.sh").read_text()
-    for name in ("friday-system-apply", "friday-system-recover.service"):
+    for name, _mode in NEW_FILES.values():
         assert f"agents/satellite/{name}" in release["paths"] and f"agents/satellite/{name}" in release["system"]
         assert name in chroot
     for timer in ("apt-daily.timer", "apt-daily-upgrade.timer"):

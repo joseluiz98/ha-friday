@@ -69,6 +69,7 @@ SYSTEM = {
     "sync_recordings.sh": (f"{R}/home/jose/satelite-sync", 0o755),
     "friday-agent-apply": (f"{R}/usr/local/sbin", 0o755), "friday-wifi-apply": (f"{R}/usr/local/sbin", 0o755),
     "friday-ota-apply": (f"{R}/usr/local/sbin", 0o755), "friday-system-apply": (f"{R}/usr/local/sbin", 0o755),
+    "friday-error-light": (f"{R}/usr/local/sbin", 0o755),  # spec 2026-12-23 §12
 }
 SUDOERS_SRC, SUDOERS_DEST = "sudoers.friday-satellite-agent", f"{R}/etc/sudoers.d/friday-satellite-agent"
 # spec 2026-11-18 §3: what an activation overwrote or created, so a way back restores it

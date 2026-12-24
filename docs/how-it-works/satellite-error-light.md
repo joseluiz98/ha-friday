@@ -1,0 +1,67 @@
+# Satellite error light
+
+This page tells when a satellite shows its error light, what the light looks like, and when it goes off.
+
+Status: v0.5.1 (branch `feat/system-ota-packages`). It is not in a release. Last change: 23/12/2026.
+Code: `satellite/program/ring.py`, `agents/satellite/friday_satellite_agent/server_watch.py`,
+`agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-error-light`,
+`agents/satellite/friday-system-apply`.
+Spec: `docs/superpowers/specs/2026-12-23-system-ota-design.md` §12.
+
+## Names
+
+| Name | Meaning |
+|---|---|
+| Error light | The light of a fault that stays. It is not the short light of an error sound. |
+| Program | The satellite program. It draws the light of the satellite. |
+| Agent | The second service of the satellite. It tells the program about faults that the program cannot see. |
+| System OTA | The automatic update of the operating system packages of a satellite. |
+| Independent light | A small script, `friday-error-light`, that draws the light when the program does not answer. |
+
+## 1. Causes
+
+**Done.** Three causes start the error light. The light goes off only when no cause stays.
+
+| Cause | On | Off |
+|---|---|---|
+| Server down | The agent cannot reach the VM 3 times in a row, one time each 60 s. She also says it one time. | The first check that reaches the VM. |
+| No network | The satellite has no network for 2 minutes. | The network comes back. |
+| System OTA failed | The result of the last installation is `failed`. The agent tells the program every 120 s. | A later installation ends as `installed` or `went_back`. |
+
+- A System OTA that goes back to the old packages, and works, shows no light. Reason: a satellite that works shows no error.
+- A System OTA that changes nothing (`refused`) shows no light.
+- The agent repeats the message, so a program that starts again gets the light again.
+
+## 2. The look
+
+**Done.**
+
+| Board | Look |
+|---|---|
+| MK2 (XVF3800) | One red pulse of 2 s, then low red. A new pulse comes every 30 s. |
+| MK1 (Jabra) | The blinking alarm light. The red light of the Jabra exists only for mute. |
+
+A conversation, an alarm and an update have priority over the error light.
+
+## 3. When the program does not answer
+
+**Done in the code.** A failed System OTA can leave the program unable to start. Then the independent light draws it.
+
+1. The installation helper starts the script when an installation ends as `failed`.
+2. It also starts the script at each start of the satellite while the result stays `failed`.
+3. The script waits 60 s for the program. Then it checks every 10 s.
+4. The script ends when the program answers, or when the result is no longer `failed`.
+
+- The script uses only the system Python and `python3-usb`. It uses nothing of a release, which can be the broken part.
+- On the MK2 it draws low red with no pulse.
+- On the Jabra it first records 1 s of sound. It writes only when it hears sound.
+  Reason: a write with no mute bit opens a muted microphone.
+- Without a supported board, or without `python3-usb` for the MK2, it writes one log line and ends.
+- Without a kernel there is no light.
+- No satellite proved this section yet.
+
+## 4. Open items
+
+1. **The light can stay on a satellite that works.** After `failed`, no new installation starts until a person looks.
+   The light goes off only with a later result. The spec says that it goes off when the health comes back.
+2. **Jabra and a program that runs but does not answer.** It can hold the microphone. Then the script writes no light.

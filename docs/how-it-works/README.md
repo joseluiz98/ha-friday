@@ -26,6 +26,7 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 | [voice-turns-and-identity.md](voice-turns-and-identity.md) | End of turn, wake word threshold, VoiceAnchor, conversation anchor, identity of the caller, AutoVoice Learning |
 | [direction-of-arrival.md](direction-of-arrival.md) | Direction of arrival (DoA) on the MK2: wake direction, beam lock, room floor during a lock, release when the caller moves, listen direction, two-beam listening, TV direction, re-aim, logs |
 | [satellite-arbitration.md](satellite-arbitration.md) | Which satellite answers when two hear the wake word: the rule, offsets, the voice level and automatic gain, the linearity test, logs |
+| [satellite-error-light.md](satellite-error-light.md) | The error light of a satellite: its causes, its look on each board, and the light without the satellite program |
 | [voice-clip-labels.md](voice-clip-labels.md) | The "Rótulos de voz" page: clips, the four questions, the round of 10, where the labels go |
 | [satellite-music.md](satellite-music.md) | Music on a satellite: the audio path, the fixed player identity, finding the player, the settings copy and restore, the wake word with music |
 | [reminders.md](reminders.md) | Reminders: how one is made, listed, changed and cancelled by voice or by the brain, spoken times, which satellite rings, what happens at its time, what Home Assistant shows, logs |

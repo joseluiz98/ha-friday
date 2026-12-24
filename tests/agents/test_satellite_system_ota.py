@@ -1029,3 +1029,49 @@ async def test_a_press_that_cannot_be_served_does_not_arm_a_later_set(tmp_path, 
     w.http.offer = offer()
     await w.c.step()
     assert not w.installs() and "install_requested" not in w.http.statuses[-1]
+
+
+# ------------------------------------------------------------------------------------------- red light (spec §12)
+
+def lights(w):
+    return [c["on"] for c in w.program.commands if c.get("acao") == "system_error"]
+
+
+async def test_a_failed_installation_turns_the_red_light_on_at_each_poll(tmp_path):
+    w = World(tmp_path)
+    w.result("failed")
+    await w.c.step()
+    await w.c.step()  # again: the program may have restarted and lost it
+    assert lights(w) == [True, True]
+
+
+@pytest.mark.parametrize("state", ["went_back", "refused"])
+async def test_went_back_never_turns_the_light_on(tmp_path, state):
+    w = World(tmp_path)
+    w.result(state)
+    await w.c.step()
+    assert True not in lights(w)
+
+
+@pytest.mark.parametrize("later", ["installed", "went_back"])
+async def test_a_later_result_that_works_turns_the_light_off(tmp_path, later):
+    w = World(tmp_path)
+    w.result("failed")
+    await w.c.step()
+    w.result(later, at=2.0)
+    await w.c.step()
+    assert lights(w) == [True, False]
+
+
+async def test_the_light_does_not_need_the_vm(tmp_path):
+    w = World(tmp_path)
+    w.http.down = True
+    w.result("failed")
+    await w.client().step()  # a new process of the agent reads the same result
+    assert lights(w) == [True]
+
+
+async def test_no_result_says_nothing_to_the_light(tmp_path):
+    w = World(tmp_path)
+    await w.c.step()
+    assert lights(w) == []

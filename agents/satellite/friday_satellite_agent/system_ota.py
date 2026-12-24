@@ -299,6 +299,13 @@ class SystemOtaClient:
         if not self.ota.data.get("activating"):
             await self.ota._ring({"acao": "ring", "state": "off"})
 
+    async def _red_light(self) -> None:
+        """Spec §12: the program shows the error light while the last installation `failed`. Said at each step, so
+        that a program that restarted gets it again. `refused` and `went_back` never turn it on."""
+        state = self._result().get("state")
+        if state in ("failed", "installed", "went_back"):
+            await self.ota._ring({"acao": "system_error", "on": state == "failed"})
+
     # ---------------------------------------------------------------- the package list
     def _path(self, path: str) -> str:
         return os.path.join(self.root, path.lstrip("/"))
@@ -510,6 +517,7 @@ class SystemOtaClient:
         self.data["latest"], self.data["notes"] = latest, notes
 
     async def step(self) -> None:
+        await self._red_light()  # first: it needs no VM
         if not self.ota.has_credentials() or not os.path.exists(self.helper_path):
             return
         shown = self.entity_state()
