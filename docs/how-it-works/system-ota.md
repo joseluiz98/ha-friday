@@ -20,7 +20,7 @@ Plan: `docs/superpowers/plans/2026-12-23-system-ota-stage-1.md`.
 | Set | A list of exact package versions that the VM closed on one day. |
 | Alpha, stable | The two update channels of a satellite ([Update channel](../satellite-settings.md#update-channel-ota_channel)). |
 | Proof | The healthy time of a set on an alpha satellite, before stable satellites get it. |
-| Held | A set or a package that the System OTA does not install. |
+| Held | A set or a package that the System OTA does not install now. |
 | Severe flaw | A flaw on the CISA list of flaws used in attacks, or one with the worst network score. |
 | Way back | The files of the previous versions, kept on the card of the satellite. |
 | VM | The computer of the house that runs the server of F.R.I.D.A.Y. |
@@ -102,7 +102,7 @@ again.
 - If an alpha satellite has a fault for 10 minutes during the proof, it goes back by itself.
   With no way back, the page shows an error and Telegram sends an urgent message.
 - If the fault ends after the way back, the set is guilty. If the fault stays 10 minutes more, the set is free again.
-- With no answer about the way back in 24 hours, the set is guilty.
+- With no result of the way back in 24 hours, the set counts as guilty.
 - A stable satellite checks its health only when it installs.
 
 ## 5. After a failure
@@ -128,6 +128,17 @@ A version that failed on an alpha satellite does not reach the stable satellites
 2. You press `Promote`.
 3. A newer version replaces it.
 
+An alpha satellite is gone when the VM did not see it for 7 days, or when it is not alpha now.
+Its failures still keep those versions from the stable satellites. It does not stop another alpha satellite in a search.
+
+**A package with no way back.** Before an installation, the satellite makes a copy of each version that it replaces.
+If it cannot copy one package, it installs nothing. Then:
+
+- The VM holds that package alone, for all satellites, and closes a set without it. This is not a failure of a version.
+- The VM tries the package again after 7 days.
+- It tries at once when a newer version fixes a severe flaw.
+- The hold also ends when that satellite has another version of the package, or when the VM does not see it for 7 days.
+
 ## 6. What you can do
 
 **Done.** The page `System OTA` is in the sidebar, for administrators, in English or Portuguese. It shows each
@@ -138,27 +149,34 @@ worst state ([protocol](../protocol.md#system-ota)).
 
 - It holds that set, and each later set that has one of its packages. Severe flaws wait too.
 - No stable satellite gets these sets until you press `Resume`. A satellite that has the set keeps it.
+- The search for a guilty package does not try these packages until then.
 - An alpha satellite can still get a later set.
 
 `Promote` sends a set to all satellites, without the end of its proof:
 
 - The server refuses a set that a stop holds. Press `Resume` first.
-- It accepts a failed set only when each satellite that it failed on is gone.
-  Gone means: not seen for 7 days, or not alpha now.
+- The server refuses a set that you used `Go back` on.
+- It accepts a failed set only when each alpha satellite that it failed on is gone (§5).
+- It accepts a set that passed its proof, when a version of it failed on an alpha satellite. The page asks you first.
 - It also clears the failure of the versions of that set.
+- The page shows the 10 newest sets. You cannot promote an older set there.
 
 `Go back` installs the previous set of one satellite again:
 
-- That set is then held for all satellites, until a newer one exists. Newer sets with the same versions are held too.
+- That set is then held for all satellites, and `Promote` does not release it. A newer version brings a new set.
+  Newer sets with the same versions are held too.
 - It goes back one step only.
 - The satellite does it when it is not in a conversation and its voice is on. It does not need the 30 minutes.
 - The server refuses it while the satellite installs or is about to install.
 - The server also refuses it when no previous set exists, or when a way back already waits.
-- If the satellite cannot start the way back for 24 hours, Telegram tells it, and the set stays.
+- A satellite that refused your way back gets 24 hours. Then the VM drops the request, and Telegram tells it.
 
 ## 7. When something goes wrong
 
 **Done.**
+
+**Way back after a fault.** The satellite can refuse to start it, for example with low voltage.
+If it still refuses after 24 hours, the set is guilty. With 3 refusals or more, the page shows an error for it.
 
 **Red light.** The satellite cannot work after an installation, and the way back also failed
 ([error light](satellite-error-light.md#1-causes)). Do this:
@@ -169,8 +187,11 @@ worst state ([protocol](../protocol.md#system-ota)).
 **Full card.**
 
 - Before the first change, the satellite refuses the installation. It needs twice the size of the change, plus 500 MB.
-- The satellite tries again later, with longer waits.
+- The satellite tries again later, with longer waits. After 3 refusals in a row, the page shows a notice.
 - After the first change, the satellite deletes the downloaded files to make room, and goes on.
+- If it then cannot write its result, it does not reboot on the way back. It starts only our programs again.
+- A good installation can then go back, or end as failed. A later start with free space looks again.
+- **Limit:** while the card stays full, no red light comes. The result `failed` is not written.
 
 **No answer after a reboot.**
 
@@ -190,5 +211,4 @@ worst state ([protocol](../protocol.md#system-ota)).
 1. **Not proved on a real board.** No satellite installed a set yet. The time of an installation on a Pi 3 is unknown.
 2. **A package installed by hand from another source.** If it replaced a Debian package, Debian does not take it back.
    It changes only when Debian has a newer version.
-3. **`Promote` after `Go back`.** The page can offer `Promote` for that set, but `Promote` does not lift the hold.
-4. **Reminders.** `Install` and `Go back` do not wait for a reminder or alarm of the next hour.
+3. **Reminders.** `Install` and `Go back` do not wait for a reminder or alarm of the next hour.
