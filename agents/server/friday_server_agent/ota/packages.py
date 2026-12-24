@@ -94,7 +94,7 @@ def _vault_files(vault, tmp: str) -> list[tuple[str, str]]:
         raise pv.ProvisioningError("vault_error")
     names = [n for n in vault._load(manifest).get("files", {})
              if any(n.startswith(p) and "/" not in n[len(p):] for p in pv.VAULT_FOR_BUNDLE)]
-    if [p for p in pv.VAULT_FOR_BUNDLE if not any(n.startswith(p) for n in names)]:
+    if [p for p in pv.VAULT_FOR_BUNDLE if p not in pv.VAULT_OPTIONAL and not any(n.startswith(p) for n in names)]:
         raise pv.ProvisioningError("vault_error")
     vdir = os.path.join(tmp, "_vault")
     try:

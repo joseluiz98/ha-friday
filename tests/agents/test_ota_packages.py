@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents" / "server"
 from friday_server_agent import provisioning as pv  # noqa: E402
 from friday_server_agent.ota import packages as pk, repo as rp, wheels as wh  # noqa: E402
 
-from tests.agents.test_server_provisioning import _make_sources, _vault_mod  # noqa: E402
+from tests.agents.test_server_provisioning import _make_sources, _put_announce_player, _vault_mod  # noqa: E402
 
 SHA = "a" * 40
 
@@ -417,3 +417,49 @@ def test_build_satellite_without_release_json_uses_builtin_lists(src):
 
     info = pk.build_satellite(no_release, "v9.9.9", SHA, pv._vault(), str(tmp / "pkg"))
     assert "program/friday_satelite.py" in _members(info["path"])
+
+
+def test_satellite_package_ships_the_announce_player(src):
+    archive, _, tmp = src
+    _put_announce_player(tmp / "haos", data=b"ELF-player")
+    path = pk.build_satellite(archive, "v9.9.9", SHA, pv._vault(), str(tmp / "pkg"))["path"]
+    files = _members(path)
+    assert files["program/bin/friday-announce-player"] == b"ELF-player"
+    with tarfile.open(path, "r:gz") as t:   # the satellite copies it with 0755; in the package it is a plain 0644 file
+        assert t.getmember("program/bin/friday-announce-player").mode == 0o644
+
+
+def test_satellite_package_without_the_announce_player_still_builds(src):
+    archive, _, tmp = src
+    files = _members(pk.build_satellite(archive, "v9.9.9", SHA, pv._vault(), str(tmp / "pkg"))["path"])
+    assert "program/friday_satelite.py" in files and "program/sons/alarme.wav" in files
+    assert not any("friday-announce-player" in n for n in files)
+
+
+def test_announce_player_prefix_takes_only_its_top_level(src):
+    archive, _, tmp = src
+    _put_announce_player(tmp / "haos")
+    vault = _vault_mod()
+    nested = tmp / "vsrc" / "nested-player"
+    nested.write_bytes(b"nested")
+    vault.put(str(nested), "satellite/announce-player/old/friday-announce-player", root=str(tmp / "vault"),
+              manifest=str(tmp / "manifest.json"))
+    (tmp / "release/vault/manifest.json").write_text((tmp / "manifest.json").read_text())
+    files = _members(pk.build_satellite(archive, "v9.9.9", SHA, pv._vault(), str(tmp / "pkg"))["path"])
+    assert files["program/bin/friday-announce-player"] == b"player"
+    assert not any("old" in n for n in files if n.startswith("program/bin/"))
+    assert [p for p in pv.VAULT_FOR_BUNDLE if "satellite/announce-player/old/friday-announce-player".startswith(p)] == [
+        "satellite/announce-player/"]
+
+
+def test_package_refuses_a_release_without_any_sounds(tmp_path, monkeypatch):
+    cfg = tmp_path / "haos"
+    archive, _ = _make_sources(cfg, monkeypatch)
+    _extra_tree(cfg)
+    man = cfg.parent / "release" / "vault" / "manifest.json"
+    data = json.loads(man.read_text())
+    data["files"] = {k: v for k, v in data["files"].items() if not k.startswith("satellite/sounds/")}
+    man.write_text(json.dumps(data))
+    with pytest.raises(pv.ProvisioningError) as e:
+        pk.build_satellite(archive, "v9.9.9", SHA, pv._vault(), str(tmp_path / "pkg"))
+    assert e.value.code == "vault_error"
