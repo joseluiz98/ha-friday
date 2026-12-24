@@ -151,7 +151,7 @@ def notas_de(modelo, c):
 
 
 def executar(ident, nome, pasta_nova, limiar_voz, antes, saida_dir="/home/jose/modelos", palavra=pw.PRINCIPAL,
-             modelo=None, anterior=None):
+             modelo=None, anterior=None, paciencia=1):
     """Treina o verificador de UMA palavra e devolve a tabela da validação cruzada (entrada fixa 0,2, cada limiar da
     faixa e o `anterior` em uso) com o modelo final num arquivo temporário. Quem escolhe o limiar (pelas taxas da sala,
     medidas na VM com este modelo) e aprova é o processo do satélite (`verificador.decidir`, Task 11b)."""
@@ -170,7 +170,7 @@ def executar(ident, nome, pasta_nova, limiar_voz, antes, saida_dir="/home/jose/m
                 "motivo": f"o modelo base mal ouviu o {pw.nome_falado(palavra)} de {nome} (nota abaixo de 0,3 em {mal} de {len(novas)})",
                 "negativos": resumo}
     lps = vf.LIMIARES_PALAVRA + ((float(anterior),) if isinstance(anterior, (int, float)) else ())
-    tabela = vf.avaliar(cl, treinar, notas_de, limiar_voz, limiares_palavra=lps)
+    tabela = vf.avaliar(cl, treinar, notas_de, limiar_voz, limiares_palavra=lps, paciencia=paciencia)
     final = treinar(cl)
     fd, tmp = tempfile.mkstemp(dir=saida_dir, prefix=f".verificador-{palavra}-", suffix=".pkl")
     with os.fdopen(fd, "wb") as f:
@@ -197,7 +197,8 @@ def _avaliar_previo():
 def _executar_cli(args_json):
     a = json.loads(args_json)
     print(json.dumps(executar(a["ident"], a["nome"], a["pasta"], a["limiar_voz"], a["antes"],
-                              palavra=a.get("palavra", pw.PRINCIPAL), modelo=a.get("modelo"), anterior=a.get("anterior")),
+                              palavra=a.get("palavra", pw.PRINCIPAL), modelo=a.get("modelo"), anterior=a.get("anterior"),
+                              paciencia=a.get("paciencia", 1)),
                      ensure_ascii=False), flush=True)
 
 

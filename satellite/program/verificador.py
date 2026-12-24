@@ -41,9 +41,9 @@ def quadros_fala_livre(base):
     return [i for i in range(len(base)) if i not in perto]
 
 
-def aceita(base, notas, vad, lv, limiar, limiar_voz):
+def aceita(base, notas, vad, lv, limiar, limiar_voz, paciencia=1):
     """O que a captura faria: nota do verificador quando a base >= lv, porta de voz e DetectorPalavra."""
-    d = DetectorPalavra(limiar, limiar_voz)
+    d = DetectorPalavra(limiar, limiar_voz, paciencia=paciencia)
     for i, b in enumerate(base):
         s = notas[i] if b >= lv else b
         if d.alimentar(s, max(vad[max(0, i - JANELA_VOZ + 1): i + 1])):
@@ -51,7 +51,7 @@ def aceita(base, notas, vad, lv, limiar, limiar_voz):
     return False
 
 
-def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LIMIARES_PALAVRA):
+def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LIMIARES_PALAVRA, paciencia=1):
     """Validação cruzada por grupo (sessão): cada clipe é avaliado só pelo modelo que não viu o grupo dele.
     clipes: dicts com "cat", "grupo", "base", "vad", "rotulo" e "quadros". treinar(lista) → modelo;
     notas_de(modelo, clipe) → nota do verificador por quadro. Devolve {(lv, limiar): {cat: [aceitos, total]}} e,
@@ -64,7 +64,7 @@ def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LI
         cats = tabela.setdefault(("base", lp), {})
         for c in clipes:
             par = cats.setdefault(c["cat"], [0, 0])
-            par[0] += aceita(c["base"], c["base"], c["vad"], 2.0, lp, limiar_voz)  # lv > 1: nunca usa o verificador
+            par[0] += aceita(c["base"], c["base"], c["vad"], 2.0, lp, limiar_voz, paciencia)  # lv > 1: sem verificador
             par[1] += 1
     for f in range(k):
         fora = [c for c in clipes if d[c["grupo"]] == f]
@@ -77,7 +77,7 @@ def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LI
                 if lv == "base":
                     continue
                 par = cats.setdefault(c["cat"], [0, 0])
-                par[0] += aceita(c["base"], notas, c["vad"], lv, lp, limiar_voz)
+                par[0] += aceita(c["base"], notas, c["vad"], lv, lp, limiar_voz, paciencia)
                 par[1] += 1
     return tabela
 

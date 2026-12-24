@@ -35,6 +35,18 @@ class TestAceita(unittest.TestCase):
     def test_abaixo_do_limiar_base_vale_a_nota_base(self):
         self.assertFalse(vf.aceita([0.0, 0.35, 0.0], [0.9] * 3, [0.9] * 3, 0.4, 0.5, 0.6))
 
+    def test_paciencia_pede_quadros_seguidos(self):
+        vad = [0.9] * 4
+        um, dois = [0.0, 0.9, 0.0, 0.0], [0.0, 0.9, 0.9, 0.0]
+        self.assertFalse(vf.aceita(um, um, vad, 0.3, 0.5, 0.6, paciencia=2))
+        self.assertTrue(vf.aceita(dois, dois, vad, 0.3, 0.5, 0.6, paciencia=2))
+
+    def test_avaliar_usa_a_paciencia_com_e_sem_verificador(self):
+        c = clipe("nova", "g1", [0.0, 0.9, 0.0], 1, nota=0.9)
+        tabela = vf.avaliar([c], lambda lista: None, lambda m, c: [c["nota"]] * len(c["base"]), 0.6, paciencia=2)
+        self.assertEqual(tabela[("base", 0.5)]["nova"], [0, 1])
+        self.assertEqual(tabela[(vf.ENTRADA_VERIFICADOR, 0.5)]["nova"], [0, 1])
+
     def test_porta_de_voz(self):
         self.assertFalse(vf.aceita([0.0, 0.9, 0.0], [0.9] * 3, [0.1] * 3, 0.3, 0.5, 0.6))
 

@@ -1313,7 +1313,8 @@ class Satelite:
             anterior, manual = em_uso[palavra]
             medida = {"ok": False} if manual else self._agente("/v1/local/wake_rates/result", {"word": palavra})
             args = json.dumps({"ident": ident, "nome": nome, "pasta": pasta, "limiar_voz": self.cfg["limiar_voz_palavra"],
-                               "antes": antes, "palavra": palavra, "modelo": modelos.get(palavra), "anterior": anterior},
+                               "antes": antes, "palavra": palavra, "modelo": modelos.get(palavra), "anterior": anterior,
+                               "paciencia": pw.paciencia_de(self.cfg, palavra)},
                               ensure_ascii=False)
             try:
                 p = subprocess.run(["nice", "-n", "19", sys.executable, os.path.join(os.path.dirname(__file__),

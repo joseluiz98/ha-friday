@@ -89,6 +89,14 @@ def limiar_em_uso(cfg, palavra):
     return None, False
 
 
+def paciencia_de(cfg, palavra) -> int:
+    """Quadros seguidos que o detector da casa exige desta palavra (a principal: 1)."""
+    for e in cfg.get("palavras_extras") or []:
+        if palavra != PRINCIPAL and isinstance(e, dict) and e.get("nome") == palavra:
+            return e.get("paciencia", 1)
+    return 1
+
+
 def verificador_em_uso(cfg, palavra) -> bool:
     """O verificador da palavra está ligado na configuração? `verificador: null` o desliga (o arquivo pode ficar):
     o detector volta ao de antes, sem o filtro que a medida da noite supõe."""

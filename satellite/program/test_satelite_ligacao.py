@@ -244,6 +244,28 @@ class TestSaveFailureKeepsThePreviousFiles(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(os.path.exists(self.verificador))
 
 
+class TestTreinoUsaAPaciencia(unittest.TestCase):
+    """Desk-check B5: the test of a word uses the patience that the detector of the house uses."""
+
+    def test_the_training_of_each_word_gets_its_patience(self):
+        pedidos = []
+
+        def rodar(cmd, **kw):
+            pedidos.append(json.loads(cmd[-1]))
+            return types.SimpleNamespace(returncode=1, stdout="", stderr="")
+
+        s = types.SimpleNamespace(
+            cfg={"limiar_voz_palavra": 0.6, "palavras_extras": [
+                {"nome": "sexta_feira", "arquivo": "x.onnx", "limiar": 0.5, "modo": "ativa", "paciencia": 2}]},
+            vozes=types.SimpleNamespace(listar=lambda: []), _buscar_baseline=lambda: None,
+            _agente=lambda *a: {"ok": False}, _fim_do_treino=None,
+            loop=types.SimpleNamespace(call_soon_threadsafe=lambda *a: None))
+        with mock.patch.object(fs.subprocess, "run", rodar), mock.patch.object(fs.shutil, "rmtree"), \
+                mock.patch("builtins.print"):
+            fs.Satelite._treinar(s, "bia", "Bia", "pasta", ["friday", "sexta_feira"])
+        self.assertEqual([(p["palavra"], p["paciencia"]) for p in pedidos], [("friday", 1), ("sexta_feira", 2)])
+
+
 class TestSaidaLimpa(unittest.TestCase):
     """18/12: `principal()` needs the whole board to run, so the wiring is checked in its source: SIGTERM stops the
     loop, and the music is restored before anything that can hang (the disputa close)."""
