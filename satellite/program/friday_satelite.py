@@ -1627,8 +1627,10 @@ class Satelite:
                 for palavra, r in aprovadas.items():
                     destino = pw.verificador_de(palavra)
                     anterior = destino + ".anterior" if os.path.exists(destino) else None
-                    if anterior:
-                        os.replace(destino, anterior)
+                    if anterior:  # a second name, not a move: the word always has a verifier on the card
+                        if os.path.exists(anterior):
+                            os.remove(anterior)
+                        os.link(destino, anterior)
                     trocados.append((destino, anterior))
                     os.replace(r["modelo_tmp"], destino)
                 if len(aprovadas) < len(resultados):

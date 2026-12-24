@@ -240,6 +240,22 @@ class TestSaveFailureKeepsThePreviousFiles(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.corpos[0]["motivo"], "não consegui guardar o que aprendi; é só pedir de novo")
         self.assertFalse(self.vozes.ocupado)
 
+    async def test_the_word_always_has_a_verifier_on_the_card(self):
+        """A power cut in the middle of the change must not leave the word with no verifier."""
+        with open(self.verificador, "w") as f:
+            f.write("antigo")
+        trocar, viu = os.replace, []
+
+        def troca(origem, destino):
+            if destino == self.verificador:
+                viu.append(os.path.exists(destino))
+            trocar(origem, destino)
+
+        with mock.patch.object(fs.os, "replace", troca):
+            await self._fim()
+        self.assertEqual(viu, [True, True])  # the new one goes in, the previous one comes back
+        self.assertEqual(os.listdir(self.d).count("friday_verificador.pkl.anterior"), 0)
+
     async def test_without_a_previous_verifier_none_stays(self):
         await self._fim()
         self.assertFalse(os.path.exists(self.verificador))
