@@ -417,6 +417,28 @@ class TestAvisoCadastro(unittest.TestCase):
                                        {"palavra": "Sexta-feira", "aprovado": False, "motivo": "b"}], False), SAT["sat-0a1b2c"])
         self.assertIn("não foi aprendida: Friday (a); Sexta-feira (b)", t)
 
+    def test_diz_quem_ainda_precisa_ensinar_a_voz(self):
+        item = {"palavra": "Sexta-feira", "aprovado": True, "numeros": {}, "sem": ["Ana", "Caio"], "primeira": True}
+        t = cc.texto_aviso(self.corpo([item], True), {})
+        self.assertIn("com Sexta-feira posso deixar de ouvir Ana e Caio", t)
+        self.assertIn("aprender a voz", t)
+        for interno in ("satélite", "cérebro", "modelo", "verificador", "servidor", "trein"):
+            self.assertNotIn(interno, t.lower())
+
+    def test_na_primeira_vez_sem_nomes_avisa_quem_mais_usa_a_palavra(self):
+        itens = [{"palavra": p, "aprovado": True, "numeros": {}, "sem": [], "primeira": True}
+                 for p in ("Friday", "Sexta-feira")]
+        t = cc.texto_aviso(self.corpo(itens, True), {})
+        self.assertIn("Quem mais usa Friday e Sexta-feira", t)
+        self.assertEqual(t.count("Quem mais usa"), 1)
+
+    def test_sem_novidade_ou_reprovada_nao_avisa(self):
+        for item in ({"palavra": "Friday", "aprovado": True, "numeros": {}, "sem": [], "primeira": False},
+                     {"palavra": "Friday", "aprovado": False, "motivo": "x", "sem": ["Ana"], "primeira": True}):
+            t = cc.texto_aviso(self.corpo([item], item["aprovado"]), {})
+            self.assertNotIn("Quem mais usa", t)
+            self.assertNotIn("deixar de ouvir", t)
+
     def test_o_comodo_entra_sem_preposicao(self):
         c = {"tipo": "cadastro_voz", "nome": "Bia", "aprovado": True, "numeros": {}}
         self.assertTrue(cc.texto_aviso(c, {"comodo": "sala"}).startswith("Aprendizagem de voz (sala): "))

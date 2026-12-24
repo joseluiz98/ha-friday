@@ -245,6 +245,46 @@ class TestSaveFailureKeepsThePreviousFiles(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(os.path.exists(self.verificador))
 
 
+class TestResultadoDizQuemFalta(unittest.IsolatedAsyncioTestCase):
+    """Desk-check B8: a word that gets its first voice check can stop hearing a person who did not teach it."""
+
+    async def _itens(self, cfg):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        vozes = fs.cadastro.Vozes(t.name)
+        for ident, nome in (("ana", "Ana"), ("bia", "Bia")):
+            pasta = vozes.pasta_nova(ident, fs.datetime.datetime(2026, 12, 1))
+            os.makedirs(pasta)
+            vozes.aprovar(ident, nome, pasta, {"aceitas": 9}, fs.datetime.datetime(2026, 12, 1),
+                          {"friday": {"aceitas": 9}})
+        corpos = []
+
+        async def avisar(corpo):
+            corpos.append(corpo)
+
+        tmp = os.path.join(t.name, "tmp.pkl")
+        open(tmp, "w").close()
+        pasta = vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 2))
+        os.makedirs(pasta)
+        s = types.SimpleNamespace(vozes=vozes, cfg=cfg, _avisar_bot=avisar, ao_mudar_config=lambda *a, **k: None,
+                                  emissor=types.SimpleNamespace(emitir=lambda *a: None))
+        resultado = [{"palavra": "sexta_feira", "aprovado": True, "modelo_tmp": tmp, "numeros": {}}]
+        with mock.patch.object(fs.pw, "verificador_de", lambda palavra: os.path.join(t.name, "v.pkl")), \
+                mock.patch.object(fs.pw, "mudancas_de_config", lambda cfg, a: {}), \
+                mock.patch.object(fs.cfgmod, "validar_mudancas", lambda cfg, m: {}), \
+                mock.patch.object(fs.cfgmod, "gravar"), mock.patch("builtins.print"):
+            fs.Satelite._fim_do_treino(s, "bia", "Bia", pasta, resultado)
+            await asyncio.sleep(0)
+        return corpos[0]["palavras"]
+
+    async def test_names_the_people_without_the_word_at_the_first_check(self):
+        (item,) = await self._itens({"palavras_extras": [{"nome": "sexta_feira"}]})
+        self.assertEqual((item["sem"], item["primeira"]), (["Ana"], True))
+
+    async def test_a_word_that_already_had_a_check_still_names_them(self):
+        (item,) = await self._itens({"palavras_extras": [{"nome": "sexta_feira", "verificador": "v.pkl"}]})
+        self.assertEqual((item["sem"], item["primeira"]), (["Ana"], False))
+
+
 class TestTreinoUsaAPaciencia(unittest.TestCase):
     """Desk-check B5: the test of a word uses the patience that the detector of the house uses."""
 

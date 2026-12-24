@@ -1587,6 +1587,10 @@ class Satelite:
 
     def _fim_do_treino(self, ident, nome, pasta, resultados):
         aprovadas = {r["palavra"]: r for r in resultados if r.get("aprovado")}
+        # quem usa a casa sem ter ensinado a voz numa palavra aprovada (lido antes de a config mudar)
+        outros = [x for x in self.vozes.listar() if x["id"] != ident] if aprovadas else []
+        faltam = {p: {"sem": [x["nome"] for x in outros if p not in self.vozes.palavras_de(x["id"])],
+                      "primeira": not pw.verificador_em_uso(self.cfg, p)} for p in aprovadas}
         trocados, copiado, novo = [], False, None  # o que desfazer se a gravação dos arquivos falhar no meio
         try:
             if aprovadas:
@@ -1660,7 +1664,8 @@ class Satelite:
             "motivo": recusada.get("motivo") if recusada else None,
             "numeros": numeros(next(iter(aprovadas.values()), resultados[0])),
             "palavras": [{"palavra": pw.nome_falado(r["palavra"]), "aprovado": bool(r.get("aprovado")),
-                          "motivo": r.get("motivo"), "numeros": numeros(r)} for r in resultados]}))
+                          "motivo": r.get("motivo"), "numeros": numeros(r),
+                          **(faltam.get(r["palavra"], {}) if r.get("aprovado") else {})} for r in resultados]}))
 
     def _buscar_baseline(self):
         """23/11: ambiente próprio abaixo de MIN_AMBIENTE_S → pede ao agente local os negativos dos outros satélites
