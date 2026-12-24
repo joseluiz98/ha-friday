@@ -678,8 +678,8 @@ class Maestro:
             if e not in ABERTO:
                 return []
             self._completa = True
-            if self._recado_fim is not None and self.a.only_wake_word_interrupts:  # pause running: no need to wait
-                return self._reabrir(self._recado_fim - RECADO_PAUSA_S)
+            if self._recado_fim is not None and (self._lembrete or self.a.only_wake_word_interrupts):  # no need to wait
+                return self._reabrir(agora if self._lembrete else self._recado_fim - RECADO_PAUSA_S)
             return []
         if nome == "ferramenta":  # D2
             self.ferramentas = max(0, int(valor or 0))
@@ -831,12 +831,13 @@ class Maestro:
             self._ela_parou_em = agora
             cut, self._cut = self._cut, False
             if self._recado and e in ABERTO:  # pausa ou fim do recado: o mic abre se ela não voltar logo (_tique)
+                # a reminder closes when this wait ends, so a gap in her speech must not drop the rest of it
+                wait = self.a.cerebro_fim_s if self._lembrete else RECADO_PAUSA_S
+                if self._completa and (self._lembrete or self.a.only_wake_word_interrupts):
+                    return self._reabrir(agora)  # 21/11: Gemini completed the turn: this is the end, not a pause
+                self._recado_fim = agora + wait
                 if not self.a.only_wake_word_interrupts:  # switch off: the recado as before 21/11
-                    self._recado_fim = agora + RECADO_PAUSA_S
                     return []
-                if self._completa:  # 21/11: Gemini already completed the turn: this is the end, not a pause
-                    return self._reabrir(agora)
-                self._recado_fim = agora + RECADO_PAUSA_S
                 return [("guardar_pausa", True)]  # the audio of the wait is kept for when the mic opens
             if self._cadastro is not None and e == OUVINDO:  # D15: a confirmação dela terminou: a Pi assume
                 return self._fechar(agora, "aprendizagem", som=None)

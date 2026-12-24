@@ -1890,12 +1890,23 @@ class TestLembreteFechaDepoisDaFala(unittest.TestCase):
         m.evento("resposta_completa", 4.0)
         self.assertNotIn("som", [a[0] for a in self.fim_da_fala(m)])
 
-    def test_the_pause_path_also_closes(self):  # no resposta_completa: the 1.5 s pause runs out (only_wake_word off)
+    def test_the_pause_path_also_closes(self):  # no resposta_completa: cerebro_fim_s runs out (only_wake_word off)
         m = self.abrir()
         self.assertEqual(m.evento("ela_parou", 4.5), [])
-        acoes = m.evento("tique", 6.1)
+        self.assertEqual(m.evento("tique", 12.4), [])
+        acoes = m.evento("tique", 12.6)
         self.assertFalse(self.mic_aberto(acoes))
         self.assertIn("desconectar", [a[0] for a in acoes])
+
+    def test_a_gap_in_the_reminder_does_not_drop_the_rest_of_it(self):
+        for only in (False, True):
+            m = self.abrir(ajustes=Ajustes(only_wake_word_interrupts=only))
+            m.evento("ela_parou", 4.5)
+            self.assertEqual(m.evento("tique", 7.0), [], only)  # 2.5 s of silence inside the speech
+            m.evento("ela_comecou", 7.5)
+            m.evento("ela_parou", 9.0)
+            acoes = m.evento("resposta_completa", 9.1) + m.evento("tique", 17.1)
+            self.assertEqual(registro(acoes)["como_fechou"], "lembrete", only)
 
     def test_the_pause_path_with_only_the_wake_word_interrupts(self):
         m = self.abrir(ajustes=Ajustes(only_wake_word_interrupts=True))
