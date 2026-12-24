@@ -1,0 +1,720 @@
+"""System OTA client of the satellite (spec 2026-12-23 §7, §8.1; plan Task 9)."""
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "agents" / "satellite"))
+sys.path.insert(0, str(ROOT / "agents" / "server"))
+from friday_satellite_agent import ota, system_ota  # noqa: E402
+from friday_agent_core.ota.constants import RETRY_DELAYS_S  # noqa: E402
+from friday_agent_core.system_ota import IDLE_S, parse_report, parse_status  # noqa: E402
+from friday_server_agent.system_ota.packages import snapshot_from_wire  # noqa: E402
+
+SAT = "sat-abc123"
+FP = "ab" * 32
+DEB = b"a debian package"
+SHA = hashlib.sha256(DEB).hexdigest()
+SET = "2026.01.05"
+IDLE = {"estado": "parada", "timers": [], "alarme": None, "musica": False, "pendentes": 0, "fila_entregas": 0,
+        "ultima_abertura": 100, "update_pendente": False, "palavras_carregadas": ["friday"], "captura_taxa": 1.0,
+        "captura_idade_s": 1.0}
+
+
+def none_offer(reason="up_to_date", latest=None):
+    return {"action": "none", "set": None, "kind": None, "install": [], "remove": [], "reboot": False,
+            "manual": False, "not_before": 0, "reason": reason, "latest": latest, "notes": []}
+
+
+def offer(**kw):
+    item = {"name": "libdemo", "version": "2.0", "sha256": SHA, "size": len(DEB),
+            "url": f"/v1/system/file/{SHA}?sat_id={SAT}"}
+    base = {**none_offer("", SET), "action": "install", "set": SET, "kind": "set", "install": [item],
+            "notes": [{"name": "libdemo", "old": "1.0", "new": "2.0", "security": True},
+                      {"name": "newdemo", "old": "", "new": "1.0", "security": False}]}
+    return {**base, **kw}
+
+
+@pytest.fixture(autouse=True)
+def notes_as_objects(monkeypatch):
+    """The notes of an offer are objects; the shared parser learns that in its own change. All else is the real one."""
+    real = system_ota.parse_offer
+    monkeypatch.setattr(system_ota, "parse_offer", lambda d: {**real({**d, "notes": []}), "notes": d["notes"]})
+
+
+class Http:
+    def __init__(self, offer_=None):
+        self.offer, self.body = offer_ or offer(), DEB
+        self.statuses, self.uploads, self.reports, self.downloads = [], [], [], []
+        self.down, self.fail_status, self.download_error = False, None, None
+
+    async def post_json(self, url, body, token, fingerprint=None):
+        assert fingerprint == FP and token == "tok"
+        if self.fail_status:
+            raise ota.Failure("report", self.fail_status)
+        if self.down:
+            raise OSError("down")
+        if url.endswith("/v1/system/status"):
+            parse_status(body)  # the real contract
+            self.statuses.append(body)
+            return self.offer
+        assert url.endswith("/v1/system/report")
+        parse_report(body)
+        self.reports.append(body)
+        return {"ok": True}
+
+    async def put_bytes(self, url, data, token, fingerprint=None):
+        assert fingerprint == FP and url.endswith(f"/v1/system/packages?sat_id={SAT}")
+        if self.down:
+            raise OSError("down")
+        self.uploads.append(snapshot_from_wire(data))
+
+    async def download(self, url, token, dest, fingerprint=None, *, max_bytes=None, pause=0.0):
+        self.downloads.append((url, max_bytes, pause))
+        if self.download_error:
+            raise self.download_error
+        Path(dest).write_bytes(self.body)
+        return hashlib.sha256(self.body).hexdigest()
+
+
+class Program:
+    def __init__(self, status=None):
+        self.st, self.commands = dict(status or IDLE), []
+
+    async def status(self, music=False):
+        return None if self.st is None else dict(self.st)
+
+    async def command(self, body):
+        self.commands.append(body)
+        if body.get("acao") == "update_pending" and self.st is not None:
+            self.st["update_pendente"] = body["ligado"]
+        return {"ok": True}
+
+
+class Helper:
+    def __init__(self, world):
+        self.w, self.calls, self.rc, self.during = world, [], {}, {}
+
+    async def __call__(self, args):
+        self.calls.append(list(args))
+        if args[0] == "prepare":
+            plan = json.loads(Path(args[1]).read_text())
+            for item in plan["install"]:
+                assert (Path(args[2]) / f"{item['sha256']}.deb").read_bytes() == DEB
+        if args[0] in self.during:
+            self.during[args[0]]()
+        return self.rc.get(args[0], (0, ""))
+
+    def verbs(self):
+        return [c[0] for c in self.calls]
+
+
+class World:
+    def __init__(self, tmp: Path, offer_=None, status=None):
+        self.tmp, self.now = tmp, 5_000.0
+        self.http, self.program = Http(offer_), Program(status)
+        self.helper = Helper(self)
+        self.gaming, self.voice_off, self.stopped, self.free = False, False, False, 10 ** 12
+        etc = tmp / "etc"
+        etc.mkdir()
+        (etc / "ota_token").write_text("tok\n")
+        (etc / "ota.json").write_text(json.dumps({"channel": "alpha", "url": "https://vm:8802", "fingerprint": FP}))
+        root = tmp / "root"
+        for folder in ("var/lib/dpkg", "var/lib/apt", "etc/apt/sources.list.d", "usr/share/keyrings",
+                       "usr/local/bin", "usr/local/sbin", "opt"):
+            (root / folder).mkdir(parents=True)
+        (root / "var/lib/dpkg/status").write_text("Package: libdemo\nStatus: install ok installed\nVersion: 1.0\n")
+        (root / "var/lib/apt/extended_states").write_text("")
+        self.root = root
+        (tmp / "helper").write_text("#")
+        (tmp / "boot_id").write_text("boot-1\n")
+
+        async def stopped():
+            return self.stopped
+
+        self.ota = ota.OtaClient(SAT, self.program, self.http, self.helper, clock=lambda: self.now,
+                                 state_path=str(tmp / "ota-state.json"), result_path=str(tmp / "ota-result.json"),
+                                 channel_file=str(etc / "ota.json"), token_file=str(etc / "ota_token"),
+                                 current=str(tmp / "current"), program_stopped=stopped,
+                                 downloads=str(tmp / "ota-downloads"), helper_path=str(tmp / "helper"))
+        self.owned = []
+        self.c = self.client()
+
+    def client(self):
+        return system_ota.SystemOtaClient(
+            SAT, self.ota, self.helper, streaming=lambda: self.gaming, board="jabra", model="Pi 3",
+            clock=lambda: self.now, voice_off=lambda: self.voice_off, state_path=str(self.tmp / "state.json"),
+            result_path=str(self.tmp / "result.json"), downloads=str(self.tmp / "downloads"),
+            helper_path=str(self.tmp / "helper"), root=str(self.root), boot_id_path=str(self.tmp / "boot_id"),
+            owned=lambda paths: {p for p in paths if os.path.basename(p) in self.owned},
+            disk_free=lambda path: self.free)
+
+    def result(self, state, set_number=SET, at=1.0, **kw):
+        doc = {"set": set_number, "previous": None, "state": state, "step": "", "error": "", "at": at, **kw}
+        (self.tmp / "result.json").write_text(json.dumps(doc))
+
+    async def idle(self):
+        """One poll, 30 min, one more poll."""
+        await self.c.step()
+        self.now += IDLE_S
+        await self.c.step()
+
+    def installs(self):
+        return [c for c in self.helper.calls if c[0] == "install"]
+
+
+# ------------------------------------------------------------------------------------------- safe moment
+
+async def test_it_needs_thirty_minutes_without_use(tmp_path):
+    w = World(tmp_path)
+    await w.c.step()
+    assert w.helper.verbs() == ["prepare"]
+    w.now += IDLE_S - 1
+    await w.c.step()
+    assert not w.installs()
+    w.now += 1
+    await w.c.step()
+    assert w.installs() == [["install", SET]] and w.helper.verbs().count("prepare") == 1
+    assert {"acao": "ring", "state": "updating"} in w.program.commands
+
+
+@pytest.mark.parametrize("busy", [{"estado": "conversa"}, {"estado": "alarme"}, {"musica": True},
+                                  {"timers": [{"nome": "x"}]}, {"alarme": "x"}, {"pendentes": 1},
+                                  {"fila_entregas": 1}, "gaming"])
+async def test_use_blocks_the_automatic_start(tmp_path, busy):
+    w = World(tmp_path, status=IDLE if busy == "gaming" else {**IDLE, **busy})
+    w.gaming = busy == "gaming"
+    await w.idle()
+    assert not w.installs()
+
+
+async def test_a_conversation_between_two_polls_restarts_the_thirty_minutes(tmp_path):
+    w = World(tmp_path)
+    await w.c.step()
+    w.now += IDLE_S
+    w.program.st["ultima_abertura"] = 200
+    await w.c.step()
+    assert not w.installs()
+    w.now += IDLE_S
+    await w.c.step()
+    assert w.installs()
+
+
+async def test_not_before_is_seconds_from_now_on_our_clock(tmp_path):
+    w = World(tmp_path, offer(not_before=600, reason="reminder"))
+    await w.idle()
+    assert not w.installs()
+    w.now += 601
+    w.http.offer = offer()
+    await w.c.step()
+    assert w.installs()
+
+
+def test_moonlight_is_found_by_its_process_name(tmp_path):
+    proc = tmp_path / "proc"
+    (proc / "12").mkdir(parents=True)
+    (proc / "12" / "comm").write_text("bash\n")
+    assert not system_ota.moonlight_running(str(proc))
+    (proc / "34").mkdir()
+    (proc / "34" / "comm").write_text("moonlight-qt\n")
+    assert system_ota.moonlight_running(str(proc))
+
+
+async def test_the_button_does_not_wait_but_never_cuts_a_conversation(tmp_path):
+    w = World(tmp_path, status={**IDLE, "estado": "conversa"})
+    assert w.c.request_install() == {"ok": True}
+    await w.c.step()
+    assert not w.installs() and w.http.statuses[0]["install_requested"] is True
+    w.program.st.update(estado="parada", musica=True)
+    await w.c.step()
+    assert w.installs()
+
+
+async def test_a_press_with_nothing_to_install_does_not_arm_a_later_set(tmp_path):
+    w = World(tmp_path, none_offer("auto_off", SET))
+    w.c.request_install()
+    await w.c.step()
+    w.http.offer = offer()
+    await w.c.step()
+    assert not w.installs() and "install_requested" not in w.http.statuses[-1]
+
+
+async def test_install_asked_on_the_page_is_manual(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    await w.c.step()
+    assert w.installs()
+
+
+async def test_go_back_runs_without_the_thirty_minutes_and_never_in_a_conversation(tmp_path):
+    w = World(tmp_path, {**none_offer("owner"), "action": "go_back", "set": SET, "kind": "set", "manual": True},
+              {**IDLE, "estado": "conversa", "palavras_carregadas": []})
+    w.result("installed")
+    await w.c.step()
+    assert not w.helper.calls
+    w.program.st["estado"] = "parada"  # sick (no wake word) and it still goes back
+    await w.c.step()
+    assert w.helper.calls == [["go-back"]]
+    w.result("went_back", at=2.0, error="go-back")
+    await w.c.step()
+    assert w.http.reports[-1]["result"] == "went_back" and w.http.reports[-1]["set"] == SET
+
+
+async def test_an_ota_that_is_ready_goes_first(tmp_path):
+    w = World(tmp_path)
+    w.ota.ready_to_install = lambda: True
+    await w.idle()
+    assert not w.installs()
+
+
+async def test_an_ota_with_finished_tries_does_not_block(tmp_path):
+    w = World(tmp_path)
+    w.ota.data["attempts"] = {"version": "v0.3.0", "exhausted": True}
+    w.ota.latest = "v0.3.0"
+    assert w.ota.ready_to_install() is False
+    await w.idle()
+    assert w.installs()
+
+
+async def ota_offer(tmp_path, **kw):
+    """The OTA alone, with a VM that offers it a release."""
+    w = World(tmp_path, status={**IDLE, "musica": True})
+
+    async def get_json(url, params, token, fingerprint=None):
+        return {"tag": "v0.3.0", "sha256": "c" * 64, "url": "/x", "auto_install": True, **kw}
+
+    w.http.get_json = get_json
+    w.ota.data.update(staged="v0.3.0", staged_sha256="c" * 64)
+    await w.ota.step()
+    return w
+
+
+async def test_the_ota_says_when_it_can_install(tmp_path):
+    w = await ota_offer(tmp_path)
+    assert w.ota.ready_to_install() is True  # only waits for the music to end
+    w.ota.data["attempts"] = {"version": "v0.3.0", "failures": 9, "exhausted": True}
+    await w.ota.step()
+    assert w.ota.ready_to_install() is False
+
+
+async def test_the_ota_with_auto_install_off_is_not_ready(tmp_path):
+    w = await ota_offer(tmp_path, auto_install=False)
+    assert w.ota.ready_to_install() is False
+
+
+async def test_the_ota_waits_while_the_system_installs(tmp_path):
+    w = await ota_offer(tmp_path)
+    w.program.st["musica"] = False
+    w.ota.other_busy = lambda: True
+    w.helper.calls.clear()
+    await w.ota.step()
+    assert not w.helper.calls
+
+
+async def test_the_system_client_tells_the_ota_that_it_is_busy(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    assert w.ota.other_busy() is False
+    await w.c.step()
+    assert w.ota.other_busy() is True
+    w.result("installed")
+    await w.c.step()
+    assert w.ota.other_busy() is False
+
+
+async def test_a_sick_satellite_does_not_start(tmp_path):
+    w = World(tmp_path, offer(manual=True), {**IDLE, "captura_taxa": 0.5})
+    w.c.request_install()
+    await w.idle()
+    assert not w.installs() and w.http.statuses[-1]["health"] == "microphone not at real time"
+
+
+@pytest.mark.parametrize("change", [{}, {"palavras_carregadas": []}, {"net_exhausted": True}, {"captura_taxa": None},
+                                    {"captura_taxa": 1.2}, {"captura_idade_s": 99}])
+def test_health_is_the_rule_of_the_root_helper(change):
+    loader = importlib.machinery.SourceFileLoader("sysapply", str(ROOT / "agents/satellite/friday-system-apply"))
+    helper = importlib.util.module_from_spec(importlib.util.spec_from_loader("sysapply", loader))
+    loader.exec_module(helper)
+    st = {**IDLE, **change}
+    helper._status = lambda: (200, st)
+    ok, why = helper._program_ok()
+    if ok and not helper.capture_ok():
+        ok, why = False, "microphone not at real time"
+    assert system_ota.health_of(st) == ("ok" if ok else why)
+    assert system_ota.health_of(None) == "program not answering"
+
+
+async def test_voice_switched_off_by_the_owner_is_not_a_fault(tmp_path):
+    w = World(tmp_path, status=None)
+    w.program.st, w.voice_off = None, True
+    await w.c.step()
+    assert not w.http.statuses
+
+
+# ------------------------------------------------------------------------------------------- status and packages
+
+async def test_the_status_says_what_the_satellite_is(tmp_path):
+    w = World(tmp_path, none_offer())
+    w.result("installed")
+    await w.c.step()
+    st = w.http.statuses[0]
+    assert (st["sat_id"], st["channel"], st["set"], st["board"], st["model"]) == (SAT, "alpha", SET, "jabra", "Pi 3")
+    assert st["health"] == "ok" and st["installing"] is False and st["booted_at_boot_id"] == "boot-1"
+
+
+@pytest.mark.parametrize("state,expected", [("installed", SET), ("went_back", "2026.01.01"),
+                                            ("refused", "2026.01.01"), ("installing", "2026.01.01")])
+async def test_the_set_is_the_one_that_is_installed(tmp_path, state, expected):
+    w = World(tmp_path, none_offer())
+    w.result(state, previous="2026.01.01")
+    await w.c.step()
+    assert w.http.statuses[0]["set"] == expected
+
+
+async def test_the_package_list_is_sent_only_when_its_hash_changes(tmp_path):
+    w = World(tmp_path, none_offer())
+    (w.root / "etc/apt/sources.list").write_text("deb [signed-by=/usr/share/keyrings/x.gpg] http://h.example s main\n")
+    (w.root / "etc/apt/sources.list.d/y.sources").write_text("Types: deb\nSigned-By: /usr/share/keyrings/y.gpg\n")
+    (w.root / "etc/apt/sources.list.d/bad name.list").write_text("x")
+    (w.root / "usr/share/keyrings/x.gpg").write_bytes(b"KEYX")
+    for name in ("mine", "theirs", "odd name"):
+        (w.root / "usr/local/bin" / name).write_text("")
+    (w.root / "opt/tool").mkdir()
+    w.owned = ["theirs"]
+    await w.c.step()
+    await w.c.step()
+    assert len(w.http.uploads) == 1
+    snap = w.http.uploads[0]
+    assert "libdemo" in snap.status and set(snap.sources) == {"sources.list", "y.sources"}
+    assert snap.keyrings == {"/usr/share/keyrings/x.gpg": b"KEYX"}  # y.gpg is not there: left out
+    assert sorted(snap.files) == ["mine", "tool"]
+    assert w.http.statuses[0]["packages_sha256"] == w.http.statuses[1]["packages_sha256"]
+    status = w.root / "var/lib/dpkg/status"
+    status.write_text(status.read_text() + "\nPackage: more\nStatus: install ok installed\nVersion: 1\n")
+    os.utime(status, (1, 1))
+    await w.c.step()
+    assert len(w.http.uploads) == 2
+    w.http.offer = none_offer("send_packages")  # the VM lost it
+    await w.c.step()
+    assert len(w.http.uploads) == 3
+
+
+async def test_the_hash_is_not_worked_out_at_each_poll(tmp_path):
+    w = World(tmp_path, none_offer())
+    calls = []
+    real = w.c._owned
+    w.c._owned = lambda paths: calls.append(1) or real(paths)
+    (w.root / "opt/tool").mkdir()
+    for _ in range(3):
+        await w.c.step()
+    assert len(calls) == 1
+
+
+def test_owned_files_are_those_that_dpkg_names(monkeypatch):
+    class Done:
+        returncode, stdout = 1, "pkg-a, pkg-b: /opt/a\ndiversion by x from: /opt/c\n"
+
+    monkeypatch.setattr(system_ota.subprocess, "run", lambda *a, **kw: Done())
+    assert "/opt/a" in system_ota.dpkg_owned(["/opt/a", "/opt/b"])
+    assert "/opt/b" not in system_ota.dpkg_owned(["/opt/a", "/opt/b"])
+
+
+# ------------------------------------------------------------------------------------------- download
+
+async def test_the_download_is_slow_bounded_and_deleted_after_prepare(tmp_path):
+    w = World(tmp_path)
+    await w.c.step()
+    url, max_bytes, pause = w.http.downloads[0]
+    assert url == f"https://vm:8802/v1/system/file/{SHA}?sat_id={SAT}"
+    assert max_bytes == len(DEB) and pause > 0
+    assert not (tmp_path / "downloads").exists()
+
+
+async def test_a_file_with_a_wrong_hash_is_deleted_and_not_installed(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    w.http.body = b"something else!!"
+    await w.c.step()
+    assert not w.helper.calls and not (tmp_path / "downloads" / f"{SHA}.deb").exists()
+    r = w.http.reports[-1]
+    assert (r["result"], r["stage"], r["error"], r["set"]) == ("refused", "download", "sha256 mismatch", SET)
+
+
+async def test_a_file_already_there_is_not_downloaded_again(tmp_path):
+    w = World(tmp_path)
+    (tmp_path / "downloads").mkdir()
+    (tmp_path / "downloads" / f"{SHA}.deb").write_bytes(DEB)
+    await w.c.step()
+    assert not w.http.downloads and w.helper.verbs() == ["prepare"]
+
+
+async def test_a_card_that_is_almost_full_downloads_nothing(tmp_path):
+    w = World(tmp_path)
+    w.free = 1000
+    await w.c.step()
+    assert not w.http.downloads and w.http.reports[-1]["error"] == "no space"
+
+
+async def test_a_failed_download_waits_the_times_of_the_ota(tmp_path):
+    w = World(tmp_path)
+    w.http.download_error = OSError("cut")
+    await w.c.step()
+    await w.c.step()
+    assert len(w.http.downloads) == 1 and len(w.http.reports) == 1
+    w.now += RETRY_DELAYS_S[0]
+    await w.c.step()
+    assert len(w.http.downloads) == 2 and len(w.http.reports) == 1  # the same fault is told once
+    for _ in range(len(RETRY_DELAYS_S) + 2):  # it never gives up: "try later"
+        w.now += RETRY_DELAYS_S[-1]
+        await w.c.step()
+    assert len(w.http.downloads) == len(RETRY_DELAYS_S) + 4
+    w.c.request_install()  # the button does not wait
+    await w.c.step()
+    assert len(w.http.downloads) == len(RETRY_DELAYS_S) + 5
+
+
+async def test_the_real_client_stops_at_the_offered_size(tmp_path):
+    class Content:
+        async def iter_chunked(self, n):
+            for _ in range(3):
+                yield b"x" * 10
+
+    dest = tmp_path / "f"
+    with pytest.raises(ota.Failure):
+        with open(dest, "wb") as f:
+            await ota._copy_stream(Content(), f, hashlib.sha256(), max_bytes=25, pause=0)
+
+
+# ------------------------------------------------------------------------------------------- reports
+
+async def test_vm_away_after_the_download_still_finishes_and_reports_later(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    w.helper.during["prepare"] = lambda: setattr(w.http, "down", True)
+    await w.c.step()
+    assert w.installs()
+    w.result("installed")
+    await w.c.step()
+    assert not w.http.reports
+    queued = json.loads((tmp_path / "state.json").read_text())["unsent"]
+    w.c = w.client()  # the agent restarted
+    w.http.down = False
+    w.http.offer = none_offer()
+    await w.c.step()
+    assert w.http.reports == queued and w.http.reports[0]["result"] == "installed"
+    await w.c.step()
+    assert len(w.http.reports) == 1
+
+
+@pytest.mark.parametrize("state", ["installed", "went_back", "failed", "refused"])
+async def test_the_result_of_the_helper_is_reported(tmp_path, state):
+    w = World(tmp_path, offer(manual=True))
+    await w.c.step()
+    w.result(state, step="health", error="why")
+    w.http.offer = none_offer()
+    await w.c.step()
+    r = w.http.reports[-1]
+    assert (r["result"], r["stage"], r["set"], r["part"]) == (state, "health", SET, "packages")
+    assert w.program.commands[-1] != {"acao": "ring", "state": "updating"}
+
+
+async def test_while_installing_it_keeps_reporting_and_shows_the_ring(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    await w.c.step()
+    w.result("installing")
+    w.program.commands.clear()
+    w.c = w.client()
+    await w.c.startup()
+    assert {"acao": "ring", "state": "updating"} in w.program.commands
+    await w.c.step()
+    assert w.http.statuses[-1]["installing"] is True and len(w.installs()) == 1 and not w.http.reports
+    assert w.c.entity_state()["system"]["in_progress"] is True
+    assert w.c.request_install() == {"ok": False, "error": "in_progress"}
+
+
+async def test_an_old_result_of_the_same_set_is_not_reported(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    w.result("refused", at=7.0)
+    await w.c.step()
+    w.http.offer = none_offer()
+    await w.c.step()
+    assert not w.http.reports
+    w.now += ota.ACTIVATE_DEADLINE_S  # the helper never wrote: nothing changed
+    await w.c.step()
+    assert (w.http.reports[-1]["result"], w.http.reports[-1]["error"]) == ("refused", "lost")
+
+
+async def test_a_refusal_at_once_is_reported_and_retried_later(tmp_path):
+    w = World(tmp_path)
+    w.helper.rc["install"] = (2, "friday-system-apply: refused at check: dpkg is in use\n")
+    await w.idle()
+    r = w.http.reports[-1]
+    assert (r["result"], r["stage"], r["error"]) == ("refused", "check", "dpkg is in use")
+    assert w.ota.other_busy() is False
+    await w.c.step()
+    assert len(w.installs()) == 1
+    w.now += RETRY_DELAYS_S[0]
+    await w.c.step()
+    assert len(w.installs()) == 2 and w.helper.verbs().count("prepare") == 1
+
+
+async def test_a_401_drops_the_token_as_the_ota_does(tmp_path):
+    w = World(tmp_path)
+    w.http.fail_status = "http 401"
+    await w.c.step()
+    assert not (tmp_path / "etc" / "ota_token").exists()
+
+
+async def test_without_the_root_helper_nothing_happens(tmp_path):
+    w = World(tmp_path)
+    (tmp_path / "helper").unlink()
+    await w.c.step()
+    assert not w.http.statuses
+    assert w.c.request_install() == {"ok": False, "error": "unsupported"}
+
+
+async def test_an_error_never_leaves_the_step(tmp_path):
+    w = World(tmp_path, {"action": "nonsense"})
+    await w.c.step()
+    (w.root / "var/lib/dpkg/status").unlink()
+    w.c = w.client()
+    await w.c.step()
+    assert not w.helper.calls
+
+
+# ------------------------------------------------------------------------------------------- what HA and the ring see
+
+async def test_the_update_entity(tmp_path):
+    w = World(tmp_path)
+    await w.c.step()
+    s = w.c.entity_state()["system"]
+    assert (s["installed"], s["latest"], s["in_progress"], s["title"]) == ("base", SET, False, "System")
+    assert s["notes"] == [{"name": "libdemo", "old": "1.0", "new": "2.0", "security": True},
+                          {"name": "newdemo", "old": "", "new": "1.0", "security": False}]
+    assert "libdemo 1.0 → 2.0" in s["summary"]
+    w.http.offer = none_offer("up_to_date", "2026.02.01")  # that set changes nothing here
+    await w.c.step()
+    s = w.c.entity_state()["system"]
+    assert s["latest"] == s["installed"] and s["notes"] == []
+    assert system_ota.SystemOtaClient.descriptors() == [
+        {"key": "system", "platform": "update", "name": "System", "category": "diagnostic"}]
+
+
+async def test_one_pending_light_for_both(tmp_path):
+    w = World(tmp_path, none_offer("auto_off", SET))
+    on = {"acao": "update_pending", "ligado": True}
+    off = {"acao": "update_pending", "ligado": False}
+    await w.c.step()
+    assert w.program.commands == [on]
+    await w.ota._pending(False, await w.program.status())  # the OTA has nothing: the light stays
+    assert w.program.commands == [on]
+    w.ota.latest = "v0.3.0"
+    w.http.offer = none_offer()
+    await w.c.step()
+    assert w.program.commands == [on]  # now the OTA keeps it on
+    w.ota.latest = None
+    await w.c.step()
+    assert w.program.commands[-1] == off
+
+
+# ------------------------------------------------------------------------------------------- the two updaters meet
+
+LOCK = (2, "friday-system-apply: refused at lock: another update is running\n")
+
+
+async def test_the_vm_knows_of_the_installation_before_the_helper_starts(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    seen = []
+    w.helper.during["install"] = lambda: seen.append(w.http.statuses[-1]["installing"])
+    await w.c.step()
+    assert seen == [True]
+
+
+async def test_a_conversation_that_starts_while_the_vm_is_told_stops_the_start(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    real = w.http.post_json
+
+    async def post(url, body, token, fingerprint=None):
+        if body.get("installing"):
+            w.program.st["estado"] = "conversa"
+        return await real(url, body, token, fingerprint)
+
+    w.http.post_json = post
+    await w.c.step()
+    assert not w.installs() and w.ota.other_busy() is False
+    w.program.st["estado"] = "parada"
+    w.http.post_json = real
+    await w.c.step()
+    assert w.installs()
+
+
+@pytest.mark.parametrize("verb", ["prepare", "install"])
+async def test_a_locked_helper_leaves_the_set_pending(tmp_path, verb):
+    w = World(tmp_path)
+    w.c.request_install()
+    w.helper.rc[verb] = LOCK
+    await w.c.step()
+    assert not w.http.reports and w.c.entity_state()["system"]["in_progress"] is False
+    w.helper.rc.clear()
+    await w.c.step()  # the next poll, no wait, and the press still counts
+    assert w.installs()[-1] == ["install", SET] and w.c.entity_state()["system"]["in_progress"] is True
+    assert len(w.http.downloads) == 1
+
+
+async def test_a_lock_met_by_the_detached_helper_is_not_reported(tmp_path):
+    w = World(tmp_path)
+    w.c.request_install()
+    await w.c.step()
+    w.result("refused", step="lock", error="another update is running")
+    await w.c.step()
+    assert not w.http.reports and len(w.installs()) == 2
+
+
+async def test_a_locked_go_back_tries_again_at_the_next_poll(tmp_path):
+    w = World(tmp_path, {**none_offer("owner"), "action": "go_back", "set": SET, "kind": "set"})
+    w.result("installed")
+    w.helper.rc["go-back"] = LOCK
+    await w.c.step()
+    await w.c.step()
+    assert w.helper.verbs() == ["go-back", "go-back"] and not w.http.reports
+
+
+@pytest.mark.parametrize("verb", ["stage", "activate"])
+async def test_the_ota_that_meets_the_system_ota_stays_pending(tmp_path, verb):
+    w = await ota_offer(tmp_path)
+    w.program.st["musica"] = False
+    w.ota.data.pop("activating", None)
+    w.ota.data.pop("attempts", None)
+    if verb == "stage":
+        w.ota.data.pop("staged", None)
+
+        async def stage_download(offer_):
+            return str(tmp_path / "pkg"), None
+
+        w.ota._download = stage_download
+    w.helper.calls.clear()
+    w.helper.rc[verb] = (2, "friday-ota-apply: refused at lock: another update is running\n")
+    w.ota.manual_asked = True
+    await w.ota.step()
+    assert verb in w.helper.verbs()
+    assert not w.ota.data.get("attempts") and not w.ota.data.get("unsent") and not w.ota.data.get("activating")
+    assert w.ota.manual_tag == "v0.3.0" and w.ota.in_progress is False
+    w.helper.rc.clear()
+    w.helper.calls.clear()
+    await w.ota.step()
+    assert "activate" in w.helper.verbs()
+
+
+async def test_a_bootstrap_does_not_claim_the_set_of_its_number(tmp_path):
+    w = World(tmp_path, offer(manual=True, kind="bootstrap"))
+    w.result("installed", "2026.01.01")
+    await w.c.step()
+    w.result("installed", at=2.0, previous="2026.01.01")
+    w.http.offer = none_offer()
+    await w.c.step()
+    assert w.http.statuses[-1]["set"] == "2026.01.01" and w.http.reports[-1]["result"] == "installed"
+    w.c = w.client()
+    assert w.c.installed_set() == "2026.01.01"

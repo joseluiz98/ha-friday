@@ -145,8 +145,17 @@ class HttpClient:
                     raise Failure("report", f"http {r.status}")
                 return await r.json()
 
-    async def download(self, url: str, token: str, dest: str, fingerprint: str) -> str:
-        """Streams to `dest` (via .part); returns the sha256 of what arrived."""
+    async def put_bytes(self, url: str, data: bytes, token: str, fingerprint: str) -> None:
+        import aiohttp
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self._t)) as s:
+            async with s.put(url, data=data, headers=self._h(token), ssl=self._ssl(fingerprint)) as r:
+                if r.status != 200:
+                    raise Failure("upload", f"http {r.status}")
+
+    async def download(self, url: str, token: str, dest: str, fingerprint: str, *,
+                       max_bytes: int | None = None, pause: float = 0.0) -> str:
+        """Streams to `dest` (via .part); returns the sha256 of what arrived. `max_bytes` refuses a longer file and
+        `pause` (seconds after each chunk) keeps the card and the CPU free for the voice."""
         import aiohttp
         h = hashlib.sha256()
         part = dest + ".part"
@@ -156,14 +165,24 @@ class HttpClient:
                     if r.status != 200:
                         raise Failure("download", f"http {r.status}")
                     with open(part, "wb") as f:
-                        async for chunk in r.content.iter_chunked(1 << 16):
-                            h.update(chunk)
-                            f.write(chunk)
+                        await _copy_stream(r.content, f, h, max_bytes, pause)
             os.replace(part, dest)
         except BaseException:
             _rm(part)  # a cut download or a full SD card leaves nothing behind
             raise
         return h.hexdigest()
+
+
+async def _copy_stream(content, f, h, max_bytes: int | None, pause: float) -> None:
+    size = 0
+    async for chunk in content.iter_chunked(1 << 16):
+        size += len(chunk)
+        if max_bytes is not None and size > max_bytes:
+            raise Failure("download", "over the offered size")
+        h.update(chunk)
+        f.write(chunk)
+        if pause:
+            await asyncio.sleep(pause)
 
 
 async def run_helper(args: list[str]) -> tuple[int, str]:
@@ -205,6 +224,18 @@ class OtaClient:
         self.in_progress = bool(self.data.get("activating"))
         self._no_pending_cmd: str | None = None  # the installed tag whose program refused `update_pending`
         self._wake = asyncio.Event()
+        # the System OTA (system_ota.py) shares the ring and the machine: it sets these two
+        self.other_busy: Callable[[], bool] = lambda: False  # it is installing: no stage, no activation now
+        self.other_pending: Callable[[], bool] = lambda: False  # it has something to install: the light stays on
+        self._ready = False  # the last offer is one that installs at the next safe moment
+
+    def ready_to_install(self) -> bool:
+        """An installation runs or can start now, so the System OTA waits. Finished tries, a waiting retry, a release
+        held by the VM and automatic install off do not count."""
+        return self.has_credentials() and bool(self.data.get("activating") or self._ready)
+
+    def has_update(self) -> bool:
+        return bool(self.latest and self.latest != installed(self.current)[0])
 
     # ---------------------------------------------------------------- settings
     def settings(self) -> dict:
@@ -318,7 +349,9 @@ class OtaClient:
 
     async def _pending(self, on: bool, status: dict | None) -> None:
         """The ring's `update_pending` lives in the program's memory: re-sent whenever /status disagrees. A program
-        older than the OTA has no such command (nor the key): asked once per installed release, then left alone."""
+        older than the OTA has no such command (nor the key): asked once per installed release, then left alone.
+        One light for both clients: it also stays on while the System OTA has something."""
+        on = on or self.other_pending()
         tag_now, _ = installed(self.current)
         if self._no_pending_cmd == (tag_now or ""):
             return
@@ -396,6 +429,7 @@ class OtaClient:
         tag, result = a["tag"], res["state"]
         stage, error = str(res.get("stage") or ""), str(res.get("error") or "")
         self.data.pop("activating", None)
+        self._ready = False
         if result == "installed":
             self.data.pop("attempts", None)
             self.data.pop("staged", None)
@@ -426,6 +460,7 @@ class OtaClient:
     async def _failed(self, tag: str, f: Failure) -> None:
         LOG.warning("OTA %s failed at %s: %s", tag, f.stage, f.error)
         self.manual_tag = None
+        self._ready = False
         self._fail_local(tag, f.stage, f.error)
         self._queue(tag, "failed", f.stage, f.error)
         self._save()
@@ -538,6 +573,8 @@ class OtaClient:
         await self._flush()
         if self._activating():
             return  # an activation still running (detached helper): never two at once
+        if self.other_busy():
+            return  # the helpers share one lock: a stage now would be refused and counted as a failed try
         s = self.settings()
         tag_now, lock = installed(self.current)
         params = {"sat_id": self.sat_id, "channel": s["channel"], "installed": tag_now or "",
@@ -556,6 +593,7 @@ class OtaClient:
         tag = offer.get("tag") if isinstance(offer, dict) else None
         if not isinstance(tag, str) or not TAG.match(tag):
             self.manual_tag = None
+            self._ready = False
             if offer.get("reason") in ("up_to_date", "newer_installed") if isinstance(offer, dict) else False:
                 if self._set_latest(None):
                     await self._pending(False, None)
@@ -570,14 +608,20 @@ class OtaClient:
         if self._set_latest(tag):
             await self._changed()
         if not manual and not retry.may_try(self._attempts(), tag, now):
+            self._ready = False
             await self._keep_pending(tag_now)
             return
+        self._ready = bool(manual or offer.get("auto_install", True))
         if not (self.data.get("staged") == tag and self.data.get("staged_sha256") == offer.get("sha256")):
             if not SHA256.match(str(offer.get("sha256") or "")) or not str(offer.get("url", "")).startswith("/"):
+                self._ready = False
                 return
             try:
                 await self._stage(offer)
             except Failure as f:
+                if f.stage == "lock":  # the System OTA holds the machine: still pending, no try counted
+                    await self._keep_pending(tag_now)
+                    return
                 await self._failed(tag, f)
                 await self._keep_pending(tag_now)
                 return
@@ -596,13 +640,13 @@ class OtaClient:
             ready = self._heavy_ready(st, now)
         else:
             ready = self._safe(st, False)
-        if not ready:
+        if not ready or self.other_busy():  # it may have started during the download
             await self._pending(True, st)
             return
         await self._activate(tag)
 
     async def _activate(self, tag: str) -> None:
-        self.manual_tag = None
+        manual_tag, self.manual_tag = self.manual_tag, None
         self.idle_since = None
         self.in_progress = True
         await self._changed()
@@ -620,7 +664,11 @@ class OtaClient:
             if f.stage == "args":
                 self.data.pop("staged", None)
             await self._ring_off_if_idle()
-            await self._failed(tag, f)
+            if f.stage == "lock":  # the System OTA holds the machine: the next poll tries again
+                self.manual_tag = manual_tag
+                self._save()
+            else:
+                await self._failed(tag, f)
             await self._changed()
         # rc 0: the helper runs detached and restarts this agent on a switch; the result is read at start or soon
 

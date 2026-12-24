@@ -21,7 +21,7 @@ from . import diagnostics as diagmod
 from . import eq as eqmod
 from . import hardware as hw
 from . import local, negatives, ota, wake_rates, pairing, provision, recordings, server_watch
-from . import ring_preview, room_sensors, usb_watch
+from . import ring_preview, room_sensors, system_ota, usb_watch
 from . import wifi
 from .announce import Keeper, lan_ip as _lan_ip
 from . import power as power_mod
@@ -246,6 +246,16 @@ async def main() -> None:
     updater = ota.OtaClient(sat_id, program, on_change=ota_changed, legacy_version=cap.VERSION)
     memo["state"].update(updater.entity_state())
 
+    async def system_changed() -> None:
+        changes = system.entity_state()
+        memo["state"].update(changes)
+        await core.push_state(changes, "agent")
+
+    system = system_ota.SystemOtaClient(sat_id, updater, streaming=system_ota.moonlight_running, board=board,
+                                        model=cap.model_for_board(board), voice_off=lambda: not power.enabled,
+                                        on_change=system_changed)
+    memo["state"].update(system.entity_state())
+
     prov = provision.Provisioner(
         etc_dir=ETC_DIR, config_path=CONFIG, ssh_dir=os.path.expanduser("~/.ssh"), program_dir=PROGRAM_DIR,
         bundles_dir=BUNDLES, voices_dir=os.path.expanduser("~/vozes"), models_dir=os.path.expanduser("~/modelos"),
@@ -280,6 +290,8 @@ async def main() -> None:
         return res
 
     async def do_ota_install(cmd: dict) -> dict:
+        if (cmd.get("key") or _args(cmd).get("key")) == system_ota.KEY:
+            return system.request_install()
         return updater.request_install()
 
     async def do_ota_set_credentials(cmd: dict) -> dict:
@@ -319,7 +331,7 @@ async def main() -> None:
 
     def capabilities() -> list[dict]:
         return (cap.controls_from_config(memo["cfg"] or {}, memo["ww"], board=board) + cap.room_descriptors(room.keys)
-                + equalizer.descriptors() + ota.OtaClient.descriptors())
+                + equalizer.descriptors() + ota.OtaClient.descriptors() + system_ota.SystemOtaClient.descriptors())
 
     async def room_state(values: dict) -> None:
         memo["state"].update(values)
@@ -588,7 +600,7 @@ async def main() -> None:
     try:
         k71 = hw.UndervoltageCounter(path=os.path.expanduser("~/.friday-agent/usb71.json"), match="error -71")
         tasks = [poll(), midnight(), hardware_loop(), room_loop(), timers_watch(),
-                 server_watch.ServerWatch(CONFIG, program).run(), keeper.run(), updater.run(),
+                 server_watch.ServerWatch(CONFIG, program).run(), keeper.run(), updater.run(), system.run(),
                  # 14 (tv-proof): owner notices drained on every connect and every 60 s; calibration retry on connect
                  notices.notice_loop(core, outbox, every_s=60.0, on_connect=calibration_on_connect),
                  # 17/11: USB watchdog of the XVF3800 (does nothing on the Jabra)
