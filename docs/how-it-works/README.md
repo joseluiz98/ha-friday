@@ -27,7 +27,7 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 | [direction-of-arrival.md](direction-of-arrival.md) | Direction of arrival (DoA) on the MK2: wake direction, beam lock, room floor during a lock, release when the caller moves, listen direction, two-beam listening, TV direction, re-aim, logs |
 | [satellite-arbitration.md](satellite-arbitration.md) | Which satellite answers when two hear the wake word: the rule, offsets, the voice level and automatic gain, the linearity test, logs |
 | [satellite-error-light.md](satellite-error-light.md) | The error light of a satellite: its causes, its look on each board, and the light without the satellite program |
-| [voice-clip-labels.md](voice-clip-labels.md) | The "Rótulos de voz" page: clips, the four questions, the round of 10, where the labels go |
+| [voice-clip-labels.md](voice-clip-labels.md) | The Voice clip labels page (Rótulos de voz): clips, the four questions, the round of 10, where the labels go, languages |
 | [satellite-music.md](satellite-music.md) | Music on a satellite: the audio path, the fixed player identity, finding the player, the settings copy and restore, the wake word with music |
 | [reminders.md](reminders.md) | Reminders: how one is made, listed, changed and cancelled by voice or by the brain, spoken times, which satellite rings, what happens at its time, what Home Assistant shows, logs |
 | [room-commands.md](room-commands.md) | Commands for another room: how a room is found, volume, timers, do not disturb, the whole house, messages, taught routines |
@@ -35,6 +35,7 @@ This folder tells how F.R.I.D.A.Y. works today. Read it before you change a part
 | [something-new.md](something-new.md) | The short playful text of the good morning: writing at night, the checks, telling, no repetition, logs |
 | [wake-word-models.md](wake-word-models.md) | How a new wake word model is made: diagnosis, collection, labels, cycle, Kaggle run, proof, installation, models in use |
 | [../evolution/README.md](../evolution/README.md) | Proposed changes that are not in the code yet (for example growth of learned voices), each with its test |
+| [system-ota.md](system-ota.md) | System OTA: updates of the software that is not ours, sets, channels, proof, failures, the page |
 | [costs.md](costs.md) | Gemini costs: where a cost comes from, what the report and Home Assistant show |
 
 Two documents outside this folder are also binding:

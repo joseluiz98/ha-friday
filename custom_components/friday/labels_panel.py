@@ -1,4 +1,4 @@
-"""The "Rótulos de voz" page: an admin-only panel to label short clips around voice events.
+"""The "Voice clip labels" page ("Rótulos de voz" in Portuguese): an admin-only panel to label short clips around voice events.
 
 The page lists the clips the server agent keeps (activations, near misses, refused wake words, voice-gate audio,
 guided sessions), plays them and stores four answers per clip. Everything goes through admin-only websocket commands
@@ -26,9 +26,7 @@ _LOGGER = logging.getLogger(__name__)
 
 PANEL_URL_PATH = "friday-labels"
 PANEL_WEBCOMPONENT = "friday-labels"
-PANEL_TITLE = "Rótulos de voz"
 PANEL_ICON = "mdi:tag-text-outline"
-STATIC_URL = "/friday_frontend"  # the same folder the dashboard cards are served from
 
 KINDS = ("activation", "near_miss", "barred", "gate", "session")
 WHO = ("owner", "resident2", "visitor", "tv", "nobody", "unknown")
@@ -58,24 +56,7 @@ def async_register_ws(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_label)
 
 
-async def async_register_panel(hass: HomeAssistant, version: str) -> None:
-    """The sidebar entry, admin only. Skipped when the frontend is not there (headless installs)."""
-    from homeassistant.components import panel_custom
-
-    if PANEL_URL_PATH in hass.data.get("frontend_panels", {}):
-        return
-    await panel_custom.async_register_panel(
-        hass,
-        frontend_url_path=PANEL_URL_PATH,
-        webcomponent_name=PANEL_WEBCOMPONENT,
-        module_url=f"{STATIC_URL}/friday-labels.js?v={version}",
-        sidebar_title=PANEL_TITLE,
-        sidebar_icon=PANEL_ICON,
-        require_admin=True,
-    )
-
-
-async def _agent(hass, connection, msg, call):
+async def agent_answer(hass, connection, msg, call):
     """Run `call(conn)` against the server agent and answer the websocket message; None when it already answered."""
     conn = server_connection(hass)
     if conn is None:
@@ -84,7 +65,7 @@ async def _agent(hass, connection, msg, call):
     try:
         status, body, ctype = await call(conn)
     except (aiohttp.ClientError, TimeoutError) as err:
-        _LOGGER.warning("Label route unavailable: %s", type(err).__name__)
+        _LOGGER.warning("Server route unavailable: %s", type(err).__name__)
         connection.send_error(msg["id"], "agent_unreachable", "the server did not answer")
         return None
     if status == 200:
@@ -93,7 +74,7 @@ async def _agent(hass, connection, msg, call):
         code = "not_found" if status == 404 else "invalid_format"
         connection.send_error(msg["id"], code, f"the server answered {status}")
     elif status in (401, 403):
-        _LOGGER.warning("The server refused the label route (%s)", status)
+        _LOGGER.warning("The server refused the page route (%s)", status)
         connection.send_error(msg["id"], "agent_refused", "the server refused the request")
     else:
         connection.send_error(msg["id"], "agent_error", f"the server answered {status}")
@@ -112,7 +93,7 @@ async def ws_list(hass, connection, msg) -> None:
     """The clips the server holds, newest first: [{id, kind, sat, at, seconds, labelled}]. With `sample` (1-50): that
     many clips with no label, drawn at random by the server (the "Escute e pontue" mode)."""
     params = {k: str(msg[k]) for k in ("kind", "limit", "sample") if k in msg}
-    got = await _agent(hass, connection, msg, lambda c: c.agent_get("/v1/labels/clips", params or None))
+    got = await agent_answer(hass, connection, msg, lambda c: c.agent_get("/v1/labels/clips", params or None))
     if got is None:
         return
     try:
@@ -140,7 +121,7 @@ def _send_audio(connection, msg, got) -> None:
 @websocket_api.async_response
 async def ws_audio(hass, connection, msg) -> None:
     """One clip's WAV, as it is on the server (any rate or channel count; the browser plays it as it is)."""
-    got = await _agent(hass, connection, msg, lambda c: c.agent_get(f"/v1/labels/clips/{msg['clip']}/audio"))
+    got = await agent_answer(hass, connection, msg, lambda c: c.agent_get(f"/v1/labels/clips/{msg['clip']}/audio"))
     if got is not None:
         _send_audio(connection, msg, got)
 
@@ -155,8 +136,8 @@ async def ws_audio(hass, connection, msg) -> None:
 async def ws_context(hass, connection, msg) -> None:
     """The ~30 s of audio kept next to a clip (or only its last `seconds`). The page names the clip, never a file."""
     params = {"seconds": str(msg["seconds"])} if "seconds" in msg else None
-    got = await _agent(hass, connection, msg,
-                       lambda c: c.agent_get(f"/v1/labels/clips/{msg['clip']}/context", params))
+    got = await agent_answer(hass, connection, msg,
+                             lambda c: c.agent_get(f"/v1/labels/clips/{msg['clip']}/context", params))
     if got is not None:
         _send_audio(connection, msg, got)
 
@@ -175,7 +156,7 @@ async def ws_label(hass, connection, msg) -> None:
     """Stores the four answers of a clip. `by` is the signed-in administrator, never taken from the page."""
     by = (connection.user.name or "").strip()[:BY_MAX] or "admin"
     body = {k: msg[k] for k in ("clip", "who", "for_her", "wake_said", "whole")} | {"by": by}
-    got = await _agent(hass, connection, msg, lambda c: c.agent_post_json("/v1/labels", body))
+    got = await agent_answer(hass, connection, msg, lambda c: c.agent_post_json("/v1/labels", body))
     if got is None:
         return
     try:

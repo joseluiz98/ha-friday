@@ -4,9 +4,20 @@ The settings dialog of each satellite (gear → Advanced) keeps its help texts s
 It is the one place for the key, the meaning, the default and the fallback of these settings.
 The how-it-works pages tell what each mechanism does, and link here.
 
-Status: v0.5.0 (branch `feat/turn-arbiter-identity`). Last change: 19/12/2026.
+Status: v0.5.0 (branch `feat/turn-arbiter-identity`). The update channel is for both updates in branch
+`feat/system-ota-packages`. Last change: 24/12/2026.
 Code: `agents/satellite/friday_satellite_agent/capabilities.py` (keys and ranges in Home Assistant),
 `satellite/program/configuracao.py` (Pi keys, defaults and limits).
+
+## Update channel (`ota_channel`)
+
+**What it does.** The channel of the satellite for both kinds of update: the OTA (our software) and the
+[System OTA](how-it-works/system-ota.md) (the software of others). Values: `stable` and `alpha`. Default: `stable`.
+
+- `alpha` gets each update first.
+- `stable` gets an update after its proof in alpha.
+
+The `Automatic updates` switch of the server also controls both.
 
 ## End-of-speech pause (`end_of_speech_pause`, Pi key `end_of_speech_pause_s`)
 

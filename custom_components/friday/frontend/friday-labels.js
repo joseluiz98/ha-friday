@@ -1,11 +1,13 @@
 import {
-  KINDS, KIND_CHIPS, QUESTIONS, ListenBatch, answersComplete, base64ToBytes, clipTitle, errorText,
-  formatClock, isCompact, kindLabel, labelMessage, listenSources, nextUnlabelled, paneFor, peaks, showMenuButton,
-  scrollToClip, sourceMessage,
+  KINDS, KIND_CHIPS, QUESTIONS, TEXTS, ListenBatch, answersComplete, base64ToBytes, clipTitle, errorText,
+  formatClock, isCompact, kindLabel, labelMessage, listenSources, nextUnlabelled, paneFor, peaks, secondsText,
+  showMenuButton, scrollToClip, sourceMessage,
 } from "./labels-format.js";
+import { translator } from "./i18n.js";
 
-// "Rótulos de voz": admin-only page of the F.R.I.D.A.Y. integration. It lists the short clips the server holds, plays
-// them and stores four answers per clip. "Escute e pontue" runs through a round of 10 random clips without a label.
+// "Voice clip labels" (Rótulos de voz in pt-BR): admin-only page of the F.R.I.D.A.Y. integration. It lists the short
+// clips the server holds, plays them and stores four answers per clip. "Listen and score" (Escute e pontue) runs
+// through a round of 10 random clips without a label.
 //
 // Everything goes through websocket commands (friday/labels/*); the audio becomes a blob in this page, never a URL.
 // Design: the one memorable thing is the waveform you can see, click and listen to; the rest is quiet and uses only
@@ -202,12 +204,18 @@ class FridayLabels extends HTMLElement {
     this._batch = null;
     this._scrollPending = false; // set after a clip is reviewed: the next draw brings the new clip to the top
     this._inited = false;
+    // every visible text: the language of the person who looks at the page, read at each draw
+    this._t = (key, vars) => translator(TEXTS, this._hass?.language)(key, vars);
     this.attachShadow({ mode: "open" });
   }
 
   set hass(hass) {
+    const before = this._hass?.language;
     this._hass = hass;
-    if (this._inited) return;
+    if (this._inited) {
+      if (hass.language !== before) this._render(); // the open clip stays selected
+      return;
+    }
     this._inited = true;
     this._measure();
     this._render();
@@ -252,7 +260,7 @@ class FridayLabels extends HTMLElement {
       this._clips = await this._hass.callWS(msg);
     } catch (err) {
       this._clips = [];
-      this._error = errorText(err);
+      this._error = err; // translated when drawn, so a language change applies
     }
     if (this._selected && !this._clips.some((c) => c.id === this._selected.id)) await this._select(null);
     else this._render();
@@ -296,7 +304,7 @@ class FridayLabels extends HTMLElement {
     } catch (err) {
       if (!stillCurrent() || token !== this._audioToken) return;
       this._audioState = "error";
-      this._error = errorText(err);
+      this._error = err; // translated when drawn, so a language change applies
       this._render();
     }
   }
@@ -333,7 +341,7 @@ class FridayLabels extends HTMLElement {
       wave.style.setProperty("--p", d ? `${Math.min(100, (t / d) * 100).toFixed(2)}%` : "0%");
       clock.textContent = `${formatClock(t)} / ${formatClock(d)}`;
       play.dataset.state = audio.paused ? "paused" : "playing";
-      play.setAttribute("aria-label", audio.paused ? "Tocar" : "Pausar");
+      play.setAttribute("aria-label", this._t(audio.paused ? "play" : "pause"));
     };
     ["timeupdate", "loadedmetadata", "play", "pause", "ended"].forEach((e) => audio.addEventListener(e, update));
     play.onclick = () => {
@@ -356,20 +364,20 @@ class FridayLabels extends HTMLElement {
   async _save() {
     const msg = labelMessage(this._selected?.id, this._answers);
     if (!msg || this._saving) return;
-    this._lock("Salvando…");
+    this._lock(this._t("saving"));
     try {
       await this._hass.callWS(msg);
       const saved = this._selected;
       saved.labelled = true;
       this._saving = false;
       const next = nextUnlabelled(this._clips, saved.id);
-      this._note = "Rótulo salvo.";
+      this._note = "saved"; // a key: translated when drawn
       this._scrollPending = true;
       if (next) await this._select(next, true); // draws the next clip once: a second draw would cut its audio
       else this._render();
     } catch (err) {
       this._saving = false;
-      this._error = errorText(err);
+      this._error = err; // translated when drawn, so a language change applies
       this._render();
     }
   }
@@ -392,7 +400,7 @@ class FridayLabels extends HTMLElement {
     try {
       this._batch = new ListenBatch(await this._hass.callWS(ListenBatch.request(this._kind)));
     } catch (err) {
-      this._error = errorText(err);
+      this._error = err; // translated when drawn, so a language change applies
       this._render();
       return;
     }
@@ -416,7 +424,7 @@ class FridayLabels extends HTMLElement {
     const b = this._batch;
     const msg = b?.saveMessage();
     if (!msg || this._saving) return;
-    this._lock("Salvando…");
+    this._lock(this._t("saving"));
     try {
       await this._hass.callWS(msg);
       this._saving = false;
@@ -425,7 +433,7 @@ class FridayLabels extends HTMLElement {
       await this._showBatchClip();
     } catch (err) {
       this._saving = false;
-      this._error = errorText(err);
+      this._error = err; // translated when drawn, so a language change applies
       this._render();
     }
   }
@@ -448,20 +456,20 @@ class FridayLabels extends HTMLElement {
   // ---- views ----
   _menuHtml() {
     return showMenuButton(this._narrow, this._hass?.dockedSidebar)
-      ? `<button class="iconbtn" id="menu" aria-label="Abrir o menu">${ICON.menu}</button>` : "";
+      ? `<button class="iconbtn" id="menu" aria-label="${esc(this._t("menu"))}">${ICON.menu}</button>` : "";
   }
 
   _playerHtml(clip) {
     const ready = this._audioState === "ready";
     const bars = barsSvg(this._peaks || FLAT);
-    const sources = listenSources(clip);
+    const sources = listenSources(clip, this._t);
     const picker = sources.length > 1
-      ? `<div class="sources" role="group" aria-label="O que ouvir">${sources.map((s) =>
+      ? `<div class="sources" role="group" aria-label="${esc(this._t("what_listen"))}">${sources.map((s) =>
         `<button class="src" data-source="${s.key}" aria-pressed="${this._source === s.key}">${esc(s.label)}</button>`).join("")}</div>`
       : `<div class="sources" style="margin:0 0 16px"></div>`;
     return `<div class="player">
-        <button class="play" id="play" data-state="paused" aria-label="Tocar"${ready ? "" : " disabled"}>${ICON.play}${ICON.pause}</button>
-        <div class="wave" id="wave" role="slider" tabindex="${ready ? 0 : -1}" aria-label="Posição do áudio" data-state="${this._audioState}">
+        <button class="play" id="play" data-state="paused" aria-label="${esc(this._t("play"))}"${ready ? "" : " disabled"}>${ICON.play}${ICON.pause}</button>
+        <div class="wave" id="wave" role="slider" tabindex="${ready ? 0 : -1}" aria-label="${esc(this._t("seek"))}" data-state="${this._audioState}">
           <div class="base">${bars}</div><div class="played">${bars}</div></div>
         <span class="clock" id="clock">0:00 / 0:00</span>
         ${ready ? `<audio id="audio" src="${this._audioUrl}" preload="auto"></audio>` : ""}
@@ -469,66 +477,70 @@ class FridayLabels extends HTMLElement {
   }
 
   _questionsHtml(answers) {
-    return QUESTIONS.map((q) => `<fieldset><legend>${esc(q.text)}</legend><div class="opts">
-      ${q.options.map(([v, t]) => `<label class="opt${v === "unknown" ? " unknown" : ""}"><input type="radio" name="${q.key}" value="${v}"${answers[q.key] === v ? " checked" : ""}>${esc(t)}</label>`).join("")}
+    return QUESTIONS.map((q) => `<fieldset><legend>${esc(this._t(q.text))}</legend><div class="opts">
+      ${q.options.map(([v, key]) => `<label class="opt${v === "unknown" ? " unknown" : ""}"><input type="radio" name="${q.key}" value="${v}"${answers[q.key] === v ? " checked" : ""}>${esc(this._t(key))}</label>`).join("")}
       </div></fieldset>`).join("");
   }
 
   _kindHtml(clip) {
-    return `<span class="kind" data-kind="${esc(clip.kind)}"><i class="dot"></i>${esc(kindLabel(clip.kind))}</span>`;
+    return `<span class="kind" data-kind="${esc(clip.kind)}"><i class="dot"></i>${esc(kindLabel(clip.kind, this._t))}</span>`;
   }
 
+  // The error of the last action, in the language of the page now (the error keeps its code, not its text).
+  _errorText() { return this._error ? errorText(this._error, this._t) : ""; }
+
   _statusHtml() {
-    if (this._error) return `<div class="status err" role="alert">${esc(this._error)}</div>`;
-    return `<div class="status" role="status">${esc(this._note)}</div>`;
+    if (this._error) return `<div class="status err" role="alert">${esc(this._errorText())}</div>`;
+    return `<div class="status" role="status">${esc(this._note ? this._t(this._note) : "")}</div>`;
   }
 
   // The clip card of the list view.
   _clipCardHtml(clip) {
-    const back = this._compact ? `<button class="back" id="back">‹ Lista</button>` : "";
+    const back = this._compact ? `<button class="back" id="back">${esc(this._t("back_list"))}</button>` : "";
     const complete = answersComplete(this._answers);
     return `<div class="card"><div class="inner">${back}
-        <div class="head"><h2>${esc(clipTitle(clip))}</h2>${this._kindHtml(clip)}</div>
+        <div class="head"><h2>${esc(clipTitle(clip, this._hass?.language))}</h2>${this._kindHtml(clip)}</div>
         ${this._playerHtml(clip)}${this._questionsHtml(this._answers)}</div>
         <div class="actions">${this._statusHtml()}
-          <div class="btns"><button class="cta" id="save"${complete && !this._saving ? "" : " disabled"}>Salvar</button></div></div></div>`;
+          <div class="btns"><button class="cta" id="save"${complete && !this._saving ? "" : " disabled"}>${esc(this._t("save"))}</button></div></div></div>`;
   }
 
   // The clip card of "Escute e pontue", or its summary.
   _batchCardHtml() {
     const b = this._batch;
     if (b.empty) {
-      return `<div class="card"><div class="empty"><b>Nada para pontuar</b>Não há trechos sem rótulo${this._kind ? " neste tipo" : ""}.
-        ${this._error ? `<div class="err">${esc(this._error)}</div>` : ""}<br><button class="cta" id="back">Voltar</button></div></div>`;
+      return `<div class="card"><div class="empty"><b>${esc(this._t("nothing_title"))}</b>${esc(this._t(this._kind ? "nothing_body_kind" : "nothing_body"))}
+        ${this._error ? `<div class="err">${esc(this._errorText())}</div>` : ""}<br><button class="cta" id="back">${esc(this._t("back"))}</button></div></div>`;
     }
     if (b.done) {
-      return `<div class="card"><div class="summary"><span class="big">${b.saved} de ${b.clips.length}</span>
-        <p>trechos rotulados${b.skipped ? `, ${b.skipped} pulado${b.skipped > 1 ? "s" : ""}` : ""}.</p>
-        ${this._error ? `<div class="status err" role="alert">${esc(this._error)}</div>` : ""}
-        <div class="btns"><button class="cta" id="more">Mais 10</button><button class="ghost" id="back">Voltar</button></div></div></div>`;
+      const skipped = b.skipped ? this._t(b.skipped > 1 ? "done_skipped_many" : "done_skipped_one", { n: b.skipped }) : "";
+      return `<div class="card"><div class="summary"><span class="big">${esc(this._t("done_of", { saved: b.saved, total: b.clips.length }))}</span>
+        <p>${esc(this._t("done_labelled"))}${esc(skipped)}.</p>
+        ${this._error ? `<div class="status err" role="alert">${esc(this._errorText())}</div>` : ""}
+        <div class="btns"><button class="cta" id="more">${esc(this._t("more"))}</button><button class="ghost" id="back">${esc(this._t("back"))}</button></div></div></div>`;
     }
     const clip = b.current;
     return `<div class="card"><div class="inner">
-        <div class="progress"><div class="ticks" role="img" aria-label="Trecho ${esc(b.progressText)}">${b.ticks.map((s) => `<i class="tick" data-s="${s}"></i>`).join("")}</div>
+        <div class="progress"><div class="ticks" role="img" aria-label="${esc(this._t("progress_aria", { progress: b.progressText }))}">${b.ticks.map((s) => `<i class="tick" data-s="${s}"></i>`).join("")}</div>
           <span class="count">${esc(b.progressText)}</span></div>
-        <div class="head"><h2>${esc(clipTitle(clip))}</h2>${this._kindHtml(clip)}</div>
+        <div class="head"><h2>${esc(clipTitle(clip, this._hass?.language))}</h2>${this._kindHtml(clip)}</div>
         ${this._playerHtml(clip)}${this._questionsHtml(b.answers)}</div>
         <div class="actions">${this._statusHtml()}
-          <div class="btns"><button class="cta" id="save"${b.canSave && !this._saving ? "" : " disabled"}>Salvar e próxima</button>
-          <button class="ghost" id="skip"${this._saving ? " disabled" : ""}>Pular</button></div></div></div>`;
+          <div class="btns"><button class="cta" id="save"${b.canSave && !this._saving ? "" : " disabled"}>${esc(this._t("save_next"))}</button>
+          <button class="ghost" id="skip"${this._saving ? " disabled" : ""}>${esc(this._t("skip"))}</button></div></div></div>`;
   }
 
   _listHtml(rows) {
     if (rows.length) {
       return rows.map((c) => `<button class="row" data-id="${esc(c.id)}" data-kind="${esc(c.kind)}" aria-current="${this._selected?.id === c.id}">
-        <i class="dot"></i><span><span class="when">${esc(clipTitle(c))}</span><span class="sub">${esc(kindLabel(c.kind))}</span></span>
-        <span class="len">${c.labelled ? '<span class="done" title="com rótulo" aria-label="com rótulo">&#10003;</span>' : ""}${typeof c.seconds === "number" ? `${esc(String(c.seconds).replace(".", ","))} s` : ""}</span></button>`).join("");
+        <i class="dot"></i><span><span class="when">${esc(clipTitle(c, this._hass?.language))}</span><span class="sub">${esc(kindLabel(c.kind, this._t))}</span></span>
+        <span class="len">${c.labelled ? `<span class="done" title="${esc(this._t("labelled"))}" aria-label="${esc(this._t("labelled"))}">&#10003;</span>` : ""}${typeof c.seconds === "number" ? esc(secondsText(c.seconds, this._hass?.language)) : ""}</span></button>`).join("");
     }
-    if (this._error) return `<div class="empty err"><b>Não foi possível listar</b>${esc(this._error)}</div>`;
+    if (this._error) return `<div class="empty err"><b>${esc(this._t("list_failed"))}</b>${esc(this._errorText())}</div>`;
     if (this._clips.length) {
-      return `<div class="empty"><b>Tudo com rótulo por aqui</b>Desligue "só sem rótulo" para rever os trechos já rotulados.</div>`;
+      return `<div class="empty"><b>${esc(this._t("all_labelled_title"))}</b>${esc(this._t("all_labelled_body"))}</div>`;
     }
-    return `<div class="empty"><b>Nenhum trecho guardado</b>Quando houver gravações deste tipo no servidor, elas aparecem aqui.</div>`;
+    return `<div class="empty"><b>${esc(this._t("none_title"))}</b>${esc(this._t("none_body"))}</div>`;
   }
 
   _render() {
@@ -540,9 +552,9 @@ class FridayLabels extends HTMLElement {
 
   _batchView() {
     const b = this._batch;
-    const leave = b.empty || b.done ? "" : `<button class="ghost" id="leave">Sair</button>`;
+    const leave = b.empty || b.done ? "" : `<button class="ghost" id="leave">${esc(this._t("leave"))}</button>`;
     return `<style>${CSS}</style><div class="${this._compact ? "compact" : ""}" style="display:contents">
-      <div class="top">${this._menuHtml()}<h1>Escute e pontue</h1>${leave}</div>
+      <div class="top">${this._menuHtml()}<h1>${esc(this._t("listen"))}</h1>${leave}</div>
       <div class="body one"><div class="stage">${this._batchCardHtml()}</div></div></div>`;
   }
 
@@ -550,17 +562,17 @@ class FridayLabels extends HTMLElement {
     const rows = this._visible();
     const pane = paneFor(this._compact, Boolean(this._selected));
     const chips = KINDS.map(([v]) =>
-      `<button class="chip" data-kind-filter="${v}" aria-pressed="${v === this._kind}">${esc(KIND_CHIPS[v])}</button>`).join("");
+      `<button class="chip" data-kind-filter="${v}" aria-pressed="${v === this._kind}">${esc(this._t(KIND_CHIPS[v]))}</button>`).join("");
     const list = `<div class="list">${this._listHtml(rows)}</div>`;
     const stage = `<div class="stage">${this._selected ? this._clipCardHtml(this._selected)
-      : `<div class="card"><div class="empty"><b>Escolha um trecho</b>Ou comece uma rodada de 10 trechos sem rótulo.<br>
-         <button class="cta" id="listen-empty">Escute e pontue</button></div></div>`}</div>`;
+      : `<div class="card"><div class="empty"><b>${esc(this._t("pick_title"))}</b>${esc(this._t("pick_body"))}<br>
+         <button class="cta" id="listen-empty">${esc(this._t("listen"))}</button></div></div>`}</div>`;
     return `<style>${CSS}</style><div class="${this._compact ? "compact" : ""}" style="display:contents">
-      <div class="top">${this._menuHtml()}<h1>Rótulos de voz</h1>
-        <button class="cta" id="listen">Escute e pontue</button>
-        <div class="filters"><div class="chips" role="group" aria-label="Tipo de trecho">${chips}</div>
-          <label class="toggle"><input type="checkbox" id="open"${this._onlyOpen ? " checked" : ""}>só sem rótulo</label>
-          <button class="chip" id="refresh">Atualizar</button></div></div>
+      <div class="top">${this._menuHtml()}<h1>${esc(this._t("title"))}</h1>
+        <button class="cta" id="listen">${esc(this._t("listen"))}</button>
+        <div class="filters"><div class="chips" role="group" aria-label="${esc(this._t("kind_filter"))}">${chips}</div>
+          <label class="toggle"><input type="checkbox" id="open"${this._onlyOpen ? " checked" : ""}>${esc(this._t("only_open"))}</label>
+          <button class="chip" id="refresh">${esc(this._t("refresh"))}</button></div></div>
       <div class="body${pane === "both" ? "" : " one"}">${pane === "detail" ? stage : pane === "list" ? list : list + stage}</div></div>`;
   }
 
