@@ -375,6 +375,7 @@ def _install_system(release):
         try:
             shutil.copyfile(src, dest + ".new")
             os.chmod(dest + ".new", mode)
+            _sync(dest + ".new")
             os.replace(dest + ".new", dest)
         except OSError:
             _remove_quietly(dest + ".new")
@@ -499,8 +500,10 @@ def activate(tag, detached=False):
     except Exception as e:  # noqa: BLE001 - anything unexpected after the switch means: go back
         ok, why = False, type(e).__name__
     if ok:
-        write_state(tag=tag, previous=previous, state="installed")
+        done = _record(tag=tag, previous=previous, state="installed")
         prune()
+        if not done:  # the old releases are gone: a full card has room now
+            write_state(tag=tag, previous=previous, state="installed")
         return 0
     return _back(tag, previous, "health", why)
 
@@ -541,14 +544,15 @@ def _back(tag, previous, stage, why):
         _restore(tag)
     except Exception:  # noqa: BLE001 - a half restore never blocks the switch back
         pass
-    # already switched = `recover` after a boot, which started `previous`: a restart here, with a card too full for the
-    # final state, would make the agent call `recover` again without end
+    # already switched, and a card too full for the final state: a restart would make the agent call `recover` again
+    # without end
     restart = current_tag() != previous
     try:
         _switch(previous)
-        if _record(tag=tag, previous=previous, state="rolled_back", stage=stage, error=why):
+        recorded = _record(tag=tag, previous=previous, state="rolled_back", stage=stage, error=why)
+        if recorded:
             _restore_helper(tag)
-        if restart:
+        if restart or recorded:  # recorded: a second `recover` finds nothing to do
             _restart()
     except Exception as e:  # noqa: BLE001
         _record(tag=tag, previous=previous, state="failed", stage="rollback", error=type(e).__name__)

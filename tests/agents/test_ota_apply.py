@@ -701,8 +701,10 @@ def test_a_failed_activation_restores_before_it_writes_the_state(env, monkeypatc
     staged(env, "v0.2.0", system={"friday-satelite.service": "new"})
     module = _module(env, monkeypatch)
     monkeypatch.setattr(module, "_switch", lambda _t: (_ for _ in ()).throw(OSError(errno.ENOSPC, "no space")))
-    _full_card(module, monkeypatch, "failed")
-    assert module.activate("v0.2.0", detached=True) == 2
+    write = module.write_state
+    monkeypatch.setattr(module, "write_state", lambda **f: _cut() if f["state"] == "failed" else write(**f))
+    with pytest.raises(PowerCut):
+        module.activate("v0.2.0", detached=True)
     assert (root / "etc/systemd/system/friday-satelite.service").read_text() == "old"
 
 
@@ -717,3 +719,47 @@ def test_recover_before_the_switch_restarts_with_the_old_units(env, monkeypatch)
     assert helper(env, "recover", detached=True).returncode == 0
     assert (state(env)["state"], state(env)["stage"]) == ("failed", "interrupted")
     assert _restarts(env) > before
+
+
+def test_recover_before_the_switch_with_a_full_card_does_not_restart(env, monkeypatch):
+    installed_current(env)
+    staged(env, "v0.2.0")
+    (env["root"] / "var/lib/friday/ota.json").write_text(json.dumps(
+        {"tag": "v0.2.0", "previous": "v0.1.0", "state": "activating", "stage": "system", "at": 1}))
+    module = _module(env, monkeypatch)
+    _full_card(module, monkeypatch)
+    module.recover(detached=True)
+    module.recover(detached=True)
+    assert _restarts(env) == 0
+
+
+def test_a_way_back_finished_later_restarts_with_the_files_it_brought_back(env, monkeypatch):
+    _activated_with_old_system_files(env)
+    module = _module(env, monkeypatch)
+    copy = module._copy_back
+    with monkeypatch.context() as full:
+        full.setattr(module, "_copy_back", lambda *_a: (_ for _ in ()).throw(OSError(errno.ENOSPC, "no space")))
+        _full_card(module, full, "rolled_back", "failed")
+        module._back("v0.2.0", "v0.1.0", "health", "x")
+    assert module._copy_back is copy
+    before = _restarts(env)
+    module.recover(detached=True)
+    _finished(env)
+    assert _restarts(env) == before + 1
+
+
+def test_a_healthy_release_survives_a_state_refused_once(env, monkeypatch):
+    installed_current(env)
+    staged(env, "v0.2.0")
+    module = _module(env, monkeypatch)
+    write, refused = module.write_state, []
+
+    def once(**fields):
+        if fields["state"] == "installed" and not refused:
+            refused.append(1)
+            raise OSError(errno.ENOSPC, "no space")
+        write(**fields)
+
+    monkeypatch.setattr(module, "write_state", once)
+    assert module.activate("v0.2.0", detached=True) == 0
+    assert state(env)["state"] == "installed" and current(env) == "releases/v0.2.0"
