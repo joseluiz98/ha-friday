@@ -942,7 +942,7 @@ async def test_the_entity_is_unavailable_until_the_vm_answered(tmp_path):
     assert w.c.descriptors()[0]["available"] is False
 
 
-@pytest.mark.parametrize("answer", [none_offer(), none_offer("auto_off", SET),
+@pytest.mark.parametrize("answer", [none_offer(), none_offer("auto_off", SET), none_offer("blocked", SET),
                                     {**none_offer("owner"), "action": "go_back", "set": SET, "kind": "set"}])
 async def test_an_answer_without_that_installation_removes_the_download(tmp_path, answer):
     w = World(tmp_path, offer(manual=True))
@@ -984,3 +984,48 @@ async def test_an_agent_restarted_in_the_middle_of_a_download_starts_it_again(tm
     await w.c.step()
     assert len(w.http.downloads) == 1 and w.helper.verbs() == ["prepare"]
     assert not (tmp_path / "downloads").exists() and not w.http.reports
+
+
+@pytest.mark.parametrize("reason", ["refused", "ota", "reminder", "daily_limit", "unhealthy", "plan_failed"])
+async def test_a_wait_keeps_the_download(tmp_path, reason):
+    w = World(tmp_path, offer(manual=True))
+    raise_at(w, "prepare")
+    await w.c.step()
+    w.http.offer = none_offer(reason, SET)
+    await w.c.step()
+    assert (tmp_path / "downloads" / f"{SHA}.deb").exists()
+
+
+async def test_after_a_refused_start_the_ring_goes_off_before_the_report(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    w.helper.rc["install"] = (2, "friday-system-apply: refused at check: dpkg is in use\n")
+    seen = []
+    real = w.http.post_json
+
+    async def post(url, body, token, fingerprint=None):
+        if url.endswith("/report"):
+            seen.extend(w.program.commands)
+        return await real(url, body, token, fingerprint)
+
+    w.http.post_json = post
+    await w.c.step()
+    assert seen[-1] == {"acao": "ring", "state": "off"}
+
+
+async def test_a_restart_does_not_show_updating_from_the_intention_alone(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    await w.c.step()  # the start is saved; the helper has written nothing
+    w.program.commands.clear()
+    w.c = w.client()
+    await w.c.startup()
+    assert not w.program.commands and w.c.entity_state()["system"]["in_progress"] is True
+
+
+@pytest.mark.parametrize("reason", ["blocked", "plan_failed"])
+async def test_a_press_that_cannot_be_served_does_not_arm_a_later_set(tmp_path, reason):
+    w = World(tmp_path, none_offer(reason, SET))
+    w.c.request_install()
+    await w.c.step()
+    w.http.offer = offer()
+    await w.c.step()
+    assert not w.installs() and "install_requested" not in w.http.statuses[-1]

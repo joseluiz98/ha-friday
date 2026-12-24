@@ -280,6 +280,7 @@ class SystemOtaClient:
         await self._finished(a["what"], a["set"], state, stage, error)
 
     async def _finished(self, what: str, number: str, result: str, stage: str, error: str) -> None:
+        await self._ring_off()  # before the report: a VM that is away would hold the light on
         if result == "refused" and stage == "lock":
             pass  # the OTA holds the machine: still pending, nothing to tell, the next poll tries again
         elif result == "refused":
@@ -290,7 +291,6 @@ class SystemOtaClient:
             self._queue(number, result, stage, error)  # saved with the pop: a cut in between loses nothing
             self._save()
             await self._flush()
-        await self._ring_off()
         await self._changed()
 
     async def _ring_off(self) -> None:
@@ -551,9 +551,9 @@ class SystemOtaClient:
         if fresh:
             self._fresh_press = False
         self._offer_manual = offer["manual"]
-        if pressed and offer["reason"] == "up_to_date":
+        if pressed and offer["reason"] in ("up_to_date", "blocked", "plan_failed"):
             self._pressed = False  # nothing to install: never armed for a set that shows up later
-        if offer["action"] != "install" or offer["set"] == self.installed_set():
+        if offer["reason"] in ("up_to_date", "auto_off", "blocked") or offer["action"] == "go_back":  # not a wait
             shutil.rmtree(self.downloads, ignore_errors=True)
         if self._voice_off():
             return  # switched off by the owner: it says so and installs nothing
@@ -564,8 +564,9 @@ class SystemOtaClient:
 
     async def startup(self) -> None:
         """The helper's own unit finishes what a reboot stopped. Here only the ring and HA show it."""
-        if self._installing():
+        if self._result().get("state") == "installing":  # the saved intention alone says nothing about the helper
             await self.ota._ring({"acao": "ring", "state": "updating"})
+        if self._installing():
             await self._changed()
 
     async def run(self) -> None:
