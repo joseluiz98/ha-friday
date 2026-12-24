@@ -77,6 +77,14 @@ def _hora(value: Any) -> str | None:
     return text or None
 
 
+# why the satellite paused its listening side (satellite/program/feixe_escuta.py), in plain words
+_PAUSE_WHY = {
+    "overload_rate": "porque não estava conseguindo acompanhar o som",
+    "overload_queue": "porque estava demorando demais para processar o som",
+    "worker_dead": "porque a leitura da direção parou",
+}
+
+
 def _num(value: Any) -> str:
     """0.55 -> 0,55 (decimal comma; no trailing zeros)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -100,11 +108,13 @@ def texto(kind: str, data: dict) -> str:
         if data.get("state") == "off":
             quando = _hora(data.get("retry_at"))
             pauses = data.get("pauses")
+            why = _PAUSE_WHY.get(data.get("reason"))
+            why = f", {why}" if why else ""
             if pauses is not None:
                 again = f"; tenta de novo às {quando}" if quando else ""
-                return f"{s} pausou {pauses} vezes na última hora os ajustes automáticos do lado de escuta{again}."
-            ate = f" até {quando}" if quando else ""
-            return f"{s} pausou os ajustes automáticos do lado de escuta{ate}."
+                return f"{s} pausou {pauses} vezes na última hora os ajustes automáticos do lado de escuta{why}{again}."
+            ate = (f", até {quando}" if why else f" até {quando}") if quando else ""
+            return f"{s} pausou os ajustes automáticos do lado de escuta{why}{ate}."
         return f"{s} voltou a ajustar sozinho o lado de escuta."
     if kind == "routing_fallback":
         return f"{s} não conseguiu escolher de que lado escutar e usou o ajuste padrão."

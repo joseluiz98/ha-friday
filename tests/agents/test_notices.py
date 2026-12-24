@@ -202,7 +202,8 @@ def test_texto_listen_beam_exact_sentences_from_feixe_payloads():
     epoch = 1_700_000_000
     hora = time.strftime("%H:%M", time.localtime(epoch))
     assert texto("listen_beam_guard", {**sala, "state": "off", "reason": "overload_rate", "retry_at": epoch}) == (
-        f"O satélite da sala pausou os ajustes automáticos do lado de escuta até {hora}."
+        "O satélite da sala pausou os ajustes automáticos do lado de escuta, "
+        f"porque não estava conseguindo acompanhar o som, até {hora}."
     )
     assert texto("listen_beam_guard", {**sala, "state": "on"}) == (
         "O satélite da sala voltou a ajustar sozinho o lado de escuta."
@@ -211,7 +212,7 @@ def test_texto_listen_beam_exact_sentences_from_feixe_payloads():
 
 def test_texto_guard_off_without_retry_at_has_no_time():
     assert texto("listen_beam_guard", {"state": "off", "reason": "worker_dead"}) == (
-        "O satélite pausou os ajustes automáticos do lado de escuta."
+        "O satélite pausou os ajustes automáticos do lado de escuta, porque a leitura da direção parou."
     )
 
 
@@ -220,11 +221,12 @@ def test_texto_guard_with_pause_count():
     epoch = 1_700_000_000
     hora = time.strftime("%H:%M", time.localtime(epoch))
     assert texto("listen_beam_guard", {**sala, "retry_at": epoch}) == (
-        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta; "
-        f"tenta de novo às {hora}."
+        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta, "
+        f"porque não estava conseguindo acompanhar o som; tenta de novo às {hora}."
     )
     assert texto("listen_beam_guard", sala) == (
-        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta."
+        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta, "
+        "porque não estava conseguindo acompanhar o som."
     )
 
 
@@ -383,3 +385,15 @@ def test_texto_profiles_changed_names_the_room():
     assert texto("profiles_changed", {"people": [], "device": "Estúdio"}) == (
         "Atualizei o reconhecimento de voz em Estúdio.")
     assert texto("profiles_changed", {"people": ["Ana"]}) == "Atualizei o reconhecimento de voz de Ana."
+
+
+@pytest.mark.parametrize("reason, why", [
+    ("overload_rate", ", porque não estava conseguindo acompanhar o som"),
+    ("overload_queue", ", porque estava demorando demais para processar o som"),
+    ("worker_dead", ", porque a leitura da direção parou"),
+    ("something_new", ""),
+])
+def test_texto_pause_says_why(reason, why):
+    data = {"device": "satélite do estúdio", "state": "off", "reason": reason, "pauses": 3}
+    assert texto("listen_beam_guard", data) == (
+        f"O satélite do estúdio pausou 3 vezes na última hora os ajustes automáticos do lado de escuta{why}.")
