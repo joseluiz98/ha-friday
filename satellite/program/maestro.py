@@ -126,6 +126,7 @@ class Maestro:
         # conversation opening or a mic reopening inherits it, and her own close waits for speech begun after she stopped
         self._detector_falando, self._detector_desde, self._ela_parou_em = False, None, None
         self._ela_falando = False
+        self._cut = False  # the word or the button cut the speech that runs: its `ela_parou` is not her end
         self.som_herdado = False  # the speech heard now ran across a close: it is not this caller's
         self._abertura = None
         self._motivo_corte = None
@@ -696,6 +697,7 @@ class Maestro:
             if self._recado and e in ABERTO and self.mudo is False:  # só a palavra ativa corta o recado
                 self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
                 self._lembrete = False  # a person talked to her: from here it is a normal conversation
+                self._cut_her(agora)
                 herdada = []
                 if self._dirige() and self._detector_falando and not self._alguem_falando:
                     # two-beam: "Friday, <request>" in one breath cuts her with the speech already running
@@ -784,7 +786,7 @@ class Maestro:
         if nome == "voice_gate":
             return self._voice_gate(agora, valor)
         if nome == "ela_comecou":
-            self._ela_falando = True
+            self._ela_falando, self._cut = True, False
             self._silence_ref = None
             reabrir = []
             pausa, self._recado_fim = self._recado_fim is not None, None  # voltou a falar na pausa: o recado continua
@@ -827,6 +829,7 @@ class Maestro:
         if nome == "ela_parou":
             self._ela_falando = False
             self._ela_parou_em = agora
+            cut, self._cut = self._cut, False
             if self._recado and e in ABERTO:  # pausa ou fim do recado: o mic abre se ela não voltar logo (_tique)
                 if not self.a.only_wake_word_interrupts:  # switch off: the recado as before 21/11
                     self._recado_fim = agora + RECADO_PAUSA_S
@@ -837,7 +840,7 @@ class Maestro:
                 return [("guardar_pausa", True)]  # the audio of the wait is kept for when the mic opens
             if self._cadastro is not None and e == OUVINDO:  # D15: a confirmação dela terminou: a Pi assume
                 return self._fechar(agora, "aprendizagem", som=None)
-            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando:
+            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando and not cut:
                 return self._fechar(agora, "musica", som="fim")
             if e == OUVINDO:
                 self._prazo = ("continuacao", agora + self.a.continuacao_s)
@@ -880,6 +883,13 @@ class Maestro:
             return acoes
         return []
 
+    def _cut_her(self, agora):
+        """The word or the green button cuts her. While she speaks, her `ela_parou` comes later and arms the wait; in a
+        pause none will come, so the wait starts here."""
+        self._cut = self._ela_falando
+        if not self._ela_falando:
+            self._prazo = ("continuacao", agora + self.a.continuacao_s)
+
     def _verde_no_protocolo(self, agora):
         """Botão verde numa conversa que fala o protocolo de turnos (spec 2026-12-14 parte 4, owner D5): ele nunca fecha a
         conversa. Três linhas da tabela, em ordem: ela falando, quem chamou falando, janela quieta."""
@@ -887,6 +897,7 @@ class Maestro:
             # interrompe como a palavra (`parar_fala` corta o som e o resto da fala dela): o turno de quem chamou abre
             # com id novo, aberto "por botão" (o programa marca a abertura); se ninguém falar, a espera de sempre fecha
             self._recado, self._recado_fim, self._resposta_normal, self._completa = False, None, False, False
+            self._cut_her(agora)
             herdada = []
             if self._detector_falando and not self._alguem_falando:  # "Friday... " já falando: o turno começa na hora
                 self._alguem_falando, self._fala_desde = True, agora

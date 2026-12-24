@@ -886,6 +886,40 @@ class TestContinuacaoEstiloAlexa(unittest.TestCase):
         self.assertIn("som:fim", tipos(acoes))
         self.assertEqual(self.m.estado, "parada")
 
+    def _cut_with_music(self, cut, **kw):
+        self.abrir(only_wake_word_interrupts=True, **kw)
+        self.m.evento("musica", 4.2, True)
+        cut()
+        return self.m.evento("ela_parou", 5.2)  # the end of the speech that was cut
+
+    def test_a_word_cut_with_music_keeps_the_conversation_open(self):
+        acoes = self._cut_with_music(lambda: self.m.evento("palavra", 5.0))
+        self.assertNotIn(("desconectar", None), acoes)
+        self.assertEqual(self.m.estado, "ouvindo")
+        self.m.evento("fala_comecou", 5.5); self.m.evento("fala_parou", 7.0)
+        self.m.evento("ela_comecou", 8.0)
+        self.assertEqual(registro(self.m.evento("ela_parou", 9.0) + self.m.evento("tique", 11.0))["como_fechou"],
+                         "musica")  # the next answer ends as before
+
+    def test_a_green_button_cut_with_music_keeps_the_conversation_open(self):
+        def green():
+            self.m.turn_proto = True
+            self.m.evento("botao", 5.0, "verde")
+        self.assertNotIn(("desconectar", None), self._cut_with_music(green))
+        self.assertEqual(self.m.estado, "ouvindo")
+
+    def test_a_cut_in_a_pause_starts_the_usual_wait(self):
+        for green in (False, True):
+            self.abrir(only_wake_word_interrupts=True)
+            self.m.evento("ela_parou", 5.0)  # a pause inside her answer
+            if green:
+                self.m.turn_proto = True
+                self.m.evento("botao", 5.5, "verde")
+            else:
+                self.m.evento("palavra", 5.5)
+            self.assertNotIn(("desconectar", None), self.m.evento("tique", 10.4))
+            self.assertEqual(registro(self.m.evento("tique", 10.6))["como_fechou"], "silencio", green)
+
     def test_sem_musica_abre_a_janela(self):
         self.abrir()
         self.m.evento("musica", 4.2, False)
