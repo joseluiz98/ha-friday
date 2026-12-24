@@ -1584,10 +1584,18 @@ class Satelite:
 
     def _fim_do_treino(self, ident, nome, pasta, resultados):
         aprovadas = {r["palavra"]: r for r in resultados if r.get("aprovado")}
+        trocados, copiado, novo = [], False, None  # o que desfazer se a gravação dos arquivos falhar no meio
         try:
             if aprovadas:
+                self.vozes.guardar_copia(ident)
+                copiado = True
                 for palavra, r in aprovadas.items():
-                    os.replace(r["modelo_tmp"], pw.verificador_de(palavra))
+                    destino = pw.verificador_de(palavra)
+                    anterior = destino + ".anterior" if os.path.exists(destino) else None
+                    if anterior:
+                        os.replace(destino, anterior)
+                    trocados.append((destino, anterior))
+                    os.replace(r["modelo_tmp"], destino)
                 if len(aprovadas) < len(resultados):
                     self.vozes.copiar_reprovado(ident, pasta)  # a sessão segue para `aprovar`; a cópia é diagnóstico
                 por_palavra = {p: {"aceitas": (r.get("numeros") or {}).get("aceitas")} for p, r in aprovadas.items()}
@@ -1595,15 +1603,37 @@ class Satelite:
                                    if pw.PRINCIPAL in por_palavra else {}, datetime.datetime.now(), por_palavra)
                 novo = cfgmod.validar_mudancas(self.cfg, pw.mudancas_de_config(self.cfg, aprovadas))
                 cfgmod.gravar(CFG, novo)
-                self.ao_mudar_config(novo, origem="config")
             else:
                 self.vozes.guardar_reprovado(ident, pasta)  # 16/10: o último reprovado fica para diagnóstico
         except Exception as e:
             motivo = f"erro ao guardar: {type(e).__name__}: {e}"
+            try:
+                for destino, anterior in trocados:
+                    if anterior:
+                        os.replace(anterior, destino)
+                    elif os.path.exists(destino):
+                        os.remove(destino)
+                if copiado:
+                    self.vozes.voltar_copia(ident)
+                for r in aprovadas.values():
+                    if os.path.exists(r["modelo_tmp"]):
+                        os.remove(r["modelo_tmp"])
+            except OSError as e2:
+                print(json.dumps({"aprendizagem": "desfazer_falhou", "erro": str(e2)}), flush=True)
             resultados = [dict(r, aprovado=False, motivo=motivo) for r in resultados]
-            aprovadas = {}
+            aprovadas, novo = {}, None
             self.vozes.descartar(pasta)
+        else:
+            for _, anterior in trocados:
+                if anterior:
+                    os.remove(anterior)
+            self.vozes.largar_copia(ident)
         self.vozes.ocupado = False
+        if novo is not None:  # já gravado: uma falha ao aplicar não desfaz o cadastro
+            try:
+                self.ao_mudar_config(novo, origem="config")
+            except Exception as e:  # noqa: BLE001 - o resultado é avisado do mesmo jeito
+                print(json.dumps({"aprendizagem": "aplicar_falhou", "erro": f"{type(e).__name__}: {e}"}), flush=True)
 
         def numeros(r):
             n = r.get("numeros") or {}

@@ -231,6 +231,21 @@ class TestVozesPorPalavra(unittest.TestCase):
                                       {"nome": "sexta_feira__tentativa_01", "ini": 4, "fim": 6, "palavra": "sexta_feira"},
                                       {"nome": "fala_livre", "ini": 7, "fim": 9}])
 
+    def test_voltar_copia_desfaz_a_juncao_das_sessoes(self):
+        with tempfile.TemporaryDirectory() as d:
+            v = ca.Vozes(d)
+            p1 = v.pasta_nova("bia", self.agora); sessao(p1, [{"nome": "tentativa_01", "ini": 0, "fim": 2}], 4)
+            v.aprovar("bia", "Bia", p1, {}, self.agora, {"friday": {"aceitas": 9}})
+            arquivos = [os.path.join(d, "bia", n) for n in ("cadastro.json", "atual/marcas.json", "atual/sessao.wav")]
+            antes = [open(a, "rb").read() for a in arquivos]
+            v.guardar_copia("bia")
+            p2 = v.pasta_nova("bia", self.agora + datetime.timedelta(days=1))
+            sessao(p2, [{"nome": "sexta_feira__tentativa_01", "ini": 0, "fim": 2, "palavra": "sexta_feira"}], 2)
+            v.aprovar("bia", "Bia", p2, {}, self.agora, {"sexta_feira": {"aceitas": 8}})
+            v.voltar_copia("bia")
+            self.assertEqual([open(a, "rb").read() for a in arquivos], antes)
+            self.assertEqual(sorted(os.listdir(os.path.join(d, "bia"))), ["atual", "cadastro.json"])
+
     def test_regravar_a_mesma_palavra_troca_so_as_marcas_dela(self):
         with tempfile.TemporaryDirectory() as d:
             v = ca.Vozes(d)

@@ -181,6 +181,69 @@ class TestDucking(Base):
         self.assertEqual(F.music[-1], 5)
 
 
+class TestSaveFailureKeepsThePreviousFiles(unittest.IsolatedAsyncioTestCase):
+    """Desk-check B4: a failure to save leaves the verifier, the recordings and the enrolment as they were."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        self.d = t.name
+        self.vozes = fs.cadastro.Vozes(os.path.join(self.d, "vozes"))
+        pasta = self.vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 1))
+        self._gravacao(pasta, b"antiga")
+        self.vozes.aprovar("bia", "Bia", pasta, {"aceitas": 9}, fs.datetime.datetime(2026, 12, 1),
+                           {"friday": {"aceitas": 9}})
+        self.ficha = self._ler("vozes", "bia", "cadastro.json")
+        self.verificador = os.path.join(self.d, "friday_verificador.pkl")
+        self.corpos = []
+
+    def _gravacao(self, pasta, conteudo):
+        os.makedirs(pasta)
+        for nome, dados in (("sessao.wav", conteudo), ("marcas.json", b"[]")):
+            with open(os.path.join(pasta, nome), "wb") as f:
+                f.write(dados)
+
+    def _ler(self, *partes):
+        with open(os.path.join(self.d, *partes), "rb") as f:
+            return f.read()
+
+    async def _fim(self):
+        pasta = self.vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 2))
+        self._gravacao(pasta, b"nova")
+        tmp = os.path.join(self.d, ".verificador-friday-x.pkl")
+        with open(tmp, "w") as f:
+            f.write("novo")
+
+        async def avisar(corpo):
+            self.corpos.append(corpo)
+
+        s = types.SimpleNamespace(vozes=self.vozes, cfg={}, _avisar_bot=avisar,
+                                  emissor=types.SimpleNamespace(emitir=lambda *a: None),
+                                  ao_mudar_config=lambda *a, **k: None)
+        resultado = [{"palavra": "friday", "aprovado": True, "modelo_tmp": tmp, "numeros": {}, "limiar_palavra": 0.5}]
+        with mock.patch.object(fs.pw, "verificador_de", lambda palavra: self.verificador), \
+                mock.patch.object(fs.cfgmod, "validar_mudancas", lambda cfg, mud: {}), \
+                mock.patch.object(fs.cfgmod, "gravar", side_effect=OSError(28, "No space left")), \
+                mock.patch("builtins.print"):
+            fs.Satelite._fim_do_treino(s, "bia", "Bia", pasta, resultado)
+            await asyncio.sleep(0)
+        self.assertFalse(os.path.exists(tmp))
+
+    async def test_every_file_goes_back(self):
+        with open(self.verificador, "w") as f:
+            f.write("antigo")
+        await self._fim()
+        self.assertEqual(self._ler("friday_verificador.pkl"), b"antigo")
+        self.assertEqual(self._ler("vozes", "bia", "atual", "sessao.wav"), b"antiga")
+        self.assertEqual(self._ler("vozes", "bia", "cadastro.json"), self.ficha)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.d, "vozes", "bia"))), ["atual", "cadastro.json"])
+        self.assertFalse(self.corpos[0]["aprovado"])
+        self.assertFalse(self.vozes.ocupado)
+
+    async def test_without_a_previous_verifier_none_stays(self):
+        await self._fim()
+        self.assertFalse(os.path.exists(self.verificador))
+
+
 class TestSaidaLimpa(unittest.TestCase):
     """18/12: `principal()` needs the whole board to run, so the wiring is checked in its source: SIGTERM stops the
     loop, and the music is restored before anything that can hang (the disputa close)."""
