@@ -327,3 +327,27 @@ def test_notice_texts_portuguese():
     for kind in ("voice_learned", "voice_merged", "voice_pending"):
         t = texto(kind, {})
         assert not any(w in t.lower() for w in ("satélite", "modelo", "servidor"))
+
+
+def test_forget_drops_the_windows_of_the_voice(env):
+    _feed_voice(A, convs=3, days=2)
+    _feed_voice(B, convs=2, days=1, start=1)              # another voice, still not enough to be learned
+    _group(2)
+    assert lv.forget(SAT, "voz_1", THR)
+    assert [r["vector"] for r in lv.collected(SAT)] == [B] * 4
+    res = _group(3)
+    assert res["notices"] == [] and lv.profiles(SAT) == {}
+
+
+def test_forget_of_an_unknown_voice_touches_nothing(env):
+    _feed_voice(A, convs=3, days=2)
+    assert not lv.forget(SAT, "voz_9", THR)
+    assert len(lv.collected(SAT)) == 6
+
+
+def test_merge_takes_a_voice_at_035_when_the_gate_threshold_is_higher(env):
+    _feed_voice(A, convs=3, days=2)
+    _group(2)
+    person = _u(0.37, 0.929, 0, 0)                        # cos 0.37 to the learned voice, under 0.30 + 0.10
+    assert lv.merge_on_enrolment(SAT, "ana", person, 0.30) == ["voz_1"]
+    assert lv.profiles(SAT) == {} and lv.collected(SAT) == []

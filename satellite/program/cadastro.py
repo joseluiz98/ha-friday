@@ -19,6 +19,13 @@ def gravacao_prevista_s(n_palavras=1):
 _LETRAS = re.compile(r"^[^\W\d_](?:[^\W\d_]|[ \-])*$")
 
 
+def _gravar_json(caminho, dados):
+    """Troca o arquivo em vez de reescrever: a cópia de `guardar_copia` é por links e continua com o conteúdo antigo."""
+    with open(caminho + ".tmp", "w") as f:
+        json.dump(dados, f, ensure_ascii=False)
+    os.replace(caminho + ".tmp", caminho)
+
+
 def nome_valido(nome):
     """(nome limpo, id). 1–20 caracteres de letras, espaço ou hífen; o id é o nome sem acento, em minúsculas."""
     if not isinstance(nome, str):
@@ -210,8 +217,35 @@ class Vozes:
         ficha = dict({"nome": nome, "id": ident, "desde": agora.strftime("%Y-%m-%d %H:%M")}, **numeros)
         if palavras is not None:
             ficha["palavras"] = dict(mantidas, **palavras)
-        with open(os.path.join(self.raiz, ident, "cadastro.json"), "w") as f:
-            json.dump(ficha, f, ensure_ascii=False)
+        _gravar_json(os.path.join(self.raiz, ident, "cadastro.json"), ficha)
+
+    def guardar_copia(self, ident):
+        """Antes de `aprovar`: <id>/anterior fica com a ficha e as gravações de hoje (links, sem gastar o cartão)."""
+        base = os.path.join(self.raiz, ident)
+        copia = os.path.join(base, "anterior")
+        self.largar_copia(ident)
+        os.makedirs(copia)
+        if os.path.isdir(os.path.join(base, "atual")):
+            shutil.copytree(os.path.join(base, "atual"), os.path.join(copia, "atual"), copy_function=os.link)
+        if os.path.isfile(os.path.join(base, "cadastro.json")):
+            os.link(os.path.join(base, "cadastro.json"), os.path.join(copia, "cadastro.json"))
+
+    def voltar_copia(self, ident):
+        """A ficha e as gravações voltam ao que eram em `guardar_copia`."""
+        base = os.path.join(self.raiz, ident)
+        copia = os.path.join(base, "anterior")
+        shutil.rmtree(os.path.join(base, "atual"), ignore_errors=True)
+        if os.path.isdir(os.path.join(copia, "atual")):
+            os.rename(os.path.join(copia, "atual"), os.path.join(base, "atual"))
+        ficha = os.path.join(base, "cadastro.json")
+        if os.path.isfile(os.path.join(copia, "cadastro.json")):
+            os.replace(os.path.join(copia, "cadastro.json"), ficha)
+        elif os.path.isfile(ficha):
+            os.remove(ficha)
+        self.largar_copia(ident)
+
+    def largar_copia(self, ident):
+        shutil.rmtree(os.path.join(self.raiz, ident, "anterior"), ignore_errors=True)
 
     @staticmethod
     def _marcas_de(pasta):
@@ -241,8 +275,7 @@ class Vozes:
         with wave.open(caminho + ".tmp", "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(dados)
         os.replace(caminho + ".tmp", caminho)
-        with open(os.path.join(atual, "marcas.json"), "w") as f:
-            json.dump(marcas, f)
+        _gravar_json(os.path.join(atual, "marcas.json"), marcas)
         for x in os.listdir(nova):  # janelas soltas da nova (nomes com o prefixo da palavra, sem colisão)
             if x not in ("sessao.wav", "marcas.json") and x.endswith(".wav") and \
                     pw.palavra_da_janela(x[:-4]) in novas:
@@ -266,12 +299,27 @@ class Vozes:
             shutil.rmtree(destino)
         os.rename(pasta_nova, destino)
 
+    def anotar_nome(self, pasta_nova, nome):
+        """Quem está gravando: se um reinício interromper, o aviso diz o nome (a pessoa nova ainda não tem ficha)."""
+        with open(os.path.join(pasta_nova, "nome.txt"), "w") as f:
+            f.write(nome)
+
     def limpar_novos(self):
-        """Na partida (D: Pi reiniciada no meio): apaga as gravações que nunca passaram pelo portão."""
-        n = 0
+        """Na partida (D: Pi reiniciada no meio): apaga as gravações que nunca passaram pelo portão e devolve o nome de
+        quem as fez, um por pessoa."""
+        nomes = []
         for d in self._pessoas():
-            for x in os.listdir(os.path.join(self.raiz, d)):
-                if x.startswith("novo_"):
-                    shutil.rmtree(os.path.join(self.raiz, d, x), ignore_errors=True)
-                    n += 1
-        return n
+            base = os.path.join(self.raiz, d)
+            novas = sorted(x for x in os.listdir(base) if x.startswith("novo_"))
+            if not novas:
+                continue
+            nome = (self._ficha(d) or {}).get("nome")
+            try:
+                with open(os.path.join(base, novas[-1], "nome.txt")) as f:
+                    nome = f.read().strip() or nome
+            except OSError:
+                pass
+            nomes.append(nome or d.replace("_", " ").title()[:20])
+            for x in novas:
+                shutil.rmtree(os.path.join(base, x), ignore_errors=True)
+        return nomes

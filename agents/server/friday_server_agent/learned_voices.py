@@ -29,7 +29,7 @@ from . import speaker_gate as sg
 
 LEARNED_THRESHOLD = 0.40   # owner, 17/12: a learned voice admits 11 % of strangers here, 83 % at 0.25 (Task 13 re-run)
 ENROLLED_BLOCK = 0.35      # owner, 17/12: a window or group this near an enrolled person is that person, never voz_N
-MERGE_MARGIN = 0.10        # a guided enrolment takes a learned voice at gate threshold + 0.1 (spec Part 6)
+MERGE_MARGIN = 0.10        # a guided enrolment takes a learned voice at gate threshold + 0.1 (spec Part 6), 0.35 at most
 MIN_WINDOWS, MIN_CONVERSATIONS, MIN_DAYS = 6, 3, 2
 EXPIRY_DAYS = 30
 PENDING_WINDOWS, PENDING_CONVERSATIONS = 4, 2   # "almost learned": 4 of 6 windows or 2 of 3 conversations
@@ -184,15 +184,34 @@ def touch(sat: str, name: str, now: float | None = None) -> None:
         _lock.release()
 
 
-def forget(sat: str, name: str) -> bool:
+def forget(sat: str, name: str, threshold: float) -> bool:
+    """Delete a learned voice and its windows, or the next night pass learns it again from them. The windows are the
+    groups that would make this voice (grouped as `group` does, at the gate `threshold`) and any window at
+    ENROLLED_BLOCK or more of it. New conversations can teach the voice again."""
     if not NAME.match(name):
         return False
+    path = os.path.join(_dir(sat), name + ".json")
     with _lock:
+        p = sg._read_profile(path)
+        voice = _unit(p["vector"]) if p and isinstance(p.get("vector"), list) else None
         try:
-            os.remove(os.path.join(_dir(sat), name + ".json"))
-            return True
+            os.remove(path)
         except OSError:
             return False
+        if voice is None:
+            return True
+        rows = collected(sat)
+        same = [r for r in rows if len(r["vector"]) == len(voice)]
+        vectors = [_unit(r["vector"]) or r["vector"] for r in same]
+        drop = {i for i, v in enumerate(vectors) if _dot(v, voice) >= ENROLLED_BLOCK}
+        for g in _clusters(vectors, threshold) if vectors else []:
+            centre = _centre([same[i] for i in g])
+            if centre is not None and _dot(centre, voice) >= LEARNED_THRESHOLD:
+                drop.update(g)
+        if drop:
+            gone = {id(same[i]) for i in drop}
+            _rewrite(sat, [r for r in rows if id(r) not in gone])
+        return True
 
 
 def listing(sat: str) -> list[dict]:
@@ -202,17 +221,19 @@ def listing(sat: str) -> list[dict]:
 
 
 def merge_on_enrolment(sat: str, person: str, vector: list, threshold: float) -> list[str]:
-    """A guided enrolment of `person` takes every learned voice at cosine >= threshold + 0.1: the learned profile is
+    """A guided enrolment of `person` takes every learned voice at cosine >= threshold + 0.1, or at ENROLLED_BLOCK when
+    that is lower (at that cosine its windows are dropped as the person's): the learned profile is
     deleted (the person's own profile grows from now on) and the collected windows that match the person at
     ENROLLED_BLOCK or more are dropped. Returns the merged names."""
     e = _unit([float(x) for x in vector])
     if e is None:
         return []
     merged = []
+    bar = min(threshold + MERGE_MARGIN, ENROLLED_BLOCK)
     with _lock:
         for name, p in profiles(sat).items():
             v = _unit(p["vector"])
-            if v is not None and len(v) == len(e) and _dot(v, e) >= threshold + MERGE_MARGIN:
+            if v is not None and len(v) == len(e) and _dot(v, e) >= bar:
                 os.remove(os.path.join(_dir(sat), name + ".json"))
                 merged.append(name)
         rows = collected(sat)

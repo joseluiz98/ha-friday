@@ -41,9 +41,9 @@ def quadros_fala_livre(base):
     return [i for i in range(len(base)) if i not in perto]
 
 
-def aceita(base, notas, vad, lv, limiar, limiar_voz):
+def aceita(base, notas, vad, lv, limiar, limiar_voz, paciencia=1):
     """O que a captura faria: nota do verificador quando a base >= lv, porta de voz e DetectorPalavra."""
-    d = DetectorPalavra(limiar, limiar_voz)
+    d = DetectorPalavra(limiar, limiar_voz, paciencia=paciencia)
     for i, b in enumerate(base):
         s = notas[i] if b >= lv else b
         if d.alimentar(s, max(vad[max(0, i - JANELA_VOZ + 1): i + 1])):
@@ -51,7 +51,7 @@ def aceita(base, notas, vad, lv, limiar, limiar_voz):
     return False
 
 
-def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LIMIARES_PALAVRA):
+def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LIMIARES_PALAVRA, paciencia=1):
     """Validação cruzada por grupo (sessão): cada clipe é avaliado só pelo modelo que não viu o grupo dele.
     clipes: dicts com "cat", "grupo", "base", "vad", "rotulo" e "quadros". treinar(lista) → modelo;
     notas_de(modelo, clipe) → nota do verificador por quadro. Devolve {(lv, limiar): {cat: [aceitos, total]}} e,
@@ -64,7 +64,7 @@ def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LI
         cats = tabela.setdefault(("base", lp), {})
         for c in clipes:
             par = cats.setdefault(c["cat"], [0, 0])
-            par[0] += aceita(c["base"], c["base"], c["vad"], 2.0, lp, limiar_voz)  # lv > 1: nunca usa o verificador
+            par[0] += aceita(c["base"], c["base"], c["vad"], 2.0, lp, limiar_voz, paciencia)  # lv > 1: sem verificador
             par[1] += 1
     for f in range(k):
         fora = [c for c in clipes if d[c["grupo"]] == f]
@@ -77,7 +77,7 @@ def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LI
                 if lv == "base":
                     continue
                 par = cats.setdefault(c["cat"], [0, 0])
-                par[0] += aceita(c["base"], notas, c["vad"], lv, lp, limiar_voz)
+                par[0] += aceita(c["base"], notas, c["vad"], lv, lp, limiar_voz, paciencia)
                 par[1] += 1
     return tabela
 
@@ -109,6 +109,22 @@ def criterios(cats, antes, base=None):
     if fl and bfl:
         r.append((fl[0] <= bfl[0], f"disparos na fala livre: {fl[0]} (hoje {bfl[0]})"))
     return r
+
+
+# O motivo é lido em voz alta: palavras simples. O texto do critério, com os números, fica no diário (`textos`).
+_PIOR_PARA_QUEM_JA_CHAMA = "eu passaria a entender pior quem já me chamava"
+_MAIS_ENGANOS = "eu ainda confundiria outros sons com a palavra"
+MOTIVO_FALADO = (("tentativas da pessoa nova", "entendi poucas das tentativas"),
+                 ("disparos falsos", _MAIS_ENGANOS), ("disparos na fala livre", _MAIS_ENGANOS),
+                 ("tentativas antigas", _PIOR_PARA_QUEM_JA_CHAMA), ("tentativas de ", _PIOR_PARA_QUEM_JA_CHAMA),
+                 ("ativações verdadeiras", _PIOR_PARA_QUEM_JA_CHAMA),
+                 ("o limiar", "não consegui comparar com o que uso hoje"))
+
+
+def motivo_falado(texto):
+    if texto is None:
+        return None
+    return next((m for inicio, m in MOTIVO_FALADO if texto.startswith(inicio)), "o resultado não ficou bom o bastante")
 
 
 def escolher(tabela, antes, limiar_palavra):
@@ -155,9 +171,10 @@ def decidir(tabela, antes, sala, anterior, manual):
     cats = tabela.get((lv, lp), {})
     n, f = cats.get("nova"), cats.get("falsas")
     numeros = {"nova": f"{n[0]}/{n[1]}" if n else None, "aceitas": n[0] if n else None,
-               "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None, "textos": textos}
+               "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None,
+               "textos": textos or ([falhou] if falhou else [])}
     taxa = (sala.get("proposal") or {}).get("rate") if motivo_limiar is None else None
-    return {"aprovado": ok, "motivo": falhou, "numeros": numeros, "limiar_verificador": lv, "limiar_palavra": lp,
+    return {"aprovado": ok, "motivo": motivo_falado(falhou), "numeros": numeros, "limiar_verificador": lv, "limiar_palavra": lp,
             "limiar_motivo": motivo_limiar, "taxa": taxa}
 
 

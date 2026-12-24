@@ -1,6 +1,6 @@
 """friday-satelite: liga Jabra, palavra, maestro e conexão (spec 2026-10-05). Serviço systemd na Pi.
 Registro: uma linha JSON por abertura no journald (sem áudio, nunca)."""
-import asyncio, collections, datetime, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request, wave
+import asyncio, collections, datetime, glob, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request, wave
 import aiohttp
 import numpy as np
 from openwakeword.model import Model
@@ -76,6 +76,7 @@ TIMER_GENERICO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sons"
 ANUNCIOS = os.environ.get("FRIDAY_ANNOUNCE_DIR", "/home/jose/anuncios")  # spec 2026-11-20: <id>.wav, apagado depois
 MODELO_VERIFICADOR = "/home/jose/modelos/friday_verificador.pkl"  # spec 2026-10-15 D13
 # D16: sem os WAVs das falas da aprendizagem, a Pi usa os sons de sempre
+ESPERAS_AVISO_INTERROMPIDO = (10, 30, 60, 120, 300, 600)  # s antes de cada tentativa de avisar o que se perdeu
 SONS_RESERVA = {"intro": "inicio", "mudar_lugar": "inicio", "fala_livre": "inicio", "fim": "fim", "cancelada": "erro"}
 
 
@@ -1142,6 +1143,30 @@ class Satelite:
         except Exception as e:
             resultado = type(e).__name__
         print(json.dumps({"aviso_bot": corpo.get("tipo"), "resultado": resultado}), flush=True)
+        return resultado
+
+    def _limpar_aprendizagem_interrompida(self):
+        """Na partida: gravação ou treino que um reinício cortou. Devolve o nome de quem precisa ficar sabendo."""
+        nomes = self.vozes.limpar_novos()  # Review Focus 4
+        for orfao in glob.glob(os.path.join(pw.MODELOS, ".verificador-*.pkl")):  # do treino que não terminou
+            try:
+                os.remove(orfao)
+            except OSError:
+                pass
+        if nomes:
+            print(json.dumps({"aprendizagem": "pastas_novas_apagadas", "n": len(nomes)}), flush=True)
+        return nomes
+
+    async def _avisar_interrompidas(self, nomes, esperas=ESPERAS_AVISO_INTERROMPIDO):
+        """Logo depois da partida a rede ou o outro lado podem não estar de pé: tenta de novo, menos quando recusam."""
+        for nome in nomes:
+            corpo = {"tipo": "cadastro_voz", "nome": nome, "aprovado": False, "numeros": {},
+                     "motivo": "reiniciei antes de terminar de aprender; é só pedir de novo"}
+            for espera in esperas:
+                await asyncio.sleep(espera)
+                resultado = await self._avisar_bot(corpo)
+                if isinstance(resultado, int) and resultado < 500:
+                    break
 
     async def _post_musica(self, query):
         """POST /satellite_media na VM (mesmo padrão do /satellite_alert): resposta {"ok": bool, "title"?}."""
@@ -1256,6 +1281,7 @@ class Satelite:
             dur = {k: self._duracao_wav(self._som_aprendizagem(k)) for k in falas}
             self._cad = {"nome": a["nome"], "id": a["id"], "pasta": pasta, "gravador": cadastro.Gravador(pasta),
                          "palavras": palavras_, "roteiro": cadastro.Roteiro(dur, time.monotonic(), palavras_)}
+            self.vozes.anotar_nome(pasta, a["nome"])
             print(json.dumps({"aprendizagem": "inicio", "id": a["id"]}), flush=True)
             self.emissor.emitir("conversa", {"estado": "aberta"})  # 05/11: para o HA, a gravação continua a conversa
         elif arg in ("cancelar", "interromper"):
@@ -1315,7 +1341,8 @@ class Satelite:
             anterior, manual = em_uso[palavra]
             medida = {"ok": False} if manual else self._agente("/v1/local/wake_rates/result", {"word": palavra})
             args = json.dumps({"ident": ident, "nome": nome, "pasta": pasta, "limiar_voz": self.cfg["limiar_voz_palavra"],
-                               "antes": antes, "palavra": palavra, "modelo": modelos.get(palavra), "anterior": anterior},
+                               "antes": antes, "palavra": palavra, "modelo": modelos.get(palavra), "anterior": anterior,
+                               "paciencia": pw.paciencia_de(self.cfg, palavra)},
                               ensure_ascii=False)
             try:
                 p = subprocess.run(["nice", "-n", "19", sys.executable, os.path.join(os.path.dirname(__file__),
@@ -1337,7 +1364,9 @@ class Satelite:
                 r["avisos"], avisado = vfmod.avisos_do_limiar(r, pw.nome_falado(palavra), anterior, manual, envio, avisado)
                 self._gravar_estado_limiar(palavra, avisado)
             except Exception as e:
-                r = {"aprovado": False, "motivo": f"erro no treino: {type(e).__name__}: {e}", "numeros": {}}
+                print(json.dumps({"aprendizagem": "erro_no_treino", "palavra": palavra,
+                                  "erro": f"{type(e).__name__}: {e}"}, ensure_ascii=False), flush=True)
+                r = {"aprovado": False, "motivo": "algo falhou enquanto eu aprendia; é só pedir de novo", "numeros": {}}
             r["palavra"] = palavra
             resultados.append(r)
         shutil.rmtree(negativos.BASELINE, ignore_errors=True)  # a linha de base só vale para este treino
@@ -1586,10 +1615,22 @@ class Satelite:
 
     def _fim_do_treino(self, ident, nome, pasta, resultados):
         aprovadas = {r["palavra"]: r for r in resultados if r.get("aprovado")}
+        # quem usa a casa sem ter ensinado a voz numa palavra aprovada (lido antes de a config mudar)
+        outros = [x for x in self.vozes.listar() if x["id"] != ident] if aprovadas else []
+        faltam = {p: {"sem": [x["nome"] for x in outros if p not in self.vozes.palavras_de(x["id"])],
+                      "primeira": not pw.verificador_em_uso(self.cfg, p)} for p in aprovadas}
+        trocados, copiado, novo = [], False, None  # o que desfazer se a gravação dos arquivos falhar no meio
         try:
             if aprovadas:
+                self.vozes.guardar_copia(ident)
+                copiado = True
                 for palavra, r in aprovadas.items():
-                    os.replace(r["modelo_tmp"], pw.verificador_de(palavra))
+                    destino = pw.verificador_de(palavra)
+                    anterior = destino + ".anterior" if os.path.exists(destino) else None
+                    if anterior:
+                        os.replace(destino, anterior)
+                    trocados.append((destino, anterior))
+                    os.replace(r["modelo_tmp"], destino)
                 if len(aprovadas) < len(resultados):
                     self.vozes.copiar_reprovado(ident, pasta)  # a sessão segue para `aprovar`; a cópia é diagnóstico
                 por_palavra = {p: {"aceitas": (r.get("numeros") or {}).get("aceitas")} for p, r in aprovadas.items()}
@@ -1597,15 +1638,39 @@ class Satelite:
                                    if pw.PRINCIPAL in por_palavra else {}, datetime.datetime.now(), por_palavra)
                 novo = cfgmod.validar_mudancas(self.cfg, pw.mudancas_de_config(self.cfg, aprovadas))
                 cfgmod.gravar(CFG, novo)
-                self.ao_mudar_config(novo, origem="config")
             else:
                 self.vozes.guardar_reprovado(ident, pasta)  # 16/10: o último reprovado fica para diagnóstico
         except Exception as e:
-            motivo = f"erro ao guardar: {type(e).__name__}: {e}"
+            print(json.dumps({"aprendizagem": "erro_ao_guardar", "erro": f"{type(e).__name__}: {e}"},
+                             ensure_ascii=False), flush=True)
+            motivo = "não consegui guardar o que aprendi; é só pedir de novo"
+            try:
+                for destino, anterior in trocados:
+                    if anterior:
+                        os.replace(anterior, destino)
+                    elif os.path.exists(destino):
+                        os.remove(destino)
+                if copiado:
+                    self.vozes.voltar_copia(ident)
+                for r in aprovadas.values():
+                    if os.path.exists(r["modelo_tmp"]):
+                        os.remove(r["modelo_tmp"])
+            except OSError as e2:
+                print(json.dumps({"aprendizagem": "desfazer_falhou", "erro": str(e2)}), flush=True)
             resultados = [dict(r, aprovado=False, motivo=motivo) for r in resultados]
-            aprovadas = {}
+            aprovadas, novo = {}, None
             self.vozes.descartar(pasta)
+        else:
+            for _, anterior in trocados:
+                if anterior:
+                    os.remove(anterior)
+            self.vozes.largar_copia(ident)
         self.vozes.ocupado = False
+        if novo is not None:  # já gravado: uma falha ao aplicar não desfaz o cadastro
+            try:
+                self.ao_mudar_config(novo, origem="config")
+            except Exception as e:  # noqa: BLE001 - o resultado é avisado do mesmo jeito
+                print(json.dumps({"aprendizagem": "aplicar_falhou", "erro": f"{type(e).__name__}: {e}"}), flush=True)
 
         def numeros(r):
             n = r.get("numeros") or {}
@@ -1627,7 +1692,8 @@ class Satelite:
             "motivo": recusada.get("motivo") if recusada else None,
             "numeros": numeros(next(iter(aprovadas.values()), resultados[0])),
             "palavras": [{"palavra": pw.nome_falado(r["palavra"]), "aprovado": bool(r.get("aprovado")),
-                          "motivo": r.get("motivo"), "numeros": numeros(r)} for r in resultados]}))
+                          "motivo": r.get("motivo"), "numeros": numeros(r),
+                          **(faltam.get(r["palavra"], {}) if r.get("aprovado") else {})} for r in resultados]}))
 
     def _buscar_baseline(self):
         """23/11: ambiente próprio abaixo de MIN_AMBIENTE_S → pede ao agente local os negativos dos outros satélites
@@ -2681,9 +2747,7 @@ async def principal():
     except cfgmod.ConfiguracaoIncompleta as e:
         print(json.dumps({"erro_fatal": str(e)}, ensure_ascii=False), flush=True)
         raise SystemExit(2)
-    n = s.vozes.limpar_novos()  # Review Focus 4: gravação ou treino interrompidos por um reinício
-    if n:
-        print(json.dumps({"aprendizagem": "pastas_novas_apagadas", "n": n}), flush=True)
+    interrompidas = s._limpar_aprendizagem_interrompida()
     s.arranque_do_anel()
     s.volume.iniciar()  # M5: aplica o volume gravado (o último real, da voz ou do botão)
     s.evento("nao_perturbe_inicial", s.cfg["nao_perturbe"])  # arranque: aplica o estado, sem som de confirmação
@@ -2718,6 +2782,8 @@ async def principal():
                              anuncio_tem_fn=s.maestro.tem_anuncio, timer_voz_dir=TIMER_VOZ,
                              timer_ativo_fn=s.timer_ativo)
     print(json.dumps({"iniciado": s.sid}), flush=True)
+    # só agora: o aviso também é falado aqui, e para isso a porta local precisa estar de pé
+    aviso_interrompidas = asyncio.ensure_future(s._avisar_interrompidas(interrompidas))  # noqa: F841 - guarda a tarefa
     s.carregar_timers()
     s._limpar_timer_voz()
     while not morreu.is_set() and not parar.is_set():
