@@ -132,3 +132,11 @@ async def test_the_agent_away_is_not_connected(hass, hass_ws_client):
     for name, extra in ((SHOW, {}), (ACTION, {"action": "stop", "set": "2027.01.06"})):
         msg = await _call(ws, name, **extra)
         assert msg["success"] is False and msg["error"]["code"] == "not_connected"
+
+
+@pytest.mark.parametrize("body", ["not json", "[]", '{"error": "bad_request"}'])
+async def test_a_bad_request_is_an_error_and_not_an_answer(hass, hass_ws_client, house, body):
+    """A refusal comes with 200 and `ok: false`; a 400 means that the request itself was wrong."""
+    house.answer = lambda: web.Response(text=body, status=400)
+    msg = await _call(await hass_ws_client(hass), ACTION, action="stop", set="2027.01.06")
+    assert msg["success"] is False and msg["error"]["code"] == "invalid_format"

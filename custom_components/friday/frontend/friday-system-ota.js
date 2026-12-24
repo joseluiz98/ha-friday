@@ -1,7 +1,6 @@
 import {
-  TEXTS, actionMessage, actionsOfSet, askText, blockedText, changesSummary, channelText, dateText, errorText, eventText, faultText,
-  healthText, heldText, list, noticeText, placeOf, proofCells, proofText, reasonText, resultText, setStateText, splitChanges,
-  stateOf, stateText, stillOffered, stoppedBy, verdict,
+  TEXTS, actionMessage, actionsOfSet, askText, changesSummary, channelText, dateText, errorText, eventText, faultText, list,
+  noticeText, placeOf, proofCells, proofText, resultText, satelliteText, setStateText, splitChanges, stillOffered, verdict,
 } from "./system-ota-format.js";
 import { translator } from "./i18n.js";
 import { isCompact, showMenuButton } from "./labels-format.js";
@@ -58,7 +57,7 @@ const CSS = `
   .verdict > svg { margin-top: 1px; }
   .verdict h2 { font-size: 28px; font-weight: 600; line-height: 1.2; letter-spacing: -.02em; text-wrap: balance; }
   .verdict p { max-width: 62ch; margin-top: 6px; }
-  .verdict .stop { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--so-line); }
+  .verdict .also { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--so-line); }
   .proof { margin-top: 18px; max-width: 620px; }
   .rail { display: flex; gap: 2px; height: 26px; }
   .rail i { flex: 1; min-width: 1px; border-radius: 2px; background: color-mix(in srgb, var(--primary-text-color) 14%, transparent); }
@@ -122,7 +121,7 @@ const CSS = `
   .compact .cols { grid-template-columns: minmax(0, 1fr); }
   .compact .verdict { padding: 22px 0; gap: 0 12px; }
   .compact .verdict h2 { font-size: 25px; }
-  .compact .proof, .compact .verdict .btns, .compact .verdict .ask, .compact .verdict .stop { grid-column: 1 / -1; }
+  .compact .proof, .compact .verdict .btns, .compact .verdict .ask, .compact .verdict .also { grid-column: 1 / -1; }
   .compact .log li { grid-template-columns: minmax(0, 1fr); }
   .compact .note { padding-left: 16px; padding-right: 16px; }
 `;
@@ -143,7 +142,6 @@ const MARK = {
 };
 const SHIELD = '<path d="M12 3.5 5 6v5.5c0 4.3 2.9 7.3 7 9 4.1-1.7 7-4.700 7-9V6z"/>';
 const MENU = '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>';
-const TONE = { current: "ok", in_proof: "proof", waits_proof: "proof", waiting: "proof", no_alpha: "you", held: "held", stopped: "stopped", error: "error" };
 const mark = (tone, size) => svg(size, MARK[tone] ?? MARK.idle);
 
 const REFRESH_MS = 60000;
@@ -299,11 +297,10 @@ class FridaySystemOta extends HTMLElement {
     }
     const proof = v.proof ? `<div class="proof"><div class="rail" aria-hidden="true">${proofCells(v.proof).map((on) =>
       (on ? '<i class="on"></i>' : "<i></i>")).join("")}</div><b>${esc(proofText(v.proof, t))}</b><span class="small">${esc(t("proof_left"))}</span></div>` : "";
-    // a stop is always on top, also when a worse thing has the title
-    const stops = stoppedBy(this._view).filter((n) => n !== v.action?.set).map((n) => `<div class="stop"><b>${esc(t("verdict.stopped"))}</b>
-      <p>${esc(t("verdict.stopped.body", { set: n }))}</p>${this._actions([{ action: "resume", set: n }], `stop:${n}`)}</div>`).join("");
+    const more = v.more.map((m, i) => `<div class="also"><b>${esc(m.title)}</b><p>${esc(m.body)}</p>${m.action
+      ? this._actions([m.action], `also${i}`) : ""}</div>`).join("");
     return `<div class="verdict" data-tone="${v.tone}">${mark(v.tone, 32)}<div><h2>${esc(v.title)}</h2><p>${esc(v.body)}</p></div>
-      <div style="grid-column: ${this._compact ? "1 / -1" : "2"}">${proof}${v.action ? this._actions([v.action], "top", "cta") : ""}${stops}</div></div>`;
+      <div style="grid-column: ${this._compact ? "1 / -1" : "2"}">${proof}${v.action ? this._actions([v.action], "top", "cta") : ""}${more}</div></div>`;
   }
 
   _noticesHtml() {
@@ -318,21 +315,12 @@ class FridaySystemOta extends HTMLElement {
 
   _satelliteHtml(s) {
     const t = this._t;
-    const state = stateOf(s, this._view);
+    const { tone, word, lines } = satelliteText(s, this._view, t);
     const place = placeOf(s.sat_id, this._view, t);
     const device = s.name && s.name !== place && s.name !== s.sat_id ? `${s.name}, ` : "";
-    const lines = [];
-    const sick = s.health && s.health !== "ok" && s.health !== "voice_off";
-    if (sick) lines.push(`<p><b>${esc(healthText(s.health, t))}</b></p>`);
-    if (s.blocked) lines.push(`<p>${esc(blockedText(s.blocked, t))}</p>`);
-    else if (state === "waiting" && !s.reason) lines.push(`<p>${esc(t("reason.none"))}</p>`);
-    else if (state !== "current" && s.reason && s.reason !== "up_to_date" && !(sick && s.reason === "unhealthy")) lines.push(`<p>${esc(reasonText(s.reason, t))}</p>`);
-    if (list(s.held).length) lines.push(`<p>${esc(heldText(s.held, t))}</p>`);
-    const word = s.proof && ["in_proof", "waits_proof"].includes(state) ? `${stateText(state, t)}, ${proofText(s.proof, t)}` : stateText(state, t);
-    const tone = TONE[state] ?? "idle";
     return `<li class="row" data-tone="${tone}">${mark(tone, 24)}<div><div class="head"><h3>${esc(place)}</h3><span class="state">${esc(word)}</span></div>
       <p class="small">${esc(device)}${esc(channelText(s.channel, t))}</p>
-      <p>${esc(s.set ? t("has_set", { set: s.set }) : t("has_no_set"))}</p>${lines.join("")}
+      <p>${esc(s.set ? t("has_set", { set: s.set }) : t("has_no_set"))}</p>${lines.map((l) => `<p>${l.strong ? `<b>${esc(l.text)}</b>` : esc(l.text)}</p>`).join("")}
       ${s.can_go_back && s.set ? this._actions([{ action: "go_back", set: s.set, sat_id: s.sat_id }], `sat:${s.sat_id}`) : ""}</div></li>`;
   }
 
@@ -368,8 +356,8 @@ class FridaySystemOta extends HTMLElement {
     const t = this._t;
     const [newest, ...older] = list(this._view.sets);
     if (!newest) return `<section><h2>${esc(t("newest"))}</h2><div class="sheet"><div class="set"><b>${esc(t("no_sets"))}</b><p>${esc(t("no_sets_body"))}</p></div></div></section>`;
-    // the button that is at the top is not repeated here
-    const skip = (s) => (v.action?.set === s.number ? v.action.action : null);
+    // a button that is at the top is not repeated here
+    const skip = (s) => [v, ...v.more].find((m) => m.action?.set === s.number)?.action.action;
     return `<section><h2>${esc(t("newest"))}</h2><div class="sheet"><div class="set"><div class="head"><h3 class="number">${esc(newest.number)}</h3>
         <span class="state">${esc(setStateText(newest, t))}</span></div>${this._setBodyHtml(newest, skip(newest))}</div></div></section>
       ${older.length ? `<section><h2>${esc(t("older"))}</h2><div class="sheet">${older.map((s) => this._detailsHtml(`older:${s.number}`,

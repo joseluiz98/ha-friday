@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   TEXTS, actionMessage, actionsOfSet, askText, blockedText, dateText, errorText, eventText, faultText, healthText, noticeText,
-  placeOf, proofCells, proofText, reasonText, resultText, setStateText, splitChanges, stateOf, stateText, stoppedBy, verdict,
+  placeOf, proofCells, proofText, reasonText, resultText, satelliteText, setStateText, splitChanges, stateOf, stateText, stoppedBy, verdict,
 } from "../../custom_components/friday/frontend/system-ota-format.js";
 import { translator } from "../../custom_components/friday/frontend/i18n.js";
-import { HOUR, change, event, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import { HOUR, NOW, change, event, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
 
 const PT = translator(TEXTS, "pt-BR");
 const EN = translator(TEXTS, "en");
@@ -52,7 +52,7 @@ test("test_no_raw_key_reaches_the_page: what the server code can say has its own
       readable(n.text, kind);
       assert.notEqual(n.text, t("notice.other"), kind);
     }
-    for (const e of [...refusals, "failed", "stopped"]) { readable(resultText({ ok: false, error: e }, {}, t), e); assert.notEqual(resultText({ ok: false, error: e }, {}, t), t("refusal.other"), e); }
+    for (const e of [...refusals, "failed", "stopped", "installing"]) { readable(resultText({ ok: false, error: e }, {}, t), e); assert.notEqual(resultText({ ok: false, error: e }, {}, t), t("refusal.other"), e); }
   }
 });
 
@@ -93,7 +93,7 @@ test("the verdict says if all is current and if something waits for the person",
   assert.equal(none.waits, true);
   assert.match(none.body, /alpha/);
   assert.deepEqual(none.action, { action: "promote", set: "2027.01.06" });
-  const stop = of(stopped());
+  const stop = of(stopped());   // no other request: the stop has the title
   assert.equal(stop.title, "A promoção está parada");
   assert.match(stop.body, /2027\.01\.05/);
   assert.deepEqual(stop.action, { action: "resume", set: "2027.01.05" });
@@ -193,5 +193,146 @@ test("dates follow the language; a missing one is empty", () => {
     assert.match(dateText(Date.UTC(2027, 0, 8, 15) / 1000, "pt-BR"), /08\/01/);
   }
   assert.match(dateText(Date.UTC(2027, 0, 8, 15) / 1000, "en"), /Jan/);
+  const seen = [];
+  const real = Date.prototype.toLocaleString;
+  Date.prototype.toLocaleString = function (language) { seen.push(language); return "x"; };
+  try { for (const l of ["en-GB", "pt-BR", undefined]) dateText(NOW, l); } finally { Date.prototype.toLocaleString = real; }
+  assert.deepEqual(seen, ["en-GB", "pt-BR", "en"]);   // the region of the person
   assert.equal(dateText(null, "en"), "");
+});
+
+// ---- the top of the page, for every state x reason x notice kind (alpha satellite, health ok)
+// true = something waits for the person, false = nothing does, null = the page cannot tell, so it claims neither
+
+const STATES = ["error", "no_alpha", "held", "waiting", "in_proof", "current"];
+const QUIET = [null, "", "blocked", "plan_failed", "installing", "send_packages", "ota", "refused", "daily_limit", "changed", "reminder", "owner", "fault"];
+const SAME = (v) => Object.fromEntries(STATES.map((s) => [s, v]));
+const ASKS = { error: true, no_alpha: true, current: false };           // these three do not look at the reason
+const WAITS = {
+  ...Object.fromEntries(QUIET.map((r) => [r, { ...SAME(false), ...ASKS }])),
+  up_to_date: { ...SAME(false), ...ASKS, waiting: null },               // an old answer: the satellite did not ask since
+  auto_off: { ...SAME(true), ...ASKS },
+  unhealthy: { ...SAME(true), ...ASKS },
+  voice_off: { ...SAME(true), ...ASKS, held: null },                    // held: maybe nothing is left to install
+  brand_new: { ...SAME(null), ...ASKS },
+};
+const NOTICES = {
+  none: false, source_error: false, new_debian: false, first_of_model: false, held_14_days: false,
+  no_safe_moment: true, refused: true, search_stuck: true, brand_new: null,
+};
+const QUIET_TONE = { held: "held", waiting: "proof", in_proof: "proof", current: "ok" };
+const either = (a, b) => (a === true || b === true ? true : a === null || b === null ? null : false);
+
+function expected(state, reason, kind) {
+  const own = WAITS[reason][state];
+  const waits = either(own, NOTICES[kind]);
+  let tone = state === "error" ? "error" : waits === true ? "you" : QUIET_TONE[state];
+  if (waits !== true && ["owner", "fault"].includes(reason) && state !== "current") tone = "proof";   // it goes back
+  if (tone === "ok" && (kind === "source_error" || waits === null)) tone = "idle";
+  return { waits, tone };
+}
+
+test("the table: state x reason x notice -> tone and whether something waits, alone and beside a healthy satellite", () => {
+  let n = 0;
+  for (const state of STATES) for (const reason of Object.keys(WAITS)) for (const kind of Object.keys(NOTICES)) {
+    const one = target({ state, reason: reason === "null" ? null : reason });
+    const ok = second();
+    const notices = kind === "none" ? [] : [notice(kind)];
+    for (const targets of [[one], [one, ok], [ok, one]]) for (const [language, t] of BOTH) {
+      const v = verdict(view({ targets, notices }), t);
+      const label = `${state} / ${reason} / ${kind} / ${targets.length} / ${language}`;
+      assert.deepEqual({ waits: v.waits, tone: v.tone }, expected(state, reason, kind), label);
+      assert.equal(v.body.includes(t("nothing_waits")), v.waits === false, label);
+      readable(`${v.title} ${v.body} ${v.more.map((m) => m.title + m.body).join(" ")}`, label);
+      n += 1;
+    }
+  }
+  assert.equal(n, STATES.length * Object.keys(WAITS).length * Object.keys(NOTICES).length * 6);
+});
+
+test("the reasons and notices of the table are the ones of the server", () => {
+  for (const r of keys(/_nothing\(d, "(\w+)"/g)) assert.ok(r in WAITS, r);
+  for (const k of keys(/add\("(\w+)"/g)) assert.ok(k in NOTICES, k);
+});
+
+test("a promise of 30 minutes only for a satellite that has it", () => {
+  const top = (reason, over = {}) => verdict(view({ targets: [target({ state: "waiting", reason, ...over }), second()] }), PT);
+  assert.match(top(null).body, /30 minutos/);
+  for (const reason of ["refused", "daily_limit", "plan_failed", "ota", "installing", "blocked", "up_to_date"]) {
+    assert.doesNotMatch(top(reason).body, /30 minutos/, reason);
+    assert.match(top(reason).body, /Oficina: /, reason);
+  }
+  assert.match(top("daily_limit").body, /amanhã/);
+  assert.match(top("voice_off").title, /voz/);
+  assert.match(top("installing").title, /sendo instalada/);
+  assert.doesNotMatch(resultText({ ok: true }, { action: "promote", set: "2027.01.06" }, PT), /Cada satélite instala depois/);
+  assert.match(resultText({ ok: true }, { action: "promote", set: "2027.01.06" }, PT), /desligadas/);
+});
+
+test("a satellite that goes back is told at the top and in its row, in every state", () => {
+  for (const state of ["waiting", "held"]) for (const reason of ["owner", "fault"]) {
+    const s = target({ state, reason });
+    const v = verdict(view({ targets: [s, second()] }), PT);
+    assert.match(v.title, /Oficina vai voltar/);
+    assert.doesNotMatch(v.body, /30 minutos/);
+    const row = satelliteText(s, view({ targets: [s] }), PT);
+    assert.equal(row.word, "Vai voltar");
+    assert.ok(row.lines.some((l) => /[Vv]olt/.test(l.text)));
+    assert.ok(verdict({ ...stopped(), targets: [s] }, PT).more.some((m) => /Oficina vai voltar/.test(m.title)));   // under a stop too
+  }
+  // with the voice off it does not go back by itself
+  const mute = target({ state: "waiting", reason: "owner", health: "voice_off" });
+  const v = verdict(view({ targets: [mute] }), PT);
+  assert.equal(v.waits, true);
+  assert.doesNotMatch(JSON.stringify([v, satelliteText(mute, view(), PT)]), /assim que ninguém/);
+});
+
+test("not up to date for sure when a source cannot be read", () => {
+  const v = verdict(view({ notices: [notice("source_error")] }), PT);
+  assert.notEqual(v.title, "Tudo em dia");
+  assert.match(v.body, /fonte/);
+});
+
+test("a stop does not hide another request, and every stop has its Resume", () => {
+  const none = noAlpha();
+  const v = verdict({ ...none, sets: [...none.sets, set({ number: "2027.01.01", state: "stopped", stopped_by: "2027.01.01" })] }, PT);
+  assert.deepEqual(v.action, { action: "promote", set: "2027.01.06" });
+  assert.deepEqual(v.more.map((m) => m.action), [{ action: "resume", set: "2027.01.01" }]);
+  const off = { ...stopped(), targets: [target({ state: "waiting", reason: "auto_off" })] };
+  assert.match(verdict(off, PT).body, /Instalar/);
+  assert.equal(verdict(off, PT).more.length, 1);
+});
+
+test("a sick satellite is never green, also with nothing to install", () => {
+  for (const state of ["current", "in_proof", "held", "waiting"]) {
+    const s = target({ state, health: "no wake word loaded" });
+    const v = verdict(view({ targets: [second(), s] }), PT);
+    assert.deepEqual([v.waits, v.tone], [true, "you"], state);
+    assert.match(v.title, /Oficina/);
+    assert.equal(satelliteText(s, view(), PT).tone, "you");
+    assert.notEqual(satelliteText(s, view(), PT).word, "Em dia");
+  }
+  // the server cures this one by itself
+  assert.equal(verdict(view({ targets: [target({ state: "waiting", reason: "fault", health: "no network" })] }), PT).waits, false);
+  // the voice off with nothing to install is the owner's choice
+  assert.equal(verdict(view({ targets: [target({ health: "voice_off", reason: "voice_off" })] }), PT).waits, false);
+});
+
+test("the page does not claim more than the server said", () => {
+  assert.equal(verdict(view({ sets: [set({ state: "brand_new" })] }), PT).waits, null);
+  // held, no alpha, and a newer set without a proof: it may need Promote, and the view does not say so
+  assert.equal(verdict(view({ targets: [second({ state: "held", set: "2027.01.02", held: ["openssl"] })],
+    sets: [set({ state: "waiting" }), set({ number: "2027.01.02" })] }), PT).waits, null);
+  for (const [, t] of BOTH) {
+    assert.doesNotMatch(t("left_out", { name: "x" }), /tenta de novo|tries again/);
+    assert.doesNotMatch(t("set.failed") + t("set.held"), /nenhum|no satellite|mais novo|newer/);
+  }
+});
+
+test("the row of a satellite agrees with the top", () => {
+  const row = (over) => satelliteText(target(over), view(), PT);
+  assert.deepEqual([row({ state: "waiting", reason: "auto_off" }).word, row({ state: "waiting", reason: "auto_off" }).tone], ["Espera por você", "you"]);
+  assert.deepEqual([row({ state: "waiting", reason: "voice_off" }).word, row({ state: "waiting", reason: "voice_off" }).tone], ["Voz desligada", "you"]);
+  const broken = row({ state: "error", health: "program not answering", reason: "unhealthy" });
+  assert.deepEqual(broken.lines.map((l) => l.text), ["Sem resposta do programa do satélite."]);
 });

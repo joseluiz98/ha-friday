@@ -258,3 +258,26 @@ test("the language of the person, also when it changes", async () => {
   p.el.hass = { ...p.el._hass, language: "pt" };
   assert.match(p.text(), /Tudo em dia/);
 });
+
+test("right after Go back the page says that the satellite goes back", async () => {
+  const p = await page(inProof());
+  p.press("ask", p.buttons("ask").findIndex((b) => b.includes('data-action="go_back"')));
+  p.box.data = { ...inProof(), targets: [target({ state: "waiting", reason: "owner" }), second()] };
+  p.press("run");
+  await settle();
+  assert.match(p.text(), /System OTA\s+Oficina vai voltar/);
+  assert.match(p.text(), /Oficina Vai voltar/);
+  assert.doesNotMatch(p.text(), /vai ser instalada/);
+});
+
+test("a second request is drawn under the title with its own button", async () => {
+  const none = noAlpha();
+  const p = await page({ ...none, sets: [...none.sets, set({ number: "2027.01.01", state: "stopped", stopped_by: "2027.01.01" })] });
+  assert.match(p.text(), /System OTA\s+Uma atualização espera por você/);
+  assert.match(p.text(), /A promoção está parada/);
+  assert.match(p.buttons("run")[0], /data-action="resume" data-set="2027.01.01"/);
+  const promotes = (q) => q.buttons("ask").filter((b) => b.includes('data-action="promote"')).length;
+  assert.equal(promotes(p), 1);
+  // Promote under another title is not repeated in the set either
+  assert.equal(promotes(await page({ ...none, targets: [target({ state: "error" }), second({ state: "no_alpha" })] })), 1);
+});
