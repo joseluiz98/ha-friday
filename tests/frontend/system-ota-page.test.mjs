@@ -289,3 +289,15 @@ test("a satellite without an answer is on the page with the time", async () => {
   assert.match(p.text(), /No answer since Jan 08/);
   assert.doesNotMatch(p.text(), /Everything is up to date|Nothing waits for you/);
 });
+
+test("Go back of a satellite that gives no answer promises nothing before it answers", async () => {
+  const p = await page(view({ targets: [target({ away: true, last_seen: NOW, can_go_back: true }), second()] }));
+  p.press("ask");
+  assert.match(p.text(), /quando voltar a responder/);
+  assert.match(p.text(), /alguns minutos/);
+  assert.match(p.text(), /todos os satélites/);
+  p.press("run");
+  await settle();
+  assert.match(p.text(), /Oficina volta ao conjunto anterior quando voltar a responder/);
+  assert.doesNotMatch(p.text(), /assim que ninguém/);
+});

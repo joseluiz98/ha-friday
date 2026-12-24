@@ -109,8 +109,10 @@ export const TEXTS = {
     "ask.promote": "Set {set} goes to all satellites now, without the end of its proof. If it has a fault, all of them can stop working on the same day.",
     "ask.stop": "Set {set} goes to no other satellite. The later sets with the same packages do not reach the stable satellites either, also when they fix a severe flaw, until you press Resume.",
     "ask.go_back": "{place} installs the previous set again and can be out of service for some minutes. Set {set} is then held for all satellites until there is a newer one.",
+    "ask.go_back_away": "{place} gives no answer now. It installs the previous set again when it answers, and can then be out of service for some minutes. Set {set} is held for all satellites until there is a newer one.",
     "done.promote": "Set {set} promoted. The satellites get it from now on, when they are free. If automatic updates are off, press Install on each one.",
     "done.stop": "The promotion of set {set} is stopped.", "done.resume": "The promotion of set {set} goes on.",
+    "done.go_back_away": "{place} goes back to its previous set when it answers again.",
     "done.go_back": "{place} goes back as soon as nobody is talking to it.", "done.other": "Done.",
     "refusal.cannot_go_back": "This satellite cannot go back now.",
     "refusal.installing": "This satellite is installing, or is about to. Try again when it ends.", "refusal.unknown_set": "The server no longer has this set.",
@@ -258,8 +260,10 @@ export const TEXTS = {
     "ask.promote": "O conjunto {set} vai agora para todos os satélites, sem terminar a prova. Se ele tiver um defeito, todos podem parar de funcionar no mesmo dia.",
     "ask.stop": "O conjunto {set} não vai para mais nenhum satélite. Os seguintes com os mesmos pacotes também não chegam aos satélites em stable, mesmo os que corrigem falhas graves, até você apertar Retomar.",
     "ask.go_back": "{place} instala de novo o conjunto anterior e pode ficar fora do ar por alguns minutos. O conjunto {set} fica retido para todos os satélites até existir um mais novo.",
+    "ask.go_back_away": "{place} não responde agora. O satélite instala de novo o conjunto anterior quando voltar a responder, e aí pode ficar fora do ar por alguns minutos. O conjunto {set} fica retido para todos os satélites até existir um mais novo.",
     "done.promote": "Conjunto {set} promovido. Os satélites recebem a partir de agora, quando estiverem livres. Se as atualizações automáticas estiverem desligadas, aperte Instalar em cada um.",
     "done.stop": "A promoção do conjunto {set} está parada.", "done.resume": "A promoção do conjunto {set} continua.",
+    "done.go_back_away": "{place} volta ao conjunto anterior quando voltar a responder.",
     "done.go_back": "{place} volta assim que ninguém estiver falando com ele.", "done.other": "Feito.",
     "refusal.cannot_go_back": "Este satélite não pode voltar agora.",
     "refusal.installing": "Este satélite está instalando ou prestes a instalar. Tente de novo quando terminar.", "refusal.unknown_set": "O servidor não tem mais este conjunto.",
@@ -406,7 +410,9 @@ const away = (target) => target.away === true;
 const voiceOff = (target) => pending(target) && !away(target) && target.state !== "error" && (target.health === "voice_off" || target.reason === "voice_off");
 
 // It does not work well, and only a person can change that: a way back can cure it, and `error` has its own text.
-const badHealth = (target) => Boolean(target.health) && !["ok", "voice_off"].includes(target.health);
+// An installation restarts the program, so a bad health is normal until it ends.
+const badHealth = (target) => Boolean(target.health) && !["ok", "voice_off"].includes(target.health)
+  && !(target.reason === "installing" && target.state !== "error");
 const sick = (target) => target.state !== "error" && !away(target) && !goesBack(target)
   && (badHealth(target) || pending(target) && target.reason === "unhealthy");
 const awayText = (target, t, language) => {
@@ -568,11 +574,15 @@ export function actionMessage({ action, set, sat_id }) {
   return { type: "friday/system_ota/action", action, set, ...(sat_id ? { sat_id } : {}) };
 }
 
-export const askText = ({ action, set, sat_id }, view, t) => t(`ask.${action}`, { set, place: placeOf(sat_id, view, t) });
+// A satellite that gives no answer goes back only when it answers again: "go_back_away" has its own texts.
+const textKey = ({ action, sat_id }, view) =>
+  (action === "go_back" && list(view?.targets).some((s) => s.sat_id === sat_id && away(s)) ? "go_back_away" : action);
 
-// The server answers 200 with `ok`, or with the reason why it did nothing.
-export function resultText(result, { action, set, place = "" } = {}, t) {
-  return result?.ok ? say("done", action, t, { set, place }) : say("refusal", result?.error, t);
+export const askText = (ask, view, t) => t(`ask.${textKey(ask, view)}`, { set: ask.set, place: placeOf(ask.sat_id, view, t) });
+
+// The server answers 200 with `ok`, or with the reason why it did nothing. `view` = the page when the person pressed.
+export function resultText(result, action, view, t) {
+  return result?.ok ? say("done", textKey(action, view), t, { set: action.set, place: placeOf(action.sat_id, view, t) }) : say("refusal", result?.error, t);
 }
 
 // Whether the view still offers what a person is asked to confirm.

@@ -52,7 +52,7 @@ test("test_no_raw_key_reaches_the_page: what the server code can say has its own
       readable(n.text, kind);
       assert.notEqual(n.text, t("notice.other"), kind);
     }
-    for (const e of [...refusals, "failed", "stopped", "installing"]) { readable(resultText({ ok: false, error: e }, {}, t), e); assert.notEqual(resultText({ ok: false, error: e }, {}, t), t("refusal.other"), e); }
+    for (const e of [...refusals, "failed", "stopped", "installing"]) { readable(resultText({ ok: false, error: e }, {}, view(), t), e); assert.notEqual(resultText({ ok: false, error: e }, {}, view(), t), t("refusal.other"), e); }
   }
 });
 
@@ -65,7 +65,7 @@ test("a key of a newer server shows a plain general text", () => {
       readable(healthText(odd, t), "health");
       readable(eventText(event({ result: odd, trigger: odd }), view(), t), "event");
       readable(noticeText(notice(odd), view(), t).text, "notice");
-      readable(resultText({ ok: false, error: odd }, {}, t), "refusal");
+      readable(resultText({ ok: false, error: odd }, {}, view(), t), "refusal");
       readable(errorText({ code: odd }, t), "error");
       readable(verdict(view({ targets: [target({ state: odd })] }), t).title, "verdict");
     }
@@ -269,8 +269,8 @@ test("a promise of 30 minutes only for a satellite that has it", () => {
   assert.match(top("daily_limit").body, /amanhã/);
   assert.match(top("voice_off").title, /voz/);
   assert.match(top("installing").title, /sendo instalada/);
-  assert.doesNotMatch(resultText({ ok: true }, { action: "promote", set: "2027.01.06" }, PT), /Cada satélite instala depois/);
-  assert.match(resultText({ ok: true }, { action: "promote", set: "2027.01.06" }, PT), /desligadas/);
+  assert.doesNotMatch(resultText({ ok: true }, { action: "promote", set: "2027.01.06" }, view(), PT), /Cada satélite instala depois/);
+  assert.match(resultText({ ok: true }, { action: "promote", set: "2027.01.06" }, view(), PT), /desligadas/);
 });
 
 test("a satellite that goes back is told at the top and in its row, in every state", () => {
@@ -375,4 +375,18 @@ test("no answer without a time has no hole in its sentence", () => {
   const s = target({ away: true });
   readable(verdict(view({ targets: [s] }), EN, "en").body, "away");
   assert.deepEqual(satelliteText(s, view(), EN, "en").lines.map((l) => l.text), ["No answer."]);
+});
+
+test("a satellite that installs is not sick: the installation restarts its program", () => {
+  for (const state of ["waiting", "in_proof", "held"]) {
+    const s = target({ state, reason: "installing", health: "program not answering" });
+    const v = verdict(view({ targets: [s, second()] }), PT);
+    assert.equal(v.waits, false, state);
+    assert.doesNotMatch(v.title, /não está funcionando/);
+    const row = satelliteText(s, view(), PT);
+    assert.notEqual(row.tone, "you");
+    assert.deepEqual(row.lines.map((l) => l.text), [PT("reason.installing")]);
+  }
+  const broken = target({ state: "error", reason: "installing", health: "program not answering" });
+  assert.equal(verdict(view({ targets: [broken] }), PT).tone, "error");
 });

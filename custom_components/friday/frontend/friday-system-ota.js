@@ -239,10 +239,10 @@ class FridaySystemOta extends HTMLElement {
     this._ask = null;
     this._note = { text: (t) => t("sending") };
     this._render();
-    const vars = { ...action, place: placeOf(action.sat_id, this._view, this._t) };
+    const view = this._view;
     try {
       const result = await this._hass.callWS(actionMessage(action));
-      this._note = { text: (t) => resultText(result, vars, t), bad: !result?.ok };
+      this._note = { text: (t) => resultText(result, action, view, t), bad: !result?.ok };
     } catch (err) {
       this._note = { text: (t) => errorText(err, t), bad: true };
     }
