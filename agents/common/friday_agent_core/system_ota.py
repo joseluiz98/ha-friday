@@ -37,7 +37,7 @@ BOOT_PACKAGES: tuple[str, ...] = (
 # --- wire checks ------------------------------------------------------------------------------------
 
 FREE_TEXT_MAX = 200                # longer free text is cut, not refused
-NOTES_MAX = 20                     # notes beyond this count are dropped
+NOTES_MAX = 300                    # changes listed beyond this count are dropped (a first set has about 110)
 FIELD_MAX = 128                    # longer package names and versions are refused, not cut
 LIST_MAX = 2000                    # longer install and remove lists are refused, not cut
 SIZE_MAX = 2 * 1024 ** 3           # a file over 2 GiB is refused
@@ -158,6 +158,8 @@ def parse_status(d) -> dict:
         "health": _text(_need(d, "health"), "health"),
         "installing": _flag(_need(d, "installing"), "installing"),
         "booted_at_boot_id": _text(_need(d, "booted_at_boot_id"), "booted_at_boot_id"),
+        # the owner pressed Install in Home Assistant; an older satellite does not send it
+        "install_requested": _flag(d.get("install_requested", False), "install_requested"),
     }
 
 
@@ -191,6 +193,17 @@ def _parse_item(d) -> dict:
     }
 
 
+def _parse_note(d) -> dict:
+    """One change of the set. The receiver writes the text, in the language of its reader."""
+    old = _need(d, "old")
+    return {
+        "name": _pattern(_need(d, "name"), "name", _PACKAGE),
+        "old": "" if old == "" else _pattern(old, "old", _VERSION),   # "" = the satellite does not have it yet
+        "new": _pattern(_need(d, "new"), "new", _VERSION),
+        "security": _flag(_need(d, "security"), "security"),
+    }
+
+
 def parse_offer(d) -> dict:
     """What the VM offers a satellite: nothing, an installation, or a way back. Times are seconds from now."""
     action = _choice(_need(d, "action"), "action", ACTIONS)
@@ -212,6 +225,6 @@ def parse_offer(d) -> dict:
         "not_before": _count(_need(d, "not_before"), "not_before"),
         "reason": _text(_need(d, "reason"), "reason"),
         "latest": _pattern(_need(d, "latest"), "latest", _SET, nullable=True),
-        "notes": [_text(n, "notes") for n in notes[:NOTES_MAX]],
+        "notes": [_parse_note(n) for n in notes[:NOTES_MAX]],
     }
 

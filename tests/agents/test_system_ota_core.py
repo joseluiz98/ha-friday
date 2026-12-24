@@ -18,6 +18,7 @@ def _status(**over):
         "sat_id": "sat-test-1", "channel": "alpha", "set": "2027.01.06.2",
         "packages_sha256": "a" * 64, "board": "pi3", "model": "Test model",
         "health": "ok", "installing": False, "booted_at_boot_id": "boot-1",
+        "install_requested": False,
     }
     d.update(over)
     return d
@@ -28,6 +29,10 @@ def _item(**over):
          "url": "/v1/system/file/" + "b" * 64}
     d.update(over)
     return d
+
+
+def _note(**over):
+    return {"name": "tool", "old": "1.0", "new": "2.0", "security": False, **over}
 
 
 def _offer(**over):
@@ -234,10 +239,35 @@ def test_offer_refuses_a_bad_set_number_by_name():
 
 
 def test_offer_limits_reason_and_notes():
-    out = c.parse_offer(_offer(reason="r" * 900, notes=["n" * 900] * 50))
+    out = c.parse_offer(_offer(reason="r" * 900, notes=[_note()] * (c.NOTES_MAX + 1)))
     assert len(out["reason"]) == c.FREE_TEXT_MAX
-    assert len(out["notes"]) == c.NOTES_MAX
-    assert all(len(n) == c.FREE_TEXT_MAX for n in out["notes"])
+    assert out["notes"] == [_note()] * c.NOTES_MAX == [_note()] * 300
+
+
+def test_offer_notes_are_objects_and_a_new_package_has_no_old_version():
+    note = _note(old="", security=True)
+    assert c.parse_offer(_offer(notes=[note | {"extra": 1}]))["notes"] == [note]
+
+
+@pytest.mark.parametrize("field, value", [
+    ("name", "../x"), ("old", None), ("old", "1 0"), ("new", ""), ("security", "yes")])
+def test_offer_refuses_a_bad_note_by_name(field, value):
+    with pytest.raises(ValueError, match=field):
+        c.parse_offer(_offer(notes=[_note(**{field: value})]))
+
+
+def test_offer_refuses_a_note_that_is_text():
+    with pytest.raises(ValueError):
+        c.parse_offer(_offer(notes=["tool 1.0 → 2.0"]))
+
+
+def test_status_install_requested_is_optional():
+    assert c.parse_status(_status(install_requested=True))["install_requested"] is True
+    d = _status()
+    del d["install_requested"]
+    assert c.parse_status(d)["install_requested"] is False
+    with pytest.raises(ValueError, match="install_requested"):
+        c.parse_status(_status(install_requested="yes"))
 
 
 # --- fix round 1: exact matches, dots-only ids, limits, URL that names the hash --------------------
@@ -259,7 +289,7 @@ def test_a_trailing_newline_is_refused(field, make):
         make()
 
 
-@pytest.mark.parametrize("value", [".", "...", "..."])
+@pytest.mark.parametrize("value", [".", "..", "..."])
 def test_a_satellite_id_of_dots_only_is_refused(value):
     with pytest.raises(ValueError, match="sat_id"):
         c.parse_status(_status(sat_id=value))
