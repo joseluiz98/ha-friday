@@ -103,7 +103,8 @@ Each item has a **mode** in the inventory:
 **A set has one part** (changed on 24/12, plan of stage 2). Before, one number had all parts of a day. With one part in
 each set, the proof, the holds and the search of stage 1 work for each part without a change, and a failure of one part
 cannot hold another. The numbers are shared, so a number names one set only. The daily limit is for all parts together.
-When a fault starts after two parts changed, the satellite goes back from the newest one first. One installation runs at a
+When a fault starts after two parts changed, the satellite goes back from the newest one first. Until the verdict, no other set
+that this satellite proves gains proof or goes to a stable one. One installation runs at a
 time on a satellite, whatever its part. **[call]**
 
 ### 5.1 Cadence
