@@ -51,3 +51,12 @@ repository: the image build fetches them (pinned in `voice_gateway/requirements.
 - The model file is not committed here: it is kept in the project's vault (`vault/manifest.json` pins its hash) and goes
   into the satellite image and the OTA satellite package from there. The wake word's own VAD (openWakeWord, which
   bundles an older Silero model under the same licence) is unchanged.
+
+## sendspin-cli (Sendspin/sendspin-cpp-cli), announcement and music players
+
+- Used by the satellite as two separate player processes: the music player (`satellite/sendspin/sendspin-cli.tar.gz`,
+  version 0.3.0, linux-arm64 release) and the announcement player (`satellite/announce-player/friday-announce-player`,
+  version 1.0.1, the `usr/local/bin/sendspin-cli` binary of the `v1.0.1` release, sha256
+  `5d3c84394dd2af0b40bfdcf6473b08209747485cec602d34eedd46421da4a4f6` for the archive).
+- Upstream: github.com/Sendspin/sendspin-cpp-cli. Apache License 2.0. The binaries are not committed here: the
+  project's vault holds them (`vault/manifest.json` pins their hashes) and the image or the satellite package carries them.
