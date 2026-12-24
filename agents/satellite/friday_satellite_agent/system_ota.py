@@ -142,8 +142,10 @@ class SystemOtaClient:
         self._offer_manual = False  # the VM's last answer asked for it by hand
         self._since = clock()  # when this process first saw the running installation
         self._busy_since: dict[str, float] = {}  # "system" or "ota" -> when this process first saw it install
+        self._preparing = False  # the helper works on a preparation and holds the lock of the updates
         self._wake = asyncio.Event()
         ota_client.other_busy, ota_client.other_pending = self.busy, self.has_update
+        ota_client.other_preparing = lambda: self._preparing
 
     # ---------------------------------------------------------------- what HA and the OTA see
     def _result(self) -> dict:
@@ -428,7 +430,17 @@ class SystemOtaClient:
                 ota._rm(dest)
                 raise ota.Failure("download", "sha256 mismatch")
 
-    async def _prepare(self, offer: dict, key: str) -> bool:
+    async def _cut_preparation(self) -> None:
+        """A mark that this process did not make: the satellite or the agent stopped during a preparation, maybe because
+        the work itself was too much (a watchdog). It counts as a refused try, so the next one waits, each time longer."""
+        mark = self.data.get("preparing")
+        if not mark or self._preparing:
+            return
+        self.data.pop("preparing")
+        self._offer_manual = mark["manual"]  # the same press, asked before the cut: it does not end the pause
+        await self._nothing_changed("install", mark["set"], "prepare", "interrupted")
+
+    async def _prepare(self, offer: dict, key: str, manual: bool) -> bool:
         number = offer["set"]
         try:
             await self._download(offer)
@@ -442,12 +454,21 @@ class SystemOtaClient:
         plan = os.path.join(self.downloads, "plan.json")
         try:
             ota._write_json(plan, offer)
+            self.data["preparing"] = {"set": number, "manual": manual}
+            if not self._save():  # without the mark a reboot could repeat this for ever (_cut_preparation)
+                raise OSError
+            self._preparing = True
             rc, out = await self._helper(["prepare", plan, self.downloads])
         except Exception as err:  # noqa: BLE001 - a full card or a helper that cannot start: the files wait
+            self.data.pop("preparing", None)
             await self._nothing_changed("install", number, "prepare", type(err).__name__)
             return False
+        finally:
+            self._preparing = False
+        self.data.pop("preparing", None)
         f = ota._refusal(out, "args", rc)
         if rc != 0 and f.stage == "lock":  # locked: nothing was read, so the files wait for the next poll
+            self._save()
             return False
         shutil.rmtree(self.downloads, ignore_errors=True)  # root has its own copy, or did not want these
         if rc != 0:
@@ -518,7 +539,10 @@ class SystemOtaClient:
             return
         key = hashlib.sha256(json.dumps([number, sorted(i["sha256"] for i in offer["install"]),
                                          sorted(offer["remove"])]).encode()).hexdigest()
-        if self.data.get("prepared") != key and not await self._prepare(offer, key):
+        if self.data.get("prepared") != key:
+            # that takes minutes, maybe an hour: a reminder can be near by now, or the set stopped. Ask the VM again
+            if await self._prepare(offer, key, manual):
+                self._wake.set()
             return
         async def safe(st: dict | None) -> bool:
             self._track_idle(st)
@@ -529,7 +553,7 @@ class SystemOtaClient:
             now = self._clock()
             return self.idle_since is not None and now - self.idle_since >= IDLE_S and now >= self._not_before
 
-        st = await self.ota._status(music=True)  # the download takes time: look again
+        st = await self.ota._status(music=True)
         if await safe(st):
             await self._start("install", number, ["install", number], st, safe, offer["kind"])
 
@@ -569,6 +593,7 @@ class SystemOtaClient:
             return
         shown = self.entity_state()
         await self._collect()
+        await self._cut_preparation()
         await self._flush()
         installing = self._installing()
         if not (installing and self._snapshot):
@@ -629,11 +654,11 @@ class SystemOtaClient:
         except Exception as err:  # noqa: BLE001
             LOG.warning("System OTA start failed: %s", type(err).__name__)
         while True:
+            self._wake.clear()  # before the step: what asks for another one during it is not lost
             try:
                 await self.step()
             except Exception as err:  # noqa: BLE001 - the loop never dies
                 LOG.warning("System OTA step failed: %s", type(err).__name__)
-            self._wake.clear()
             try:
                 await asyncio.wait_for(self._wake.wait(),
                                        ota.ACTIVATING_POLL_S if self.data.get("activating") else POLL_SATELLITE_S)

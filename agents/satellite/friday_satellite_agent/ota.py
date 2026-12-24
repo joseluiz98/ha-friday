@@ -224,8 +224,9 @@ class OtaClient:
         self.in_progress = bool(self.data.get("activating"))
         self._no_pending_cmd: str | None = None  # the installed tag whose program refused `update_pending`
         self._wake = asyncio.Event()
-        # the System OTA (system_ota.py) shares the ring and the machine: it sets these two
+        # the System OTA (system_ota.py) shares the ring and the machine: it sets these three
         self.other_busy: Callable[[], bool] = lambda: False  # it is installing: no stage, no activation now
+        self.other_preparing: Callable[[], bool] = lambda: False  # its helper holds the lock: no activation now
         self.other_pending: Callable[[], bool] = lambda: False  # it has something to install: the light stays on
         self._ready = False  # the last offer is one that installs at the next safe moment
 
@@ -647,7 +648,8 @@ class OtaClient:
             ready = self._heavy_ready(st, now)
         else:
             ready = self._safe(st, False)
-        if not ready or self.other_busy():  # it may have started during the download
+        # it may have started during the download. An activation that the lock refuses would only blink the light
+        if not ready or self.other_busy() or self.other_preparing():
             await self._pending(True, st)
             return
         await self._activate(tag)

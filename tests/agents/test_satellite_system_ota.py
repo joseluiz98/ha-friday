@@ -1,5 +1,6 @@
 """System OTA client of the satellite (spec 2026-12-23 §7, §8.1; plan Task 9)."""
 
+import asyncio
 import fcntl
 import hashlib
 import importlib.machinery
@@ -115,6 +116,16 @@ class Helper:
         return [c[0] for c in self.calls]
 
 
+class Client(system_ota.SystemOtaClient):
+    """A step that asks for another one gets it at once, as in run()."""
+
+    async def step(self):
+        self._wake.clear()
+        await super().step()
+        if self._wake.is_set():
+            await super().step()
+
+
 class World:
     def __init__(self, tmp: Path, offer_=None, status=None):
         self.tmp, self.now = tmp, 5_000.0
@@ -146,8 +157,8 @@ class World:
         self.owned = []
         self.c = self.client()
 
-    def client(self):
-        return system_ota.SystemOtaClient(
+    def client(self, cls=Client):
+        return cls(
             SAT, self.ota, self.helper, streaming=lambda: self.gaming, board="jabra", model="Pi 3",
             clock=lambda: self.now, voice_off=lambda: self.voice_off, state_path=str(self.tmp / "state.json"),
             result_path=str(self.tmp / "result.json"), downloads=str(self.tmp / "downloads"),
@@ -495,11 +506,18 @@ async def test_the_real_client_stops_at_the_offered_size(tmp_path):
 
 # ------------------------------------------------------------------------------------------- reports
 
-async def test_vm_away_after_the_download_still_finishes_and_reports_later(tmp_path):
+async def test_vm_away_from_the_start_still_finishes_and_reports_later(tmp_path):
     w = World(tmp_path, offer(manual=True))
-    w.helper.during["prepare"] = lambda: setattr(w.http, "down", True)
+    real = w.http.post_json
+
+    async def post_json(url, body, token, fingerprint=None):
+        w.http.down = w.http.down or body.get("installing", False)  # it goes just before the start is told
+        return await real(url, body, token, fingerprint)
+
+    w.http.post_json = post_json
     await w.c.step()
-    assert w.installs()
+    assert w.installs() and w.http.down
+    w.http.post_json = real
     w.result("installed")
     await w.c.step()
     assert not w.http.reports
@@ -511,6 +529,16 @@ async def test_vm_away_after_the_download_still_finishes_and_reports_later(tmp_p
     assert w.http.reports == queued and w.http.reports[0]["result"] == "installed"
     await w.c.step()
     assert len(w.http.reports) == 1
+
+
+async def test_vm_away_after_the_preparation_starts_nothing_until_it_answers(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    w.helper.during["prepare"] = lambda: setattr(w.http, "down", True)
+    await w.c.step()
+    assert not w.installs()
+    w.http.down = False
+    await w.c.step()
+    assert w.helper.verbs() == ["prepare", "install"]
 
 
 @pytest.mark.parametrize("state", ["installed", "went_back", "failed", "refused"])
@@ -1081,7 +1109,7 @@ def lights(w):
 
 
 async def test_a_failed_installation_turns_the_red_light_on_at_each_poll(tmp_path):
-    w = World(tmp_path, status=SICK)
+    w = World(tmp_path, none_offer(), status=SICK)
     w.result("failed")
     await w.c.step()
     await w.c.step()  # again: the program may have restarted and lost it
@@ -1098,7 +1126,7 @@ async def test_went_back_never_turns_the_light_on(tmp_path, state):
 
 @pytest.mark.parametrize("later", ["installed", "went_back"])
 async def test_a_later_result_that_works_turns_the_light_off(tmp_path, later):
-    w = World(tmp_path, status=SICK)
+    w = World(tmp_path, none_offer(), status=SICK)
     w.result("failed")
     await w.c.step()
     w.result(later, at=2.0)
@@ -1121,7 +1149,7 @@ async def test_no_result_says_nothing_to_the_light(tmp_path):
 
 
 async def test_failed_but_healthy_shows_no_light_until_it_is_sick_again(tmp_path):
-    w = World(tmp_path, status=SICK)
+    w = World(tmp_path, none_offer(), status=SICK)
     w.result("failed")
     await w.c.step()
     w.program.st = dict(IDLE)  # the owner plugged the microphone in again
@@ -1132,7 +1160,7 @@ async def test_failed_but_healthy_shows_no_light_until_it_is_sick_again(tmp_path
 
 
 async def test_the_light_goes_off_when_the_failed_result_is_gone(tmp_path):
-    w = World(tmp_path, status=SICK)
+    w = World(tmp_path, none_offer(), status=SICK)
     w.result("failed")
     await w.c.step()
     (tmp_path / "result.json").unlink()  # a person cleared it
@@ -1173,7 +1201,7 @@ def deaf_once(w, wanted):
 
 
 async def test_a_red_light_off_that_did_not_arrive_is_sent_again_and_then_no_more(tmp_path):
-    w = World(tmp_path, status=SICK)
+    w = World(tmp_path, none_offer(), status=SICK)
     w.result("failed")
     await w.c.step()
     w.result("installed", at=2.0)
@@ -1322,3 +1350,121 @@ async def test_the_set_after_a_bootstrap_installs_as_the_owner_pressed(tmp_path)
     w.http.offer = offer(manual=True)  # the VM keeps the press
     await w.c.step()
     assert len(w.installs()) == 2
+
+
+# ------------------------------------------------------------------------------------------- re-review, 24/12
+async def run_until(w, done):
+    """The real loop, until `done()`; then some more turns, so that what must not happen has the time to happen."""
+    task = asyncio.create_task(w.c.run())
+    try:
+        for _ in range(500):
+            if done():
+                break
+            await asyncio.sleep(0.01)
+        assert done()
+        await asyncio.sleep(0.2)
+    finally:
+        task.cancel()
+
+
+@pytest.mark.parametrize("answer", [offer(not_before=300, reason="reminder"), none_offer("up_to_date", None),
+                                    none_offer("auto_off", SET)])
+async def test_after_a_long_preparation_the_vm_is_asked_again(tmp_path, answer):
+    """A reminder in 65 min gives not_before 0; the preparation takes 60. Or: a Stop, or automatic updates off."""
+    w = World(tmp_path)
+    w.c = w.client(system_ota.SystemOtaClient)
+
+    def hour():
+        w.now += 3600
+        w.http.offer = answer
+
+    w.helper.during["prepare"] = hour
+    await run_until(w, lambda: len(w.http.statuses) >= 2)
+    assert w.helper.verbs() == ["prepare"] and len(w.http.statuses) == 2
+    if answer["action"] == "install":
+        w.now += 301
+        w.http.offer = offer()
+        await w.c.step()  # nothing to prepare: it starts in this step
+        assert w.helper.verbs() == ["prepare", "install"]
+
+
+async def test_a_press_during_a_step_gets_its_own_step(tmp_path):
+    w = World(tmp_path, none_offer())
+    w.c = w.client(system_ota.SystemOtaClient)
+    real, left = w.http.post_json, [1]
+
+    async def post_json(url, body, token, fingerprint=None):
+        answer = await real(url, body, token, fingerprint)
+        if left:
+            left.pop()
+            w.c.request_install()
+        return answer
+
+    w.http.post_json = post_json
+    await run_until(w, lambda: len(w.http.statuses) >= 2)
+    assert w.http.statuses[1]["install_requested"] is True and len(w.http.statuses) == 2
+
+
+class PowerCut(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_a_preparation_that_a_reboot_cuts_waits_longer_each_time(tmp_path, manual):
+    w = World(tmp_path, offer(manual=manual))
+
+    def cut():
+        raise PowerCut
+
+    w.helper.during["prepare"] = cut
+    for turn in range(3):
+        with pytest.raises(PowerCut):
+            await w.c.step()
+        w.c = w.client()  # the satellite starts again
+        await w.c.step()
+        r = w.http.reports[-1]
+        assert (r["result"], r["stage"], r["error"]) == ("refused", "prepare", "interrupted")
+        assert len(w.http.reports) == turn + 1 and len(w.helper.calls) == turn + 1
+        w.now += RETRY_DELAYS_S[turn] - 1
+        await w.c.step()
+        assert len(w.helper.calls) == turn + 1
+        w.now += 1
+    w.helper.during.clear()
+    await w.c.step()
+    w.c = w.client()
+    await w.c.step()
+    assert len(w.http.reports) == 3  # a preparation that ended leaves no mark
+
+
+async def test_a_preparation_that_is_refused_leaves_no_mark(tmp_path):
+    w = World(tmp_path)
+    w.helper.rc["prepare"] = (2, "friday-system-apply: refused at lock: another update is running\n")
+    await w.c.step()
+    w.c = w.client()
+    await w.c.step()
+    assert not w.http.reports and w.helper.verbs() == ["prepare", "prepare"]
+
+
+async def test_an_ota_that_is_ready_waits_for_the_preparation_without_a_light(tmp_path):
+    w = await ota_offer(tmp_path)
+    w.program.st["musica"] = False
+    w.ota.manual_asked = True
+    inside, go_on = asyncio.Event(), asyncio.Event()
+    real = w.c._helper
+
+    async def helper(args):
+        if args[0] == "prepare":
+            inside.set()
+            await go_on.wait()
+        return await real(args)
+
+    w.c._helper = helper
+    step = asyncio.create_task(w.c.step())
+    await inside.wait()
+    await w.ota.step()
+    assert not rings(w) and "activate" not in w.helper.verbs() and w.ota.manual_tag == "v0.3.0"
+    assert w.c.updating() is False  # our watchdogs and the buttons work while it prepares
+    go_on.set()
+    await step
+    await w.ota.step()
+    assert "activate" in w.helper.verbs()

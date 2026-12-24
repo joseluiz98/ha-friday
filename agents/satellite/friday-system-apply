@@ -304,12 +304,13 @@ def prepare(plan_path, folder):
     run(["ionice", "-c", "3", "-p", str(os.getpid())])
     os.environ["DPKG_DEB_THREADS_MAX"] = "1"
     with update_lock():
+        for left in glob.glob(f"{SETS}/.*.new"):  # a preparation that was cut; with the lock held, nobody uses it
+            shutil.rmtree(left, ignore_errors=True)
         st, number = read_json(STATE), plan["set"]
         check_not_failed(st)
         if st.get("state") == "installing" or (st.get("last") or {}).get("set") == number:
             raise Refused("args", "that set is installed, or an installation is pending")
         new = f"{SETS}/.{number}.new"
-        shutil.rmtree(new, ignore_errors=True)
         os.makedirs(f"{new}/new")
         try:
             for item in plan["install"]:

@@ -1040,6 +1040,19 @@ def test_a_package_without_a_way_back_is_found_in_the_preparation(env):
     assert not [p for p in (env["root"] / "var/lib/friday/system").iterdir()]  # nothing half made stays
 
 
+def test_what_a_cut_preparation_left_is_removed_by_the_next_one(env):
+    sets = env["root"] / "var/lib/friday/system"
+    (sets / ".2027.01.05.new" / "new").mkdir(parents=True)
+    lock = hold_update_lock(env)  # it may be the one in use
+    try:
+        assert helper(env, "prepare", str(make_plan(env)), str(env["dl"])).returncode == 2
+        assert (sets / ".2027.01.05.new").exists()
+    finally:
+        lock.close()
+    prepare(env)
+    assert [p.name for p in sets.iterdir()] == [SET]
+
+
 @pytest.mark.parametrize("why", ["low_voltage", "space", "by_hand_during_repack"])
 def test_what_can_pass_leaves_the_way_back_to_the_installation(env, why):
     """The files of the set are kept: a refusal here would download them again."""
