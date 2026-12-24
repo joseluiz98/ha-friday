@@ -21,6 +21,7 @@ POLL_S = 0.05
 
 class AnnouncePlayer:
     TOKEN_TIMEOUT_S = 5.0
+    LOG_MAX_BYTES = 1024 * 1024
 
     def __init__(self, source: str, folder: str, server: str, name: str, port: int = 8948,
                  output: str = "voice", log=print, sleep=asyncio.sleep, clock=time.monotonic):
@@ -31,6 +32,7 @@ class AnnouncePlayer:
         # The player's default file is the music player's one, which 1.0.1 refuses: an empty one of its own.
         self._config = os.path.join(folder, "player.conf")
         self._socket = os.path.join(folder, "control.sock")
+        self._log_path = os.path.join(folder, "player.log")
         self._fifo_path = os.path.join(folder, "events.fifo")
         # `silence` may come from any thread: the child is started, killed and reaped only under this lock
         self._lock = threading.Lock()
@@ -89,11 +91,21 @@ class AnnouncePlayer:
             if self._closing or self._clock() < self._hold_until:
                 return None
             self._read_events(accept=False)  # nothing of the child before counts
-            with open(os.path.join(self.folder, "player.log"), "wb") as out:
+            # appending: the child goes on at the new end after `_cap_log` empties the file
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+            with open(os.open(self._log_path, flags, 0o600), "wb") as out:
                 self._proc = subprocess.Popen(self._command(), stdin=subprocess.DEVNULL, stdout=out,
                                               stderr=subprocess.STDOUT)
             self._killed = False
             return self._proc
+
+    def _cap_log(self):
+        """A child lives for weeks and writes a line for each reconnect that fails."""
+        try:
+            if os.path.getsize(self._log_path) > self.LOG_MAX_BYTES:
+                os.truncate(self._log_path, 0)
+        except OSError:
+            pass  # the file is only for a person to read
 
     async def _keep_running(self, first_try):
         wait = RESTART_MIN_S
@@ -123,15 +135,16 @@ class AnnouncePlayer:
                         code, killed = proc.poll(), self._killed
                     if code is not None:
                         break
+                    self._cap_log()
                     await asyncio.sleep(POLL_S)
+                if self._clock() - begun >= STABLE_S:
+                    wait = RESTART_MIN_S
                 if killed:
                     continue  # our own cut: comes back after the hold, and is no failure
                 self._read_events(accept=True)  # a start that it wrote just before it died
                 if self._started.is_set():
                     self._ended.set()
                 self._log("exited", code=code)
-                if self._clock() - begun >= STABLE_S:
-                    wait = RESTART_MIN_S
                 await self._sleep(wait)
                 wait = min(wait * 2, RESTART_MAX_S)
         except asyncio.CancelledError:

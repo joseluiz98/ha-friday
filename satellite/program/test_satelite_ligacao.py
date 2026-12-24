@@ -811,7 +811,7 @@ class TestSyncedAnnouncement(AnnouncementBase):
         await self._acabar()
         self.assertEqual(self.s.maestro.estado, "parada")
         self.assertFalse(os.path.exists(self.speech))
-        self.assertEqual((F.sons, self.player.silenced), ([], []))
+        self.assertEqual((F.sons, self.player.silenced), ([], []))  # an end that arrived leaves it alive
         self.assertEqual(self.player.start_timeouts, [4.0])
         self.assertEqual(self.audio(), [("abcd1234", "stream")])
 
@@ -846,6 +846,7 @@ class TestSyncedAnnouncement(AnnouncementBase):
         self.assertEqual(self.player.end_timeouts, [0.04 + 5])
         self.assertEqual(self.s.maestro.estado, "parada")
         self.assertEqual(F.sons, [])
+        self.assertEqual(self.player.silenced, [5.0])  # it may still sound, and nothing cuts it at rest
 
     async def test_wake_word_silences_the_player_at_once(self):
         for started in (False, True):
@@ -862,7 +863,9 @@ class TestSyncedAnnouncement(AnnouncementBase):
                 self.assertTrue(self.task.cancelled())
                 self.assertEqual(F.sons.count("abcd1234.wav"), 0)
                 self.assertNotEqual(self.s.maestro.estado, "anuncio")
+                self.assertEqual(self.audio()[-1], ("abcd1234", "stream" if started else "cut"))
                 self.s.evento("encerrar")
+        self.assertEqual([audio for _, audio in self.audio()], ["cut", "stream"])  # one line each
 
     async def test_button_silences_the_player_at_once(self):
         self.announce()
@@ -870,6 +873,43 @@ class TestSyncedAnnouncement(AnnouncementBase):
         self.assertEqual(self.player.silenced, [5.0])
         await asyncio.sleep(0.01)
         self.assertEqual((F.sons, self.s.maestro.estado), ([], "parada"))
+        self.assertEqual(self.audio(), [("abcd1234", "cut")])
+
+    async def test_cut_of_a_file_before_it_starts_is_logged(self):
+        self.assertEqual(self.s.anuncio("abcd1234"), "vou_tocar")
+        self.s.evento("botao")  # the task of the file did not run yet
+        await asyncio.sleep(0.01)
+        self.assertEqual((F.sons, self.audio()), ([], [("abcd1234", "cut")]))
+
+    async def test_a_wav_error_silences_the_player_before_the_rest(self):
+        self.curto.stop()  # the real duration: the broken file is what fails
+        end = self.s.evento
+
+        def event(name, value=None):
+            self.order.append(name)
+            end(name, value)
+
+        self.s.evento = event
+        for sync in (True, False):
+            with self.subTest(sync=sync):
+                with open(self.speech, "wb") as f:
+                    f.write(b"RIFF broken")
+                self.order.clear()
+                self.s.anuncio("abcd1234", sync=sync)
+                await self._acabar()
+                self.assertEqual([x for x in self.order if x != "arm"], [("silence", 5.0), "anuncio_fim"])
+                self.assertEqual((F.sons, self.s.maestro.estado), ([], "parada"))
+        self.curto.start()
+        self.assertEqual(self.audio(), [("abcd1234", "error")] * 2)
+
+    async def test_a_failure_while_the_stream_plays_silences_the_player(self):
+        async def broken(timeout):
+            raise OSError("boom")
+        self.player.wait_end = broken
+        self.announce()
+        self.player.started.set()
+        await self._acabar()
+        self.assertEqual((self.player.silenced, F.sons, self.s.maestro.estado), ([5.0], [], "parada"))
 
     async def test_cut_of_a_file_does_not_touch_the_player(self):
         self.curto.stop()

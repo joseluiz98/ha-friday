@@ -36,6 +36,10 @@ def take(name):
     except FileNotFoundError:
         return False
 while True:
+    if take("spam"):
+        for n in range(100):
+            print("cannot connect, trying again", flush=True)
+        open(os.path.join(REC, "spam.done"), "w").close()
     if os.path.exists(os.path.join(REC, "die_always")) or take("exit"):
         sys.exit(1)
     for name in ("start", "stop"):
@@ -110,6 +114,13 @@ class Base(unittest.IsolatedAsyncioTestCase):
         while not os.path.exists(done):
             self.assertLess(time.monotonic(), limit, "the hook did not run")
             time.sleep(0.01)
+        os.unlink(done)
+
+    async def hook_free(self, name):
+        """A trigger of the fake child that runs no hook."""
+        done = os.path.join(self.rec, name + ".done")
+        self.touch(name)
+        await self.until(lambda: os.path.exists(done), "the player did not answer")
         os.unlink(done)
 
     async def hook(self, name):
@@ -209,6 +220,20 @@ class TestInstallAndArguments(Base):
         with open(path) as f:
             self.assertEqual(f.read(), "fake player up\n")
 
+    async def test_the_log_of_a_child_that_lives_long_is_capped(self):
+        self.assertEqual(AnnouncePlayer.LOG_MAX_BYTES, 1024 * 1024)
+        player = await self.started()
+        player.LOG_MAX_BYTES = 1000
+        path = os.path.join(self.folder, "player.log")
+        for _ in range(2):
+            await self.hook_free("spam")  # 2.9 kB each
+            await self.until(lambda: os.path.getsize(path) <= 1000, "the log was not cut")
+        player.LOG_MAX_BYTES = 1024 * 1024
+        await self.hook_free("spam")
+        # appended at the new end: a child that kept its old offset would leave a long file of zeros
+        self.assertEqual(os.path.getsize(path), 100 * len("cannot connect, trying again\n"))
+        self.assertEqual(len(self.pids()), 1)
+
     async def test_pair_token_uses_the_same_empty_config(self):
         player = await self.started()
         self.assertEqual(await player.token(), PAIRING)
@@ -293,15 +318,15 @@ class TestSilenceAndRestart(Base):
         first = self.pids()[0]
         self.assertTrue(player.running)
         begin = time.monotonic()
-        player.silence(0.5)
+        player.silence(1.5)
         self.assertFalse(player.running)
         while alive(first):  # no await: the kill does not need the loop
             self.assertLess(time.monotonic() - begin, 0.2)
             time.sleep(0.005)
-        await asyncio.sleep(0.4 - (time.monotonic() - begin))
+        await asyncio.sleep(1.0 - (time.monotonic() - begin))
         self.assertFalse(player.running)
         self.assertEqual(len(self.pids()), 1)
-        await self.until(lambda: player.running and len(self.pids()) == 2, "did not come back", 2.0)
+        await self.until(lambda: player.running and len(self.pids()) == 2, "did not come back", 3.0)
 
     async def test_silence_from_another_thread(self):
         player = await self.started()
@@ -356,6 +381,25 @@ class TestSilenceAndRestart(Base):
         self.touch("exit")
         await self.until(lambda: len(delays) == 10, "no restart")
         self.assertEqual(delays[-1], 1)
+
+    async def test_a_cut_of_a_child_that_was_stable_forgets_the_old_wait(self):
+        delays, now = [], [1000.0]
+
+        async def sleep(seconds):
+            delays.append(seconds)
+            if len(delays) == 3:
+                os.unlink(os.path.join(self.rec, "die_always"))
+            await asyncio.sleep(0)
+
+        self.touch("die_always")
+        player = await self.started(sleep=sleep, clock=lambda: now[0])
+        await self.until(lambda: len(delays) == 3 and len(self.pids()) == 4 and player.running, "no restarts")
+        now[0] += 3600  # stable for hours, then cut
+        player.silence(0.0)
+        await self.until(lambda: len(self.pids()) == 5 and player.running, "did not come back")
+        self.touch("exit")  # its next real failure, soon after
+        await self.until(lambda: len(delays) == 4, "no restart")
+        self.assertEqual(delays, [1, 2, 4, 1])
 
     async def test_close_leaves_no_process(self):
         player = await self.started()

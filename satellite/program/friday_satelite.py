@@ -270,6 +270,7 @@ class Satelite:
                                      f"{self.sid}-announce",
                                      log=lambda line: print(line, flush=True))
         self._anuncio_no_player = False  # o anúncio da vez espera o stream, ou sai dele
+        self._anuncio_sem_registro = None  # id do anúncio que ainda não disse no log como soou
         # spec 2026-10-15 §4.4: programa de aprendizagem de voz
         self.vozes = cadastro.Vozes()
         self._agendado = None  # {"nome", "id"} pedido na conversa
@@ -915,6 +916,7 @@ class Satelite:
                 self.volume.sair_alerta()
         elif tipo == "anuncio_tocar":  # spec 2026-11-20
             self._parar_tarefa_anuncio()
+            self._anuncio_sem_registro = arg
             self._anuncio_tarefa = asyncio.ensure_future(self._tocar_anuncio(arg))
         elif tipo == "anuncio_esperar":  # spec 2026-12-23: o som vem do stream comum
             self._parar_tarefa_anuncio()
@@ -924,10 +926,12 @@ class Satelite:
             except Exception as e:
                 print(json.dumps({"announce_player_error": f"arm: {type(e).__name__}: {e}"}), flush=True)
                 tocar = self._tocar_anuncio
+            self._anuncio_sem_registro = arg
             self._anuncio_tarefa = asyncio.ensure_future(tocar(arg))
         elif tipo == "anuncio_parar":  # a palavra ativa ou o botão cortaram: nada mais sai do alto-falante
             if self._anuncio_no_player:  # também antes de o stream começar: um atrasado não pode falar na conversa
                 self._calar_player(ANUNCIO_CORTE_S)
+            self._registrar_audio(arg, "cut")  # cortado antes de soar; quem já soou tem a sua linha
             self._parar_tarefa_anuncio()
             self.alto.parar_ja()
         elif tipo == "anuncio_apagar":
@@ -1054,6 +1058,13 @@ class Satelite:
         except Exception as e:
             print(json.dumps({"announce_player_error": f"silence: {type(e).__name__}: {e}"}), flush=True)
 
+    def _registrar_audio(self, anuncio_id, audio):
+        """Uma linha por anúncio: "stream", "file", "cut" (antes de soar) ou "error"."""
+        if self._anuncio_sem_registro != anuncio_id:
+            return
+        self._anuncio_sem_registro = None
+        print(json.dumps({"anuncio": anuncio_id, "audio": audio}), flush=True)
+
     def _duracao_anuncio(self, anuncio_id):
         caminhos = [self._som_anuncio(), self._arquivo_anuncio(anuncio_id)]
         return caminhos, sum(self._duracao_wav(c) for c in caminhos)
@@ -1067,7 +1078,7 @@ class Satelite:
     async def _esperar_anuncio(self, anuncio_id):
         """Spec 2026-12-23 §7.3: espera o stream; sem o início, toca o arquivo. Depois que o stream começou, nada se
         repete, aconteça o que acontecer."""
-        tarefa, comecou = asyncio.current_task(), False
+        tarefa, comecou, terminou = asyncio.current_task(), False, False
         try:
             _, duracao = self._duracao_anuncio(anuncio_id)
             comecou = await self.player.wait_start(ANUNCIO_ESPERA_INICIO_S)
@@ -1075,13 +1086,15 @@ class Satelite:
             if self._anuncio_tarefa is not tarefa:
                 return
             if comecou:
-                print(json.dumps({"anuncio": anuncio_id, "audio": "stream"}), flush=True)
-                await self.player.wait_end(duracao + ANUNCIO_FOLGA_FIM_S)
+                self._registrar_audio(anuncio_id, "stream")
+                terminou = await self.player.wait_end(duracao + ANUNCIO_FOLGA_FIM_S)
         except Exception as e:
             print(json.dumps({"announce_player_error": f"{anuncio_id}: {type(e).__name__}: {e}"}), flush=True)
         if self._anuncio_tarefa is not tarefa:
             return
         if comecou:
+            if not terminou:  # pode ainda estar soando, e em repouso a palavra ativa não o corta
+                self._calar_player(ANUNCIO_CORTE_S)
             self._anuncio_acabou(anuncio_id)
         else:
             await self._tocar_anuncio(anuncio_id)
@@ -1100,7 +1113,7 @@ class Satelite:
             # nunca stream e arquivo juntos: o player fica parado enquanto o arquivo soa
             self._calar_player(duracao + ANUNCIO_FOLGA_FIM_S)
             self._anuncio_no_player = False
-            print(json.dumps({"anuncio": anuncio_id, "audio": "file"}), flush=True)
+            self._registrar_audio(anuncio_id, "file")
             for c in caminhos:
                 self.alto.tocar_wav(c)
             await asyncio.sleep(duracao)
@@ -1108,6 +1121,8 @@ class Satelite:
             raise
         except Exception as e:
             print(json.dumps({"anuncio_erro": anuncio_id, "erro": f"{type(e).__name__}: {e}"}), flush=True)
+            self._registrar_audio(anuncio_id, "error")
+            self._calar_player(ANUNCIO_CORTE_S)  # um stream atrasado não pode soar em repouso
         self._anuncio_acabou(anuncio_id)
 
     def _tocar_frases(self, caminhos):
