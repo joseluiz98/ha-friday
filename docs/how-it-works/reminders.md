@@ -3,7 +3,7 @@
 This page tells how a reminder is made, listed, changed and cancelled, and where it rings.
 It also tells what happens at its time, and what Home Assistant shows.
 
-Status: after v0.5.1 (branch `feat/voice-reminders`). Last change: 22/12/2026.
+Status: v0.5.2 (branch `feat/voice-reminders`). Last change: 24/12/2026.
 Code: `voice_gateway/reminders.py`, `voice_gateway/reminders_client.py`, `voice_gateway/bot.py`,
 `voice_gateway/canal_casa.py`, `brain/skills/criar-lembrete/criar.py`, `agents/server/friday_server_agent/reminders.py`,
 `custom_components/friday/reminders.py`.

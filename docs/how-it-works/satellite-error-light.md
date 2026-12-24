@@ -2,7 +2,7 @@
 
 This page tells when a satellite shows its error light, what the light looks like, and when it goes off.
 
-Status: after v0.5.1 (branch `feat/system-ota-packages`). It is not in a release. Last change: 24/12/2026.
+Status: v0.5.2 (branch `feat/system-ota-packages`). Last change: 24/12/2026.
 Code: `satellite/program/ring.py`, `agents/satellite/friday_satellite_agent/server_watch.py`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-error-light`,
 `agents/satellite/friday-system-apply`.

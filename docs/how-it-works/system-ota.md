@@ -3,7 +3,7 @@
 This page tells how the satellites update the software that is not ours. It tells the sets, the channels, the proof,
 the failures and what you can do.
 
-Status: after v0.5.1 (branch `feat/system-ota-packages`). It is not in a release. Last change: 24/12/2026.
+Status: v0.5.2 (branch `feat/system-ota-packages`). Last change: 24/12/2026.
 No real satellite proved it yet.
 Code: `agents/common/friday_agent_core/system_ota.py`, `agents/server/friday_server_agent/system_ota/`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-system-apply`,

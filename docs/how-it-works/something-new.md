@@ -2,7 +2,7 @@
 
 This page tells how the short playful text of the good morning is written, checked, told and never repeated.
 
-Status: after v0.5.1 (branch `feat/something-new`). Last change: 22/12/2026.
+Status: v0.5.2 (branch `feat/something-new`). Last change: 24/12/2026.
 Code: `server/cataloger/something_new.py`, `voice_gateway/something_new.py`, `voice_gateway/bot.py`.
 Spec: `docs/superpowers/specs/2026-12-22-something-new-design.md`.
 

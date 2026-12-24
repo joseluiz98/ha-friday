@@ -2,7 +2,7 @@
 
 This page tells which lists the voice sees, how it reads them, finds items and changes them, and what it logs.
 
-Status: after v0.5.1 (branch `feat/voice-lists`). Last change: 22/12/2026.
+Status: v0.5.2 (branch `feat/voice-lists`). Last change: 24/12/2026.
 Code: `voice_gateway/lists.py`, `voice_gateway/lists_client.py`, `voice_gateway/bot.py`.
 Spec: `docs/superpowers/specs/2026-12-22-voice-lists-design.md`.
 
@@ -101,5 +101,5 @@ A list name matches without case, accents, plural endings, articles, "lista", "m
 1. **Live test.** **Planned.** The owner tests on both satellites before the release goes to stable.
    The creation of a list by voice was not tested on the real Home Assistant.
 2. **Taught routines.** A routine taught by demonstration does not learn the new tools.
-3. **House steps after the release.** **Planned** (spec 22/12). Rename "Shopping list" to "Compras" in Home Assistant.
-   Copy the open items of the Alexa lists one time. Then stop using the lists of the Echo.
+3. **Stop using the lists of the Echo.** **Planned** (spec 22/12). The default list has its new name, and the open items
+   of the Alexa lists are in the lists with the same name (checked 24/12). One Alexa list has no such list.
