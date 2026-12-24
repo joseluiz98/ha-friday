@@ -40,7 +40,7 @@ Plan: `docs/superpowers/plans/2026-12-23-system-ota-stage-1.md`.
 | Stage | Adds | State |
 |---|---|---|
 | 1 | Operating system packages of the satellites, the page, the sensor, the error light | **Done** |
-| 2 | Python libraries, the music player, the server | **Planned** |
+| 2 | Python libraries of the satellites, the server | **Planned** |
 | 3 | Kernel and firmware, the XVF3800 board, card images with the newest proved sets | **Planned** |
 
 **Planned** (stage 2):
