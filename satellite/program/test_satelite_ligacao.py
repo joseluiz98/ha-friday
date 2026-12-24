@@ -2898,6 +2898,11 @@ class TestQuietRoom(TestXvf3800):
         self.assertTrue(s.doa_trava.travado)
         self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=True))
 
+    async def test_a_release_that_failed_counts_as_a_lock_for_the_floor(self):
+        s = self._satelite()
+        s.doa_trava.soltura_pendente = True  # the board is still on the fixed beam
+        self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=True))
+
     async def test_the_floor_on_the_jabra_is_never_locked(self):
         self.p_placa.stop()
         self.p_placa = mock.patch.object(fs.placa, "ler_placa", return_value="jabra")

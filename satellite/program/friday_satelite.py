@@ -499,7 +499,8 @@ class Satelite:
 
     def _alimentar_piso(self, pcm):
         """Thread de captura. Com o feixe travado o canal 1 fica uns 10 dB mais baixo: o piso precisa saber."""
-        self.room_floor.feed(pcm, locked=self.doa_trava is not None and self.doa_trava.travado)
+        t = self.doa_trava  # a release that failed left the board on the fixed beam: still a lock for the floor
+        self.room_floor.feed(pcm, locked=t is not None and (t.travado or t.soltura_pendente))
 
     def _whisper_threshold(self, floor):
         """08/12: a wake counts as a whisper only in a quiet room; otherwise the whisper rule is off for it."""

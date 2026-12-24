@@ -123,6 +123,15 @@ class TestRoomFloorUnderALock(unittest.TestCase):
         feed(room, TV_FIXED, 375, locked=True)
         self.assertAlmostEqual(room.floor_dbfs(), -44.0, delta=0.5)
 
+    def test_a_second_lock_reads_the_floor_of_the_time_without_a_lock(self):
+        room = RoomFloor()
+        feed(room, chunk(33), 500)  # -60 dBFS
+        feed(room, TV, 125)  # the TV starts, not yet in the floor
+        feed(room, TV_FIXED, 150, locked=True)
+        feed(room, TV, 262)
+        feed(room, TV_FIXED, 125, locked=True)
+        self.assertAlmostEqual(room.floor_dbfs(), -44.0, delta=0.5)
+
     def test_with_no_lock_the_values_are_the_plain_20th_percentile(self):
         rnd = random.Random(1)
         plain, flagged, levels = RoomFloor(), RoomFloor(), []
