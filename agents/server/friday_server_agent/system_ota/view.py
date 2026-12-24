@@ -1,0 +1,105 @@
+"""What the owner sees of the System OTA: the state of each target, the notices and the page (spec 2026-12-23 §13).
+It only reads the state. SystemOta (orchestrator.py) has the helpers that it uses."""
+from __future__ import annotations
+
+import json
+
+from friday_agent_core.system_ota import HELD_S, NO_SAFE_MOMENT_S, PROOF_S, PROOF_SEVERE_S, number_key
+
+from .. import satellite_names
+from . import proof as pr
+
+SOURCE_ERROR_AFTER_S = 24 * 3600    # a source that fails this long is shown
+STATES = ("error", "held", "no_alpha", "waiting", "in_proof", "current")   # worst first
+REFUSED_TOLD = 3                    # this many refusals in a row are a notice
+
+
+class SystemOtaView:
+    def _state(self, sat_id: str, d: dict, numbers: list[str]) -> str:
+        data, proofs = self.store.data, self._proofs()
+        if d["broken"]:
+            return "error"
+        if d["held_sets"] or d["blocked"] or data["held"]:
+            return "held"
+        newer = [n for n in numbers if not proofs[n].failed and n not in data["held_sets"]
+                 and (not d["set"] or number_key(n) > number_key(d["set"]))]
+        target = self._target(d, numbers)
+        unproven = bool(newer) and target != newer[-1]
+        if d["channel"] == "stable" and unproven and not pr.alphas(data["devices"], self._clock()):
+            return "no_alpha"
+        if target or d["go_back"]:
+            return "waiting"
+        proof = proofs.get(d["set"])
+        if unproven or (d["channel"] == "alpha" and proof and not (pr.complete(proof) or proof.promoted)):
+            return "in_proof"
+        return "current"
+
+    def overall(self) -> str:
+        with self.store.lock:
+            numbers = self.store.numbers()
+            states = {self._state(s, d, numbers) for s, d in self._seen().items()}
+        return next((s for s in STATES if s in states), "current")
+
+    def _notices(self) -> list[dict]:
+        data, now = self.store.data, self._clock()
+        out = []
+
+        def add(kind, sat_id, detail, since):
+            out.append({"kind": kind, "sat_id": sat_id, "detail": detail, "since": since})
+
+        seen = self._seen()
+        for sat_id, lines in data["source_errors"].items():
+            for line, since in lines.items():
+                if sat_id in seen and now - since >= SOURCE_ERROR_AFTER_S:
+                    add("source_error", sat_id, line, since)
+        if data["debian"]:
+            add("new_debian", None, data["debian"]["codename"], data["debian"]["since"])
+        for sat_id, d in seen.items():
+            if d["waiting_since"] and now - d["waiting_since"] >= NO_SAFE_MOMENT_S:
+                add("no_safe_moment", sat_id, "", d["waiting_since"])
+            if d["refused"] >= REFUSED_TOLD:
+                add("refused", sat_id, d["refused_why"], d["refused_at"])
+            model = (d["model"], d["board"])
+            if d["model"] and not d["installed_count"] and not any(
+                    o["installed_count"] for s, o in data["devices"].items()
+                    if s != sat_id and (o["model"], o["board"]) == model):
+                add("first_of_model", sat_id, " / ".join(m for m in model if m), None)
+        for name, held in data["held"].items():
+            if now - held["since"] >= HELD_S:
+                add("held_14_days", None, name, held["since"])
+        return out
+
+    def view(self) -> dict:
+        with self.store.lock:
+            data, numbers, proofs = self.store.data, self.store.numbers(), self._proofs()
+            targets, audit = [], {}
+            for sat_id, d in sorted(self._seen().items()):
+                state = self._state(sat_id, d, numbers)
+                shown = d["set"] if d["channel"] == "alpha" else next(
+                    (n for n in reversed(numbers) if not proofs[n].failed), None)
+                proof = proofs.get(shown)
+                running = state in ("in_proof", "no_alpha") and proof and not (pr.complete(proof) or proof.promoted)
+                targets.append({
+                    "sat_id": sat_id, "name": satellite_names.name_by_user(sat_id) or sat_id,
+                    "room": self._room(sat_id), "channel": d["channel"], "set": d["set"], "state": state,
+                    "proof": {"done_s": int(proof.healthy_s),
+                              "total_s": PROOF_SEVERE_S if proof.severe else PROOF_S} if running else None,
+                    "held": sorted(set(d["held_sets"]) | self._held_names()),
+                    "can_go_back": self._can_go_back(d)})
+                if d["audit"]:
+                    audit[sat_id] = d["audit"]
+            sets = []
+            for n in reversed(numbers[-10:]):
+                record, proof = self.store.record(n), proofs[n]
+                state = ("failed" if proof.failed else "stopped" if proof.stopped else "held"
+                         if n in data["held_sets"] else "stable" if pr.complete(proof) or proof.promoted
+                         else "in_proof" if proof.started_at else "waiting")
+                sets.append({
+                    "number": n, "closed_at": record["closed_at"], "state": state, "severe": record["severe"],
+                    "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
+                    "held": [{"name": c["name"], **data["held"][c["name"]]} for c in record["changes"]
+                             if c["name"] in data["held"]]})
+            history = [{k: e.get(k) for k in ("at", "sat_id", "set", "part", "result", "stage", "error", "trigger")}
+                       for e in reversed(self.store.events())]
+            return json.loads(json.dumps({"targets": targets, "sets": sets, "history": history, "audit": audit,
+                                          "notices": self._notices()}))
