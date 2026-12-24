@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  TEXTS, actionMessage, actionsOfSet, askText, blockedText, dateText, errorText, eventText, faultText, healthText, noticeText,
+  TEXTS, actionMessage, actionsOfSet, askText, blockedText, dateText, errorText, eventText, faultText, healthText, heldPackageText, noticeText,
   placeOf, proofCells, proofText, reasonText, resultText, satelliteText, setStateText, splitChanges, stateOf, stateText, stoppedBy, verdict,
 } from "../../custom_components/friday/frontend/system-ota-format.js";
 import { translator } from "../../custom_components/friday/frontend/i18n.js";
@@ -434,4 +434,47 @@ test("the question for a failed set says that it failed", () => {
   assert.match(askText(ask, failedAlone(), EN), /FAILED/);
   assert.doesNotMatch(askText(ask, noAlpha(), PT), /FALHOU/);
   assert.equal(resultText({ ok: true }, ask, failedAlone(), PT), PT("done.promote", { set: "2027.01.06" }));
+});
+
+const heldPackage = (over = {}) => ({ name: "libdemo1", version: "2.0-1", since: NOW - 20 * 24 * HOUR, reason: "no network", ...over });
+
+test("a held package says why, and only a failure is called a failure", () => {
+  for (const [language, t] of BOTH) {
+    const of = (over) => heldPackageText(heldPackage(over), t, language);
+    const failed = of({});
+    assert.match(failed, /failed|falhou/);
+    assert.ok(failed.includes("libdemo1 2.0-1") && failed.includes(t("fault.no network")));
+    for (const version of [null, "2.0-1", undefined]) {
+      const text = of({ reason: "no_way_back", version });
+      readable(text, "no_way_back");
+      assert.match(text, /libdemo1/);
+      assert.match(text, /7 da?[iy]a?s/);
+      assert.doesNotMatch(text, /failed|falhou/);
+    }
+    // a key of a newer server: held, and no reason is claimed
+    const odd = of({ reason: "brand_new_key" });
+    readable(odd, "odd");
+    assert.doesNotMatch(odd, /failed|falhou/);
+    readable(of({ version: null }), "failed without a version");
+  }
+});
+
+test("the notice of 14 days fits the reason that the view gives", () => {
+  const text = (held, t = PT) => {
+    const n = noticeText(notice("held_14_days", { sat_id: null, detail: "libdemo1" }), view({ sets: [set({ held })] }), t);
+    readable(`${n.text} ${n.what}`, "held_14_days");
+    return `${n.text} ${n.what}`;
+  };
+  assert.match(text([heldPackage()]), /falhou/);
+  assert.match(text([heldPackage({ reason: "no_way_back", version: null })]), /cópia/);
+  assert.match(text([heldPackage({ reason: "no_way_back", version: null })], EN), /copy/);
+  assert.doesNotMatch(text([heldPackage({ reason: "no_way_back" })]), /falhou|versão mais nova/);
+  for (const held of [[], [heldPackage({ name: "other" })], [heldPackage({ reason: "brand_new_key" })]]) {
+    assert.doesNotMatch(text(held), /falhou|cópia|versão mais nova/);
+    assert.doesNotMatch(text(held, EN), /failed|copy|newer version/);
+  }
+});
+
+test("no Promote for a set that is proven already, whatever holds it", () => {
+  for (const state of ["stable", "held", "stopped", "brand_new"]) assert.deepEqual(actionsOfSet(set({ state, can_promote: true })), [], state);
 });

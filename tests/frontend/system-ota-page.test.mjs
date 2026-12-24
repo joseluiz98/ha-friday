@@ -317,3 +317,11 @@ test("a failed set that nobody can prove: a sentence in the set, one Promote, an
   await settle();
   assert.deepEqual(p.box.sent, [{ type: "friday/system_ota/action", action: "promote", set: "2027.01.06" }]);
 });
+
+test("a package without a way back is in its set with its own sentence, and is no failure", async () => {
+  const p = await page(view({ sets: [set({ state: "held", can_promote: true,
+    held: [{ name: "libdemo1", version: null, since: NOW, reason: "no_way_back" }] })] }));
+  assert.match(p.text(), /libdemo1 espera desde/);
+  assert.doesNotMatch(p.text(), /null|no_way_back|Mensagem do sistema|falhou/);
+  assert.equal(p.buttons("ask").length, 0);
+});

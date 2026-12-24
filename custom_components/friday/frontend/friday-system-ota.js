@@ -1,6 +1,6 @@
 import {
-  TEXTS, actionMessage, actionsOfSet, askText, changesSummary, channelText, dateText, errorText, eventText, faultText, isUnproven,
-  list, noticeText, placeOf, proofCells, proofText, resultText, satelliteText, setStateText, splitChanges, stillOffered, verdict,
+  TEXTS, actionMessage, actionsOfSet, askText, changesSummary, channelText, dateText, errorText, eventText, faultText, heldPackageText,
+  isUnproven, list, noticeText, placeOf, proofCells, proofText, resultText, satelliteText, setStateText, splitChanges, stillOffered, verdict,
 } from "./system-ota-format.js";
 import { translator } from "./i18n.js";
 import { isCompact, showMenuButton } from "./labels-format.js";
@@ -343,7 +343,7 @@ class FridaySystemOta extends HTMLElement {
     const extra = [
       ...(s.severe ? [`<b>${esc(t("severe"))}</b>`] : []),
       ...(isUnproven(s) ? [esc(t("unproven"))] : []),
-      ...list(s.held).map((h) => `${esc(t("held_package", { name: h.name, version: h.version, when: dateText(h.since, language) }))} ${esc(faultText(h.reason, t))}`),
+      ...list(s.held).map((h) => esc(heldPackageText(h, t, language))),
       ...list(s.blocked).map((b) => `${esc(t("left_out", { name: b.name }))} ${esc(faultText(b.reason, t))}`),
     ];
     const actions = actionsOfSet(s).filter((a) => a !== skip).map((action) => ({ action, set: s.number }));

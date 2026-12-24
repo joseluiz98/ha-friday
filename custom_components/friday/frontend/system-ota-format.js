@@ -102,7 +102,9 @@ export const TEXTS = {
     show_all: "Show all {n} packages", show_less: "Show less",
     unproven: "It failed on an alpha satellite that is no longer in the proof, so nobody else can prove it.",
     left_out: "{name} was left out: its source did not deliver the right file. It comes with a later set.",
-    held_package: "{name} {version} is held since {when}, because a satellite failed with it. A newer version ends that.",
+    "held.failed": "{name} is held since {when}, because a satellite failed with it. A newer version ends that.",
+    "held.no_way_back": "{name} waits since {when}: a satellite cannot keep a copy of the version that it has now, so it could not go back. The other packages are installed. The server tries this one again after 7 days.",
+    "held.other": "{name} is held since {when}.",
     "set.waiting": "Waits for its proof", "set.in_proof": "In proof", "set.stable": "Approved for all satellites",
     "set.failed": "Held for now: a satellite failed with it", "set.held": "Held for now",
     "set.stopped": "Stopped by you", "set.stopped_with": "Stopped together with set {set}", "set.other": "Unknown state",
@@ -135,8 +137,12 @@ export const TEXTS = {
     "notice.refused.do": "It tries again every hour. If the cause stays, see to it on the satellite.",
     "notice.first_of_model": "{place} is the first satellite of its model ({detail}). No equal one has tried the updates before it.",
     "notice.first_of_model.do": "Nothing to do. The notice ends with its first installation.",
-    "notice.held_14_days": "{detail} has been held for 14 days: the version that failed is not installed.",
-    "notice.held_14_days.do": "Nothing to do. It comes in when there is a newer version.",
+    "notice.held_14_days": "{detail} has been held for 14 days and is not installed.",
+    "notice.held_14_days.do": "Nothing to do. The other packages go on without it.",
+    "notice.held_failed": "{detail} has been held for 14 days: the version that failed is not installed.",
+    "notice.held_failed.do": "Nothing to do. It comes in when there is a newer version.",
+    "notice.held_no_way_back": "{detail} has waited for 14 days: a satellite cannot keep a copy of the version that it has now, so it could not go back.",
+    "notice.held_no_way_back.do": "Nothing to do. The other packages go on without it, and the server tries it again by itself.",
     "notice.search_stuck": "The search for the package that caused a fault has not moved for 3 days. Suspects: {detail}.",
     "notice.search_stuck.do": "It needs a satellite in alpha that works. Turn one on, or put another one in alpha.",
     "notice.other": "The server has a notice that this page does not know.", "notice.other.do": "Update the F.R.I.D.A.Y. integration to read it.",
@@ -257,7 +263,9 @@ export const TEXTS = {
     show_all: "Mostrar todos os {n} pacotes", show_less: "Mostrar menos",
     unproven: "Falhou num satélite em alpha que saiu da prova, então ninguém mais pode prová-lo.",
     left_out: "{name} ficou de fora: a fonte não entregou o arquivo certo. Ele vem num conjunto seguinte.",
-    held_package: "{name} {version} está retido desde {when}, porque um satélite falhou com ele. Uma versão mais nova resolve.",
+    "held.failed": "{name} está retido desde {when}, porque um satélite falhou com ele. Uma versão mais nova resolve.",
+    "held.no_way_back": "{name} espera desde {when}: um satélite não consegue guardar uma cópia da versão que tem agora, então não poderia voltar atrás. Os outros pacotes são instalados. O servidor tenta este de novo depois de 7 dias.",
+    "held.other": "{name} está retido desde {when}.",
     "set.waiting": "Espera a prova", "set.in_proof": "Em prova", "set.stable": "Aprovado para todos os satélites",
     "set.failed": "Retido por enquanto: um satélite falhou com ele", "set.held": "Retido por enquanto",
     "set.stopped": "Parado por você", "set.stopped_with": "Parado junto com o conjunto {set}", "set.other": "Estado desconhecido",
@@ -290,8 +298,12 @@ export const TEXTS = {
     "notice.refused.do": "Ele tenta de novo a cada hora. Se a causa continuar, resolva no satélite.",
     "notice.first_of_model": "{place} é o primeiro satélite do modelo dele ({detail}). Nenhum igual usou as atualizações antes.",
     "notice.first_of_model.do": "Nada a fazer. O aviso some na primeira instalação.",
-    "notice.held_14_days": "{detail} está retido há 14 dias: a versão que falhou não é instalada.",
-    "notice.held_14_days.do": "Nada a fazer. Ele entra quando sair uma versão mais nova.",
+    "notice.held_14_days": "{detail} está retido há 14 dias e não é instalado.",
+    "notice.held_14_days.do": "Nada a fazer. Os outros pacotes seguem sem ele.",
+    "notice.held_failed": "{detail} está retido há 14 dias: a versão que falhou não é instalada.",
+    "notice.held_failed.do": "Nada a fazer. Ele entra quando sair uma versão mais nova.",
+    "notice.held_no_way_back": "{detail} espera há 14 dias: um satélite não consegue guardar uma cópia da versão que tem agora, então não poderia voltar atrás.",
+    "notice.held_no_way_back.do": "Nada a fazer. Os outros pacotes seguem sem ele, e o servidor tenta de novo sozinho.",
     "notice.search_stuck": "A busca pelo pacote que causou um problema está parada há 3 dias. Suspeitos: {detail}.",
     "notice.search_stuck.do": "Ela precisa de um satélite em alpha funcionando. Ligue um ou ponha outro em alpha.",
     "notice.other": "O servidor tem um aviso que esta página não conhece.", "notice.other.do": "Atualize a integração F.R.I.D.A.Y. para lê-lo.",
@@ -393,8 +405,9 @@ export function setStateText(set, t) {
 }
 
 const open = (set) => set.state === "waiting" || set.state === "in_proof";
-// The server says if it would accept Promote (an older one does not). An approved set has nothing to promote.
-const canPromote = (set) => (typeof set.can_promote === "boolean" ? set.can_promote && set.state !== "stable" : open(set));
+// The server says if it would accept Promote (an older one does not). It says yes also for a set that is proven already
+// ("stable", or "held" by the doubt of a satellite): that one has no proof to skip, so it gets no button.
+const canPromote = (set) => (typeof set.can_promote === "boolean" ? set.can_promote && (open(set) || set.state === "failed") : open(set));
 export const actionsOfSet = (set) => [...(canPromote(set) ? ["promote"] : []), ...(open(set) ? ["stop"] : [])];
 // It failed on an alpha satellite that is gone: only the owner can still let it pass.
 export const isUnproven = (set) => set.state === "failed" && set.can_promote === true;
@@ -479,12 +492,31 @@ export function satelliteText(target, view, t, language) {
 export const heldText = (held, t) => t("held_here", {
   items: list(held).map((h) => (SET_NUMBER.test(h) ? t("set_name", { set: h }) : h)).join(", ") });
 
+// Why a package is held: "failed" (the reason is the error of the satellite), "no_way_back", or "other" for a key that
+// this page does not know. An error has spaces or is one of ours; a key has underscores.
+function holdKind(reason) {
+  if (reason === "no_way_back") return reason;
+  return !reason || !known(`fault.${reason}`) && /^\w*_\w*$/.test(reason) ? "other" : "failed";
+}
+
+export function heldPackageText(held, t, language) {
+  const kind = holdKind(held.reason);
+  const name = [held.name, kind === "no_way_back" ? "" : held.version].filter(Boolean).join(" ");
+  const text = t(`held.${kind}`, { name, when: dateText(held.since, language) });
+  return kind === "failed" ? `${text} ${faultText(held.reason, t)}` : text;
+}
+
 // ---- notices ----
 
 const NEEDS_YOU = ["no_safe_moment", "refused", "search_stuck"];   // the others end or go on by themselves
 
 export function noticeText(notice, view, t) {
-  const kind = known(`notice.${notice.kind}`) ? notice.kind : "other";
+  let kind = known(`notice.${notice.kind}`) ? notice.kind : "other";
+  if (kind === "held_14_days") {      // the notice has only the name; the sets have the reason
+    const held = list(view?.sets).flatMap((s) => list(s.held)).find((h) => h.name === notice.detail);
+    const why = holdKind(held?.reason);
+    if (why !== "other") kind = `held_${why}`;
+  }
   const vars = { place: placeOf(notice.sat_id, view, t), detail: notice.detail ?? "" };
   return {
     text: t(`notice.${kind}`, vars), what: t(`notice.${kind}.do`, vars), needsYou: NEEDS_YOU.includes(kind),
