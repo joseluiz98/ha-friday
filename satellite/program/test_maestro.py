@@ -75,6 +75,13 @@ class TestFalaLonga(Base):
         self.assertNotIn(("desconectar", None), self.m.evento("tique", 20.0))
         self.assertEqual(self.m.estado, "ouvindo")
 
+    def test_a_pause_the_detector_did_not_close_restarts_the_count(self):
+        self.abrir_e_conectar()
+        self.m.evento("fala_comecou", 0.5)
+        self.assertEqual(self.m.evento("fala_pausa", 10.0), [])
+        self.assertEqual(self.m.evento("tique", 24.9), [])
+        self.assertEqual(registro(self.m.evento("tique", 25.1))["como_fechou"], "fala_longa")
+
     def test_brain_pending_is_not_cut(self):
         self.abrir_e_conectar()
         self.m.evento("cerebro_pendente", 1.0, 1)

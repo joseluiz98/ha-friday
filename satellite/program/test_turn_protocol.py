@@ -406,6 +406,17 @@ class Ligacao(tl.Base):
         await self.abrir_por_palavra()
         self.assertEqual(self.msgs("speech_started"), [("speech_started", {"turn_id": 1, "opened_by": "wake"})])
 
+    async def test_a_pause_of_the_setting_restarts_the_continuous_sound_count(self):
+        """The protocol holds the detector's stop to 2.0 s; a pause of `end_of_speech_pause_s` still restarts it."""
+        await self.abrir_por_palavra()
+        await self.quadros([0.9] * 3)
+        start = self.s.maestro._fala_desde
+        await self.quadros([0.0] * 9)  # 0.72 s: shorter than the 0.8 s of the setting
+        self.assertEqual(self.s.maestro._fala_desde, start)
+        await self.quadros([0.0])
+        self.assertGreater(self.s.maestro._fala_desde, start)
+        self.assertEqual(self.msgs("speech_stopped"), [])
+
     async def test_without_turn_protocol_pi_closes_at_pause(self):
         """No answer (old gateway): after the wait the detector is today's, nothing is proposed, no ids on the wire."""
         await self.abrir_por_palavra(aceitar=False)

@@ -2073,6 +2073,9 @@ class Satelite:
         if fala == "fala_pausa":
             self.loop.call_soon_threadsafe(self._proposta, df.silencio_s)
             fala = None
+        # the protocol holds the detector's stop to 2.0 s: tell the maestro about the pause that would have ended it
+        if df.falando and df.silencio_s >= round(para_apos_de(self.cfg) * df.QUADRO_S, 2):
+            self.loop.call_soon_threadsafe(self.evento, "fala_pausa")
         if df.retomou:
             self.loop.call_soon_threadsafe(self._retomada)
         return fala, fala or ("fala_parou" if decidiu else None)

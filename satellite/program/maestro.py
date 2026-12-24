@@ -742,7 +742,9 @@ class Maestro:
             return self._replay_inicio(agora) if (e in ABERTO and self._connected) else []
         if nome == "fim_decidido":  # the server ended the turn (the program already closed it towards the bot); `valor` = its source
             return [a for a in self._trata("fala_parou", agora, None) if a != ("avisar_bot", "speech_stopped")]
-        if nome == "fala_pausa":  # a proposal went to the server: nothing changes here until the end is decided
+        if nome == "fala_pausa":  # a pause of `end_of_speech_pause_s` the detector did not close: the count starts again
+            if e in ABERTO and self._alguem_falando:
+                self._fala_desde = agora
             return []
         if nome == "fala_quem_chamou":  # two-beam: the caller is speaking: never ages into the continuous-sound cutoff
             if e in ABERTO and self._alguem_falando:
