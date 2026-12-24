@@ -3,7 +3,7 @@
 A notice is a sentence the owner must hear about something the house did on its own. Each one is written to disk at
 once, sent when the link to Home Assistant is up, and replayed after a reconnect. Notices of the same kind that
 arrive within `min_gap_s` of the last one sent go out as a single notice with the sentence of each subject (a
-satellite, a word, a voice, a process): the same subject merges (count adds up, data is the latest, first_at is kept). Notices older than `max_age_s` are dropped. Never logs notice contents.
+satellite, a word, a voice, a process): the same subject merges (count adds up, data is the latest, first_at is kept). Notices whose last occurrence is older than `max_age_s` are dropped. Never logs notice contents.
 """
 
 from __future__ import annotations
@@ -305,7 +305,7 @@ class Outbox:
 
     def _prune(self, now: float) -> bool:
         before = (len(self._pending), len(self._sent))
-        self._pending = [i for i in self._pending if now - i["first_at"] <= self._max_age_s]
+        self._pending = [i for i in self._pending if now - _last_at(i) <= self._max_age_s]
         self._sent = {k: ts for k, ts in self._sent.items() if now - ts <= self._max_age_s}
         return before != (len(self._pending), len(self._sent))
 

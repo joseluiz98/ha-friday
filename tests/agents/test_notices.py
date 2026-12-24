@@ -363,3 +363,15 @@ def test_a_joined_notice_that_was_not_acknowledged_comes_back_whole(tmp_path):
     again.sent([y["id"]])
     t[0] += 3601
     assert Outbox(path, clock=clock).due(t[0]) == []
+
+
+def test_a_merged_notice_lives_from_its_last_occurrence(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("routing_fallback", {})
+    first = t[0]
+    t[0] += 6.9 * DAY
+    o.add("routing_fallback", {})
+    t[0] += 0.2 * DAY
+    [n] = o.due(t[0])
+    assert n["count"] == 2 and n["first_at"] == first
