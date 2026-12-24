@@ -112,7 +112,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
                                      TIMERS=os.path.join(self.d, "estado", "timers.json"), SONS=self.d,
                                      ANUNCIOS=os.path.join(self.d, "anuncios"), TIMER_VOZ=os.path.join(self.d, "timer_voz"),
                                      TIMER_GENERICO=os.path.join(self.d, "timer_generico.wav"),
-                                     ANNOUNCE_FOLDER=os.path.join(self.d, "announce-player"))
+                                     PASTA_PLAYER_ANUNCIOS=os.path.join(self.d, "announce-player"))
         self.p.start()
         self.p_placa = mock.patch.object(fs.placa, "ler_placa", return_value="jabra")  # never the host's audio_board
         self.p_placa.start()
@@ -939,7 +939,7 @@ class TestAnnouncePlayerSetup(Base):
     async def test_server_is_the_host_of_the_gateway_on_port_8937(self):
         player = self.build("https://192.0.2.7:8765/")
         self.assertEqual(player.server, "192.0.2.7:8937")
-        self.assertEqual(player.folder, fs.ANNOUNCE_FOLDER)
+        self.assertEqual(player.folder, fs.PASTA_PLAYER_ANUNCIOS)
         self.assertEqual(player.port, 8948)
         self.assertTrue(player.source.endswith(os.path.join("program", "bin", "friday-announce-player")))
 

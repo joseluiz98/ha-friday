@@ -199,9 +199,9 @@ class Maestro:
 
     def anuncio(self, anuncio_id: str, agora: float, ocupado=False, idade_s: float = 0, sync=False):
         """POST /announce (spec 2026-11-20): ("calado" | "na_fila" | "vou_tocar" | "pronto" | "expirado", ações).
-        `sync` (spec 2026-12-23): livre agora, o som vem do stream comum; o da fila toca o arquivo. Mesmo contrato da
-        campainha: `ocupado` = o programa espera o veredito da disputa de uma palavra. Fila ordenada: alarmes, entregas,
-        anúncios. `idade_s` = há quanto tempo o bot recebeu o pedido (reenvios incluídos): os 5 min contam de lá."""
+        `sync` (spec 2026-12-23): livre agora, o som vem do stream comum; o da fila toca o arquivo.
+        Mesmo contrato da campainha: `ocupado` = o programa espera o veredito da disputa de uma palavra. Fila
+        ordenada: alarmes, entregas, anúncios.`idade_s` = há quanto tempo o bot recebeu o pedido (reenvios incluídos): os 5 min contam de lá."""
         if self.tem_anuncio(anuncio_id):  # reenvio do mesmo id (o POST do add-on estourou o prazo): já é nosso
             return "na_fila", []
         if self.nao_perturbe:

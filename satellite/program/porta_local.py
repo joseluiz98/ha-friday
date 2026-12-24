@@ -110,12 +110,12 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
         return web.json_response({"resposta": resposta})
 
     async def announce_player(req):
-        """Spec 2026-12-23: the gateway pairs with this satellite's announcement player. The token is never logged."""
+        """Spec 2026-12-23: o gateway pareia com o player de anúncios deste satélite. O token nunca vai ao log."""
         if not await autorizado(req):
             return web.Response(status=401)
         try:
             token = await announce_token_fn()
-        except Exception as e:  # the type only: a message could carry the token
+        except Exception as e:  # só o tipo: a mensagem poderia levar o token
             print(json.dumps({"announce_player_error": f"token: {type(e).__name__}"}), flush=True)
             token = None
         return web.json_response({"token": token}) if token else web.Response(status=404)
