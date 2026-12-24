@@ -13,12 +13,14 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import itertools
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import zlib
 from contextlib import contextmanager
@@ -36,13 +38,16 @@ PACKED_MAX = 4 * 1024 * 1024
 OPEN_MAX = 16 * 1024 * 1024
 SOURCES_MAX = 32              # each source is one apt run
 APT_TIMEOUT_S = 900
-STALE_BOX_S = 7 * 24 * 3600   # the lists of a source setup that no satellite has any more are removed
+STALE_BOX_S = 7 * 24 * 3600   # the lists and keys that no satellite has any more are removed
+
+_LOCKS: dict[str, threading.RLock] = {}   # one for each box root: apt runs and refresh() share its folders
 
 _DEBIAN_HOST = re.compile(r"deb\.debian\.org|security\.debian\.org|ftp(\.[a-z]{2})?\.debian\.org")
 _RASPBERRY_HOSTS = ("archive.raspberrypi.com", "archive.raspberrypi.org")
 _DEBIAN_KEYRING = "/usr/share/keyrings/debian-archive-keyring.gpg"
 
-_NAME = re.compile(r"[A-Za-z0-9._-]+")              # file, source and keyring names of a snapshot
+_NAME = re.compile(r"[A-Za-z0-9._-]+")              # file and source names of a snapshot
+_KEY_PATH = re.compile(r"/?[A-Za-z0-9._+~-]+(/[A-Za-z0-9._+~-]+)*")   # a key is named by its Signed-By path
 _PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.-]*")
 _URI = re.compile(r"https?://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~+%/-]*)?")
 _WORD = re.compile(r"[A-Za-z0-9._~+/-]+")            # suite and component
@@ -56,12 +61,17 @@ class PoolError(RuntimeError):
     """A package file that could not be had exactly as its index describes it."""
 
 
+class AptError(RuntimeError):
+    """apt gave no answer: it could not solve, it was stopped, or there is nothing it could have read. This is never
+    the same as "nothing to install"."""
+
+
 @dataclass
 class Snapshot:
     status: str                  # /var/lib/dpkg/status
     extended_states: str         # /var/lib/apt/extended_states
     sources: dict[str, str]      # file name -> text of sources.list, *.list and *.sources
-    keyrings: dict[str, bytes]   # file name of a Signed-By path -> key
+    keyrings: dict[str, bytes]   # Signed-By path (or its file name) -> key; only a name to look up
     files: list[str]             # names in /usr/local/bin, /usr/local/sbin and /opt
 
 
@@ -79,6 +89,7 @@ class Candidate:
     source: str = ""       # the source package; flaw lists name it, and its versions, not the binary ones
     new_source: str = ""
     old_source: str = ""   # "" when the satellite does not have it
+    feed: str = ""         # the sources that hold exactly this file, as written in a set (X-Friday-Source)
 
 
 @dataclass
@@ -105,7 +116,12 @@ def snapshot_from_wire(raw: bytes) -> Snapshot:
         raise ValueError("snapshot: open size over the limit")
     if not opener.eof:
         raise ValueError("snapshot: cut short")
-    doc = json.loads(data)
+    try:
+        doc = json.loads(data)
+        if isinstance(doc, dict):   # a lone surrogate passes json and fails much later, when the text is written
+            json.dumps({k: v for k, v in doc.items() if k != "files"}, ensure_ascii=False).encode()
+    except RecursionError:
+        raise ValueError("snapshot: nested too deep") from None
     if not isinstance(doc, dict):
         raise ValueError("snapshot: not an object")
 
@@ -115,25 +131,28 @@ def snapshot_from_wire(raw: bytes) -> Snapshot:
             raise ValueError(f"{key}: missing or of another type")
         return value
 
-    def name(value) -> str:
-        if not isinstance(value, str) or not _NAME.fullmatch(value) or value in (".", ".."):
+    def name(value, pattern=_NAME) -> str:
+        if (not isinstance(value, str) or not pattern.fullmatch(value)
+                or any(part in (".", "..") for part in value.split("/"))):
             raise ValueError("snapshot: bad name")
         return value
 
-    def texts(key: str) -> dict[str, str]:
+    def texts(key: str, pattern=_NAME) -> dict[str, str]:
         out = {}
         for k, v in get(key, dict).items():
             if not isinstance(v, str):
                 raise ValueError(f"{key}: not text")
-            out[name(k)] = v
+            out[name(k, pattern)] = v
         return out
 
     try:
-        keyrings = {k: base64.b64decode(v, validate=True) for k, v in texts("keyrings").items()}
+        keyrings = {k: base64.b64decode(v, validate=True) for k, v in texts("keyrings", _KEY_PATH).items()}
     except binascii.Error:
         raise ValueError("keyrings: not base64") from None
+    # an odd file name in /opt is not a reason to refuse the whole satellite: it is left out of the audit
+    files = [f for f in get("files", list) if isinstance(f, str) and _NAME.fullmatch(f) and f not in (".", "..")]
     return Snapshot(status=get("status", str), extended_states=get("extended_states", str), sources=texts("sources"),
-                    keyrings=keyrings, files=[name(f) for f in get("files", list)])
+                    keyrings=keyrings, files=files)
 
 
 def _stanzas(text: str) -> list[tuple[str, dict[str, str]]]:
@@ -213,7 +232,8 @@ def _written_sources(name: str, text: str) -> list[tuple[str, str, list[str], st
     out = []
     if name.endswith(".sources"):
         for _, f in _stanzas(text):
-            if "deb" not in f.get("types", "").split() or f.get("enabled", "yes").lower() == "no":
+            off = f.get("enabled", "yes").lower() in ("no", "false", "0", "off")
+            if off or "deb" not in f.get("types", "").split():
                 continue
             for uri in f.get("uris", "").split() or [""]:
                 for suite in f.get("suites", "").split() or [""]:
@@ -245,8 +265,16 @@ def run_limited(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
     return subprocess.run(unit + cmd, capture_output=True, text=True, timeout=timeout + 30)
 
 
+def _temp(folder: str) -> str:
+    """A new empty file with a name of its own: two writers never share a temporary file."""
+    fd, path = tempfile.mkstemp(prefix=".tmp-", dir=folder)
+    os.close(fd)
+    os.chmod(path, 0o644)
+    return path
+
+
 def _write(path: str, data: str | bytes) -> None:
-    tmp = path + ".tmp"
+    tmp = _temp(os.path.dirname(path))
     with open(tmp, "wb") as f:
         f.write(data.encode() if isinstance(data, str) else data)
     os.replace(tmp, path)
@@ -268,6 +296,7 @@ class AptBox:
         self.keyrings = {"debian": debian_keyring,
                          "raspberry": raspberry_keyring
                          or os.path.join(self.root, "raspberrypi-archive-keyring.gpg")}
+        self._lock = _LOCKS.setdefault(self.root, threading.RLock())
 
     # - sources -
 
@@ -276,12 +305,13 @@ class AptBox:
         os.makedirs(folder, exist_ok=True)
         suffix = ".asc" if data.startswith(b"-----BEGIN") else ".gpg"
         path = os.path.join(folder, hashlib.sha256(data).hexdigest() + suffix)
-        _write(path, data)
+        _write(path, data)   # written again on each use, so its age tells when it was last used
         return path
 
-    def _sources(self, snap: Snapshot) -> tuple[list[dict], list[str]]:
-        """The sources of a satellite as we will give them to apt, and why the others are left out."""
-        sources, errors, seen = [], [], set()
+    def _sources(self, snap: Snapshot) -> tuple[list[dict], list[str], bool]:
+        """The sources of a satellite as we will give them to apt (official first, so apt takes a file from them),
+        why the others are left out, and whether an official one is among those."""
+        sources, errors, seen, lost = [], [], {}, False
         for filename, text in sorted(snap.sources.items()):
             for uri, suite, components, signed_by in _written_sources(filename, text):
                 label = f"{uri or filename} {suite}".strip()[:200]
@@ -295,24 +325,40 @@ class AptBox:
                     key = self.keyrings[family]
                     if not os.path.isfile(key):
                         errors.append(f"{label}: the VM has no keyring for this archive")
+                        lost = True
                         continue
                 elif "BEGIN PGP PUBLIC KEY BLOCK" in signed_by:   # deb822 can hold the key itself
                     armor = "\n".join("" if line == "." else line for line in signed_by.strip().split("\n"))
                     key = self._key_file((armor + "\n").encode())
-                else:   # only the file name picks among the keys sent; the path itself is never opened
-                    data = snap.keyrings.get(signed_by.split(",")[0].strip().rsplit("/", 1)[-1])
+                else:   # the path only picks among the keys sent; it is never opened
+                    path = next(iter(signed_by.replace(",", " ").split()), "")
+                    data = snap.keyrings.get(path) or snap.keyrings.get(path.rsplit("/", 1)[-1])
                     if not data:
                         errors.append(f"{label}: no key for this source")
                         continue
                     key = self._key_file(data)
-                if (uri.rstrip("/"), suite) in seen:
-                    continue   # apt refuses the whole list when one source appears with two keys
+                same = seen.get((uri.rstrip("/"), suite))
+                if same:   # one source in two lines; apt refuses the whole list when the keys differ
+                    if same["key"] != key:
+                        errors.append(f"{label}: a second key for the same source")
+                    else:
+                        same["components"] += [c for c in components if c not in same["components"]]
+                    continue
                 if len(sources) == SOURCES_MAX:
                     errors.append(f"{label}: too many sources")
+                    lost = lost or bool(family)
                     continue
-                seen.add((uri.rstrip("/"), suite))
-                sources.append({"uri": uri, "suite": suite, "components": components, "key": key})
-        return sources, errors
+                source = {"uri": uri, "suite": suite, "components": list(components), "key": key}
+                seen[uri.rstrip("/"), suite] = source
+                sources.append(source)
+        sources.sort(key=lambda source: not _official(source["uri"]))
+        return sources, errors, lost
+
+    @staticmethod
+    def _feed(source: dict, component: str) -> str:
+        """The name of one index in a set: exactly this source, and for an extra source exactly this key."""
+        key = "" if _official(source["uri"]) else os.path.basename(source["key"]).split(".")[0]
+        return f"{source['uri'].rstrip('/')}|{source['suite']}|{component}|{key}"
 
     @staticmethod
     def _deb822(source: dict) -> str:
@@ -324,11 +370,20 @@ class AptBox:
     def _box(self, sources: list[dict]) -> str:
         return os.path.join(self.root, "boxes", hashlib.sha256(json.dumps(sources).encode()).hexdigest()[:24])
 
+    def _meta(self, sources: list[dict]) -> dict | None:
+        """What the last refresh() of these sources got: {"sources": the good ones, "indexes": their list files}."""
+        try:
+            with open(f"{self._box(sources)}/meta.json", encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
+
     # - runs -
 
     @contextmanager
     def _apt(self, snap: Snapshot, lists: str, sources: str, held: set[str] = frozenset()):
-        """A fresh apt configuration for this status; yields run(program, *args)."""
+        """A fresh apt configuration for this status; yields run(program, *args). `run.pin(names, host)` adds a pin
+        that keeps those names of that host out."""
         os.makedirs(self.root, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.root) as tmp:
             for folder in ("etc/empty", "state", "cache/archives/partial"):
@@ -337,14 +392,14 @@ class AptBox:
             _write(os.path.join(tmp, "status"), snap.status)
             _write(os.path.join(tmp, "extended_states"), snap.extended_states)
             pins = list(BOOT_PACKAGES) + sorted(n for n in held if _PACKAGE.fullmatch(n))
-            _write(os.path.join(tmp, "etc/preferences"),
-                   "".join(f"Package: {n}\nPin: version *\nPin-Priority: -1\n\n" for n in pins))
+            preferences = os.path.join(tmp, "etc/preferences")
+            _write(preferences, "".join(f"Package: {n}\nPin: version *\nPin-Priority: -1\n\n" for n in pins))
             _write(os.path.join(tmp, "etc/sources.sources"), sources)
             settings = {
                 "Dir::Etc": f"{tmp}/etc/",
                 "Dir::Etc::sourcelist": f"{tmp}/etc/sources.sources",
                 "Dir::Etc::sourceparts": f"{tmp}/etc/empty",
-                "Dir::Etc::preferences": f"{tmp}/etc/preferences",
+                "Dir::Etc::preferences": preferences,
                 "Dir::Etc::preferencesparts": f"{tmp}/etc/empty",
                 "Dir::State": f"{tmp}/state/",
                 "Dir::State::status": f"{tmp}/status",
@@ -367,6 +422,11 @@ class AptBox:
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     return subprocess.CompletedProcess(cmd, 1, "", f"E: {type(exc).__name__}")
 
+            def pin(names: str, host: str) -> None:
+                with open(preferences, "a", encoding="utf-8") as f:
+                    f.write(f"Package: {names}\nPin: origin \"{host}\"\nPin-Priority: -1\n\n")
+
+            apt.pin = pin
             yield apt
 
     def refresh(self, snap: Snapshot) -> list[str]:
@@ -374,30 +434,53 @@ class AptBox:
 
         The lists start empty, so a source that fails now closes no set with what it said before.
         """
-        sources, errors = self._sources(snap)
-        box = self._box(sources)
-        shutil.rmtree(box, ignore_errors=True)
-        good = []
-        for source in sources:
-            with self._apt(snap, f"{box}/lists", self._deb822(source)) as apt:
-                result = apt("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
-            if result.returncode:
-                errors.append(f"{source['uri']} {source['suite']}: {_first_error(result)}"[:300])
+        with self._lock:
+            sources, errors, _ = self._sources(snap)
+            box = self._box(sources)
+            shutil.rmtree(box, ignore_errors=True)
+            os.makedirs(box, exist_ok=True)
+            good = []
+            for source in sources:
+                with self._apt(snap, f"{box}/lists", self._deb822(source)) as apt:
+                    result = apt("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
+                if result.returncode:
+                    errors.append(f"{source['uri']} {source['suite']}: {_first_error(result)}"[:300])
+                else:
+                    good.append(source)
+            with self._apt(snap, f"{box}/lists", "\n".join(self._deb822(s) for s in good)) as apt:
+                targets = apt("apt-get", "indextargets", "Created-By: Packages") if good else None
+            if targets is None or not targets.returncode:
+                by_source = {(s["uri"].rstrip("/"), s["suite"].rstrip("/")): s for s in good}
+                indexes = []
+                for _, f in _stanzas(targets.stdout if targets else ""):
+                    uri = f.get("repo-uri", "").rstrip("/")
+                    source = by_source.get((uri, f.get("release", "").rstrip("/")))
+                    if source and os.path.isfile(f.get("filename", "")):
+                        indexes.append({"file": f["filename"], "uri": uri, "official": bool(_official(uri)),
+                                        "feed": self._feed(source, f.get("component", ""))})
+                _write(f"{box}/meta.json", json.dumps({"sources": good, "indexes": indexes}))
             else:
-                good.append(source)
-        os.makedirs(box, exist_ok=True)
-        _write(f"{box}/sources", "\n".join(self._deb822(s) for s in good))
-        for old in os.scandir(os.path.join(self.root, "boxes")):
-            if time.time() - old.stat().st_mtime > STALE_BOX_S:
-                shutil.rmtree(old.path, ignore_errors=True)
-        return errors
+                errors.append(f"package lists: {_first_error(targets)}")
+            self._clean()
+            return errors
+
+    def _clean(self) -> None:
+        for folder in ("boxes", "keys"):
+            path = os.path.join(self.root, folder)
+            for old in os.scandir(path) if os.path.isdir(path) else []:
+                if time.time() - old.stat().st_mtime > STALE_BOX_S:
+                    shutil.rmtree(old.path) if old.is_dir() else os.remove(old.path)
 
     @staticmethod
     def _simulate(apt, installed: dict[str, str], *args: str):
-        """(None, [(name, old, new, origin)], removed) of a simulated run, or (why it cannot be solved, [], [])."""
+        """[(name, old, new, origin)] and the removed names of a simulated run. Returns (why apt cannot solve it,
+        [], []) instead; raises AptError when apt was stopped or did not get that far (it ends with 100 when it
+        looked and said no)."""
         result = apt("apt-get", "-s", *args)
-        if result.returncode:
+        if result.returncode == 100:
             return _first_error(result), [], []
+        if result.returncode:
+            raise AptError(_first_error(result))
         install, remove = [], []
         for line in result.stdout.split("\n"):
             if match := _INST.match(line):
@@ -416,60 +499,110 @@ class AptBox:
 
     def candidates(self, snap: Snapshot, held: set[str], required: list[str] = ()) -> list[Candidate]:
         """What the last refresh() offers this satellite: upgrades, what they bring, and the missing `required`.
-        Empty when apt cannot solve the status; plan() then says why."""
-        box = self._box(self._sources(snap)[0])
-        if not os.path.isfile(f"{box}/sources"):
-            return []
-        with open(f"{box}/sources", encoding="utf-8") as f:
-            sources = f.read()
-        installed = installed_packages(snap.status)
-        with self._apt(snap, f"{box}/lists", sources, held) as apt:
-            wanted = []
-            for name in required:
-                if name not in installed and _PACKAGE.fullmatch(name):
-                    policy = apt("apt-cache", "policy", name).stdout
-                    if "Candidate: " in policy and "Candidate: (none)" not in policy:
-                        wanted.append(name)
-            error, install, _ = self._upgrade(apt, installed, wanted)
-            if error or not install:
-                return []
-            pairs = [f"{name}={new}" for name, _, new, _ in install]
-            shown = _stanzas(apt("apt-cache", "show", *pairs).stdout)
-            uris = apt("apt-get", "download", "--print-uris", *pairs).stdout
-        records: dict[tuple[str, str], list] = {}
-        for raw, f in shown:
-            if "filename" in f:
-                records.setdefault((f.get("package"), f.get("version")), []).append((raw, f))
-        urls = {}
-        for url, filename in re.findall(r"^'([^']+)' (\S+) ", uris, re.MULTILINE):
-            name, version = filename.split("_")[:2]
-            urls[name, unquote(version)] = url
+
+        `[]` means apt looked and there is nothing to install; every failure raises AptError. A package name that an
+        official source offers never comes from an extra source, and no extra source counts while an official one is
+        missing. Known limit: a Debian package that a person replaced by hand from an extra source keeps that version
+        until the official archive has a newer one (apt never goes back to an older version).
+        """
+        with self._lock:
+            sources, _, lost = self._sources(snap)
+            meta = self._meta(sources)
+            if meta is None:
+                raise AptError("no refresh of these sources")
+            if not meta["sources"]:
+                raise AptError("no source could be read")
+            installed = installed_packages(snap.status)
+            box = self._box(sources)
+            good = "\n".join(self._deb822(s) for s in meta["sources"])
+            with self._apt(snap, f"{box}/lists", good, held) as apt:
+                lost = lost or any(_official(s["uri"]) and s not in meta["sources"] for s in sources)
+                self._pin_extra(apt, meta, lost)
+                wanted = []
+                for name in required:
+                    if name not in installed and _PACKAGE.fullmatch(name):
+                        policy = apt("apt-cache", "policy", name)
+                        if policy.returncode:
+                            raise AptError(_first_error(policy))
+                        if "Candidate: " in policy.stdout and "Candidate: (none)" not in policy.stdout:
+                            wanted.append(name)
+                error, install, _ = self._upgrade(apt, installed, wanted)
+                if error:
+                    raise AptError(error)
+                if not install:
+                    return []
+                shown = apt("apt-get", "download", "--print-uris", *[f"{n}={new}" for n, _, new, _ in install])
+                if shown.returncode:
+                    raise AptError(_first_error(shown))
+            urls = {}
+            for url, filename in re.findall(r"^'([^']+)' (\S+) ", shown.stdout, re.MULTILINE):
+                name, _, version = filename.partition("_")
+                urls[name, unquote(version.split("_")[0])] = url
+            return self._records(snap, meta, install, urls)
+
+    @staticmethod
+    def _pin_extra(apt, meta: dict, lost: bool) -> None:
+        extra = [i for i in meta["indexes"] if not i["official"]]
+        if not extra:
+            return
+        official = set()
+        for index in meta["indexes"]:
+            if index["official"]:
+                official |= _names(index["file"])
+        for index in extra:
+            names = "*" if lost else " ".join(sorted(official & _names(index["file"])))
+            if names:
+                apt.pin(names, urlsplit(index["uri"]).hostname)
+
+    def _records(self, snap: Snapshot, meta: dict, install: list, urls: dict) -> list[Candidate]:
+        """Each planned package with the record of the very file that apt would download, and every source that has
+        that file."""
+        wanted = {name for name, _, _, _ in install}
+        found: dict[tuple[str, str], list] = {}
+        for index in meta["indexes"]:
+            for name, block in _blocks(index["file"], wanted):
+                raw, fields = _stanzas(block)[0]
+                found.setdefault((name, fields.get("version")), []).append((index, raw, fields))
         out = []
         for name, old, new, origin in install:
             url = urls.get((name, new), "")
-            for raw, f in records.get((name, new), []):
-                if (url.startswith(("http://", "https://")) and unquote(url).endswith(f["filename"].lstrip("./"))
-                        and _SHA256.fullmatch(f.get("sha256", "")) and f.get("size", "").isdigit()):
-                    out.append(Candidate(name, old, new, f["sha256"], int(f["size"]), origin,
-                                         "Debian-Security" in origin, raw, url))   # apt may name two origins
-                    break
+            records = found.get((name, new), [])
+            chosen = next(((raw, f) for index, raw, f in records
+                           if unquote(url).startswith(unquote(index["uri"]) + "/")
+                           and unquote(url).endswith("/" + f.get("filename", "?").removeprefix("./"))), None)
+            if not (chosen and url.startswith(("http://", "https://"))
+                    and _SHA256.fullmatch(chosen[1].get("sha256", "")) and chosen[1].get("size", "").isdigit()):
+                raise AptError(f"{name} {new}: no address, size or sha256 for its file")
+            raw, f = chosen
+            feeds = dict.fromkeys(index["feed"] for index, _, other in records if other.get("sha256") == f["sha256"])
+            out.append(Candidate(name, old, new, f["sha256"], int(f["size"]), origin,
+                                 # apt may name two origins; an extra source can call itself anything
+                                 bool(_official(url)) and "Debian-Security" in origin, raw, url,
+                                 feed=" ".join(feeds)))
         return _with_sources(out, snap.status)
 
     # - closed sets -
 
     def _set_for(self, snap: Snapshot, set_dir: str) -> list[tuple[str, dict[str, str]]]:
-        """The records of a set that this satellite may see: those of the official archives, and those of an extra
-        source only when the satellite has that source."""
-        own = tuple(urlsplit(s["uri"]).netloc + urlsplit(s["uri"]).path.rstrip("/") + "/"
-                    for s in self._sources(snap)[0])
+        """The records of a set that this satellite may see: those of a source that it has, exactly. A record of an
+        extra source is also left out when an official source of the satellite offers the name."""
+        sources = self._sources(snap)[0]
+        own = {self._feed(s, c) for s in sources for c in (s["components"] or [""])}
         with open(os.path.join(set_dir, "Packages"), encoding="utf-8") as f:
             records = _stanzas(f.read())
-        out = []
+        seen, official = [], set()
         for raw, fields in records:
-            url = urlsplit(fields.get("x-friday-url", ""))
-            if _official(url.geturl()) or (url.netloc + url.path).startswith(own or ("\0",)):
-                out.append((raw, fields))
-        return out
+            feeds = set(fields.get("x-friday-source", "").split()) & own
+            if feeds:
+                is_official = any(_official(feed.split("|")[0]) for feed in feeds)
+                seen.append((raw, fields, is_official))
+                if is_official:
+                    official.add(fields.get("package"))
+        for index in (self._meta(sources) or {}).get("indexes", []):
+            if index["official"]:
+                official |= _names(index["file"])
+        return [(raw, fields) for raw, fields, is_official in seen
+                if is_official or fields.get("package") not in official]
 
     @contextmanager
     def _set_apt(self, snap: Snapshot, set_dir: str, held: set[str]):
@@ -482,6 +615,8 @@ class AptBox:
             source = f"Types: deb\nURIs: file:{tmp}\nSuites: ./\nTrusted: yes\n"
             with self._apt(snap, f"{tmp}/lists", source, held) as apt:
                 result = apt("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
+                if result.returncode and result.returncode != 100:
+                    raise AptError(_first_error(result))
                 yield apt, records, _first_error(result) if result.returncode else None
 
     @staticmethod
@@ -491,15 +626,16 @@ class AptBox:
         for name, old, new, origin in install:
             raw, f = by_version[name, new]
             out.append(Candidate(name, old, new, f["sha256"], int(f["size"]), origin, False, raw,
-                                 f.get("x-friday-url", "")))
+                                 f.get("x-friday-url", ""), feed=f.get("x-friday-source", "")))
         changed = [c.name for c in out] + remove
         return Plan(install=_with_sources(out, status), remove=remove,
                     reboot=any(fnmatch(n, pattern) for n in changed for pattern in REBOOT_PACKAGES))
 
     def plan(self, snap: Snapshot, set_dir: str, held: set[str], required: list[str]) -> Plan:
-        """What a closed set changes on this satellite. A set that must not be installed has `blocked` set."""
+        """What a closed set changes on this satellite. A set that must not be installed has `blocked` set.
+        Raises AptError when apt was stopped: that says nothing about the set."""
         installed = installed_packages(snap.status)
-        with self._set_apt(snap, set_dir, held) as (apt, records, error):
+        with self._lock, self._set_apt(snap, set_dir, held) as (apt, records, error):
             if not error:
                 available = {f.get("package") for _, f in records}
                 wanted = [n for n in required if n not in installed and n in available]
@@ -521,7 +657,7 @@ class AptBox:
         installed = installed_packages(snap.status)
         if REPACK_TOOL in installed:
             return Plan()
-        with self._set_apt(snap, set_dir, set()) as (apt, records, error):
+        with self._lock, self._set_apt(snap, set_dir, set()) as (apt, records, error):
             if not error and REPACK_TOOL not in {f.get("package") for _, f in records}:
                 return Plan(missing_required=[REPACK_TOOL], blocked=f"missing:{REPACK_TOOL}")
             if not error:
@@ -535,44 +671,93 @@ class AptBox:
         return self._planned(records, install, remove, snap.status)
 
 
+# The list of Debian main is tens of MB: these two read it line by line, so the agent never holds it whole.
+
+def _names(index_file: str) -> set[str]:
+    with open(index_file, encoding="utf-8", errors="replace") as f:
+        names = {line[9:].strip() for line in f if line.startswith("Package: ")}
+    return {n for n in names if _PACKAGE.fullmatch(n)}   # they go into a preferences file
+
+
+def _blocks(index_file: str, wanted: set[str]):
+    """(name, record) of each record of these packages."""
+    with open(index_file, encoding="utf-8", errors="replace") as f:
+        lines, name = [], None
+        for line in itertools.chain(f, ["\n"]):
+            if line.strip():
+                lines.append(line)
+                if line.startswith("Package: "):
+                    name = line[9:].strip()
+                continue
+            if name in wanted:
+                yield name, "".join(lines).rstrip("\n")
+            lines, name = [], None
+
+
 def _sha256_of(path: str) -> str:
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def freeze(candidates: list[Candidate], pool_dir: str, set_dir: str, fetch) -> None:
-    """Closes a set: every file in the pool by its sha256, then the index. `fetch(url, path)` writes a file.
+def freeze(candidates: list[Candidate], pool_dir: str, set_dir: str, fetch) -> list[tuple[str, str]]:
+    """Closes a set: every file in the pool by its sha256, then the index. `fetch(url, path, max_bytes)` writes a
+    file and raises OSError when it cannot.
 
-    Raises PoolError without writing the index when one file is not exactly what its record says.
+    A file of an official archive that is not exactly what its record says raises PoolError and no index is written.
+    A file of an extra source is left out instead, so that one bad source does not stop the updates of the others.
+    Returns what was left out, as (name, why).
     """
     os.makedirs(pool_dir, exist_ok=True)
     os.makedirs(os.path.join(set_dir, "pool"), exist_ok=True)
-    index = {}
+    files: dict[str, list[Candidate]] = {}
     for c in candidates:
-        if c.sha256 in index:
+        files.setdefault(c.sha256, []).append(c)
+    index, dropped = [], []
+    for sha256, same in files.items():
+        same.sort(key=lambda c: not _official(c.url))
+        try:
+            url = _pool(same, pool_dir, fetch)
+        except PoolError as exc:
+            if _official(same[0].url):
+                raise
+            dropped.append((same[0].name, str(exc)))
             continue
-        if not _SHA256.fullmatch(c.sha256):
-            raise PoolError(f"{c.name}: bad sha256")
-        filename = f"{c.sha256}.deb"
-        pooled = os.path.join(pool_dir, filename)
-        if not (os.path.isfile(pooled) and _sha256_of(pooled) == c.sha256):
-            tmp = os.path.join(pool_dir, f".{filename}.tmp")
-            try:
-                fetch(c.url, tmp)
-                if os.path.getsize(tmp) != c.size or _sha256_of(tmp) != c.sha256:
-                    raise PoolError(f"{c.name} {c.new}: the file is not the one of the index")
-                os.replace(tmp, pooled)
-            except OSError as exc:
-                raise PoolError(f"{c.name} {c.new}: {type(exc).__name__}") from exc
-            finally:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
-        link = os.path.join(set_dir, "pool", filename)
+        filename = f"{sha256}.deb"
+        pooled, link = os.path.join(pool_dir, filename), os.path.join(set_dir, "pool", filename)
         if not os.path.exists(link):
             try:
                 os.link(pooled, link)
             except OSError:   # the set is on another file system
                 os.symlink(os.path.abspath(pooled), link)
-        kept = [line for line in c.stanza.split("\n") if not line.startswith(("Filename:", "X-Friday-Url:"))]
-        index[c.sha256] = "\n".join(kept + [f"Filename: pool/{filename}", f"X-Friday-Url: {c.url}"])
-    _write(os.path.join(set_dir, "Packages"), "".join(stanza + "\n\n" for stanza in index.values()))
+        ours = ("filename:", "x-friday-url:", "x-friday-source:")
+        kept = [line for line in same[0].stanza.split("\n") if not line.lower().startswith(ours)]
+        feeds = dict.fromkeys(feed for c in same for feed in c.feed.split())
+        index.append("\n".join(kept + [f"Filename: pool/{filename}", f"X-Friday-Url: {url}",
+                                        f"X-Friday-Source: {' '.join(feeds)}"]))
+    _write(os.path.join(set_dir, "Packages"), "".join(stanza + "\n\n" for stanza in index))
+    return dropped
+
+
+def _pool(same: list[Candidate], pool_dir: str, fetch) -> str:
+    """Puts one file (the candidates of one sha256) in the pool; gives the address it stands for."""
+    first = same[0]
+    if not _SHA256.fullmatch(first.sha256):
+        raise PoolError(f"{first.name}: bad sha256")
+    pooled = os.path.join(pool_dir, f"{first.sha256}.deb")
+    if os.path.isfile(pooled) and _sha256_of(pooled) == first.sha256:
+        return first.url
+    why = ""
+    for c in same:   # the same bytes may be at more than one address
+        tmp = _temp(pool_dir)
+        try:
+            fetch(c.url, tmp, c.size)
+            if os.path.getsize(tmp) == c.size and _sha256_of(tmp) == c.sha256:
+                os.replace(tmp, pooled)
+                return c.url
+            why = "the file is not the one of the index"
+        except OSError as exc:
+            why = type(exc).__name__
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    raise PoolError(f"{first.name} {first.new}: {why}")
