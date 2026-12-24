@@ -1124,3 +1124,206 @@ def test_a_late_report_of_a_way_back_is_only_recorded(world, with_number):
     assert len(world.sent) == 1 and not world.failed(newer)
     assert world.store.data["devices"]["sat-alpha"]["history"] == history
     assert world.ota.view()["history"][0]["set"] == number
+
+
+# ---- a doubt always has a way out, and a stop stops only its own packages
+
+def test_a_stop_on_the_open_try_does_not_stop_the_other_updates(world):
+    alpha, stable, _, first = search_of_two(world)
+    group = world.store.data["search"]["group"]
+    world.ota.action("stop", first)
+    alpha.status()
+    world.apt.upstream["dpkg-repack"] = "1.1"
+    live(world, 60, [alpha, stable])                   # the other group is tried, then the normal set closes
+    assert alpha.installed["dpkg-repack"] == "1.1" and alpha.installed[group[0]] == "1.0"
+    assert world.store.data["search"]["queue"] == [group] and not world.store.data["search"]["set"]
+    world.ota.action("resume", first)
+    live(world, 60, [alpha, stable])
+    assert world.store.data["search"] is None and stable.installed[group[0]] == "2.0"
+
+
+@pytest.mark.parametrize("how", ["refused", "back_failed", "install_failed"])
+def test_an_alpha_that_is_well_again_on_the_version_clears_its_doubt(world, how):
+    alpha, stable, number = pair(world)
+    offer = alpha.status()
+    if how == "install_failed":
+        alpha.installed["tool"], alpha.set = "2.0", number
+        alpha.report("failed", number, "boom")
+    else:
+        alpha.apply(offer)
+        assert fault(world, alpha)["action"] == "go_back"
+        for _ in range(3 if how == "refused" else 1):
+            alpha.report("refused" if how == "refused" else "failed", number, "low voltage")
+    assert world.failed(number) and world.store.data["devices"]["sat-alpha"]["doubts"]
+    alpha.health = "ok"
+    alpha.status()
+    world.pass_time(50 * 60, alpha, stable)
+    assert world.store.data["devices"]["sat-alpha"]["doubts"]
+    world.pass_time(20 * 60, alpha, stable)
+    assert not world.store.data["devices"]["sat-alpha"]["doubts"] and world.held() == set()
+    live(world, 60, [alpha, stable])
+    assert stable.installed["tool"] == "2.0"
+
+
+def test_two_packages_of_a_doubt_that_was_cleared_reach_stable(world):
+    alpha, stable, number = pair(world, tool="2.0", libthing1="2.0")
+    offer = alpha.status()
+    alpha.installed.update(tool="2.0", libthing1="2.0")
+    alpha.set = number
+    alpha.report("failed", number, "boom")
+    live(world, 60, [alpha, stable])
+    assert (stable.installed["tool"], stable.installed["libthing1"]) == ("2.0", "2.0") and offer
+
+
+def test_a_lost_report_of_a_way_back_does_not_hide_the_next_failure(world):
+    alpha, stable, number = pair(world)
+    before = dict(alpha.installed)
+    alpha.apply(alpha.status())
+    fault(world, alpha)
+    alpha.installed, alpha.set = dict(before), None
+    alpha.status()                                     # its report never comes
+    world.now += 10 * 60
+    alpha.status()                                     # still ill: the set is free again
+    alpha.health = "ok"
+    assert alpha.status()["set"] == number
+    alpha.report("went_back", number, "x")
+    assert world.failed(number) and world.store.data["devices"]["sat-alpha"]["doubts"]
+
+
+def test_go_back_right_after_the_offer_is_made_is_refused(world, monkeypatch):
+    alpha, _, _ = pair(world)
+    alpha.apply(alpha.status())
+    world.newer(libthing1="2.0")
+    world.close()
+    answers, real = [], world.ota._offer
+
+    def offer(sat_id):
+        out = real(sat_id)
+        answers.append(world.ota.action("go_back", None, sat_id))
+        return out
+
+    alpha.status()
+    world.store.data["devices"]["sat-alpha"]["offer_open"] = False
+    monkeypatch.setattr(world.ota, "_offer", offer)
+    assert world.ota.status(alpha.message())["action"] == "install"
+    assert answers == [{"ok": False, "error": "installing"}]
+
+
+@pytest.mark.parametrize("way_back", [False, True])
+def test_a_report_that_could_not_be_used_counts_when_it_comes_again(world, monkeypatch, way_back):
+    alpha, _, number = pair(world)
+    offer = alpha.status()
+    if way_back:
+        alpha.apply(offer)
+        fault(world, alpha)
+    result, real = "failed" if way_back else "went_back", world.store.record
+
+    def broken(number):
+        raise OSError("disk")
+
+    monkeypatch.setattr(world.store, "record", broken)
+    with pytest.raises(OSError):
+        alpha.report(result, number, "x", rid="r-1")
+    monkeypatch.setattr(world.store, "record", real)
+    assert alpha.report(result, number, "x", rid="r-1") == {"ok": True}
+    assert world.failed(number) and world.store.data["devices"]["sat-alpha"]["doubts"]
+
+
+def test_an_alpha_that_is_silent_after_a_reboot_doubts_the_set(world):
+    world.apt.reboot = True
+    alpha, stable, number = pair(world)
+    other = world.sat("sat-other", "alpha")
+    other.apply(other.status())
+    alpha.status()
+    alpha.installing = True
+    alpha.status()
+    world.now += 16 * 60
+    world.ota.watch()
+    assert world.failed(number) and world.ota.overall() == "error"
+    prove(world, other, stable, hours=8 * 24)
+    assert stable.status()["action"] == "none"
+    alpha.installing, alpha.installed["tool"], alpha.set = False, "2.0", number
+    live(world, 60, [alpha, other, stable])            # it is back, and well
+    assert stable.installed["tool"] == "2.0"
+
+
+def test_an_alpha_does_not_doubt_a_package_that_it_does_not_have(world):
+    good, bad, stable = two_alphas(world)
+    world.newer(other="2.0")
+    first = world.close()                              # nothing for the first alpha, and still in proof
+    world.newer(tool="2.0")
+    world.close()
+    fail(world, good)
+    assert world.failed(first) and list(world.store.data["devices"]["sat-alpha"]["doubts"]) == ["tool 2.0"]
+    live(world, 60, [good, bad, stable])
+    assert stable.installed["other"] == "2.0" and stable.installed["tool"] == "1.0"
+
+
+@pytest.mark.parametrize("why", ["gone", "stable"])
+def test_an_alpha_can_clear_its_doubt_when_another_doubter_is_gone(world, why):
+    good, bad, stable = two_alphas(world)
+    world.newer(tool="2.0", libthing1="2.0")
+    number = world.close()
+    good.status()
+    bad.status()
+    fail(world, good)
+    bad.report("went_back", number, "x")
+    if why == "stable":
+        bad.channel = "stable"
+        bad.status()
+    else:
+        world.now += 8 * DAY_S
+    live(world, 80, [good, stable])
+    assert good.installed["tool"] == good.installed["libthing1"] == "2.0"
+    assert not world.store.data["devices"]["sat-alpha"]["doubts"]
+    assert stable.installed["tool"] == stable.installed["libthing1"] == "1.0"     # the other one still doubts them
+    ready = [s["number"] for s in world.ota.view()["sets"] if s["can_promote"] and s["state"] == "held"]
+    assert ready and world.ota.action("promote", ready[0]) == {"ok": True}        # the owner can answer for it
+    assert stable.status()["set"] == ready[0]
+
+
+# ---- the owner's way out
+
+@pytest.mark.parametrize("why", ["gone", "stable"])
+def test_a_failed_set_can_be_promoted_when_nobody_can_clear_it(world, why):
+    good, bad, stable = two_alphas(world)
+    world.newer(tool="2.0")
+    number = world.close()
+    fail(world, bad)
+    refused = {"ok": False, "error": "failed"}
+    assert world.ota.action("promote", number) == refused and not set_view(world, number)["can_promote"]
+    if why == "gone":
+        world.pass_time(6 * DAY_S, good, stable)
+        assert world.ota.action("promote", number) == refused
+        world.now += DAY_S + HOUR
+        good.status()
+    else:
+        bad.channel = "stable"
+        bad.status()
+    stable.status()
+    world.ota.look()                                   # the cleaning keeps its files
+    assert set_view(world, number)["can_promote"]
+    assert world.ota.action("promote", number) == {"ok": True}
+    offer = stable.status()
+    assert offer["set"] == number and names(offer) == ["tool"] and world.held() == set()
+    assert world.ota.package_file("sat-stable", offer["install"][0]["sha256"])
+
+
+def test_can_promote_says_what_the_action_does(world):
+    alpha, stable, number = pair(world)
+    assert set_view(world, number)["can_promote"]
+    world.ota.action("stop", number)
+    assert not set_view(world, number)["can_promote"]
+    assert world.ota.action("promote", number) == {"ok": False, "error": "stopped"}
+
+
+def test_the_reason_of_a_way_back_ends_when_the_satellite_left_the_set(world):
+    alpha, _, number = pair(world)
+    before = dict(alpha.installed)
+    alpha.apply(alpha.status())
+    fault(world, alpha)
+    assert target(world, "sat-alpha")["reason"] == "fault"
+    alpha.go_back(before, None)
+    alpha.status()                                     # still ill: the verdict takes 10 minutes
+    assert world.store.data["devices"]["sat-alpha"]["go_back"]
+    assert target(world, "sat-alpha")["reason"] == "up_to_date"

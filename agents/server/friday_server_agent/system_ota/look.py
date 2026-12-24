@@ -18,6 +18,7 @@ from .versions import newer
 LOG = logging.getLogger("friday_server_agent.system_ota")
 STABLE_RELEASE_URL = "http://deb.debian.org/debian/dists/stable/Release"
 DEBIAN_EVERY_S = 24 * 3600
+SETS_SHOWN = 10                     # the page has the newest ones
 _OUR_PATH = re.compile(r"file:\S+|(?<![\w:/.-])/[\w.+~-]+/\S*")   # a path of the VM; not a part of an address
 
 
@@ -141,7 +142,8 @@ class SystemOtaLook:
 
     def _tries(self) -> list[tuple[list[str], list[str]]]:
         """[(group, satellites that must try it)]: the open try, or the groups that can be tried now. An open try that
-        cannot go on goes back to the queue."""
+        cannot go on goes back to the queue. A package that waits for a satellite that cannot try does not hold the
+        rest of its group."""
         search = self.store.data["search"]
         if not search:
             return []
@@ -153,7 +155,17 @@ class SystemOtaLook:
             suspects.reopen(search)
             self._trim_search()
             search = self.store.data["search"]
-        return [(group, testers) for group in (search["queue"] if search else []) if (testers := self._testers(group))]
+        tries, queue = [], []
+        for group in search["queue"] if search else []:
+            part = [n for n in group if self._testers([n])]
+            if part and not self._stopped(group):
+                tries.append((part, self._testers(part)))
+                queue += [part, rest] if (rest := [n for n in group if n not in part]) else [part]
+            else:
+                queue.append(group)
+        if tries:
+            search["queue"] = queue
+        return tries
 
     def _close(self, snaps, devices, errors) -> None:
         with self.store.lock:
@@ -208,10 +220,10 @@ class SystemOtaLook:
             self._wake()
 
     def _has_all(self, sat_id: str, group: list[str]) -> bool:
-        """This satellite has the whole group already, by its own installation: its healthy time is the try."""
+        """This satellite has the whole group already: its healthy time is the try."""
         with self.store.lock:
-            got = self.store.data["devices"][sat_id]["got"]
-            return all(got.get(n) == self._doubt(n) for n in group)
+            installed = self._installed(sat_id) or {}
+            return all(installed.get(n) == self._doubt(n) for n in group)
 
     def _is_try(self, number: str | None, group: list[str], suspected: set[str]) -> bool:
         with self.store.lock:
@@ -322,6 +334,9 @@ class SystemOtaLook:
             keep = set()
             for sat_id, d in self.store.data["devices"].items():
                 keep |= {d["set"], d["previous"], self._target(sat_id, d, numbers), (d["offered"] or {}).get("set")}
+            doubted = {key for d in self.store.data["devices"].values() for key in d["doubts"]}
+            keep |= {n for n in numbers[-SETS_SHOWN:]     # the owner may promote it when nobody can clear it
+                     if any(f"{name} {version}" in doubted for name, version in self._versions_of(n))}
             for n in reversed(numbers):
                 if not proofs[n].failed or n in self._judging():
                     keep.add(n)
@@ -339,6 +354,8 @@ class SystemOtaLook:
             for sat_id, d in self._seen().items():
                 reboot = d["reboot"]
                 if reboot and not reboot["told"] and now - d["last_seen"] > NO_ANSWER_S:
+                    if not d["go_back"]:     # a way back has its own verdict
+                        self._broke(sat_id, d, reboot["set"], reboot["kind"], "no answer")
                     reboot["told"] = True
                     d["broken"] = reboot["set"]
                     self._tell(nt.format_system_no_answer(reboot["set"], self._name(sat_id)), urgent=True)

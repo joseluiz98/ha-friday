@@ -36,7 +36,7 @@ class House:
                      self.w.sat("sat-new", "stable", installed=without("only-there", "libthing2"))]
         self.before = {}            # sat -> (installed, set) for its way back
         self.off = set()
-        self.version = 1
+        self.version, self.new = 1, 0
         self.failed, self.stopped, self.promoted = set(), set(), set()
         self.doubts = {}            # (sat, package, version) that failed on an alpha -> when it installed it again
         self.log = []
@@ -68,7 +68,7 @@ class House:
             return
         assert number not in self.failed, "a failed set reached stable"
         if number not in self.promoted:
-            for (who, name, version), again in self.doubts.items():
+            for (who, name, version), again in self.doubts.items():      # `again`: since when it is well with it
                 assert not any((i["name"], i["version"]) == (name, version) for i in offer["install"]) or (
                     again is not None and self.w.now - again >= PASS), f"{name} {version} failed on {who}, not cleared"
         for stopped in self.stopped:
@@ -96,10 +96,16 @@ class House:
 
     # - the events -
 
+    def runs_it(self, sat):
+        for (who, name, version), since in self.doubts.items():
+            if who == sat.id and since is None and sat.installed.get(name) == version:
+                self.doubts[who, name, version] = self.w.now
+
     def status(self, sat=None):
         sat = sat or self.r.choice(self.sats)
         if sat in self.off:
             return
+        self.runs_it(sat)
         offer = sat.status(install_requested=self.r.random() < 0.1)
         self.check_offer(sat, offer)
         if offer["action"] != "none":
@@ -125,23 +131,65 @@ class House:
         if luck < 0.1:
             sat.report("refused", number, "no space")
         elif luck < 0.3:
-            if sat.channel == "alpha" and offer["kind"] == "set":
-                self.failed.add(number)
-                self.doubts.update({(sat.id, i["name"], i["version"]): None for i in offer["install"]})
+            self.broke(sat, offer)
+            if luck >= 0.27 and offer["kind"] == "set" and self.r.random() < 0.5:
+                self.install(sat, offer)        # the way back failed: it keeps the new versions
             sat.report("went_back" if luck < 0.27 else "failed", number, "health")
         else:
             if offer["kind"] == "set":
                 self.before[sat.id] = (dict(sat.installed), sat.set)
-            for item in offer["install"]:
-                sat.installed[item["name"]] = item["version"]
-                key = (sat.id, item["name"], item["version"])
-                if key in self.doubts and offer["kind"] == "set":
-                    self.doubts[key] = self.w.now
-            sat.set = number
+            self.install(sat, offer)
             sat.report("installed", number)
         if self.r.random() < 0.2:
             sat.reports -= 1        # the same report again
             sat.report("went_back", number)
+
+    def broke(self, sat, offer):
+        if sat.channel == "alpha" and offer["kind"] == "set":
+            self.failed.add(offer["set"])
+            self.doubts.update({(sat.id, i["name"], i["version"]): None for i in offer["install"]})
+
+    def install(self, sat, offer):
+        for item in offer["install"]:
+            sat.installed[item["name"]] = item["version"]
+        sat.set = offer["set"]
+
+    def dead_after_reboot(self):
+        """A satellite starts an installation with a reboot and says nothing for 16 minutes, or never again."""
+        sat = self.r.choice([s for s in self.sats if s.channel == "alpha"] or self.sats)
+        if sat in self.off:
+            return
+        self.w.apt.reboot = True
+        self.w.ota._plans.clear()
+        offer = sat.status()
+        self.w.apt.reboot = False
+        self.w.ota._plans.clear()
+        self.check_offer(sat, offer)
+        if offer["action"] != "install":
+            return
+        sat.installing = True
+        sat.status()
+        sat.installing = False
+        self.w.now += 16 * 60
+        self.w.ota.watch()
+        self.broke(sat, offer)
+        if self.r.random() < 0.5 and offer["kind"] == "set":
+            self.install(sat, offer)
+        if self.r.random() < 0.4:
+            self.off.add(sat)
+
+    def replaced(self):
+        """A satellite is thrown away, and another one comes with another id. The old record stays."""
+        at = self.r.randrange(len(self.sats))
+        old = self.sats[at]
+        self.new += 1
+        self.w.rooms[f"sat-new-{self.new}"] = "sala de teste"
+        self.sats[at] = self.w.sat(f"sat-new-{self.new}", old.channel, installed=dict(old.installed))
+
+    def stop_the_try(self):
+        number = (self.w.store.data["search"] or {}).get("set")
+        if number and self.w.ota.action("stop", number)["ok"]:
+            self.stopped.add(number)
 
     def newer(self):
         self.version += 1
@@ -170,6 +218,7 @@ class House:
         elif self.w.ota.action(name, number)["ok"]:
             {"promote": self.promoted.add, "stop": self.stopped.add, "resume": self.stopped.discard}[name](number)
             if name == "promote":
+                self.failed.discard(number)
                 mine = {(c["name"], c["new"]) for c in self.w.store.record(number)["changes"]}
                 self.doubts = {k: v for k, v in self.doubts.items() if k[1:] not in mine}
 
@@ -231,8 +280,9 @@ class House:
 
     def choose(self):
         return self.r.choices([self.status, self.newer, self.look, self.owner, self.health, self.away, self.time,
-                                self.restart, self.watch, self.channel, self.both_fail],
-                               [4, 3, 5, 1.5, 1.5, 1, 7, 1, 1, 0.5, 2])[0]
+                                self.restart, self.watch, self.channel, self.both_fail, self.dead_after_reboot,
+                                self.replaced, self.stop_the_try],
+                               [4, 3, 5, 1.5, 1.5, 1, 7, 1, 1, 0.5, 2, 0.7, 0.2, 0.3])[0]
 
     def step(self):
         event, self.next = self.next, self.choose()
@@ -242,6 +292,39 @@ class House:
         self.log.append(event.__name__)
         event()
         self.check_view()
+
+    def settle(self):
+        """The satellites work, nothing new comes, and the owner does nothing but undo a stop. Every alpha that is
+        there must then clear, or see held, each version that failed on it, unless a newer one took its place."""
+        for number in sorted(self.stopped):
+            self.w.ota.action("resume", number)
+        self.stopped.clear()
+        self.w.apt.broken, self.off = set(), set()
+        for sat in self.sats:
+            sat.health = "ok"
+        for day in range(40):
+            for step in range(8):
+                self.w.now += STEP
+                for sat in self.sats:
+                    self.runs_it(sat)
+                    offer = sat.status()
+                    self.check_offer(sat, offer)
+                    if offer["action"] != "none":
+                        self.act(sat, offer, luck=0.9)
+                if step in (0, 4):
+                    self.w.ota.look()
+            left = self.left()
+            if not left:
+                return
+            self.w.now += DAY_S
+        raise AssertionError(f"doubted for ever: {left}")
+
+    def left(self):
+        data = self.w.store.data
+        return [(sat.id, key) for sat in self.sats if sat.channel == "alpha"
+                for key in data["devices"][sat.id]["doubts"]
+                if self.w.apt.upstream[key.split(" ")[0]] == key.split(" ")[1]
+                and data["held"].get(key.split(" ")[0], {}).get("version") != key.split(" ")[1]]
 
 
 @pytest.mark.parametrize("part", range(10))
@@ -255,6 +338,8 @@ def test_random_orders_of_events_keep_the_promises(tmp_path, monkeypatch, part):
         try:
             for _ in range(EVENTS):
                 house.step()
+            if seed % 5 == 0:
+                house.settle()
         except Exception as err:
             raise AssertionError(f"seed {seed}, after {house.log}") from err
         reached += any(s.set for s in house.sats[2:])

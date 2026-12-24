@@ -828,7 +828,7 @@ def test_view_has_the_agreed_keys(world):
                                        "away"}
     assert view["targets"][0]["proof"] == {"done_s": 0, "total_s": 48 * HOUR}
     assert set(view["sets"][0]) == {"number", "closed_at", "state", "severe", "changes", "waiting", "blocked", "held",
-                                    "stopped_by"}
+                                    "stopped_by", "can_promote"}
     assert view["sets"][0]["changes"] == [{"name": "tool", "old": "1.0", "new": "2.0", "security": True, "cves": []}]
     assert set(view["audit"]["sat-alpha"]) == {"undeclared", "by_hand", "missing"}
     assert set(view["history"][0]) == {"at", "sat_id", "set", "part", "result", "stage", "error", "trigger"}

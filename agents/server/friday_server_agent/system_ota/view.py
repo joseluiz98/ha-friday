@@ -9,7 +9,7 @@ from friday_agent_core.system_ota import DAY_S, HELD_S, NO_SAFE_MOMENT_S, PROOF_
 from .. import satellite_names
 from . import proof as pr
 from . import suspects
-from .look import _OUR_PATH
+from .look import _OUR_PATH, SETS_SHOWN
 from .rules import AWAY_S
 
 SOURCE_ERROR_AFTER_S = 24 * 3600    # a source that fails this long is shown
@@ -49,9 +49,9 @@ class SystemOtaView:
 
     @staticmethod
     def _reason(d: dict) -> str | None:
-        """Why the satellite installs nothing now. A way back counts from the press to its end, not from the last
-        answer to the satellite."""
-        if d["go_back"]:
+        """Why the satellite installs nothing now. A way back counts from the press until the satellite left the set,
+        not from the last answer to it."""
+        if d["go_back"] and d["set"] == d["go_back"]["set"]:
             return d["go_back"]["why"]
         return None if d["reason"] in ("owner", "fault") else d["reason"]
 
@@ -127,7 +127,7 @@ class SystemOtaView:
                 if d["audit"]:
                     audit[sat_id] = d["audit"]
             sets = []
-            for n in reversed(numbers[-10:]):
+            for n in reversed(numbers[-SETS_SHOWN:]):
                 record, proof = self.store.record(n), proofs[n]
                 state = ("failed" if proof.failed else "stopped" if n in paused else "held"
                          if n in barred and (pr.proven(proof) or n in data["held_sets"]) else "stable"
@@ -136,7 +136,7 @@ class SystemOtaView:
                 sets.append({
                     "number": n, "closed_at": record["closed_at"], "state": state, "severe": record["severe"],
                     "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
-                    "stopped_by": paused.get(n),
+                    "stopped_by": paused.get(n), "can_promote": self._no_promote(n, proofs, paused) is None,
                     "held": [{"name": name, **{k: data["held"][name][k] for k in ("version", "since", "reason")}}
                              for name in sorted(self._names_of(n) & held)]})
             history = [{k: e.get(k) for k in ("at", "sat_id", "set", "part", "result", "stage", "error", "trigger")}

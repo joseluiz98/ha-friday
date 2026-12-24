@@ -90,7 +90,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             d["stale"] = d["snapshot_sha"] != s["packages_sha256"]
             offered = d["offered"]
             if s["installing"] and offered and offered["reboot"]:
-                d["reboot"] = {"set": offered["set"], "told": False}
+                d["reboot"] = {"set": offered["set"], "kind": offered["kind"], "told": False}
             elif not s["installing"]:
                 d["reboot"] = None
                 if s["health"] == HEALTHY:
@@ -104,16 +104,15 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             self.store.save()
         offer = self._offer(sat_id)
         with self.store.lock:
-            d = self._device(sat_id)
-            d["reason"] = offer["reason"] or None
-            if offer["reason"] != "installing":
-                d["offer_open"] = offer["action"] == "install"
             self.store.save()
         return offer
 
     # ---- the offer
 
     def _nothing(self, d: dict, reason: str, latest: str | None = None) -> dict:
+        d["reason"] = reason
+        if reason != "installing":
+            d["offer_open"] = False
         if reason in ("up_to_date", "auto_off"):
             d["waiting_since"] = None
         if reason in ("up_to_date", "blocked", "plan_failed"):   # the press is not for a set that closes much later
@@ -206,6 +205,9 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             d["offered"] = {"set": number, "kind": kind, "reboot": plan.reboot, "channel": d["channel"], "done": False,
                             "shas": [c.sha256 for c in plan.install], "names": {c.name: c.new for c in plan.install}}
             d["waiting_since"] = d["waiting_since"] or now
+            d.update(offer_open=True, reason="reminder" if wait else None)
+            if d["late_back"] == number:      # the report of that way back is lost: the next one is of this offer
+                d["late_back"] = None
         security = {(c["name"], c["new"]): c["security"] for c in record["changes"]}
         return {
             "action": "install", "set": number, "kind": kind,
@@ -253,7 +255,6 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             d = self._device(sat_id)
             if r["id"] in d["report_ids"]:
                 return {"ok": True, "duplicate": True}
-            d["report_ids"] = (d["report_ids"] + [r["id"]])[-REPORT_IDS_KEPT:]
             back = d["go_back"]
             late = d["late_back"] if result == "went_back" and not back else None
             number = r["set"] or (back["set"] if back else late or (d["offered"] or {}).get("set"))
@@ -262,8 +263,6 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             is_back = bool(back) and number == back["set"] and result != "installed"
             trigger = back["why"] if is_back else "manual" if d["install_requested"] else "auto"
             error = r["error"] or r["stage"]
-            self.store.event(sat_id=sat_id, set=number, result=result, stage=r["stage"], error=r["error"] or "",
-                             trigger=trigger)
             if is_back:
                 self._back_report(sat_id, d, result, error)
             elif late and number == late:      # the status said it before
@@ -271,6 +270,10 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             elif open_offer or number and number == d["set"] and result in ("went_back", "failed"):
                 # else: a set it was never offered, or a result that is known already; only recorded
                 self._install_report(sat_id, d, number, (offered or {}).get("kind", "set"), result, error)
+            # last: when something above raises, the satellite sends the report again and it is not a duplicate
+            d["report_ids"] = (d["report_ids"] + [r["id"]])[-REPORT_IDS_KEPT:]
+            self.store.event(sat_id=sat_id, set=number, result=result, stage=r["stage"], error=r["error"] or "",
+                             trigger=trigger)
             self.store.save()
         self._wake()
         return {"ok": True}
@@ -287,15 +290,15 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             d["late_back"] = None
             self._is_back(d)     # the next status says if the fault is gone
             return
-        d.update(broken=back["set"], can_back=False)
-        self._tell_failure(sat_id, back["set"], broken=True)
         if back["why"] == "fault":
             self._guilty(sat_id, d)
-        else:
-            d["go_back"] = None
+        d.update(broken=back["set"], can_back=False, go_back=None)
+        self._tell_failure(sat_id, back["set"], broken=True)
 
     def _install_report(self, sat_id: str, d: dict, number: str, kind: str, result: str, error: str) -> None:
         now, offered = self._clock(), self._offered(d, number)
+        if result in ("went_back", "failed"):
+            self._broke(sat_id, d, number, kind, error)
         d.update(reboot=None, stale=True, offer_open=False)
         if result == "refused":     # nothing changed there: no proof, search or failure; the request stays
             d.update(refused=d["refused"] + 1, refused_at=now, refused_why=error)
@@ -308,16 +311,11 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         if result == "installed":
             if kind == "set":
                 self._moved(d, number)
-                d["got"].update(offered["names"] if offered else {})
                 d.update(can_back=True, installed_count=d["installed_count"] + 1)
             return
         if result == "failed":
             d.update(broken=number, go_back=None)
         self._tell_failure(sat_id, number, error, broken=result == "failed")
-        if kind == "set" and (offered or d)["channel"] == "alpha":     # the channel can change meanwhile
-            self._failed(sat_id, number, error)
-        elif number not in d["held_sets"]:
-            d["held_sets"].append(number)
 
     # ---- owner actions
 
@@ -349,8 +347,8 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                 if set_number not in proofs:
                     return {"ok": False, "error": "unknown_set"}
                 if name == "promote":
-                    if proofs[set_number].failed or set_number in self._paused(proofs):
-                        return {"ok": False, "error": "failed" if proofs[set_number].failed else "stopped"}
+                    if error := self._no_promote(set_number, proofs, self._paused(proofs)):
+                        return {"ok": False, "error": error}
                     self._promoted(set_number)
                 else:
                     self._set_proof(set_number, stopped=name == "stop", last_ok_at=None)
