@@ -4,6 +4,9 @@
 
 It installs a closed set of Debian packages offline, proves that the satellite works and goes back when it does not.
 
+Trust: whoever may call this helper can install any package as root (`prepare` takes the plan and the files of the
+caller), so it may run code as root; the checks below are robustness against mistakes, not a security boundary.
+
   friday-system-apply prepare <plan.json> <download-folder>   copies the files of an offer into a folder of root
   friday-system-apply install <set>    detaches: checks, makes the way back, installs, proves health or goes back
   friday-system-apply go-back          detaches: goes back from the last installed set (no network)
@@ -11,8 +14,12 @@ It installs a closed set of Debian packages offline, proves that the satellite w
                                        rest of an installation that a reboot or a power cut stopped
 
 The outcome is in /var/lib/friday/system-ota.json (0644): {"set","previous","state","step","error","at","before"},
-state = installing | installed | went_back | failed. `failed` with step "check" or "back" means that nothing on the
-system changed. `last` is the set that go-back undoes: an attempt that leaves the system as it was keeps it. `at` is for people only: the clock of a Pi can be wrong. Exit codes: 0 ok, 2 refused/failed.
+state = installing | installed | went_back | refused | failed. `refused`: nothing on the system changed. `failed`:
+something changed and could not be put back, or the program does not work after it; nothing new starts until a person
+has looked. `set` is the set of the last attempt and `previous` the one installed before it; `last` is the set that
+go-back undoes, and a refused attempt keeps it. A `bootstrap` (it only brings the tool for the way back) is never
+`last`: the set of the same number comes right after it. `at` is for people only: the clock of a Pi can be wrong. Exit codes:
+0 ok, 2 refused/failed.
 Files: /var/lib/friday/system/<set>/{plan.json,new/*.deb,back/*.deb,back/back.json,conf/}.
 The FRIDAY_* variables exist for tests only: sudo's env_reset drops them in production.
 
@@ -42,6 +49,8 @@ AGENT_STABLE_S = int(os.environ.get("FRIDAY_OTA_AGENT_STABLE_S", "20"))
 AGENT_PORT = int(os.environ.get("FRIDAY_OTA_AGENT_PORT", "8701"))
 CAPTURE_RATE = (0.97, 1.03)  # the microphone at real time (spec §8)
 CAPTURE_AGE_S = 30
+LOCK_WAIT_S = 60  # a person's apt that started after our check
+LOCKED = ("Unable to acquire the dpkg", "Could not get lock")  # apt, in the C locale
 SPACE_MARGIN = 500 * 1024 * 1024
 KEEP_SETS = 2
 UNIT = "friday-system-apply"
@@ -115,9 +124,9 @@ def write_json(path, data, mode=0o644):
 def save(st, **fields):
     """Every step is written before it is done, so that a power cut leaves a state that says what to repair."""
     st.update(fields, at=time.time())
-    if st["state"] == "installed":
+    if st["state"] == "installed" and st.get("kind") != "bootstrap":
         st["last"] = {k: st.get(k) for k in ("set", "previous", "before", "reboot")}
-    elif st["state"] == "failed" and st.get("step") not in ("check", "back"):
+    elif st["state"] == "failed":
         st.pop("last", None)  # the system is in a state that nothing here knows how to undo
     elif st["state"] == "went_back" and (st.get("last") or {}).get("set") == st.get("set"):
         st.pop("last", None)
@@ -195,7 +204,7 @@ def update_lock(wait=False):
         try:
             fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except OSError:
-            raise Refused("check", "another update is running") from None
+            raise Refused("lock", "another update is running") from None
         yield
 
 
@@ -248,6 +257,7 @@ def prepare(plan_path, folder):
     arch = out(["dpkg", "--print-architecture"]).stdout.strip()
     with update_lock():
         st, number = read_json(STATE), plan["set"]
+        check_not_failed(st)
         if st.get("state") == "installing" or (st.get("last") or {}).get("set") == number:
             raise Refused("args", "that set is installed, or an installation is pending")
         new = f"{SETS}/.{number}.new"
@@ -332,8 +342,16 @@ def forward(number, plan):
     return files, [n for n in plan["remove"] if status(n)[1] not in "nc"]
 
 
+def check_not_failed(st):
+    if st.get("state") == "failed":  # its back/ files are the last repair: nothing may push them out
+        raise Refused("check", "the last installation failed: a person must look first")
+
+
 def check_install(number, plan):
     check_machine()
+    why = unwell()  # a satellite that is sick now would be blamed on the set, and the way back would not heal it
+    if why:
+        raise Refused("check", why)
     changed = [i["name"] for i in plan["install"] if installed(i["name"]) not in (None, i["version"])]
     leaving = [n for n in plan["remove"] if installed(n) is not None]
     if plan["kind"] == "bootstrap":
@@ -420,13 +438,19 @@ def save_conffiles(number, names):
     for n, (path, owner) in enumerate(sorted(kept.items())):
         if owner in names and os.path.isfile(R + path):
             copy_as_is(R + path, f"{folder}/{n}")
-            index[path] = str(n)
+            index[path] = [str(n), owner]
     write_json(f"{folder}/index.json", index)
+
+
+def owns(name, path):
+    return any(w[0] == path and w[-1] != "obsolete" for w in map(str.split, query(name, "Conffiles").splitlines()) if w)
 
 
 def restore_conffiles(number):
     folder = f"{SETS}/{number}/conf"
-    for path, n in read_json(f"{folder}/index.json").items():
+    for path, (n, owner) in read_json(f"{folder}/index.json").items():
+        if not owns(owner, path):  # the installed version dropped the file: it must stay dropped
+            continue
         os.makedirs(os.path.dirname(R + path), exist_ok=True)
         copy_as_is(f"{folder}/{n}", f"{R}{path}.friday-new")
         os.replace(f"{R}{path}.friday-new", R + path)
@@ -455,8 +479,8 @@ def put_back(number, before):
             say(f"apt did not go back ({why}): dpkg")
             if files:
                 run(["dpkg", "-i", "--force-downgrade", "--force-confdef", "--force-confold", *files])
-            if removes:
-                run(["dpkg", "--remove", *removes])
+            if removes:  # a cut inside the unpack of a new package leaves it "reinstall required": only force removes
+                run(["dpkg", "--remove", "--force-remove-reinstreq", *removes])
             configure()
     return matches(before)
 
@@ -506,23 +530,30 @@ def capture_ok():
         return False
 
 
-def healthy(want, limit):
+def unwell(network=True):
+    """Why the satellite does not work at this moment, "" when it does. network=False: a network fault alone is not
+    counted."""
+    if run(["systemctl", "is-active", "-q", "friday-satellite-agent"]).returncode != 0:
+        return "agent not active"
+    if not _agent_port_ok():
+        return "agent port closed"
+    ok, why = _program_ok()
+    if not ok and (network or why != "no network"):
+        return why
+    return "" if capture_ok() else "microphone not at real time"
+
+
+def healthy(want, limit, network=True):
     """The health of the OTA, plus the microphone at real time, plus the versions that should be installed."""
     if not matches(want):
         return False, "versions differ"
     end = time.monotonic() + (HEALTH_TIMEOUT_S or limit)
     agent_since, why = None, "timeout"
     while time.monotonic() < end:
-        active = run(["systemctl", "is-active", "-q", "friday-satellite-agent"]).returncode == 0
-        agent_since = (agent_since or time.monotonic()) if active and _agent_port_ok() else None
-        ok, why = _program_ok()
-        if not active:
-            why = "agent not active"
-        elif agent_since is None:
-            why = "agent port closed"
-        elif ok and not capture_ok():
-            why = "microphone not at real time"
-        elif ok and time.monotonic() - agent_since >= AGENT_STABLE_S:
+        why = unwell(network)
+        up = why not in ("agent not active", "agent port closed")
+        agent_since = (agent_since or time.monotonic()) if up else None
+        if not why and time.monotonic() - agent_since >= AGENT_STABLE_S:
             return True, ""
         time.sleep(2)
     return False, why
@@ -538,18 +569,24 @@ def reboot():
 
 
 # ------------------------------------------------------------------------------------------------- the two ways
+def give_up(st, step, **fields):
+    """Nothing more to try. The owner's files and our programs come back whatever state the packages are in."""
+    with contextlib.suppress(Exception):
+        restore_conffiles(st["set"])
+    with contextlib.suppress(Exception):
+        restart()
+    save(st, state="failed", step=step, **fields)
+    return 2
+
+
 def way_back(st, why):
     """Puts the old versions back, restarts and proves it. At most one more reboot and two tries: never a loop."""
     number, before = st["set"], st["before"]
     tries = st.get("back_tries", 0) + 1
     changed = not matches(before)
     save(st, state="installing", step="return", error=why, back_tries=tries)
-    if tries > 2:
-        save(st, state="failed", step="return")
-        return 2
-    if not put_back(number, before):
-        save(st, state="failed", step="return")
-        return 2
+    if tries > 2 or not put_back(number, before):
+        return give_up(st, "return")
     restore_conffiles(number)
     os.sync()
     if st.get("reboot") and changed and not st.get("back_rebooted"):
@@ -563,7 +600,8 @@ def way_back(st, why):
 
 def prove_back(st, limit):
     save(st, step="return_health", return_checks=st.get("return_checks", 0) + 1)
-    ok, why = healthy(st["before"], limit)
+    # a network that is down says nothing about the old packages: the reason of the way back stays in `error`
+    ok, why = healthy(st["before"], limit, network=False)
     if ok:
         save(st, state="went_back", step="")
         return 0 if st.get("error") == "go-back" else 2
@@ -577,7 +615,10 @@ def prove(st, plan, limit):
     if not ok:
         return way_back(st, why)
     save(st, state="installed", step="", error="")
-    prune()
+    try:
+        prune()
+    except Exception as e:  # noqa: BLE001 - tidying up never undoes a success
+        say(f"old sets not removed: {type(e).__name__}")
     return 0
 
 
@@ -590,8 +631,7 @@ def guarded(st, work):
         try:
             return way_back(st, type(e).__name__)
         except Exception as e2:  # noqa: BLE001
-            save(st, state="failed", step="return", error=type(e2).__name__)
-            return 2
+            return give_up(st, "return", error=type(e2).__name__)
 
 
 def install(number, detached):
@@ -602,7 +642,9 @@ def install(number, detached):
         return 0
     if not detached:
         with update_lock():  # seen by the caller; released before the unit that does the work starts
-            if read_json(STATE).get("state") == "installing":
+            st = read_json(STATE)
+            check_not_failed(st)
+            if st.get("state") == "installing":
                 raise Refused("check", "an installation is pending")
             check_install(number, load_plan(number))
         return detach(["install", number])
@@ -610,12 +652,13 @@ def install(number, detached):
     try:
         with update_lock():
             old = read_json(STATE)
+            check_not_failed(old)
             st.update(last=old.get("last"), previous=(old.get("last") or {}).get("set") or old.get("previous"))
             if old.get("state") == "installing":
                 raise Refused("check", "an installation is pending")
             try:
                 plan = load_plan(number)
-                save(st, step="check", reboot=plan.get("reboot", False))
+                save(st, step="check", reboot=plan.get("reboot", False), kind=plan.get("kind"))
                 check_install(number, plan)
                 save(st, step="back", before=versions_before(plan))
                 make_way_back(number, st["before"], plan)
@@ -628,10 +671,12 @@ def install(number, detached):
             return guarded(st, lambda: apply(st, plan))
     except Refused as e:
         old = read_json(STATE)
-        if old.get("state") != "installing" or st["step"]:  # never over another one's pending state
+        # never over a real failure, nor over another one's pending state. A held lock is written too: the caller
+        # was told ok and waits for a result
+        if old.get("state") != "failed" and (old.get("state") != "installing" or st["step"]):
             st.setdefault("last", old.get("last"))
             st.setdefault("previous", (old.get("last") or {}).get("set") or old.get("previous"))
-            save(st, state="failed", step=e.step, error=e.error)
+            save(st, state="refused", step=e.step, error=e.error)
         say(f"refused at {e.step}: {e.error}")
         return 2
 
@@ -639,7 +684,16 @@ def install(number, detached):
 def apply(st, plan):
     save(st, step="apt")
     files, removes = forward(st["set"], plan)
-    if run(APT + apt_args(files, removes)).returncode != 0:
+    # stderr to a file, not a pipe: a daemon that a postinst leaves behind would hold the pipe for ever
+    with open(f"{SETS}/{st['set']}/apt.err", "w+", encoding="utf-8", errors="replace") as err:
+        rc = run(APT + ["-o", f"DPkg::Lock::Timeout={LOCK_WAIT_S}"] + apt_args(files, removes), stderr=err).returncode
+        err.seek(0)
+        said = err.read()
+    print(said, end="", file=sys.stderr, flush=True)
+    if rc != 0:
+        if any(m in said for m in LOCKED) and all(installed(n) == v for n, v in st["before"].items()):
+            save(st, state="refused", step="apt", error="dpkg is in use")  # somebody else's apt: not ours to repair
+            return 2
         configure()
         return way_back(st, "apt failed")
     restore_conffiles(st["set"])
@@ -663,11 +717,20 @@ def go_back(detached):
         check_machine()
         return {**last, "state": "installing", "step": "", "error": "", "last": last}
 
-    with update_lock():
-        st = target()
-        if detached:
-            save_conffiles(st["set"], [n for n, v in st["before"].items() if v is not None])
-            return guarded(st, lambda: way_back(st, "go-back"))
+    try:
+        with update_lock():
+            st = target()
+            if detached:
+                save_conffiles(st["set"], [n for n, v in st["before"].items() if v is not None])
+                return guarded(st, lambda: way_back(st, "go-back"))
+    except Refused as e:
+        old = read_json(STATE)
+        last = old.get("last") or {}
+        # the caller was told ok and waits for a result; `previous` keeps naming the set that stays installed
+        if detached and e.step == "lock" and last and old.get("state") not in ("installing", "failed"):
+            save({"set": last["set"], "previous": last["set"], "last": last, "before": {}},
+                 state="refused", step=e.step, error=e.error)
+        raise
     return detach(["go-back"])
 
 
@@ -677,24 +740,25 @@ def recover(detached):
     if not detached:
         if run(["systemctl", "is-active", "-q", UNIT]).returncode == 0:
             return 0
-        with contextlib.suppress(Refused), update_lock():
-            if audit():
-                say("repairing dpkg")
-                configure()
-        # the health check can take 10 min: the start of the satellite does not wait for it
-        return detach(["recover"]) if st.get("state") == "installing" else 0
+        # The start of the satellite waits for this unit, so nothing here may wait: a postinst that `dpkg
+        # --configure` runs and that starts a later unit would wait for a job that waits for this one. The repair and
+        # the health check (up to 10 min) go to the detached unit.
+        return detach(["recover"]) if st.get("state") == "installing" or audit() else 0
     with update_lock(wait=True):
         st = read_json(STATE)
+        # after a cut in apt, dpkg may have only its journal pending, which --audit does not show
+        if audit() or st.get("step") in ("apt", "return"):
+            say("repairing dpkg")
+            configure()
         if st.get("state") != "installing":
             return 0
         step = st.get("step")
         if step in ("check", "back"):
-            save(st, state="went_back", error="interrupted before any change")
+            save(st, state="refused", error="interrupted before any change")
             return 0
 
         def work():
             if step in ("apt", "return"):
-                configure()
                 return way_back(st, st.get("error") or "interrupted")
             if str(step).startswith("return_"):
                 if st.get("return_checks", 0) >= 2:

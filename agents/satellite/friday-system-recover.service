@@ -4,6 +4,8 @@ Before=friday-satelite.service
 
 [Service]
 Type=oneshot
+# only starts the detached unit: a backstop so that nothing here can hold the start of the satellite
+TimeoutStartSec=2min
 ExecStart=/usr/local/sbin/friday-system-apply recover
 
 [Install]

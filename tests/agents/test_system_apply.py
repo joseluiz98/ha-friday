@@ -7,6 +7,8 @@ import ast
 import fcntl
 import hashlib
 import http.server
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
@@ -28,7 +30,7 @@ STEPS = ["check", "back", "apt", "reboot", "restart", "health", "return", "retur
          "return_health"]
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, signal, sys
+import json, os, signal, sys, time
 T = os.environ["FAKE_DIR"]
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 
@@ -46,6 +48,20 @@ def flag(n):
 def deb(path):
     with open(path) as f:
         return json.load(f)
+
+def reinstreq(p):
+    return p.get("status", "ii ")[2:3] == "R"
+
+def cut_unpack(db, flagname, package, version):
+    """The power goes while dpkg unpacks this package: half-installed, reinstall required."""
+    with open(T + "/" + flagname) as f:
+        if f.read() != package:
+            return
+    os.unlink(T + "/" + flagname)
+    db[package] = {"version": db.get(package, {}).get("version", version), "status": "iHR"}
+    save(db)
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(100)
 
 with open(T + "/calls.log", "a") as f:
     f.write(json.dumps({"cmd": name, "args": args,
@@ -90,11 +106,27 @@ elif name == "apt-get":
         if flag("apt_extra_removal"):
             print("Remv libfriend [1.0]")
         sys.exit(0)
+    broken = {k for k, p in db.items() if reinstreq(p)}
+    if broken - {deb(f)["Package"] for f in files}:
+        print("E: The package needs to be reinstalled, but I can't find an archive for it.", file=sys.stderr)
+        sys.exit(100)
+    if flag("apt_locked"):
+        print("E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend)", file=sys.stderr)
+        sys.exit(100)
     if flag("apt_back_fails") and back:
         sys.exit(100)
+    cut = "cut_back" if back else "cut_forward"
     for i, f in enumerate(files):
         d = deb(f)
+        if d["Package"] in broken and db[d["Package"]]["version"] == d["Version"]:
+            continue  # "already the newest version": apt does not reinstall it
+        if flag(cut):
+            cut_unpack(db, cut, d["Package"], d["Version"])
         conf = db.get(d["Package"], {}).get("conffiles", {})
+        if flag("upgrade_drops_conffiles"):
+            for path in conf:
+                os.remove(os.environ["FRIDAY_OTA_ROOT"] + path)
+            conf = {}
         db[d["Package"]] = {"version": d["Version"], "status": "ii ", "conffiles": conf}
         for path in conf:
             if flag("upgrade_replaces_conffiles"):
@@ -110,6 +142,7 @@ elif name == "apt-get":
     for r in removes:
         db.pop(r, None)
     save(db)
+    open(T + "/changed", "w").close()
 elif name == "dpkg":
     db = load()
     if args == ["--print-architecture"]:
@@ -120,7 +153,8 @@ elif name == "dpkg":
                 print(f"{k} is half configured")
     elif args[:2] == ["--configure", "-a"]:
         for p in db.values():
-            p["status"] = "ii "
+            if not reinstreq(p):  # the real one says success and leaves them as they are
+                p["status"] = "ii "
         save(db)
     elif "-i" in args:
         if flag("dpkg_i_fails"):
@@ -130,9 +164,15 @@ elif name == "dpkg":
             db[d["Package"]] = {"version": d["Version"], "status": "ii "}
         save(db)
     elif "--remove" in args:
-        for a in args[args.index("--remove") + 1:]:
-            db.pop(a, None)
+        failed = False
+        for a in [a for a in args[args.index("--remove") + 1:] if not a.startswith("--")]:
+            if a in db and reinstreq(db[a]) and "--force-remove-reinstreq" not in args:
+                print("package is in a very bad inconsistent state", file=sys.stderr)
+                failed = True
+            else:
+                db.pop(a, None)
         save(db)
+        sys.exit(1 if failed else 0)
 elif name == "systemctl":
     if "is-active" in args and "friday-system-apply" in args:
         sys.exit(3)
@@ -150,6 +190,8 @@ elif name == "systemd-run":
         elif a == "--unit":
             args.pop(0)
     import subprocess
+    if flag("no_spawn"):
+        sys.exit(0)
     subprocess.Popen(args, env=env, stdout=open(T + "/detached.log", "a"), stderr=subprocess.STDOUT,
                      start_new_session=True)
 '''
@@ -161,9 +203,12 @@ class Health(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         db = json.loads((Health.tmp / "db.json").read_text())
         body = {"estado": "parada", "palavras_carregadas": ["friday"], "captura_taxa": 1.0, "captura_idade_s": 3.0}
-        bad = Health.tmp / "bad_version"
+        bad, sick = Health.tmp / "bad_version", Health.tmp / "sick.json"
         if bad.exists() and db.get("alpha-lib", {}).get("version") == bad.read_text():
-            body["palavras_carregadas"] = []
+            body.update(json.loads(sick.read_text()) if sick.exists() else {"palavras_carregadas": []})
+        after = Health.tmp / "after_change.json"  # broken by the change and the way back does not heal it
+        if after.exists() and (Health.tmp / "changed").exists():
+            body.update(json.loads(after.read_text()))
         if (Health.tmp / "status.json").exists():
             body.update(json.loads((Health.tmp / "status.json").read_text()))
         data = json.dumps(body).encode()
@@ -297,7 +342,7 @@ def test_apt_command_is_offline_and_exact(env):
     args = next(c["args"] for c in changes(env) if c["cmd"] == "apt-get")
     head = ["-y", "--allow-downgrades", "-o", "Dir::Etc::sourcelist=/dev/null",
             "-o", "Dir::Etc::sourceparts=/dev/null", "-o", "Dpkg::Options::=--force-confdef",
-            "-o", "Dpkg::Options::=--force-confold", "install"]
+            "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=60", "install"]
     assert args[:len(head)] == head
     rest = args[len(head):]
     assert [a for a in rest if not a.endswith(".deb")] == ["old-thing-"]
@@ -323,9 +368,10 @@ def test_health_failure_goes_back(env):
 @pytest.mark.parametrize("status", [{"captura_taxa": 0.9}, {"captura_taxa": 1.04}, {"captura_taxa": None},
                                     {"captura_idade_s": 31}, {"captura_idade_s": None}])
 def test_microphone_not_at_real_time_is_unhealthy(env, status):
-    (env["tmp"] / "status.json").write_text(json.dumps(status))
+    (env["tmp"] / "bad_version").write_text("1.1-1")
+    (env["tmp"] / "sick.json").write_text(json.dumps(status))
     install(env)
-    assert state(env)["state"] == "failed"  # the way back does not heal it either
+    assert (state(env)["state"], state(env)["error"]) == ("went_back", "microphone not at real time")
     assert db(env) == BEFORE
 
 
@@ -340,9 +386,16 @@ def test_the_way_back_fails(env):
     (env["tmp"] / "bad_version").write_text("1.1-1")
     (env["tmp"] / "apt_back_fails").touch()
     (env["tmp"] / "dpkg_i_fails").touch()
+    conf = owned_conffile(env)
+    (env["tmp"] / "upgrade_replaces_conffiles").touch()
     r = install(env)
     assert r.returncode == 2
     assert (state(env)["state"], state(env)["step"]) == ("failed", "return")
+    # the owner's file is back and our programs run again, whatever the packages are
+    assert conf.read_text() == "ours"
+    cmds = calls(env)
+    last_dpkg = max(i for i, c in enumerate(cmds) if c["cmd"] == "dpkg" and "-i" in c["args"])
+    assert any(c["args"][:1] == ["restart"] for c in cmds[last_dpkg:])
 
 
 def test_dpkg_is_the_last_resort_when_apt_refuses_the_way_back(env):
@@ -411,6 +464,9 @@ def test_power_cut_at_each_step(env, step):
     for _ in range(3):  # each start runs recover, until the state is final
         helper(env, "recover", detached=True)
     s = state(env)
+    if step in ("check", "back"):
+        assert s["state"] == "refused" and db(env) == BEFORE, s
+        return
     assert s["state"] in ("installed", "went_back"), s
     assert db(env) == (AFTER if s["state"] == "installed" else BEFORE)
 
@@ -441,7 +497,152 @@ def test_half_configured_dpkg_is_repaired_at_start_only(env):
     assert r.returncode == 2 and "dpkg" in r.stdout
     assert not changes(env)
     assert helper(env, "recover").returncode == 0
+    for _ in range(100):
+        if changes(env):
+            break
+        time.sleep(0.05)
     assert [c["args"][:2] for c in changes(env)] == [["--configure", "-a"]]
+
+
+# ------------------------------------------------------------------------------------------- cut inside an unpack
+@pytest.mark.parametrize("package", ["new-tool", "alpha-lib"])
+def test_cut_while_dpkg_unpacks_on_the_way_there(env, package):
+    (env["tmp"] / "cut_forward").write_text(package)
+    r = install(env)
+    assert r.returncode == -9 and state(env)["step"] == "apt", r.stdout
+    assert helper(env, "recover", detached=True).returncode == 2
+    assert (state(env)["state"], db(env)) == ("went_back", BEFORE), state(env)
+    if package == "new-tool":
+        assert any("--force-remove-reinstreq" in c["args"] for c in calls(env, "dpkg"))
+
+
+@pytest.mark.parametrize("package", ["old-thing", "alpha-lib"])  # unpacked anew, and downgraded
+def test_cut_while_dpkg_unpacks_on_the_way_back(env, package):
+    (env["tmp"] / "bad_version").write_text("1.1-1")
+    (env["tmp"] / "cut_back").write_text(package)
+    r = install(env)
+    assert r.returncode == -9 and state(env)["step"] == "return", r.stdout
+    helper(env, "recover", detached=True)
+    assert (state(env)["state"], db(env)) == ("went_back", BEFORE), state(env)
+
+
+# ------------------------------------------------------------------------------------------- health before and after
+@pytest.mark.parametrize("status,why", [({"palavras_carregadas": []}, "wake word"), ({"net_exhausted": True}, "network"),
+                                        ({"captura_taxa": 0.9}, "microphone")])
+def test_an_unwell_satellite_is_not_touched(env, status, why):
+    prepare(env)
+    (env["tmp"] / "status.json").write_text(json.dumps(status))
+    refused(env, why)
+
+
+def test_no_agent_is_refused(env):
+    prepare(env)
+    env["env"]["FRIDAY_OTA_AGENT_PORT"] = "1"
+    refused(env, "agent port closed")
+
+
+def test_a_network_fault_alone_after_the_way_back_is_not_failed(env):
+    (env["tmp"] / "after_change.json").write_text(json.dumps({"net_exhausted": True}))
+    install(env)
+    assert (state(env)["state"], state(env)["error"], db(env)) == ("went_back", "no network", BEFORE)
+
+
+@pytest.mark.parametrize("status", [{"palavras_carregadas": []}, {"net_exhausted": True, "captura_taxa": 0.5}])
+def test_a_program_that_does_not_work_after_the_way_back_is_failed(env, status):
+    (env["tmp"] / "after_change.json").write_text(json.dumps(status))
+    install(env)
+    assert (state(env)["state"], state(env)["step"], db(env)) == ("failed", "health", BEFORE)
+
+
+# ------------------------------------------------------------------------------------------- recover never blocks
+def test_recover_at_start_leaves_dpkg_to_the_detached_unit(env):
+    """A postinst that starts a later unit would wait for a job that waits for this unit."""
+    (env["tmp"] / "apt_killed").touch()
+    install(env)
+    (env["tmp"] / "no_spawn").touch()
+    n = len(changes(env))
+    assert helper(env, "recover").returncode == 0
+    assert len(changes(env)) == n and calls(env, "systemd-run")[-1]["args"][-1] == "recover"
+    unit = (ROOT / "agents/satellite/friday-system-recover.service").read_text()
+    assert "\nTimeoutStartSec=2min\n" in unit
+
+
+# ------------------------------------------------------------------------------------------- a real failure stays
+def test_after_a_failed_way_back_nothing_new_starts(env):
+    (env["tmp"] / "after_change.json").write_text(json.dumps({"palavras_carregadas": []}))
+    install(env)
+    assert state(env)["state"] == "failed"
+    before = (env["root"] / "var/lib/friday/system-ota.json").read_text()
+    r = helper(env, "prepare", str(make_plan(env, number="2027.01.07")), str(env["dl"]))
+    assert r.returncode == 2 and "failed" in r.stdout
+    for number in (SET, "2027.01.07"):
+        for detached in (False, True):
+            r = helper(env, "install", number, detached=detached)
+            assert r.returncode == 2 and "failed" in r.stdout, r.stdout
+    assert (env["root"] / "var/lib/friday/system-ota.json").read_text() == before
+    lock = hold_update_lock(env)  # even a refusal for the lock leaves it
+    try:
+        assert helper(env, "install", SET, detached=True).returncode == 2
+    finally:
+        lock.close()
+    assert (env["root"] / "var/lib/friday/system-ota.json").read_text() == before
+
+
+def test_a_later_attempt_after_a_refusal_works(env):
+    prepare(env)
+    (env["tmp"] / "low_voltage").touch()
+    helper(env, "install", SET, detached=True)
+    assert state(env)["state"] == "refused"
+    (env["tmp"] / "low_voltage").unlink()
+    prepare(env)
+    assert helper(env, "install", SET, detached=True).returncode == 0 and state(env)["state"] == "installed"
+
+
+def test_apt_that_never_gets_the_lock_is_a_refusal(env):
+    (env["tmp"] / "apt_locked").touch()
+    r = install(env)
+    s = state(env)
+    assert r.returncode == 2 and (s["state"], s["step"], s["error"]) == ("refused", "apt", "dpkg is in use"), s
+    assert db(env) == BEFORE and [c["cmd"] for c in changes(env)] == ["apt-get"]
+    assert not any(c["args"][:1] == ["restart"] for c in calls(env, "systemctl"))
+
+
+# ------------------------------------------------------------------------------------------- small ones
+def test_a_conffile_that_the_new_version_dropped_is_not_brought_back(env):
+    conf = owned_conffile(env)
+    (env["tmp"] / "upgrade_drops_conffiles").touch()
+    install(env)
+    assert state(env)["state"] == "installed" and not conf.exists()
+
+
+def test_a_prune_error_never_undoes_a_success(env, monkeypatch):
+    for k, v in env["env"].items():
+        monkeypatch.setenv(k, v)
+    loader = importlib.machinery.SourceFileLoader("system_apply_under_test", str(HELPER))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+
+    def broken(*a):
+        raise OSError("disk")
+    monkeypatch.setattr(module, "prune", broken)
+    monkeypatch.setattr(module, "healthy", lambda *a, **k: (True, ""))
+    st = {"set": SET, "state": "installing", "step": "", "error": "", "before": {}}
+    plan = {"install": [], "remove": []}
+    assert module.guarded(st, lambda: module.prove(st, plan, 1)) == 0
+    assert state(env)["state"] == "installed"
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_the_ota_waits_while_a_system_installation_is_pending(env, detached):
+    rel = env["root"] / "opt/friday/releases/v0.9.0"
+    rel.mkdir(parents=True)
+    (rel / ".complete").touch()
+    (env["root"] / "var/lib/friday").mkdir(parents=True, exist_ok=True)
+    (env["root"] / "var/lib/friday/system-ota.json").write_text(json.dumps({"state": "installing", "set": SET}))
+    r = helper(env, "activate", "v0.9.0", script=OTA_HELPER,
+               extra={"FRIDAY_OTA_DETACHED": "1"} if detached else {})
+    assert r.returncode == 2 and "refused at lock" in r.stdout, r.stdout
+    assert not calls(env, "systemd-run") and not (env["root"] / "var/lib/friday/ota.json").exists()
 
 
 # ------------------------------------------------------------------------------------------- refusals
@@ -468,7 +669,7 @@ def refused(env, text):
     assert r.returncode == 2 and text in r.stdout, r.stdout
     assert not changes(env) and not calls(env, "systemd-run")
     r = helper(env, "install", SET, detached=True)  # the same rule inside the detached part
-    assert r.returncode == 2 and state(env)["state"] == "failed" and state(env)["step"] == "check"
+    assert r.returncode == 2 and state(env)["state"] == "refused" and state(env)["step"] == "check"
     assert not changes(env)
 
 
@@ -494,7 +695,7 @@ def test_repack_failure_changes_nothing(env):
     (env["tmp"] / "repack_fails_old-thing").touch()
     r = install(env)
     assert r.returncode == 2
-    assert (state(env)["state"], state(env)["step"]) == ("failed", "back")
+    assert (state(env)["state"], state(env)["step"]) == ("refused", "back")
     assert "old-thing" in state(env)["error"] and not changes(env) and db(env) == BEFORE
 
 
@@ -508,7 +709,7 @@ def test_no_repack_tool_refuses_a_set(env):
 
 def test_bootstrap_goes_back_by_removing(env):
     (env["tmp"] / "fakebin" / "dpkg-repack").unlink()
-    (env["tmp"] / "status.json").write_text(json.dumps({"palavras_carregadas": []}))
+    (env["tmp"] / "after_change.json").write_text(json.dumps({"palavras_carregadas": []}))
     install(env, install=(("new-tool", "2.0"),), remove=(), kind="bootstrap")
     assert db(env) == BEFORE and state(env)["state"] == "failed"  # unhealthy either way, but the tool is gone
     assert any("new-tool-" in c["args"] for c in calls(env, "apt-get"))
@@ -517,6 +718,28 @@ def test_bootstrap_goes_back_by_removing(env):
 def test_bootstrap_never_changes_an_installed_package(env):
     prepare(env, install=(("alpha-lib", "1.1-1"),), remove=(), kind="bootstrap")
     refused(env, "bootstrap")
+
+
+# ------------------------------------------------------------------------------------------- bootstrap, then its set
+@pytest.mark.parametrize("earlier", [False, True])
+def test_a_bootstrap_is_not_an_installed_set(env, earlier):
+    """It only brings dpkg-repack; the set of the same number comes right after it."""
+    old = "2027.01.05"
+    if earlier:
+        prepare(env, install=(("alpha-lib", "1.0-2"),), remove=(), number=old)
+        assert helper(env, "install", old, detached=True).returncode == 0
+    start = db(env)
+    previous = old if earlier else None
+    last = state(env)["last"] if earlier else None
+    assert install(env, install=(("dpkg-repack", "1.54"),), remove=(), kind="bootstrap").returncode == 0
+    s = state(env)
+    assert (s["state"], s["set"], s["previous"], s.get("last")) == ("installed", SET, previous, last), s
+    assert install(env).returncode == 0, state(env)  # the normal set of the same number
+    s = state(env)
+    assert (s["state"], s["previous"], s["last"]["set"]) == ("installed", previous, SET), s
+    assert db(env) == {**AFTER, "dpkg-repack": "1.54"}
+    assert helper(env, "go-back", detached=True).returncode == 0, state(env)
+    assert db(env) == {**start, "dpkg-repack": "1.54"}
 
 
 # ------------------------------------------------------------------------------------------- go-back
@@ -547,7 +770,9 @@ def test_a_later_attempt_that_changes_nothing_keeps_the_way_back(env, how):
     prepare(env, install=(("alpha-lib", "1.2-1"),), remove=(), number="2027.01.07")
     (env["tmp"] / how).write_text("1.2-1")
     helper(env, "install", "2027.01.07", detached=True)
-    assert state(env)["state"] in ("failed", "went_back") and db(env) == AFTER
+    s = state(env)
+    assert s["state"] == ("went_back" if how == "bad_version" else "refused") and db(env) == AFTER
+    assert s["last"]["set"] == SET and s["previous"] == SET  # what the agent reports as installed
     (env["tmp"] / how).unlink()
     assert helper(env, "go-back", detached=True).returncode == 0, state(env)
     assert (state(env)["set"], state(env)["state"], db(env)) == (SET, "went_back", BEFORE)
@@ -571,15 +796,21 @@ def test_the_two_newest_sets_stay(env):
     assert state(env)["previous"] == "2027.01.06.1"
 
 
-def test_conffiles_changed_by_the_owner_stay(env):
-    """dpkg-repack packs the changed file as it is, so after a way back dpkg takes it for the package's own file and
-    the next upgrade would replace it."""
+def owned_conffile(env):
+    """A configuration file of alpha-lib that the owner changed."""
     conf = env["root"] / "etc/alpha.conf"
     conf.parent.mkdir(parents=True)
     conf.write_text("ours")
     d = dict(env["db"])
     d["alpha-lib"] = dict(d["alpha-lib"], conffiles={"/etc/alpha.conf": hashlib.md5(b"theirs").hexdigest()})
     (env["tmp"] / "db.json").write_text(json.dumps(d))
+    return conf
+
+
+def test_conffiles_changed_by_the_owner_stay(env):
+    """dpkg-repack packs the changed file as it is, so after a way back dpkg takes it for the package's own file and
+    the next upgrade would replace it."""
+    conf = owned_conffile(env)
     (env["tmp"] / "upgrade_replaces_conffiles").touch()
     install(env)
     assert state(env)["state"] == "installed" and conf.read_text() == "ours"
@@ -680,9 +911,35 @@ def test_ota_and_system_ota_never_run_together(env):
     assert (env["root"] / "var/lib/friday/ota.json").exists()
 
 
+@pytest.mark.parametrize("args,detached", [(("prepare",), False), (("install", SET), False),
+                                           (("install", SET), True), (("go-back",), False), (("go-back",), True)])
+def test_a_held_lock_is_refused_at_lock(env, args, detached):
+    install(env)
+    prepare(env, install=(("alpha-lib", "1.2-1"),), remove=(), number="2027.01.07")
+    if args == ("prepare",):
+        args = ("prepare", str(make_plan(env, number="2027.01.08")), str(env["dl"]))
+    elif args[0] == "install":
+        args = ("install", "2027.01.07")
+    state_file = env["root"] / "var/lib/friday/system-ota.json"
+    before, n = state_file.read_text(), len(changes(env))
+    lock = hold_update_lock(env)
+    try:
+        r = helper(env, *args, detached=detached)
+    finally:
+        lock.close()
+    assert r.returncode == 2 and "refused at lock: another update is running" in r.stdout, r.stdout
+    assert len(changes(env)) == n
+    if not detached:  # the caller reads the exit code
+        assert state_file.read_text() == before
+        return
+    s = state(env)  # the caller was told ok before: it waits for a result
+    assert (s["state"], s["step"], s["set"]) == ("refused", "lock", "2027.01.07" if args[0] == "install" else SET), s
+    assert s["last"]["set"] == SET and s["previous"] == SET
+
+
 def test_the_worker_holds_the_lock_not_the_starter(env):
     prepare(env)
-    (env["tmp"] / "status.json").write_text(json.dumps({"palavras_carregadas": []}))
+    (env["tmp"] / "bad_version").write_text("1.1-1")
     env["env"]["FRIDAY_OTA_HEALTH_TIMEOUT"] = "4"
     assert helper(env, "install", SET).returncode == 0  # the starter is gone
     for _ in range(100):
@@ -752,7 +1009,7 @@ def test_old_helper_with_the_new_release_installs_the_new_files(env):
     (root / "var/lib/friday/system-ota.json").write_text(json.dumps(
         {"set": SET, "previous": None, "state": "installing", "step": "check", "before": {}}))
     r = helper(env, "recover", detached=True, script=root / "usr/local/sbin/friday-system-apply")
-    assert r.returncode == 0 and state(env)["state"] == "went_back", r.stdout + r.stderr
+    assert r.returncode == 0 and state(env)["state"] == "refused", r.stdout + r.stderr
 
 
 def test_migration_runs_twice(env):
