@@ -265,8 +265,18 @@ def _rel(dest):
     return os.path.relpath(dest, R or "/")
 
 
+def _sync(path):
+    """To the card now: a power cut must not leave the name of a file with no content behind it."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _snapshot(tag, dests):
-    """Saves what `dests` hold now (saved) and which do not exist yet (created); replaces any older snapshot."""
+    """Saves what `dests` hold now (saved) and which do not exist yet (created); replaces any older snapshot.
+    `snapshot.json` comes last: without it the copies are not complete and nothing may be restored from them."""
     shutil.rmtree(SNAPSHOTS, ignore_errors=True)  # only the last activation's snapshot is ever kept
     base = os.path.join(SNAPSHOTS, tag)
     saved, created = [], []
@@ -276,6 +286,7 @@ def _snapshot(tag, dests):
             out = os.path.join(base, "files", rel)
             os.makedirs(os.path.dirname(out), exist_ok=True)
             shutil.copy2(d, out)
+            _sync(out)
             saved.append(rel)
         elif not os.path.lexists(d):
             created.append(rel)
@@ -283,20 +294,31 @@ def _snapshot(tag, dests):
     tmp = os.path.join(base, "snapshot.json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"saved": saved, "created": created}, f, sort_keys=True)
+    _sync(tmp)
     os.replace(tmp, os.path.join(base, "snapshot.json"))
+
+
+def _read_snapshot(tag):
+    """The list of a complete snapshot, or None."""
+    try:
+        with open(os.path.join(SNAPSHOTS, tag or "", "snapshot.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 
 
 def _copy_back(src, dest):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     try:
         shutil.copy2(src, dest + ".new")
+        _sync(dest + ".new")
         os.replace(dest + ".new", dest)
     except OSError:
-        _remove_partial(dest + ".new")
+        _remove_quietly(dest + ".new")
         raise
 
 
-def _remove_partial(path):
+def _remove_quietly(path):
     with contextlib.suppress(OSError):
         os.remove(path)
 
@@ -305,16 +327,14 @@ def _restore(tag):
     """Puts back what the activation of `tag` overwrote and removes what it created, the helper excepted
     (`_restore_helper`). False when no snapshot exists (an activation run by an older apply): nothing is changed."""
     base = os.path.join(SNAPSHOTS, tag or "")
-    try:
-        with open(os.path.join(base, "snapshot.json"), encoding="utf-8") as f:
-            snap = json.load(f)
-    except (OSError, ValueError):
+    snap = _read_snapshot(tag)
+    if snap is None:
         return False
     root = R or "/"
     for rel in snap.get("created", []):  # first: frees room on a full card
         dest = os.path.join(root, rel)
         if os.path.lexists(dest):
-            os.remove(dest)
+            _remove_quietly(dest)
     for rel in snap.get("saved", []):
         src, dest = os.path.join(base, "files", rel), os.path.join(root, rel)
         if not os.path.isfile(src) or rel == _rel(HELPER):
@@ -333,6 +353,8 @@ def _restore(tag):
 
 
 def _restore_helper(tag):
+    if _rel(HELPER) not in (_read_snapshot(tag) or {}).get("saved", []):
+        return  # a cut copy over the good helper would end every later update
     src = os.path.join(SNAPSHOTS, tag or "", "files", _rel(HELPER))
     if os.path.isfile(src):
         try:
@@ -355,7 +377,7 @@ def _install_system(release):
             os.chmod(dest + ".new", mode)
             os.replace(dest + ".new", dest)
         except OSError:
-            _remove_partial(dest + ".new")
+            _remove_quietly(dest + ".new")
             raise
     sons = os.path.join(release, "program", "sons")  # sounds are data: merged, never deleted
     if os.path.isdir(sons):
@@ -458,9 +480,9 @@ def activate(tag, detached=False):
         return 0
     if not detached:  # the agent that asked is restarted below: the work must not belong to it
         return _detach(["activate", tag])
-    previous = None
+    previous = current_tag()
     try:
-        write_state(tag=tag, previous=current_tag(), state="activating")
+        write_state(tag=tag, previous=previous, state="activating")
         _snapshot(tag, [d for _s, d, _m in _system_plan(release)] + AUDIO_DESTS)
         _migrations(release, tag, current_tag())
         previous = current_tag()  # after 0001, a satellite of the old layout has `current` -> v0.0.0-legacy
@@ -483,6 +505,16 @@ def activate(tag, detached=False):
     return _back(tag, previous, "health", why)
 
 
+def _record(**fields) -> bool:
+    """`write_state` that a full card cannot turn into an unfinished way back."""
+    try:
+        write_state(**fields)
+        return True
+    except OSError as e:
+        say(f"state not written: {type(e).__name__}")
+        return False
+
+
 def _undo(tag, previous, stage, error):
     """A failed activation: the files come back before the state says `failed` (a full card may refuse the state)."""
     if current_tag() == tag:  # failed after the switch
@@ -491,31 +523,35 @@ def _undo(tag, previous, stage, error):
         _restore(tag)
     except Exception:  # noqa: BLE001 - recorded below either way
         pass
-    write_state(tag=tag, previous=previous, state="failed", stage=stage, error=error)
-    _restore_helper(tag)
+    if _record(tag=tag, previous=previous, state="failed", stage=stage, error=error):
+        _restore_helper(tag)
     return 2
 
 
 def _back(tag, previous, stage, why):
     """Switches back to `previous` and restarts. Until the switch is done the state is `activating`, stage `rollback`,
     so `recover` finishes a cut way back. The final state is written BEFORE the restart: when the caller is the agent,
-    its restart may end this process too."""
-    if previous and os.path.isdir(os.path.join(RELEASES, previous)):
-        write_state(tag=tag, previous=previous, state="activating", stage="rollback", error=why)
-        try:
-            _restore(tag)
-        except Exception:  # noqa: BLE001 - a half restore never blocks the switch back
-            pass
-        try:
-            _switch(previous)
-            write_state(tag=tag, previous=previous, state="rolled_back", stage=stage, error=why)
-            _restore_helper(tag)
-            _restart()
-        except Exception as e:  # noqa: BLE001
-            write_state(tag=tag, previous=previous, state="failed", stage="rollback", error=type(e).__name__)
-            return 2
+    its restart may end this process too. A state that cannot be written stops nothing; it stays `activating`, and the
+    newer helper stays with it, because the older one may not know how to recover."""
+    if not (previous and os.path.isdir(os.path.join(RELEASES, previous))):
+        _record(tag=tag, previous=previous, state="failed", stage=stage, error=why)
         return 2
-    write_state(tag=tag, previous=previous, state="failed", stage=stage, error=why)
+    _record(tag=tag, previous=previous, state="activating", stage="rollback", error=why)
+    try:
+        _restore(tag)
+    except Exception:  # noqa: BLE001 - a half restore never blocks the switch back
+        pass
+    # already switched = `recover` after a boot, which started `previous`: a restart here, with a card too full for the
+    # final state, would make the agent call `recover` again without end
+    restart = current_tag() != previous
+    try:
+        _switch(previous)
+        if _record(tag=tag, previous=previous, state="rolled_back", stage=stage, error=why):
+            _restore_helper(tag)
+        if restart:
+            _restart()
+    except Exception as e:  # noqa: BLE001
+        _record(tag=tag, previous=previous, state="failed", stage="rollback", error=type(e).__name__)
     return 2
 
 
@@ -554,8 +590,9 @@ def recover(detached=False):
             _restore(st.get("tag"))
         except Exception:  # noqa: BLE001 - recorded below either way
             pass
-        write_state(tag=st.get("tag"), previous=st.get("previous"), state="failed", stage="interrupted")
-        _restore_helper(st.get("tag"))
+        if _record(tag=st.get("tag"), previous=st.get("previous"), state="failed", stage="interrupted"):
+            _restore_helper(st.get("tag"))
+            _restart()  # the boot may have started the old release with the new units
         return 0
     _back(st.get("tag"), st.get("previous"), "interrupted", "")
     return 0

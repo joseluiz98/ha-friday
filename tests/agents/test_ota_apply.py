@@ -615,3 +615,105 @@ def test_a_failure_after_the_switch_goes_back(env, monkeypatch):
     assert module.activate("v0.2.0", detached=True) == 2
     assert state(env)["state"] == "rolled_back" and current(env) == "releases/v0.1.0"
     assert not (root / "etc/systemd/system/friday-satelite.service").exists()
+
+
+def _snapshot_cut_at_the_helper(env, monkeypatch, error):
+    """An update whose safety copy of the helper stops half way."""
+    root = env["root"]
+    installed_current(env)
+    (root / "usr/local/sbin").mkdir(parents=True)
+    (root / "usr/local/sbin/friday-ota-apply").write_text("old-helper")
+    staged(env, "v0.2.0", system={"friday-ota-apply": "new-helper"})
+    module = _module(env, monkeypatch)
+    real = module.shutil.copyfile
+
+    def cut(src, dest, **kw):
+        if "system-backup" in str(dest):
+            Path(dest).write_text("old-")
+            raise error
+        return real(src, dest, **kw)
+
+    monkeypatch.setattr(module.shutil, "copyfile", cut)
+    return module
+
+
+def test_a_full_card_during_the_snapshot_keeps_the_helper(env, monkeypatch):
+    module = _snapshot_cut_at_the_helper(env, monkeypatch, OSError(errno.ENOSPC, "no space"))
+    assert module.activate("v0.2.0", detached=True) == 2
+    assert state(env)["state"] == "failed" and state(env)["previous"] == "v0.1.0"
+    assert (env["root"] / "usr/local/sbin/friday-ota-apply").read_text() == "old-helper"
+
+
+def test_a_power_cut_during_the_snapshot_keeps_the_helper(env, monkeypatch):
+    module = _snapshot_cut_at_the_helper(env, monkeypatch, PowerCut())
+    with pytest.raises(PowerCut):
+        module.activate("v0.2.0", detached=True)
+    assert helper(env, "recover", detached=True).returncode == 0
+    assert (state(env)["state"], state(env)["stage"]) == ("failed", "interrupted")
+    assert (env["root"] / "usr/local/sbin/friday-ota-apply").read_text() == "old-helper"
+
+
+def _full_card(module, monkeypatch, *states):
+    """`write_state` fails for these states (none given: for all)."""
+    write = module.write_state
+
+    def full(**fields):
+        if not states or fields["state"] in states:
+            raise OSError(errno.ENOSPC, "no space")
+        write(**fields)
+
+    monkeypatch.setattr(module, "write_state", full)
+
+
+def _restarts(env):
+    return env["log"].read_text().count("systemctl restart") if env["log"].exists() else 0
+
+
+@pytest.mark.parametrize("states", [(), ("rolled_back", "failed")])
+def test_a_full_card_does_not_stop_the_way_back(env, monkeypatch, states):
+    _activated_with_old_system_files(env)
+    module, before = _module(env, monkeypatch), _restarts(env)
+    _full_card(module, monkeypatch, *states)
+    assert module._back("v0.2.0", "v0.1.0", "health", "x") == 2
+    assert current(env) == "releases/v0.1.0" and _restarts(env) > before
+    assert (env["root"] / "etc/systemd/system/friday-satelite.service").read_text() == "old"
+    # the state still asks for `recover`, so the helper that knows how to do it stays
+    assert (env["root"] / "usr/local/sbin/friday-ota-apply").read_text() == "new-helper"
+
+
+def test_recover_with_the_card_still_full_does_not_restart_without_end(env, monkeypatch):
+    _activated_with_old_system_files(env)
+    (env["root"] / "var/lib/friday/ota.json").write_text(json.dumps(
+        {"tag": "v0.2.0", "previous": "v0.1.0", "state": "activating", "stage": "rollback", "at": 1}))
+    module = _module(env, monkeypatch)
+    _full_card(module, monkeypatch)
+    module.recover(detached=True)  # switches back and restarts
+    before = _restarts(env)
+    module.recover(detached=True)  # what the restarted agent asks for
+    assert _restarts(env) == before
+
+
+def test_a_failed_activation_restores_before_it_writes_the_state(env, monkeypatch):
+    root = env["root"]
+    installed_current(env)
+    (root / "etc/systemd/system").mkdir(parents=True)
+    (root / "etc/systemd/system/friday-satelite.service").write_text("old")
+    staged(env, "v0.2.0", system={"friday-satelite.service": "new"})
+    module = _module(env, monkeypatch)
+    monkeypatch.setattr(module, "_switch", lambda _t: (_ for _ in ()).throw(OSError(errno.ENOSPC, "no space")))
+    _full_card(module, monkeypatch, "failed")
+    assert module.activate("v0.2.0", detached=True) == 2
+    assert (root / "etc/systemd/system/friday-satelite.service").read_text() == "old"
+
+
+def test_recover_before_the_switch_restarts_with_the_old_units(env, monkeypatch):
+    installed_current(env)
+    staged(env, "v0.2.0")
+    module = _module(env, monkeypatch)
+    monkeypatch.setattr(module, "_switch", _cut)
+    with pytest.raises(PowerCut):
+        module.activate("v0.2.0", detached=True)
+    before = _restarts(env)
+    assert helper(env, "recover", detached=True).returncode == 0
+    assert (state(env)["state"], state(env)["stage"]) == ("failed", "interrupted")
+    assert _restarts(env) > before
