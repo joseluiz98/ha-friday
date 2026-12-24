@@ -48,6 +48,8 @@ IMAGE_SCRIPT = "satellite/image/customize-chroot.sh"
 LIST_RE = re.compile(r"^\s*(\w+)=\$\(cat [^)]*apt-packages\.txt[\"']?\)")
 # Words after `pip install` that are not dependencies. `pip` is the installer upgrading itself.
 PIP_EXCEPTIONS = {"pip": "the installer upgrades itself, it is not a dependency"}
+# Requirements files hold the pins that an install reads with `pip install -r`.
+REQUIREMENTS_RE = re.compile(r"^requirements[\w.-]*\.txt$")
 
 APT_RE = re.compile(r"\bapt(?:-get)?(?:\s+-o\s+\S+|\s+-\S+)*\s+install\b(.*)")
 PIP_RE = re.compile(r"\bpip3?[\"']?(?:\s+-{1,2}[\w-]+)*\s+install\b(.*)")
@@ -175,6 +177,18 @@ def _apt_name(word: str) -> str | None:
 def _pip_name(word: str) -> str | None:
     name = re.split(r"[\[=<>!~@]", word, maxsplit=1)[0]
     return norm(name) if PIP_NAME_RE.match(name) and "://" not in word else None
+
+
+def requirement_uses(root: Path) -> dict[tuple, list[str]]:
+    """(name, target) -> the requirements files (file:line) that pin it. Options and comments are not packages."""
+    uses: dict[tuple, list[str]] = {}
+    for rel in _files(root, PRODUCT_DIRS, lambda p: REQUIREMENTS_RE.match(p.name) is not None):
+        for number, line in enumerate((root / rel).read_text(encoding="utf-8").splitlines(), 1):
+            word = re.split(r"[\s;#]", line.strip(), maxsplit=1)[0]
+            name = _pip_name(word) if word and not word.startswith("-") else None
+            if name:
+                uses.setdefault((name, target_of(rel)), []).append(f"{rel}:{number}")
+    return uses
 
 
 def _npm_name(word: str) -> str | None:
@@ -393,6 +407,8 @@ def check(root: Path) -> list[str]:
     compare(npm, "npm", "npm package", "npm item")
 
     pip = installed(root, PIP_RE, _pip_name, problems)
+    for key, places in requirement_uses(root).items():
+        pip.setdefault(key, []).extend(places)
     for key, places in imported_distributions(root, problems).items():
         pip.setdefault(key, []).extend(places)
     compare(pip, "pip", "library", "pip item", name=lambda it: norm(str(it.get("name"))))

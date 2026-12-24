@@ -135,6 +135,15 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(any("faster-whisper" in p for p in problems), problems)
         self.assertFalse(any("numpy" in p for p in problems), problems)
 
+    def test_a_pin_in_a_requirements_file_needs_declaration_and_an_install_with_dash_r_does_not(self):
+        files = {"server/aec/requirements.txt": "# the image's pins\n-r base.txt\nlivekit==1.1.21\n",
+                 "server/aec/Dockerfile": "COPY requirements.txt /w/\n"
+                                          "RUN pip install --no-cache-dir -r requirements.txt\n"}
+        problems = self.repo(files).check()
+        self.assertTrue(any("livekit" in p for p in problems), problems)
+        self.assertFalse(any("base.txt" in p or "Dockerfile" in p for p in problems), problems)
+        self.assertEqual(self.repo(files, items=[item("livekit", "pip", target="server")]).check(), [])
+
     def test_the_satellite_list_is_the_old_list_plus_the_two_new_packages(self):
         """The image installed these 15 packages by hand in customize-chroot.sh before the inventory; 2 are new (spec §8.1)."""
         before = ["python3", "python3-venv", "python3-pip", "alsa-utils", "libasound2-plugins", "libportaudio2",
@@ -301,6 +310,20 @@ class RealInventoryTests(unittest.TestCase):
                     ("server/models/ecapa_voxceleb.onnx", "server")):
             with self.subTest(key=key):
                 self.assertIn(key, self.items)
+
+    def test_each_server_ota_pip_item_is_in_a_requirements_file_that_dependabot_reads(self):
+        text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        pip_dirs = {"/" + d.strip("/") for eco, d in re.findall(r'package-ecosystem: "(\w+)"\s+directory: "([^"]+)"', text)
+                    if eco == "pip"}
+        declared = ctp.requirement_uses(ROOT)
+        ota = [it["name"] for it in tp.load() if it["kind"] == "pip" and it["target"] == "server" and it["mode"] == "ota"]
+        self.assertTrue(ota)
+        for name in ota:
+            with self.subTest(name=name):
+                places = declared.get((ctp.norm(name), "server"), [])
+                self.assertTrue(places, f"{name} is in no requirements file")
+                for place in places:
+                    self.assertIn("/" + Path(place.split(":", 1)[0]).parent.as_posix(), pip_dirs, place)
 
     def test_a_pip_item_that_names_verify_image_is_in_its_import_line(self):
         text = (ROOT / "satellite/image/verify_image.sh").read_text(encoding="utf-8")
