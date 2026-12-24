@@ -529,6 +529,7 @@ class _Turno:
         self.descartado = bytearray()  # áudio descartado/cortado do turno, gravado uma vez no fim
         self.resolvido = asyncio.Event()  # 21/12: the turn is over for the gate (a reopen waits for this)
         self.pi_turno = None          # Task 13: the Pi's turn id when this gate turn opened (for its room report)
+        self.conta = True             # False: not a request (empty wake, or a fragment), the first-request protection stays
         self.vetores = {}             # Task 12: i -> unit vector of each scored window (only kept for gate turn 1; memory only)
         self.identidades = {}         # 22/12: i -> identity of the window's enrolment (never a reference or a learned voice)
         self.avisou_quem_chamou = False  # 22/12: the caller_voice message went out for this turn
@@ -541,7 +542,7 @@ class PortaoDeVoz(FrameProcessor):
 
     def __init__(self, sat_id, pontuar, refinar, ao_registrar, guarda, reportar, sessao="", prazo_s=PRAZO_S,
                  indisponivel_ttl_s=INDISPONIVEL_TTL_S, relogio=time.monotonic, avisar=None, sala_do_primeiro=None,
-                 turno_da_pi=None, voz_de_quem_chamou=None):
+                 turno_da_pi=None, voz_de_quem_chamou=None, aberto_pela_palavra=None):
         super().__init__()
         self._sat_id, self._pontuar, self._refinar = sat_id, pontuar, refinar
         self._ao_registrar, self._guarda, self._reportar = ao_registrar, guarda, reportar
@@ -564,7 +565,11 @@ class PortaoDeVoz(FrameProcessor):
         # Task 12: the conversation reference lives here, in memory, and goes with the conversation. `_sala` gives the
         # final room report of the Pi's first turn (None while it is not over or was never sent).
         self._sala = sala_do_primeiro or (lambda: None)
-        self._turno1 = None           # the first gate turn: the only source of the reference
+        self._turno1 = None           # the first request: the only source of the reference and of the caller
+        self._protegido = True        # no request yet: the next turn is never dropped
+        self._sem_primeiro = False    # the first request was cut by a new turn id: no reference and no caller
+        self._pi_vistos = set()       # Pi turn ids that already have a gate turn
+        self._pela_palavra = aberto_pela_palavra or (lambda _turn: False)  # the word or the button opened it
         self._pi_parou_1 = False      # the Pi has stopped turn 1: its room report is final
         # Task 13: the turns that may teach a new voice, (Pi turn id, pcm), in memory until the conversation ends
         self._turno_da_pi = turno_da_pi or (lambda: None)
@@ -577,6 +582,21 @@ class PortaoDeVoz(FrameProcessor):
     def referencia_pronta(self) -> bool:
         """True while the first turn left window vectors for a reference (the room is judged when it is used)."""
         return self._turno1 is not None and bool(self._turno1.vetores)
+
+    @property
+    def turno_do_primeiro(self):
+        """The Pi's turn id of the first request (None without one): its room report judges the reference."""
+        return self._turno1.pi_turno if self._turno1 is not None else None
+
+    def turno_vazio(self, pi_turno) -> None:
+        """The arbiter ended this Pi turn with nothing said after the word: it is no request. Its audio goes on as
+        usual, but it uses no protection and gives no reference."""
+        t = self._turno
+        if t is None or t.pi_turno != pi_turno:
+            return
+        t.conta = False
+        if t is self._turno1:
+            self._turno1 = None
 
     @property
     def ultimo_descartado(self) -> bool:
@@ -637,17 +657,13 @@ class PortaoDeVoz(FrameProcessor):
             anterior = self._turno
             if anterior is not None:  # a Pi abriu outro sem fechar o anterior: o anterior termina já, sem veredito
                 anterior.sem_aviso = True
+                anterior.conta = anterior.conta and anterior.pi_parou  # never stopped by the Pi: a fragment
                 await self._executar(anterior, anterior.d.fim_da_fala())
                 anterior.pi_parou = True
                 for i in anterior.d.pendentes:
                     await self._executar(anterior, anterior.d.prazo(i), "atraso")
                 self._checar_fim(anterior)
-            self._n += 1
-            t = _Turno(DecisorTurno(self._n == 1, self._limiar, rate=RATE), self._n, self._limiar)
-            t.pi_turno = pi_turno
-            self._turno = t
-            if self._n == 1:
-                self._turno1 = t
+            t = self._novo_turno(pi_turno)
             self._fo_drenar()
             if self._indisponivel():  # I2: o portão está fora há pouco: não segura o turno
                 await self._executar(t, t.d.falhar(), "indisponivel")
@@ -728,7 +744,7 @@ class PortaoDeVoz(FrameProcessor):
                 return
             t.sem_aviso = True
             if t is self._turno1:
-                self._turno1 = None  # a cut first turn is no caller sample: no reference from it
+                self._turno1, self._sem_primeiro = None, True  # a cut first turn is no caller sample
             for tarefa in t.prazos.values():
                 tarefa.cancel()
             t.prazos.clear()
@@ -744,11 +760,22 @@ class PortaoDeVoz(FrameProcessor):
         """05/12 (C): depois de um corte ou de um descarte com a Pi aberta, o áudio seguinte é um seguimento novo,
         com número de turno próprio (o registro sai por segmento) e sem a palavra de ativação."""
         self._segmento = False
-        self._n += 1
-        t = _Turno(DecisorTurno(False, self._limiar, rate=RATE, continuacao=True), self._n, self._limiar)
-        t.pi_turno = self._turno_da_pi()
-        self._turno = t
+        t = self._novo_turno(self._turno_da_pi(), continuacao=True)
         self._fo_drenar()
+        return t
+
+    def _novo_turno(self, pi_turno, continuacao=False):
+        """The first request of a conversation is never dropped, and neither is the first gate turn of a Pi turn that
+        the word or the button opened."""
+        self._n += 1
+        primeiro = self._protegido or (pi_turno is not None and pi_turno not in self._pi_vistos
+                                       and self._pela_palavra(pi_turno))
+        self._pi_vistos.add(pi_turno)
+        t = _Turno(DecisorTurno(primeiro, self._limiar, rate=RATE, continuacao=continuacao), self._n, self._limiar)
+        t.pi_turno = pi_turno
+        self._turno = t
+        if self._protegido and not self._sem_primeiro:
+            self._turno1, self._pi_parou_1 = t, False
         return t
 
     def _checar_fim(self, t):
@@ -919,6 +946,8 @@ class PortaoDeVoz(FrameProcessor):
 
     def _encerrar(self, t):
         self._turno = None
+        if t.conta:
+            self._protegido = False
         t.resolvido.set()
         for tarefa in t.prazos.values():
             tarefa.cancel()

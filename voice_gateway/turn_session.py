@@ -45,7 +45,7 @@ def _turn_id(data):
 
 class TurnSession:
     def __init__(self, *, model, model_on: bool, audio, stopped, tell_pi, sessao: str = "", after_end=None,
-                 clock=time.monotonic, reset_gate=None):
+                 clock=time.monotonic, reset_gate=None, on_empty=None):
         self.model = model
         threshold = DEFAULT_THRESHOLD
         if model is not None:
@@ -57,6 +57,8 @@ class TurnSession:
         self._audio, self._stopped, self._tell_pi = audio, stopped, tell_pi
         self._after_end = after_end
         self._reset_gate = reset_gate  # async; the voice gate drops the old turn's held audio and pending scores
+        self._on_empty = on_empty  # called with the turn id when it ends with nothing said after the word
+        self._opened = {}  # turn id -> "wake", "green" or "follow"
         self._sessao, self._clock = sessao, clock
         self._turn = None
         self._lock = asyncio.Lock()
@@ -70,6 +72,10 @@ class TurnSession:
     def current_turn(self):
         """The Pi's turn id now (None before the first one): the voice gate tags each of its turns with it (Task 13)."""
         return self._turn
+
+    def opened_by_wake(self, turn_id: int) -> bool:
+        """True when the word or the green button opened this turn."""
+        return self._opened.get(turn_id) in ("wake", "green")
 
     @staticmethod
     def handshake(settings: TurnSettings):
@@ -97,6 +103,7 @@ class TurnSession:
                 if old_open and self._reset_gate is not None:
                     await self._reset_gate()
                 self._turn, self._last, self._model_info, self.room = tid, None, None, None
+                self._opened[tid] = opened
                 self.arbiter.open_turn(tid, opened)
                 self._audio.start_turn()
         elif kind == "speech_resumed":
@@ -159,6 +166,8 @@ class TurnSession:
 
     async def _end(self, turn_id: int, source: str) -> None:
         async with self._lock:
+            if source == "grace_empty" and self._on_empty is not None:
+                self._on_empty(turn_id)  # before the stop: the gate must know it when the turn closes
             await self._stopped()
             if source != "pi_fallback":  # the Pi closed that turn itself
                 await self._tell_pi(sm.msg_turn_decision(turn_id, source))

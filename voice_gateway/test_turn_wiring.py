@@ -211,6 +211,31 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(h.events, [])
 
 
+class TestEmptyWake(unittest.IsolatedAsyncioTestCase):
+    async def test_grace_empty_tells_the_gate_before_the_turn_stops(self):
+        h = Harness()
+        h.s._on_empty = lambda tid: h.events.append(("empty", tid))
+        await h.s.on_message("speech_started", {"turn_id": 1, "opened_by": "wake"})
+        await h.s.on_message("end_candidate", cand(since_open_s=3.1, spoke=False))
+        await h.settle()
+        self.assertEqual(h.events[:2], [("empty", 1), ("stopped",)])
+
+    async def test_an_end_with_speech_is_not_empty(self):
+        h = Harness()
+        h.s._on_empty = lambda tid: h.events.append(("empty", tid))
+        await h.s.on_message("speech_started", {"turn_id": 1, "opened_by": "wake"})
+        await h.s.on_message("end_candidate", cand(silence_s=1.3, since_open_s=3.1))
+        await h.settle()
+        self.assertNotIn(("empty", 1), h.events)
+
+    async def test_opened_by_wake_or_button(self):
+        h = Harness()
+        for tid, who, expected in ((1, "wake", True), (2, "follow", False), (3, "green", True), (4, "wake", True)):
+            await h.s.on_message("speech_started", {"turn_id": tid, "opened_by": who})
+            self.assertIs(h.s.opened_by_wake(tid), expected, who)
+        self.assertFalse(h.s.opened_by_wake(9))
+
+
 class TestFinalRoom(unittest.IsolatedAsyncioTestCase):
     """Task 12: the room report of a turn reaches the conversation reference only once that turn is over."""
 

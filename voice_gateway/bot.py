@@ -2166,7 +2166,8 @@ async def bot(runner_args: RunnerArguments):
     sessao_turnos = tsn.TurnSession(model=TURN_MODEL if TURN_MODEL_READY[0] else None, model_on=modelo_ligado,
                                     audio=audio_do_turno, stopped=turnos_pi.stopped, tell_pi=avisar_pi,
                                     sessao=sessao, after_end=_depois_do_fim,
-                                    reset_gate=lambda: portao.reset_turn() if portao else _vazio()) \
+                                    reset_gate=lambda: portao.reset_turn() if portao else _vazio(),
+                                    on_empty=lambda t: portao.turno_vazio(t) if portao else None) \
         if turn_cfg.in_scope else None
     if sessao_turnos:
         logger.info(f"turn protocol [{sessao}] sat={satelite_id} model={'on' if modelo_ligado else 'off'}"
@@ -2196,8 +2197,10 @@ async def bot(runner_args: RunnerArguments):
                             guarda_audio, vg.reportar_fail_open, sessao=sessao,
                             avisar=avisar_portao,
                             voz_de_quem_chamou=avisar_quem_chamou,
-                            # Task 12: the room report of the Pi's first turn; None without the protocol = no reference
-                            sala_do_primeiro=lambda: sessao_turnos.final_room(1) if sessao_turnos else None,
+                            # Task 12: the room report of the first request's turn; None without the protocol = no reference
+                            sala_do_primeiro=lambda: sessao_turnos.final_room(portao.turno_do_primeiro)
+                            if sessao_turnos and portao.turno_do_primeiro is not None else None,
+                            aberto_pela_palavra=lambda t: bool(sessao_turnos and sessao_turnos.opened_by_wake(t)),
                             # Task 13: the Pi's turn id of each gate turn (its room report decides learned voices)
                             turno_da_pi=lambda: sessao_turnos.current_turn if sessao_turnos else None) \
         if pi_turns and sm.voice_gate(corpo) else None

@@ -469,7 +469,8 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         vg._INDISP.clear()
 
     async def montar(self, pontuar=None, reportar=None, prazo_s=1.0, guarda=None, registros=None,
-                     refinar=None, indisp_ttl_s=60.0, avisar=None, turno_da_pi=None, voz_de_quem_chamou=None):
+                     refinar=None, indisp_ttl_s=60.0, avisar=None, turno_da_pi=None, voz_de_quem_chamou=None,
+                     aberto_pela_palavra=None):
         self.sala = None  # the room report of the first turn, as the bot gives it (None = no report)
         self.de_quem_abriu = []  # 22/12: (Pi turn id, turn_ended) of each caller_voice message
         self.pontuar = pontuar or Pontuar()
@@ -494,7 +495,8 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
                              lambda rec, n: self.registros.append((n, rec)), self.guarda, self.reportar,
                              sessao="sessao-a", prazo_s=prazo_s, indisponivel_ttl_s=indisp_ttl_s,
                              avisar=avisar or avisar_falso, sala_do_primeiro=lambda: self.sala,
-                             turno_da_pi=turno_da_pi, voz_de_quem_chamou=voz_de_quem_chamou or voz_falsa)
+                             turno_da_pi=turno_da_pi, voz_de_quem_chamou=voz_de_quem_chamou or voz_falsa,
+                             aberto_pela_palavra=aberto_pela_palavra)
         await portao.setup(FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(),
                                                pipeline_worker=None))
         saida = []
@@ -1770,6 +1772,72 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         sem = await self._registros_do_cenario(_SEM_CHAVE)
         self.assertEqual(com, sem)
         self.assertEqual(len(com), 2)
+
+    # the protection of the first request: an empty wake does not use it, a turn opened by the word always has it
+    async def _turn(self, g, score=0.1, vector=None, empty=None, seconds=3.0):
+        n = len(self.pontuar.pedidos)
+        await self.fala(g)
+        await self.quadro(g, entrada(seconds))
+        await self.pontuar.espera(n + 1)
+        self.pontuar.responde(n, score, vector=vector)
+        await asyncio.sleep(0.01)
+        if empty is not None:
+            g.turno_vazio(empty)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        return self.registros[-1][1]["action"]
+
+    async def test_empty_wake_turn_keeps_the_first_turn_protection(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        self.assertEqual(await self._turn(g, empty=1), "forwarded_first_no_match")  # still sent, as before
+        pi[0] = 2
+        self.assertEqual(await self._turn(g), "forwarded_first_no_match")  # the request
+        pi[0] = 3
+        self.assertEqual(await self._turn(g), "dropped")
+
+    async def test_turn_opened_by_the_word_is_protected(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0], aberto_pela_palavra=lambda t: t == 2)
+        await self._turn(g, score=0.6)
+        pi[0] = 2
+        self.assertEqual(await self._turn(g), "forwarded_first_no_match")
+        pi[0] = 3
+        self.assertEqual(await self._turn(g), "dropped")
+
+    async def test_segment_of_the_same_word_turn_is_not_protected_again(self):
+        g = await self.montar(turno_da_pi=lambda: 1, aberto_pela_palavra=lambda t: True)
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await asyncio.sleep(0.01)
+        await self.quadro(g, entrada(4.5))          # 7.5 s: the three windows after the accepted one are rejected
+        await self.pontuar.espera(4)
+        for n in (1, 2, 3):
+            self.pontuar.responde(n, 0.10)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.registros[-1][1]["action"], "trimmed")
+        await self.quadro(g, entrada(3.0))          # new segment, same Pi turn
+        await self.pontuar.espera(5)
+        self.pontuar.responde(4, 0.10)
+        await asyncio.sleep(0.01)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.registros[-1][1]["action"], "dropped")
+
+    async def test_no_reference_and_no_caller_from_an_empty_turn(self):
+        pi = [1]
+        g = await self.montar(turno_da_pi=lambda: pi[0])
+        self.sala = self.QUIETA
+        await self._turn(g, vector=[0.0, 1.0], empty=1)
+        self.assertFalse(g.referencia_pronta)
+        pi[0] = 2
+        await self._turn(g, vector=[1.0, 0.0])      # the first request is the source
+        self.assertEqual(g.turno_do_primeiro, 2)
+        pi[0] = 3
+        await self._turn(g)
+        self.assertEqual(self.pontuar.referencias[-1][0], [1.0, 0.0])
 
 
 class TestGuardaAudio(unittest.TestCase):
