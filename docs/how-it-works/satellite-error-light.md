@@ -61,6 +61,7 @@ A conversation, an alarm and an update have priority over the error light.
    Then the script looks every 60 s.
 6. If the program stops to answer, the script draws again.
 7. The script ends when the result is no longer `failed`.
+   If its light is on at that time, it asks the program to draw. Without an answer, it turns the light off.
 
 - A program that does not know `ring_redraw` answers `ok: false`. Then the script turns its own light off.
   It does not do so when the program is muted or already shows this error.

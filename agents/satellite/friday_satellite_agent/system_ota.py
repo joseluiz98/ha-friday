@@ -335,14 +335,10 @@ class SystemOtaClient:
         state = self._result().get("state")
         if state == "failed":
             on = health_of(await self.ota._status(music=True)) != "ok"
-            if not self.data.get("red_light"):
-                self.data["red_light"] = True  # a result that a person removes must still put it out
-                self._save()
             await self.ota._ring({"acao": "system_error", "on": on})
-        elif state in ("installed", "went_back", None) and self.data.get("red_light"):
-            if await self.ota._ring({"acao": "system_error", "on": False}):
-                self.data.pop("red_light", None)
-                self._save()
+        elif state in ("installed", "went_back", None) and (await self.ota._status(music=False) or {}).get(
+                "system_error"):  # the program says what it shows: nothing to remember, a lost `off` goes again
+            await self.ota._ring({"acao": "system_error", "on": False})
 
     # ---------------------------------------------------------------- the package list
     def _path(self, path: str) -> str:

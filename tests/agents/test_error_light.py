@@ -222,6 +222,16 @@ def test_after_it_wrote_it_asks_the_program_to_draw_again_and_writes_nothing(tmp
     assert calls == ["on"] and asked == [1]  # once: only after our own write
 
 
+@pytest.mark.parametrize("taken,calls", [(True, ["on"]), (False, ["on", "off"])])
+def test_a_result_that_stops_to_be_failed_leaves_the_ring_to_a_program_that_is_up(tmp_path, monkeypatch, taken, calls):
+    """It came up since the last check: our `off` would blank the frame that it drew."""
+    mod = load(tmp_path, monkeypatch)
+    light, clock = Light(), [0.0]
+    mod.watch(light, program=lambda: None, failed=lambda: clock[0] < 70, redraw=lambda: taken, clock=lambda: clock[0],
+              sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+    assert light.calls == calls
+
+
 def test_a_program_that_answers_before_we_drew_is_not_asked(tmp_path, monkeypatch):
     mod = load(tmp_path, monkeypatch)
     asked = []

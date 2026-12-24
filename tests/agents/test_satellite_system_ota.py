@@ -92,6 +92,8 @@ class Program:
         self.commands.append(body)
         if body.get("acao") == "update_pending" and self.st is not None:
             self.st["update_pendente"] = body["ligado"]
+        if body.get("acao") == "system_error" and self.st is not None:
+            self.st["system_error"] = body["on"]
         return {"ok": True}
 
 
@@ -1124,6 +1126,15 @@ async def test_a_result_that_works_sends_nothing_when_no_light_was_asked(tmp_pat
     await w.c.step()
     await w.c.step()
     assert lights(w) == []
+
+
+async def test_a_light_that_the_agent_does_not_remember_is_put_out(tmp_path):
+    """The program says what it shows: a lost state file of the agent leaves no light behind."""
+    w = World(tmp_path, status=dict(IDLE, system_error=True))
+    w.result("installed")
+    await w.c.step()
+    await w.c.step()
+    assert lights(w) == [False]
 
 
 def deaf_once(w, wanted):

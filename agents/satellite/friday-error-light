@@ -202,7 +202,7 @@ def watch(light, program=program, failed=failed, redraw=redraw, clock=time.monot
         light.forget()
         drawn = False
         sleep(SLOW_S)
-    if drawn:
+    if drawn and not redraw():  # a program that came up since the last check draws over us instead
         light.off()
 
 
