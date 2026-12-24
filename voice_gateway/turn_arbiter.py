@@ -41,10 +41,15 @@ class TurnArbiter:
         self._pause_seq = 1
         self._asked = False
         self._model_failed = False
+        self._quiet = False  # the Pi's latest proposal said that nothing was said after the word
+
+    def nothing_said(self, turn_id: int) -> bool:
+        """The turn is still waiting for a request after the word, and the Pi has said so."""
+        return self._live(turn_id) and self._in_grace and self._quiet
 
     def open_turn(self, turn_id: int, opened_by: str) -> None:
         self._turn_id = turn_id
-        self._ended = False
+        self._ended = self._quiet = False
         self._in_grace = opened_by in GRACE_OPENERS
         self._pause_seq = 1
         self._asked = False
@@ -67,6 +72,7 @@ class TurnArbiter:
         if not self._live(turn_id):
             return
         self._pause_seq += 1
+        self._quiet = False
         self._asked = False
         self._model_failed = False
 
@@ -82,6 +88,7 @@ class TurnArbiter:
             elif since_open_s >= self._grace_s:
                 return self._end("grace_empty", pause_seq)
             else:
+                self._quiet = True
                 return []
         if not self._model_on:
             return self._end("model_off", pause_seq) if silence_s >= self._fallback_pause_s else []

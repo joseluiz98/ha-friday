@@ -265,6 +265,15 @@ class TestPiSpeechTurns(unittest.IsolatedAsyncioTestCase):
         await p.started(); await p.started(); await p.stopped(); await p.stopped()
         self.assertEqual([type(f) for f in saida], [UserStartedSpeakingFrame, UserStoppedSpeakingFrame])
 
+    async def test_speaking_follows_the_open_turn(self):
+        p = wm.PiSpeechTurns(min_audio_s=0)
+        await ligar(p)
+        self.assertFalse(p.speaking)
+        await p.started()
+        self.assertTrue(p.speaking)
+        await p.stopped()
+        self.assertFalse(p.speaking)
+
     async def test_espera_o_live_ficar_pronto_e_mantem_a_ordem(self):
         pronto = [False]
         p = wm.PiSpeechTurns(ready=lambda: pronto[0], min_audio_s=0)

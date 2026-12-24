@@ -185,6 +185,13 @@ def test_texto_is_one_sentence_per_kind():
         assert msg.count(". ") == 0 and msg.endswith("."), (kind, msg)
 
 
+def test_texto_calibration_cancelled_by_a_conversation_gives_the_reason():
+    assert texto("calibration_refused", {"device": "satélite da sala", "reason": "conversation"}) == (
+        "O satélite da sala não mudou a sensibilidade: uma conversa começou durante a gravação, "
+        "então aperte o botão de novo."
+    )
+
+
 def test_texto_uses_device_name_else_generic():
     assert texto("routing_fallback", {"device": "satélite da sala"}).startswith("O satélite da sala")
     assert texto("routing_fallback", {}).startswith("O satélite ")
@@ -202,7 +209,8 @@ def test_texto_listen_beam_exact_sentences_from_feixe_payloads():
     epoch = 1_700_000_000
     hora = time.strftime("%H:%M", time.localtime(epoch))
     assert texto("listen_beam_guard", {**sala, "state": "off", "reason": "overload_rate", "retry_at": epoch}) == (
-        f"O satélite da sala pausou os ajustes automáticos do lado de escuta até {hora}."
+        "O satélite da sala pausou os ajustes automáticos do lado de escuta, "
+        f"porque não estava conseguindo acompanhar o som, até {hora}."
     )
     assert texto("listen_beam_guard", {**sala, "state": "on"}) == (
         "O satélite da sala voltou a ajustar sozinho o lado de escuta."
@@ -211,7 +219,7 @@ def test_texto_listen_beam_exact_sentences_from_feixe_payloads():
 
 def test_texto_guard_off_without_retry_at_has_no_time():
     assert texto("listen_beam_guard", {"state": "off", "reason": "worker_dead"}) == (
-        "O satélite pausou os ajustes automáticos do lado de escuta."
+        "O satélite pausou os ajustes automáticos do lado de escuta, porque a leitura da direção parou."
     )
 
 
@@ -220,11 +228,12 @@ def test_texto_guard_with_pause_count():
     epoch = 1_700_000_000
     hora = time.strftime("%H:%M", time.localtime(epoch))
     assert texto("listen_beam_guard", {**sala, "retry_at": epoch}) == (
-        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta; "
-        f"tenta de novo às {hora}."
+        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta, "
+        f"porque não estava conseguindo acompanhar o som; tenta de novo às {hora}."
     )
     assert texto("listen_beam_guard", sala) == (
-        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta."
+        "O satélite da sala pausou 3 vezes na última hora os ajustes automáticos do lado de escuta, "
+        "porque não estava conseguindo acompanhar o som."
     )
 
 
@@ -294,6 +303,27 @@ async def test_two_concurrent_drains_push_each_notice_exactly_once(tmp_path):
     assert a + b == 2
 
 
+async def test_the_push_counts_repeats_and_not_subjects(tmp_path):
+    from friday_agent_core import notices as nt
+
+    class Core:
+        pushed = []
+
+        def connected(self):
+            return True
+
+        async def push_event(self, key, kind, data):
+            self.pushed.append((kind, data["count"]))
+
+    ob = Outbox(str(tmp_path / "n.json"), clock=lambda: 1_000_000.0)
+    for word in ("Alfa", "Beta"):
+        ob.add("wake_threshold_changed", {"word": word, "old": 0.3, "new": 0.4})
+    for _ in range(2):
+        ob.add("routing_fallback", {"device": "Estúdio"})
+    await nt.drain(Core(), ob)
+    assert sorted(Core.pushed) == [("routing_fallback", 2), ("wake_threshold_changed", 1)]
+
+
 def test_voice_process_stale_text_is_plain_first_person():
     t = texto("voice_process_stale", {"process": "profile_growth", "days": 4})
     assert t == "Há 4 dias não registro o aprendizado das vozes que já conheço; acho que algo parou."
@@ -320,3 +350,78 @@ def test_texto_wake_threshold_brake_and_not_judged():
     assert texto("wake_threshold_not_judged", SAMPLE["wake_threshold_not_judged"]) == (
         "O satélite não ajusta sozinho o limiar da palavra Sexta-feira: ainda não sei reconhecer essa palavra no som "
         "da sala, então o limiar fica como está.")
+
+
+def test_two_subjects_of_a_kind_are_both_said(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    growth, wake = {"process": "profile_growth", "days": 4}, {"process": "wake_threshold", "days": 5}
+    o.add("voice_process_stale", growth)
+    o.add("voice_process_stale", wake)
+    [n] = o.due(t[0])
+    assert n["message"] == texto("voice_process_stale", growth) + " " + texto("voice_process_stale", wake)
+    assert n["count"] == 2 and n["subjects"] == 2 and n["data"] == wake
+    o.sent([n["id"]])
+    t[0] += 3601
+    assert o.due(t[0]) == []
+
+
+def test_two_words_of_one_satellite_are_both_said_and_the_same_one_is_summed(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    base = {"device": "satélite do estúdio", "old": 0.5}
+    o.add("wake_threshold_changed", {**base, "word": "Alfa", "new": 0.4})
+    o.add("wake_threshold_changed", {**base, "word": "Beta", "new": 0.3})
+    t[0] += 1
+    o.add("wake_threshold_changed", {**base, "word": "Alfa", "new": 0.2})
+    [n] = o.due(t[0])
+    assert n["count"] == 3 and n["subjects"] == 2
+    assert n["message"].count("palavra Alfa de 0,5 para 0,2") == 1 and "palavra Beta" in n["message"]
+    assert n["data"]["word"] == "Alfa"  # the latest occurrence
+
+
+def test_a_joined_notice_that_was_not_acknowledged_comes_back_whole(tmp_path):
+    path = str(tmp_path / "o.json")
+    t, clock = _clock()
+    o = Outbox(path, clock=clock)
+    o.add("voice_merged", {"name": "voz_1", "person": "Ana"})
+    o.add("voice_merged", {"name": "voz_2", "person": "Bia"})
+    [x] = o.due(t[0])
+    again = Outbox(path, clock=clock)
+    [y] = again.due(t[0])
+    assert (y["id"], y["message"]) == (x["id"], x["message"])
+    again.sent([y["id"]])
+    t[0] += 3601
+    assert Outbox(path, clock=clock).due(t[0]) == []
+
+
+def test_a_merged_notice_lives_from_its_last_occurrence(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("routing_fallback", {})
+    first = t[0]
+    t[0] += 6.9 * DAY
+    o.add("routing_fallback", {})
+    t[0] += 0.2 * DAY
+    [n] = o.due(t[0])
+    assert n["count"] == 2 and n["first_at"] == first
+
+
+def test_texto_profiles_changed_names_the_room():
+    assert texto("profiles_changed", {"people": ["Ana"], "device": "Estúdio"}) == (
+        "Atualizei o reconhecimento de voz de Ana em Estúdio.")
+    assert texto("profiles_changed", {"people": [], "device": "Estúdio"}) == (
+        "Atualizei o reconhecimento de voz em Estúdio.")
+    assert texto("profiles_changed", {"people": ["Ana"]}) == "Atualizei o reconhecimento de voz de Ana."
+
+
+@pytest.mark.parametrize("reason, why", [
+    ("overload_rate", ", porque não estava conseguindo acompanhar o som"),
+    ("overload_queue", ", porque estava demorando demais para processar o som"),
+    ("worker_dead", ", porque a leitura da direção parou"),
+    ("something_new", ""),
+])
+def test_texto_pause_says_why(reason, why):
+    data = {"device": "satélite do estúdio", "state": "off", "reason": reason, "pauses": 3}
+    assert texto("listen_beam_guard", data) == (
+        f"O satélite do estúdio pausou 3 vezes na última hora os ajustes automáticos do lado de escuta{why}.")

@@ -211,6 +211,53 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(h.events, [])
 
 
+class TestEmptyWake(unittest.IsolatedAsyncioTestCase):
+    async def test_grace_empty_tells_the_gate_before_the_turn_stops(self):
+        h = Harness()
+        h.s._on_empty = lambda tid: h.events.append(("empty", tid))
+        await h.s.on_message("speech_started", {"turn_id": 1, "opened_by": "wake"})
+        await h.s.on_message("end_candidate", cand(since_open_s=3.1, spoke=False))
+        await h.settle()
+        self.assertEqual(h.events[:2], [("empty", 1), ("stopped",)])
+
+    async def test_the_limit_of_the_pi_inside_the_grace_is_empty_too(self):
+        """Silence from the first moment: the Pi stops at 2.9 s, before the 3.0 s of the grace."""
+        for spoke, expected in ((False, [("empty", 1), ("stopped",)]), (True, [("stopped",)])):
+            with self.subTest(spoke=spoke):
+                h = Harness()
+                h.s._on_empty = lambda tid: h.events.append(("empty", tid))
+                await h.s.on_message("speech_started", {"turn_id": 1, "opened_by": "wake"})
+                await h.s.on_message("end_candidate", cand(silence_s=0.72, since_open_s=2.9, spoke=spoke))
+                await h.settle()
+                await h.s.on_message("speech_stopped", {"turn_id": 1})
+                await h.settle()
+                self.assertEqual([e for e in h.events if e[0] in ("empty", "stopped")], expected)
+
+    async def test_an_end_with_speech_is_not_empty(self):
+        h = Harness()
+        h.s._on_empty = lambda tid: h.events.append(("empty", tid))
+        await h.s.on_message("speech_started", {"turn_id": 1, "opened_by": "wake"})
+        await h.s.on_message("end_candidate", cand(silence_s=1.3, since_open_s=3.1))
+        await h.settle()
+        self.assertNotIn(("empty", 1), h.events)
+
+    async def test_opened_by_wake_or_button(self):
+        h = Harness()
+        for tid, who, expected in ((1, "wake", True), (2, "follow", False), (3, "green", True), (4, "wake", True)):
+            await h.s.on_message("speech_started", {"turn_id": tid, "opened_by": who})
+            self.assertIs(h.s.opened_by_wake(tid), expected, who)
+        self.assertFalse(h.s.opened_by_wake(9))
+
+
+class TestBotWiring(unittest.TestCase):
+    def test_the_gate_and_the_session_know_about_each_other(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py"), encoding="utf-8") as f:
+            bot = f.read()
+        self.assertIn("on_empty=lambda t: portao.turno_vazio(t) if portao else None", bot)
+        self.assertIn("aberto_pela_palavra=lambda t: bool(sessao_turnos and sessao_turnos.opened_by_wake(t))", bot)
+        self.assertIn("sessao_turnos.final_room(portao.turno_do_primeiro)", bot)
+
+
 class TestFinalRoom(unittest.IsolatedAsyncioTestCase):
     """Task 12: the room report of a turn reaches the conversation reference only once that turn is over."""
 

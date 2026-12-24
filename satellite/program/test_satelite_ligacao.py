@@ -182,6 +182,229 @@ class TestDucking(Base):
         self.assertEqual(F.music[-1], 5)
 
 
+class TestSaveFailureKeepsThePreviousFiles(unittest.IsolatedAsyncioTestCase):
+    """Desk-check B4: a failure to save leaves the verifier, the recordings and the enrolment as they were."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        self.d = t.name
+        self.vozes = fs.cadastro.Vozes(os.path.join(self.d, "vozes"))
+        pasta = self.vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 1))
+        self._gravacao(pasta, b"antiga")
+        self.vozes.aprovar("bia", "Bia", pasta, {"aceitas": 9}, fs.datetime.datetime(2026, 12, 1),
+                           {"friday": {"aceitas": 9}})
+        self.ficha = self._ler("vozes", "bia", "cadastro.json")
+        self.verificador = os.path.join(self.d, "friday_verificador.pkl")
+        self.corpos = []
+
+    def _gravacao(self, pasta, conteudo):
+        os.makedirs(pasta)
+        for nome, dados in (("sessao.wav", conteudo), ("marcas.json", b"[]")):
+            with open(os.path.join(pasta, nome), "wb") as f:
+                f.write(dados)
+
+    def _ler(self, *partes):
+        with open(os.path.join(self.d, *partes), "rb") as f:
+            return f.read()
+
+    async def _fim(self):
+        pasta = self.vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 2))
+        self._gravacao(pasta, b"nova")
+        tmp = os.path.join(self.d, ".verificador-friday-x.pkl")
+        with open(tmp, "w") as f:
+            f.write("novo")
+
+        async def avisar(corpo):
+            self.corpos.append(corpo)
+
+        s = types.SimpleNamespace(vozes=self.vozes, cfg={}, _avisar_bot=avisar,
+                                  emissor=types.SimpleNamespace(emitir=lambda *a: None),
+                                  ao_mudar_config=lambda *a, **k: None)
+        resultado = [{"palavra": "friday", "aprovado": True, "modelo_tmp": tmp, "numeros": {}, "limiar_palavra": 0.5}]
+        with mock.patch.object(fs.pw, "verificador_de", lambda palavra: self.verificador), \
+                mock.patch.object(fs.cfgmod, "validar_mudancas", lambda cfg, mud: {}), \
+                mock.patch.object(fs.cfgmod, "gravar", side_effect=OSError(28, "No space left")), \
+                mock.patch("builtins.print"):
+            fs.Satelite._fim_do_treino(s, "bia", "Bia", pasta, resultado)
+            await asyncio.sleep(0)
+        self.assertFalse(os.path.exists(tmp))
+
+    async def test_every_file_goes_back(self):
+        with open(self.verificador, "w") as f:
+            f.write("antigo")
+        await self._fim()
+        self.assertEqual(self._ler("friday_verificador.pkl"), b"antigo")
+        self.assertEqual(self._ler("vozes", "bia", "atual", "sessao.wav"), b"antiga")
+        self.assertEqual(self._ler("vozes", "bia", "cadastro.json"), self.ficha)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.d, "vozes", "bia"))), ["atual", "cadastro.json"])
+        self.assertFalse(self.corpos[0]["aprovado"])
+        self.assertEqual(self.corpos[0]["motivo"], "não consegui guardar o que aprendi; é só pedir de novo")
+        self.assertFalse(self.vozes.ocupado)
+
+    async def test_the_word_always_has_a_verifier_on_the_card(self):
+        """A power cut in the middle of the change must not leave the word with no verifier."""
+        with open(self.verificador, "w") as f:
+            f.write("antigo")
+        trocar, viu = os.replace, []
+
+        def troca(origem, destino):
+            if destino == self.verificador:
+                viu.append(os.path.exists(destino))
+            trocar(origem, destino)
+
+        with mock.patch.object(fs.os, "replace", troca):
+            await self._fim()
+        self.assertEqual(viu, [True, True])  # the new one goes in, the previous one comes back
+        self.assertEqual(os.listdir(self.d).count("friday_verificador.pkl.anterior"), 0)
+
+    async def test_without_a_previous_verifier_none_stays(self):
+        await self._fim()
+        self.assertFalse(os.path.exists(self.verificador))
+
+
+class TestResultadoDizQuemFalta(unittest.IsolatedAsyncioTestCase):
+    """Desk-check B8: a word that gets its first voice check can stop hearing a person who did not teach it."""
+
+    async def _itens(self, cfg):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        vozes = fs.cadastro.Vozes(t.name)
+        for ident, nome in (("ana", "Ana"), ("bia", "Bia")):
+            pasta = vozes.pasta_nova(ident, fs.datetime.datetime(2026, 12, 1))
+            os.makedirs(pasta)
+            vozes.aprovar(ident, nome, pasta, {"aceitas": 9}, fs.datetime.datetime(2026, 12, 1),
+                          {"friday": {"aceitas": 9}})
+        corpos = []
+
+        async def avisar(corpo):
+            corpos.append(corpo)
+
+        tmp = os.path.join(t.name, "tmp.pkl")
+        open(tmp, "w").close()
+        pasta = vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 2))
+        os.makedirs(pasta)
+        s = types.SimpleNamespace(vozes=vozes, cfg=cfg, _avisar_bot=avisar, ao_mudar_config=lambda *a, **k: None,
+                                  emissor=types.SimpleNamespace(emitir=lambda *a: None))
+        resultado = [{"palavra": "sexta_feira", "aprovado": True, "modelo_tmp": tmp, "numeros": {}}]
+        with mock.patch.object(fs.pw, "verificador_de", lambda palavra: os.path.join(t.name, "v.pkl")), \
+                mock.patch.object(fs.pw, "mudancas_de_config", lambda cfg, a: {}), \
+                mock.patch.object(fs.cfgmod, "validar_mudancas", lambda cfg, m: {}), \
+                mock.patch.object(fs.cfgmod, "gravar"), mock.patch("builtins.print"):
+            fs.Satelite._fim_do_treino(s, "bia", "Bia", pasta, resultado)
+            await asyncio.sleep(0)
+        return corpos[0]["palavras"]
+
+    async def test_names_the_people_without_the_word_at_the_first_check(self):
+        (item,) = await self._itens({"palavras_extras": [{"nome": "sexta_feira"}]})
+        self.assertEqual((item["sem"], item["primeira"]), (["Ana"], True))
+
+    async def test_a_word_that_already_had_a_check_still_names_them(self):
+        (item,) = await self._itens({"palavras_extras": [{"nome": "sexta_feira", "verificador": "v.pkl"}]})
+        self.assertEqual((item["sem"], item["primeira"]), (["Ana"], False))
+
+
+class TestAprendizagemInterrompida(unittest.IsolatedAsyncioTestCase):
+    """Desk-check B9: a restart in the middle of a voice learning deletes the recording and tells the person."""
+
+    async def test_deletes_the_leftovers_and_returns_the_names(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        vozes = fs.cadastro.Vozes(os.path.join(t.name, "vozes"))
+        pasta = vozes.pasta_nova("bia", fs.datetime.datetime(2026, 12, 1))
+        os.makedirs(pasta)
+        orfao, bom = os.path.join(t.name, ".verificador-friday-x.pkl"), os.path.join(t.name, "friday_verificador.pkl")
+        troca = bom + ".anterior"  # a change that the restart cut
+        for c in (orfao, bom, troca):
+            open(c, "w").close()
+        with mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
+            nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
+        self.assertEqual(nomes, ["Bia"])
+        self.assertFalse(os.path.exists(pasta) or os.path.exists(orfao) or os.path.exists(troca))
+        self.assertTrue(os.path.exists(bom))
+
+    async def test_a_restart_while_the_result_is_saved_puts_the_old_one_back(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        vozes = fs.cadastro.Vozes(os.path.join(t.name, "vozes"))
+        dia = fs.datetime.datetime
+        for n in (1, 2):
+            pasta = vozes.pasta_nova("bia", dia(2026, 12, n))
+            os.makedirs(pasta)
+            open(os.path.join(pasta, f"{n}.wav"), "w").close()
+            if n == 1:
+                vozes.aprovar("bia", "Bia", pasta, {"aceitas": 9}, dia(2026, 12, 1))
+        verificador = os.path.join(t.name, "friday_verificador.pkl")
+        for c, texto in ((verificador, "novo"), (verificador + ".anterior", "antigo")):
+            with open(c, "w") as f:
+                f.write(texto)
+        vozes.guardar_copia("bia")
+        fs.shutil.rmtree(os.path.join(vozes.raiz, "bia", "atual"))  # the power goes here, inside `aprovar`
+        with mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
+            nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
+        self.assertEqual(nomes, ["Bia"])
+        self.assertEqual(os.listdir(os.path.join(vozes.raiz, "bia", "atual")), ["1.wav"])
+        self.assertEqual(sorted(os.listdir(os.path.join(vozes.raiz, "bia"))), ["atual", "cadastro.json"])
+        with open(verificador) as f:
+            self.assertEqual(f.read(), "antigo")
+        self.assertFalse(os.path.exists(verificador + ".anterior"))
+
+    async def test_a_new_person_whose_first_result_was_cut_gets_one_notice(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        for passo in ("before", "after"):  # the recording is still in novo_*, or it already is the current one
+            with self.subTest(passo), mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
+                vozes = fs.cadastro.Vozes(os.path.join(t.name, passo))
+                pasta = vozes.pasta_nova("ines", fs.datetime.datetime(2026, 12, 1))
+                os.makedirs(pasta)
+                vozes.anotar_nome(pasta, "Inês")
+                vozes.guardar_copia("ines")
+                if passo == "after":
+                    os.rename(pasta, os.path.join(vozes.raiz, "ines", "atual"))
+                nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
+                self.assertEqual(nomes, ["Inês"])
+                self.assertEqual((vozes.listar(), os.listdir(os.path.join(vozes.raiz, "ines"))), ([], []))
+
+    async def _avisar(self, respostas, esperas=(0, 0, 0, 0)):
+        corpos = []
+
+        async def avisar_bot(corpo, prazo_s):
+            self.assertGreaterEqual(prazo_s, 120)  # a slow answer is not a lost one: no second message
+            corpos.append(corpo)
+            return respostas.pop(0)
+
+        await fs.Satelite._avisar_interrompidas(types.SimpleNamespace(_avisar_bot=avisar_bot), ["Bia"], esperas)
+        return corpos
+
+    async def test_tries_again_until_the_server_takes_it(self):
+        corpos = await self._avisar(["ClientConnectorError", 503, 200, 200])
+        self.assertEqual(len(corpos), 3)
+        self.assertEqual((corpos[0]["tipo"], corpos[0]["nome"], corpos[0]["aprovado"]), ("cadastro_voz", "Bia", False))
+        self.assertEqual(corpos[0]["motivo"], "reiniciei antes de terminar de aprender; é só pedir de novo")
+
+    async def test_stops_at_a_refusal_and_after_the_last_wait(self):
+        self.assertEqual(len(await self._avisar([401, 200])), 1)
+        self.assertEqual(len(await self._avisar(["TimeoutError"] * 4)), 4)
+
+
+class TestTreinoUsaAPaciencia(unittest.TestCase):
+    """Desk-check B5: the test of a word uses the patience that the detector of the house uses."""
+
+    def test_the_training_of_each_word_gets_its_patience(self):
+        pedidos, fim = [], []
+
+        def rodar(cmd, **kw):
+            pedidos.append(json.loads(cmd[-1]))
+            return types.SimpleNamespace(returncode=1, stdout="", stderr="")
+
+        s = types.SimpleNamespace(
+            cfg={"limiar_voz_palavra": 0.6, "palavras_extras": [
+                {"nome": "sexta_feira", "arquivo": "x.onnx", "limiar": 0.5, "modo": "ativa", "paciencia": 2}]},
+            vozes=types.SimpleNamespace(listar=lambda: []), _buscar_baseline=lambda: None,
+            _agente=lambda *a: {"ok": False}, _fim_do_treino=None,
+            loop=types.SimpleNamespace(call_soon_threadsafe=lambda *a: fim.extend(a[-1])))
+        with mock.patch.object(fs.subprocess, "run", rodar), mock.patch.object(fs.shutil, "rmtree"), \
+                mock.patch("builtins.print"):
+            fs.Satelite._treinar(s, "bia", "Bia", "pasta", ["friday", "sexta_feira"])
+        self.assertEqual([(p["palavra"], p["paciencia"]) for p in pedidos], [("friday", 1), ("sexta_feira", 2)])
+        self.assertEqual({r["motivo"] for r in fim}, {"algo falhou enquanto eu aprendia; é só pedir de novo"})
+
+
 class TestSaidaLimpa(unittest.TestCase):
     """18/12: `principal()` needs the whole board to run, so the wiring is checked in its source: SIGTERM stops the
     loop, and the music is restored before anything that can hang (the disputa close)."""
@@ -3178,6 +3401,11 @@ class TestQuietRoom(TestXvf3800):
         self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=False))
         self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)))
         self.assertTrue(s.doa_trava.travado)
+        self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=True))
+
+    async def test_a_release_that_failed_counts_as_a_lock_for_the_floor(self):
+        s = self._satelite()
+        s.doa_trava.soltura_pendente = True  # the board is still on the fixed beam
         self.assertEqual(self._piso_locked(s), mock.call(self.PCM, locked=True))
 
     async def test_the_floor_on_the_jabra_is_never_locked(self):

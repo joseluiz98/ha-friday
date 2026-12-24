@@ -349,7 +349,10 @@ def run_plan(skill, mcp_names, volume=None, volume_already_set=False, can_set_vo
     """Uma entrada por passo: se o bot age nele (`run`) e quando (`when`: "now", "after_reply" ou "skip"). `volume` é o
     pedido para esta execução: vai primeiro e substitui os de volume da habilidade; a receita guardada não muda."""
     steps = skill.get("steps", [])
+    # only a step that runs here holds a volume: the others the model calls after this result. With none that runs, any
+    # other step does: the volume that follows it still closes the routine
     others = [i for i, p in enumerate(steps) if p["tool"] != VOLUME_TOOL]
+    others = [i for i in others if steps[i]["tool"] in mcp_names] or others
     last_other = others[-1] if others else None
     planned = []
     for i, p in enumerate(steps):
@@ -418,9 +421,17 @@ def run_results(planned, outcomes, name="", description=""):
     return {"skill": name, "description": description, "steps": passos}
 
 
+def closing_command(args, now):
+    """The satellite command of a closing volume. `since` = when the routine started: the satellite skips the volume
+    when a person changed it on the device or in the app after that."""
+    args = dict(args)
+    since = args.pop("since")
+    return dict(args, acao="volume", unless_hand_changed_s=round(now - since, 1))
+
+
 class DeferredVolume:
     """Passos de volume que esperam o fim da fala dela. Saem uma vez só, quando depois do último `add` ela começou a
-    falar, o modelo marcou a resposta como completa e a voz dela está parada (os dois últimos em qualquer ordem). Uma
+    falar (ou já falava nele), o modelo marcou a resposta como completa e a voz dela está parada (os dois últimos em qualquer ordem). Uma
     pausa numa resposta longa não tem a marca, e uma marca de antes de ela começar a falar não conta."""
 
     def __init__(self):
@@ -429,7 +440,7 @@ class DeferredVolume:
 
     def add(self, args):
         self._pending.append(dict(args))
-        self._started = self._complete = False
+        self._started, self._complete = self._speaking, False  # speech that already runs gets no second start
 
     def clear(self):
         self._pending, self._started, self._complete = [], False, False
@@ -441,6 +452,14 @@ class DeferredVolume:
     def voice_stopped(self):
         self._speaking = False
         return self._take()
+
+    def cut(self):
+        """Her speech was cut: what waited for its end is due now. Before she speaks there is nothing to cut."""
+        if not self._started:
+            return []
+        pending = self._pending
+        self.clear()
+        return pending
 
     def reply_complete(self):
         self._complete = self._started

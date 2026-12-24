@@ -24,6 +24,7 @@ import sweep  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCT = ("voice_gateway/", "satellite/", "agents/", "server/", "brain/", "custom_components/", "vault/")
 MODEL_PATHS = re.compile(r"^(brain/|server/cataloger/.*\.md$)")
+NOTES = re.compile(r"^docs/release-notes/(next|v\d+\.\d+\.\d+)\.md$")
 STATUS = re.compile(r"^Status: (.*)$", re.M)
 KNOWS = "What she already knows"
 
@@ -93,18 +94,16 @@ def problems(body, changes, pages, released, house_names=(), model=False):
     out, raw, body = [], body, clean(body)
     product = [p for p in changes if p.startswith(PRODUCT) and not is_test(p)]
     need = ["Tests", "Limits"] if product else []
-    if product:
-        need += ["Text for the next release notes", "House side", "Promotion gate"]
     if model:
         need.append(KNOWS)
     for title in need:
         if not section(body, title):
             out.append(f'no "{title}" section' + (": run scripts/what_she_knows.sh TERM... and tell what it changed"
                                                   if title == KNOWS else ""))
-    gate = section(body, "Promotion gate")
-    items = [re.split(r"\n\s*\n(?!\s)", i)[0] for i in re.split(r"^[-*] \[[ xX]\] ", gate, flags=re.M)[1:]]
-    if product and gate and not items and not re.match(r"None\b[.:]", gate):
-        out.append('the promotion gate has no "- [ ]" item')
+    notes = "\n".join(x[1:] for p, lines in changes.items() if NOTES.match(p) for x in lines if x.startswith("+"))
+    if product and not notes and not re.search(r"^No release note: *\S", body, re.M):
+        out.append('docs/release-notes/next.md has no text of this change: add it, or write "No release note: <reason>"')
+    items = [re.split(r"\n(?!\s+\S)", i)[0] for i in re.split(r"^[-*] \[[ xX]\] ", notes, flags=re.M)[1:]]
     out += [f'gate item without "Pass:" (where to look, and what counts): {i.strip()[:70]}' for i in items if "Pass:" not in i]
     if product and not pages and "No page change:" not in body:
         out.append('no page of docs/how-it-works changed: change it, or write "No page change: <reason>"')
