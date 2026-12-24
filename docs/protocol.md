@@ -125,7 +125,7 @@ The agent replies with the same `id`:
 {"type":"result","id":1,"ok":false,"error":"conversation_open"}
 ```
 
-`error` is a short machine-readable code (for example `conversation_open`).
+`error` is a short machine-readable code (for example `conversation_open`, or `updating` while an update installs).
 
 ## Origin `ha`
 
@@ -276,7 +276,7 @@ list, then ask again), `installing`, `voice_off`, `up_to_date`, `changed` (ask a
 empty, or `reminder` when `not_before` waits for one.
 
 **Package list** (the gzip JSON): `status` and `extended_states` (the dpkg and apt files), `sources` (file name to
-text), `keyrings` (path to base64), `files` (names in the folders of our own files that no package owns).
+text, without the `user:password@` of an address), `keyrings` (path to base64), `files` (names in the folders of our own files that no package owns).
 
 **Report:**
 

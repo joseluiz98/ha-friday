@@ -75,6 +75,9 @@ A satellite starts by itself only when all of these are true:
 - The satellite works well, and its voice is on.
 - The voltage is good, `dpkg` is free and the card has space.
 
+Before the installation, the satellite downloads the files and makes the way back. It does this at low priority, and it
+still hears the wake words. If the installed packages change after that, it makes the way back again when it installs.
+
 Limit for each day:
 
 - A satellite installs at most 2 sets in any 24 hours (owner).
@@ -82,9 +85,11 @@ Limit for each day:
 
 The `Install` button of the `System` entity installs now, also with automatic updates off and above the daily limit.
 It never starts in the middle of a conversation.
+If the first installation adds only the tool for the way back, the set comes after it without a second press.
 
 While it installs, a satellite opens no conversation, for 45 minutes at most. This applies to the OTA too
 ([voice document §7](voice-turns-and-identity.md#7-no-new-conversation-during-an-update)).
+During the System OTA or the OTA, the satellite also refuses `Reboot`, `Restart` and the voice switch, for 1 hour at most.
 
 After a change of a base library or of `systemd`, the satellite starts again (reboot). Other sets start only our programs
 again.
@@ -101,6 +106,7 @@ again.
 - A set that changes nothing on any alpha satellite gets its time while an alpha satellite is healthy.
 - If an alpha satellite has a fault for 10 minutes during the proof, it goes back by itself.
   With no way back, the page shows an error and Telegram sends an urgent message.
+- Time with no report for more than 5 minutes is not time of a fault. The count starts again.
 - If the fault ends after the way back, the set is guilty. If the fault stays 10 minutes more, the set is free again.
 - With no result of the way back in 24 hours, the set counts as guilty.
 - A stable satellite checks its health only when it installs.
@@ -175,7 +181,8 @@ worst state ([protocol](../protocol.md#system-ota)).
 
 **Done.**
 
-**Way back after a fault.** The satellite can refuse to start it, for example with low voltage.
+**Way back after a fault.** It waits for a reminder or alarm of the next hour, except when the program gives no answer.
+The satellite can refuse to start it, for example with low voltage.
 If it still refuses after 24 hours, the set is guilty. With 3 refusals or more, the page shows an error for it.
 
 **Red light.** The satellite cannot work after an installation, and the way back also failed
@@ -193,14 +200,20 @@ If it still refuses after 24 hours, the set is guilty. With 3 refusals or more, 
 - A good installation can then go back, or end as failed. A later start with free space looks again.
 - **Limit:** while the card stays full, no red light comes. The result `failed` is not written.
 
-**No answer after a reboot.**
+**No answer during an installation.** This applies to each installation and each way back, with or without a reboot.
 
 - After 15 minutes with no answer, Telegram sends an urgent message.
+- The time when the server was off does not count.
 - The set counts as failed, as in §5.
 - Unplug the satellite and plug it in.
 
+**Automatic reboots.** The satellite reboots by itself when the USB sound of the XVF3800 stops, or when the network stays
+down. It does not do this during the System OTA or the OTA, because a reboot can cut the installation.
+After 1 hour, these reboots can occur again, also when the installation did not end.
+
 **Other cases.**
 
+- The VM closes no set when less than 3 GB would stay free on its disk. The page shows it as a source error.
 - A download that fails changes nothing. The satellite tries again later.
 - With the VM off, no new installation starts. A satellite that installs finishes alone and reports later.
 - A source that fails for 24 hours shows a notice on the page.
@@ -212,3 +225,9 @@ If it still refuses after 24 hours, the set is guilty. With 3 refusals or more, 
 2. **A package installed by hand from another source.** If it replaced a Debian package, Debian does not take it back.
    It changes only when Debian has a newer version.
 3. **Reminders.** `Install` and `Go back` do not wait for a reminder or alarm of the next hour.
+4. **A fault that a restart cures.** The way back also starts the program again. Thus a fault that only needed a restart
+   makes the set guilty, and the VM looks for a guilty package that does not exist.
+5. **Server that goes back to an older release.** The satellites keep the `update waiting` light.
+   `Install` does nothing until the server is new again.
+6. **Satellite that goes back to v0.5.1.** The timers of `apt` stay off, and no System OTA runs.
+   A link of the service `friday-system-recover` stays. It does no harm.
