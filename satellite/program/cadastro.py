@@ -256,14 +256,9 @@ class Vozes:
             os.rename(copia, copia + ".tmp")
             shutil.rmtree(copia + ".tmp", ignore_errors=True)
 
-    def voltar_cortadas(self):
-        """Na partida: um reinício cortou a gravação de um resultado. Volta tudo e devolve o nome das pessoas."""
-        nomes = []
-        for d in self._pessoas():
-            if os.path.isdir(os.path.join(self.raiz, d, "anterior")):
-                nomes.append((self._ficha(d) or {}).get("nome") or d.replace("_", " ").title()[:20])
-                self.voltar_copia(d)
-        return nomes
+    def cortadas(self):
+        """Na partida: de quem um reinício cortou a gravação do resultado (ids)."""
+        return [d for d in self._pessoas() if os.path.isdir(os.path.join(self.raiz, d, "anterior"))]
 
     @staticmethod
     def _marcas_de(pasta):
@@ -322,19 +317,20 @@ class Vozes:
         with open(os.path.join(pasta_nova, "nome.txt"), "w") as f:
             f.write(nome)
 
-    def limpar_novos(self):
+    def limpar_novos(self, cortadas=()):
         """Na partida (D: Pi reiniciada no meio): apaga as gravações que nunca passaram pelo portão e devolve o nome de
-        quem as fez, um por pessoa."""
+        quem as fez, um por pessoa. `cortadas`: ids cujo resultado ainda vai voltar com `voltar_copia`."""
         nomes = []
         for d in self._pessoas():
             base = os.path.join(self.raiz, d)
-            self.largar_copia(d)  # uma cópia que não chegou a ficar completa
+            if d not in cortadas:
+                self.largar_copia(d)  # uma cópia que não chegou a ficar completa
             novas = sorted(x for x in os.listdir(base) if x.startswith("novo_"))
-            if not novas:
+            if not novas and d not in cortadas:
                 continue
             nome = (self._ficha(d) or {}).get("nome")
-            try:
-                with open(os.path.join(base, novas[-1], "nome.txt")) as f:
+            try:  # o resultado cortado pode já ter mudado a gravação de lugar
+                with open(os.path.join(base, novas[-1] if novas else "atual", "nome.txt")) as f:
                     nome = f.read().strip() or nome
             except OSError:
                 pass

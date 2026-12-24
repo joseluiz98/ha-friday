@@ -140,7 +140,7 @@ class TestPessoaFalando(unittest.TestCase):
         self.assertTrue(ok)
         self.assertAlmostEqual(levou, 8.0, delta=0.35)
 
-    def test_the_limit_is_for_each_turn_of_the_person(self):
+    def test_the_limit_starts_again_after_she_speaks(self):
         """Person 0-3 s, she 4-14 s, the person again from 14.5 to 17 s: the answer does not start over the second turn."""
         estado = sp.EstadoDaConversa(self.relogio)
 
@@ -157,6 +157,12 @@ class TestPessoaFalando(unittest.TestCase):
         ok = asyncio.run(sp.esperar_silencio(estado, dormir=self._dormir(she), falando=falando, relogio=self.relogio))
         self.assertTrue(ok)
         self.assertGreaterEqual(self.relogio.agora - 100.0, 18.5)
+
+    def test_tv_talk_with_short_pauses_does_not_hold_it_without_end(self):
+        estado = sp.EstadoDaConversa(self.relogio)
+        ok, levou = self._entrega(lambda: (self.relogio.agora - 100.0) % 6.5 < 5, estado)  # 5 s of talk, 1.5 s of pause
+        self.assertTrue(ok)
+        self.assertLess(levou, 10.5)
 
     def test_background_delivery_without_pi_turns_is_as_before(self):
         estado = sp.EstadoDaConversa(self.relogio)

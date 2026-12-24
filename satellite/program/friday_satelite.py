@@ -1147,11 +1147,13 @@ class Satelite:
 
     def _limpar_aprendizagem_interrompida(self):
         """Na partida: gravação ou treino que um reinício cortou. Devolve o nome de quem precisa ficar sabendo."""
-        nomes = self.vozes.voltar_cortadas()  # o corte foi durante a gravação do resultado: os verificadores voltam também
+        cortadas = self.vozes.cortadas()  # o corte foi durante a gravação do resultado: volta tudo
         copias = glob.glob(os.path.join(pw.MODELOS, "*.anterior"))
-        for copia in copias if nomes else []:
+        for copia in copias if cortadas else []:  # antes das fichas: a cópia delas é a marca de que falta voltar
             os.replace(copia, copia.removesuffix(".anterior"))
-        nomes += [n for n in self.vozes.limpar_novos() if n not in nomes]  # Review Focus 4
+        nomes = self.vozes.limpar_novos(cortadas)  # Review Focus 4
+        for ident in cortadas:
+            self.vozes.voltar_copia(ident)
         for orfao in glob.glob(os.path.join(pw.MODELOS, ".verificador-*.pkl")) + copias:  # do treino que não terminou
             try:
                 os.remove(orfao)
@@ -1669,10 +1671,10 @@ class Satelite:
             aprovadas, novo = {}, None
             self.vozes.descartar(pasta)
         else:
+            self.vozes.largar_copia(ident)  # primeiro: sem ela, uma partida não desfaz mais nada
             for _, anterior in trocados:
                 if anterior:
                     os.remove(anterior)
-            self.vozes.largar_copia(ident)
         self.vozes.ocupado = False
         if novo is not None:  # já gravado: uma falha ao aplicar não desfaz o cadastro
             try:

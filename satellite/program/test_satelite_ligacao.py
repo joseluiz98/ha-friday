@@ -344,6 +344,21 @@ class TestAprendizagemInterrompida(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(f.read(), "antigo")
         self.assertFalse(os.path.exists(verificador + ".anterior"))
 
+    async def test_a_new_person_whose_first_result_was_cut_gets_one_notice(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup)
+        for passo in ("before", "after"):  # the recording is still in novo_*, or it already is the current one
+            with self.subTest(passo), mock.patch.object(fs.pw, "MODELOS", t.name), mock.patch("builtins.print"):
+                vozes = fs.cadastro.Vozes(os.path.join(t.name, passo))
+                pasta = vozes.pasta_nova("ines", fs.datetime.datetime(2026, 12, 1))
+                os.makedirs(pasta)
+                vozes.anotar_nome(pasta, "Inês")
+                vozes.guardar_copia("ines")
+                if passo == "after":
+                    os.rename(pasta, os.path.join(vozes.raiz, "ines", "atual"))
+                nomes = fs.Satelite._limpar_aprendizagem_interrompida(types.SimpleNamespace(vozes=vozes))
+                self.assertEqual(nomes, ["Inês"])
+                self.assertEqual((vozes.listar(), os.listdir(os.path.join(vozes.raiz, "ines"))), ([], []))
+
     async def _avisar(self, respostas, esperas=(0, 0, 0, 0)):
         corpos = []
 
