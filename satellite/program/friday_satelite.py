@@ -1,11 +1,12 @@
 """friday-satelite: liga Jabra, palavra, maestro e conexão (spec 2026-10-05). Serviço systemd na Pi.
 Registro: uma linha JSON por abertura no journald (sem áudio, nunca)."""
-import asyncio, collections, datetime, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request, wave
+import asyncio, collections, datetime, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, wave
 import aiohttp
 import numpy as np
 from openwakeword.model import Model
 from openwakeword.vad import VAD
 import ambiente
+from announce_player import AnnouncePlayer
 import cadastro
 import end_vad
 import contexto as ctxmod
@@ -74,6 +75,13 @@ TIMER_VOZ = os.environ.get("FRIDAY_TIMER_VOICE_DIR", "/home/jose/timer_voz")  # 
 # spec 2026-11-24: o aviso genérico de timer vem junto do programa (imagem e OTA), nunca depende do que o bot mandou
 TIMER_GENERICO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sons", "timer_generico.wav")
 ANUNCIOS = os.environ.get("FRIDAY_ANNOUNCE_DIR", "/home/jose/anuncios")  # spec 2026-11-20: <id>.wav, apagado depois
+# spec 2026-12-23: the program's own announcement player and the gateway's announcement server
+ANNOUNCE_FOLDER = "/home/jose/announce-player"
+ANNOUNCE_BINARY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "friday-announce-player")
+ANNOUNCE_PORT = 8937
+ANNOUNCE_START_WAIT_S = 4.0  # without a start by then, the satellite plays its own file
+ANNOUNCE_END_SLACK_S = 5.0  # added to chime plus speech: the end limit, and the hold of the player over a file
+ANNOUNCE_CUT_HOLD_S = 5.0
 MODELO_VERIFICADOR = "/home/jose/modelos/friday_verificador.pkl"  # spec 2026-10-15 D13
 # D16: sem os WAVs das falas da aprendizagem, a Pi usa os sons de sempre
 SONS_RESERVA = {"intro": "inicio", "mudar_lugar": "inicio", "fala_livre": "inicio", "fim": "fim", "cancelada": "erro"}
@@ -258,6 +266,9 @@ class Satelite:
         self._alarme = None  # tarefa que repete o som do alarme
         self._anuncio_tarefa = None  # spec 2026-11-20: tarefa que toca a campainha e a fala do anúncio da vez
         self._limpar_anuncios()  # sobras de antes do reinício: o maestro nasce sem anúncio pendente
+        self.player = AnnouncePlayer(ANNOUNCE_BINARY, ANNOUNCE_FOLDER, self._announce_server(), f"{self.sid}-announce",
+                                     log=lambda line: print(line, flush=True))
+        self._anuncio_no_player = False  # the announcement of the moment waits for the stream, or comes from it
         # spec 2026-10-15 §4.4: programa de aprendizagem de voz
         self.vozes = cadastro.Vozes()
         self._agendado = None  # {"nome", "id"} pedido na conversa
@@ -904,7 +915,18 @@ class Satelite:
         elif tipo == "anuncio_tocar":  # spec 2026-11-20
             self._parar_tarefa_anuncio()
             self._anuncio_tarefa = asyncio.ensure_future(self._tocar_anuncio(arg))
+        elif tipo == "anuncio_esperar":  # spec 2026-12-23: the sound comes from the common stream
+            self._parar_tarefa_anuncio()
+            try:
+                self.player.arm()  # before the HTTP answer leaves: the stream starts after it
+                self._anuncio_no_player, tocar = True, self._esperar_anuncio
+            except Exception as e:
+                print(json.dumps({"announce_player_error": f"arm: {type(e).__name__}: {e}"}), flush=True)
+                tocar = self._tocar_anuncio
+            self._anuncio_tarefa = asyncio.ensure_future(tocar(arg))
         elif tipo == "anuncio_parar":  # a palavra ativa ou o botão cortaram: nada mais sai do alto-falante
+            if self._anuncio_no_player:  # also before the stream starts: a late one must not speak in the conversation
+                self._calar_player(ANNOUNCE_CUT_HOLD_S)
             self._parar_tarefa_anuncio()
             self.alto.parar_ja()
         elif tipo == "anuncio_apagar":
@@ -1015,18 +1037,69 @@ class Satelite:
         caminho = f"{SONS}/{self.cfg['sons'].get('anuncio', '')}"
         return caminho if os.path.isfile(caminho) else f"{SONS}/anuncio_a.wav"
 
+    def _announce_server(self):
+        """The gateway's announcement server, or None: then the player stays off."""
+        try:
+            host = urllib.parse.urlsplit(self.cfg.get("endereco_friday") or "").hostname
+        except ValueError:
+            return None
+        if not host:
+            return None
+        return f"[{host}]:{ANNOUNCE_PORT}" if ":" in host else f"{host}:{ANNOUNCE_PORT}"
+
+    def _calar_player(self, hold_s):
+        try:
+            self.player.silence(hold_s)
+        except Exception as e:
+            print(json.dumps({"announce_player_error": f"silence: {type(e).__name__}: {e}"}), flush=True)
+
+    def _duracao_anuncio(self, anuncio_id):
+        caminhos = [self._som_anuncio(), self._arquivo_anuncio(anuncio_id)]
+        return caminhos, sum(self._duracao_wav(c) for c in caminhos)
+
     def _parar_tarefa_anuncio(self):
+        self._anuncio_no_player = False
         if self._anuncio_tarefa:
             self._anuncio_tarefa.cancel()
             self._anuncio_tarefa = None
+
+    async def _esperar_anuncio(self, anuncio_id):
+        """Spec 2026-12-23 §7.3: waits for the stream; without a start it plays the file. Once the stream started it
+        never repeats, whatever happens."""
+        tarefa, comecou = asyncio.current_task(), False
+        try:
+            _, duracao = self._duracao_anuncio(anuncio_id)
+            comecou = await self.player.wait_start(ANNOUNCE_START_WAIT_S)
+            # Python 3.11: wait_for can swallow a cancel that arrives with its result
+            if self._anuncio_tarefa is not tarefa:
+                return
+            if comecou:
+                print(json.dumps({"anuncio": anuncio_id, "audio": "stream"}), flush=True)
+                await self.player.wait_end(duracao + ANNOUNCE_END_SLACK_S)
+        except Exception as e:
+            print(json.dumps({"announce_player_error": f"{anuncio_id}: {type(e).__name__}: {e}"}), flush=True)
+        if self._anuncio_tarefa is not tarefa:
+            return
+        if comecou:
+            self._anuncio_acabou(anuncio_id)
+        else:
+            await self._tocar_anuncio(anuncio_id)
+
+    def _anuncio_acabou(self, anuncio_id):
+        if self._anuncio_tarefa is asyncio.current_task():
+            self._anuncio_tarefa, self._anuncio_no_player = None, False
+        self.evento("anuncio_fim", anuncio_id)
 
     async def _tocar_anuncio(self, anuncio_id):
         """Campainha + fala, uma depois da outra, e o fim vai ao maestro. Falha (arquivo ausente, WAV inválido) também
         termina: o maestro nunca fica preso em ANUNCIO. A música baixa sozinha: `should_duck` abaixa com o maestro
         fora de `parada` (e restaura 1 s depois do fim), então não há ducking próprio aqui."""
         try:
-            caminhos = [self._som_anuncio(), self._arquivo_anuncio(anuncio_id)]
-            duracao = sum(self._duracao_wav(c) for c in caminhos)
+            caminhos, duracao = self._duracao_anuncio(anuncio_id)
+            # never stream and file together: the player is down for as long as the file sounds
+            self._calar_player(duracao + ANNOUNCE_END_SLACK_S)
+            self._anuncio_no_player = False
+            print(json.dumps({"anuncio": anuncio_id, "audio": "file"}), flush=True)
             for c in caminhos:
                 self.alto.tocar_wav(c)
             await asyncio.sleep(duracao)
@@ -1034,9 +1107,7 @@ class Satelite:
             raise
         except Exception as e:
             print(json.dumps({"anuncio_erro": anuncio_id, "erro": f"{type(e).__name__}: {e}"}), flush=True)
-        if self._anuncio_tarefa is asyncio.current_task():
-            self._anuncio_tarefa = None
-        self.evento("anuncio_fim", anuncio_id)
+        self._anuncio_acabou(anuncio_id)
 
     def _tocar_frases(self, caminhos):
         for c in caminhos:
@@ -1211,11 +1282,11 @@ class Satelite:
             self._agir(tipo, arg)
         return resposta
 
-    def anuncio(self, anuncio_id, idade_s=0):
+    def anuncio(self, anuncio_id, idade_s=0, sync=False):
         """POST /announce (spec 2026-11-20): o WAV já está em ANUNCIOS; o maestro decide tocar, enfileirar ou calar.
         `idade_s` = há quanto tempo o bot recebeu o pedido (os 5 min contam de lá)."""
         resposta, acoes = self.maestro.anuncio(anuncio_id, time.monotonic(), ocupado=self._claim_pendente,
-                                               idade_s=idade_s)
+                                               idade_s=idade_s, sync=sync and self.player.running)
         print(json.dumps({"anuncio": anuncio_id, "resposta": resposta, "estado": self.maestro.estado}), flush=True)
         if resposta == "calado":  # não perturbe: o maestro não toca nem enfileira, então o arquivo não tem dono
             acoes = [("registrar_anuncio", {"id": anuncio_id, "resultado": "calado"}),
@@ -2711,8 +2782,9 @@ async def principal():
                              palavras_fn=s.palavras_carregadas, comando_fn=s.comando_porta, musica_fn=s._musica_agora,
                              anuncio_fn=s.anuncio, anuncio_dir=ANUNCIOS,
                              anuncio_tem_fn=s.maestro.tem_anuncio, timer_voz_dir=TIMER_VOZ,
-                             timer_ativo_fn=s.timer_ativo)
+                             timer_ativo_fn=s.timer_ativo, announce_token_fn=s.player.token)
     print(json.dumps({"iniciado": s.sid}), flush=True)
+    player_start = asyncio.ensure_future(s.player.start())  # a task: the program never waits for the player
     s.carregar_timers()
     s._limpar_timer_voz()
     while not morreu.is_set() and not parar.is_set():
@@ -2724,6 +2796,8 @@ async def principal():
     s.encerrar()  # primeiro: a música não espera pelo fechamento da disputa
     presenca.cancel()
     musica.cancel()
+    player_start.cancel()
+    await s.player.close()
     await s.disputa.fechar()
     sys.exit(0 if parar.is_set() and not morreu.is_set() else 2)
 

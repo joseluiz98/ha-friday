@@ -197,8 +197,9 @@ class Maestro:
             return "na_fila", []
         return "vou_abrir", self._filtrar(self._abrir_entrega(agora, entrega_id, tipo))
 
-    def anuncio(self, anuncio_id: str, agora: float, ocupado=False, idade_s: float = 0):
-        """POST /announce (spec 2026-11-20): ("calado" | "na_fila" | "vou_tocar" | "expirado", ações). Mesmo contrato da
+    def anuncio(self, anuncio_id: str, agora: float, ocupado=False, idade_s: float = 0, sync=False):
+        """POST /announce (spec 2026-11-20): ("calado" | "na_fila" | "vou_tocar" | "pronto" | "expirado", ações).
+        `sync` (spec 2026-12-23): livre agora, o som vem do stream comum; o da fila toca o arquivo. Mesmo contrato da
         campainha: `ocupado` = o programa espera o veredito da disputa de uma palavra. Fila ordenada: alarmes, entregas,
         anúncios. `idade_s` = há quanto tempo o bot recebeu o pedido (reenvios incluídos): os 5 min contam de lá."""
         if self.tem_anuncio(anuncio_id):  # reenvio do mesmo id (o POST do add-on estourou o prazo): já é nosso
@@ -213,15 +214,16 @@ class Maestro:
                 or self._fila_alarmes or self._fila_entregas or self._fila_anuncios):
             self._fila_anuncios.append((anuncio_id, agora - idade))
             return "na_fila", []
-        return "vou_tocar", self._filtrar(self._tocar_anuncio(anuncio_id))
+        return "pronto" if sync else "vou_tocar", self._filtrar(self._tocar_anuncio(anuncio_id, sync))
 
     def tem_anuncio(self, anuncio_id: str) -> bool:
         """O anúncio está na fila ou tocando agora (o arquivo <id>.wav tem dono)."""
         return anuncio_id == self._anuncio or any(aid == anuncio_id for aid, _ in self._fila_anuncios)
 
-    def _tocar_anuncio(self, anuncio_id):
+    def _tocar_anuncio(self, anuncio_id, sync=False):
         self.estado, self._anuncio = ANUNCIO, anuncio_id
-        return [("volume_alerta", True), ("luz", "falando"), ("anuncio_tocar", anuncio_id)]
+        som = "anuncio_esperar" if sync else "anuncio_tocar"
+        return [("volume_alerta", True), ("luz", "falando"), (som, anuncio_id)]
 
     def _proximo_anuncio(self, agora):
         """Mais antigo primeiro; vencido (anuncio_max_s) ou em não perturbe é descartado e registrado. Com o mudo ainda

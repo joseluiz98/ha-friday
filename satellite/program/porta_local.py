@@ -26,7 +26,7 @@ def pasta_anuncios():
 
 def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavras_fn=None, comando_fn=None,
               musica_fn=None, anuncio_fn=None, anuncio_dir=None, anuncio_tem_fn=None, timer_voz_dir=None,
-              timer_ativo_fn=None):
+              timer_ativo_fn=None, announce_token_fn=None):
     async def autorizado(req):
         senha = c.carregar(cfg_caminho)["senha_porta_local"]
         dada = req.headers.get("Authorization", "").removeprefix("Bearer ")
@@ -98,7 +98,8 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
                 f.write(corpo)
             os.replace(destino + ".tmp", destino)
         try:
-            resposta = anuncio_fn(aid, idade_s=_idade(req.headers.get("X-Announcement-Age")))
+            resposta = anuncio_fn(aid, idade_s=_idade(req.headers.get("X-Announcement-Age")),
+                                  sync=req.headers.get("X-Announcement-Sync") == "1")
         except BaseException:  # sem dono para o arquivo: não deixa o WAV (até 16 MB) na SD da Pi
             if not ja_tem:
                 try:
@@ -107,6 +108,17 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
                     pass
             raise
         return web.json_response({"resposta": resposta})
+
+    async def announce_player(req):
+        """Spec 2026-12-23: the gateway pairs with this satellite's announcement player. The token is never logged."""
+        if not await autorizado(req):
+            return web.Response(status=401)
+        try:
+            token = await announce_token_fn()
+        except Exception as e:  # the type only: a message could carry the token
+            print(json.dumps({"announce_player_error": f"token: {type(e).__name__}"}), flush=True)
+            token = None
+        return web.json_response({"token": token}) if token else web.Response(status=404)
 
     async def timer_voz(req):
         """Spec 2026-11-24: o bot manda o aviso falado de um timer com nome (WAV pronto) logo depois de criá-lo; fica em
@@ -194,6 +206,8 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
         rotas.append(web.post("/doorbell", campainha))
     if anuncio_fn:
         rotas.append(web.post("/announce", anuncio))
+    if announce_token_fn:
+        rotas.append(web.get("/announce_player", announce_player))
     if timer_voz_dir and timer_ativo_fn:
         rotas.append(web.post("/timer_voice", timer_voz))
     if comando_fn:
@@ -206,9 +220,10 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
 
 async def iniciar(cfg_caminho, estado_fn, ao_mudar_config, porta, campainha_fn=None, palavras_fn=None, comando_fn=None,
                   musica_fn=None, anuncio_fn=None, anuncio_dir=None, anuncio_tem_fn=None, timer_voz_dir=None,
-                  timer_ativo_fn=None):
+                  timer_ativo_fn=None, announce_token_fn=None):
     runner = web.AppRunner(criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn, palavras_fn, comando_fn,
-                                     musica_fn, anuncio_fn, anuncio_dir, anuncio_tem_fn, timer_voz_dir, timer_ativo_fn))
+                                     musica_fn, anuncio_fn, anuncio_dir, anuncio_tem_fn, timer_voz_dir, timer_ativo_fn,
+                                     announce_token_fn))
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", porta).start()
     return runner

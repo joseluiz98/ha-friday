@@ -249,5 +249,44 @@ class TestAnuncio(Base):
         self.assertEqual(self.m.publico()["fila_anuncios"], 1)
 
 
+class TestSync(Base):
+    """Spec 2026-12-23: with the header and a free satellite the sound comes from the common stream."""
+    WAIT = [("volume_alerta", True), ("luz", "falando"), ("anuncio_esperar", A1)]
+
+    def test_sync_and_free_waits_for_the_stream(self):
+        self.assertEqual(self.m.anuncio(A1, 0.0, sync=True), ("pronto", self.WAIT))
+        self.assertEqual(self.m.estado, "anuncio")
+
+    def test_sync_and_busy_queues_and_later_plays_its_file(self):
+        self.m.evento("palavra", 0.0)
+        self.assertEqual(self.m.anuncio(A1, 0.5, sync=True), ("na_fila", []))
+        self.m.evento("encerrar", 10.0)
+        actions = self.m.evento("tique", 10.2)
+        self.assertIn(("anuncio_tocar", A1), actions)
+        self.assertNotIn("anuncio_esperar", [a[0] for a in actions])
+
+    def test_sync_in_dnd_is_silent(self):
+        self.m.evento("nao_perturbe", 0.0, True)
+        self.assertEqual(self.m.anuncio(A1, 1.0, sync=True), ("calado", []))
+
+    def test_word_while_waiting_cuts_and_opens_the_conversation(self):
+        other = Maestro(Ajustes())
+        other.anuncio(A1, 0.0)
+        self.m.anuncio(A1, 0.0, sync=True)
+        word = {"wake_word": "friday", "captured_at": 0.8}
+        actions = self.m.evento("palavra", 1.0, word)
+        self.assertEqual(actions[0], ("anuncio_parar", A1))
+        self.assertEqual(actions, other.evento("palavra", 1.0, word))
+
+    def test_button_while_waiting_stops(self):
+        self.m.anuncio(A1, 0.0, sync=True)
+        self.assertEqual([a[0] for a in self.m.evento("botao", 1.0)],
+                         ["anuncio_parar", "volume_alerta", "luz", "anuncio_apagar"])
+        self.assertEqual(self.m.estado, "parada")
+
+    def test_without_sync_nothing_changes(self):
+        self.assertEqual(self.m.anuncio(A1, 0.0, sync=False), ("vou_tocar", TOCAR))
+
+
 if __name__ == "__main__":
     unittest.main()
