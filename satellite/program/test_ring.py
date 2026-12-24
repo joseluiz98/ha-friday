@@ -663,23 +663,33 @@ class TestErrorClasses(unittest.TestCase):
                 getattr(r, second)(False)
                 self.assertEqual(r._estado.resolve()[0], "off")
 
-    def test_system_error_message_draws_the_frame_again(self):
-        """friday-error-light writes to the board behind our back: an equal frame must be sent again."""
-        for state in ("alarm", "update_pending", "dnd"):
+    def test_a_repeated_system_error_message_does_not_restart_the_light(self):
+        for state in ("alarm", "update_pending", "dnd", "think"):
             t = Falso()
             r = ring.Xvf3800Ring(t, timer_factory=lambda a, f: TimerFalso(a, f, []))
             r.show_maestro(state)
+            t.chamadas.clear()
+            r.set_system_error(False)
+            self.assertEqual(t.chamadas, [], state)
+
+    def test_redraw_writes_the_frame_again(self):
+        """friday-error-light wrote to the board behind our back: an equal frame must be sent again."""
+        for state in ("alarm", "update_pending", "dnd"):
+            t = Falso()
+            r = ring.Xvf3800Ring(t, timer_factory=lambda a, f: TimerFalso(a, f, []))
+            r.redraw()
+            self.assertEqual(t.chamadas, [])  # nothing before the first light
+            r.show_maestro(state)
             frame = list(t.chamadas)
-            for on in (False, False):
-                t.chamadas.clear()
-                r.set_system_error(on)
-                self.assertEqual(t.chamadas, frame, state)
+            t.chamadas.clear()
+            r.redraw()
+            self.assertEqual(t.chamadas, frame, state)
         j = Jabra()
         r = ring.JabraRing(j, timer_factory=lambda a, f: TimerFalso(a, f, []))
         r.show_maestro("alarm")
-        r.set_system_error(False)
-        self.assertEqual(j.nomes[-2], j.nomes[-1])
+        r.redraw()
         self.assertEqual(len(j.nomes), 2)
+        self.assertEqual(j.nomes[0], j.nomes[1])
 
     def test_outside_off_keeps_the_light_of_the_conversation_and_of_the_alarm(self):
         for state in ("alarm", "listen", "speak"):

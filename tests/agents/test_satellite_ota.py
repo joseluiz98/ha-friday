@@ -416,6 +416,16 @@ async def test_no_off_while_the_system_update_has_the_light(tmp_path):
     assert _offs(w) == 1
 
 
+async def test_updating_is_said_again_while_the_activation_runs(tmp_path):
+    """The program restarts with the release: the one of the start may have found its port closed."""
+    w = World(tmp_path)
+    await w.c.step()
+    w.program.commands.clear()
+    await w.c.step()
+    await w.c.step()
+    assert [c for c in w.program.commands if c.get("acao") == "ring"] == [{"acao": "ring", "state": "updating"}] * 2
+
+
 def _restart(w):
     """The agent that comes back: same files, new process."""
     return ota.OtaClient(SAT, w.program, w.http, w.helper, clock=lambda: w.now, state_path=w.c.state_path,

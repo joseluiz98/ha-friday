@@ -124,6 +124,9 @@ def executar(cmd: dict, ctl, timers, agora: float, vozes=None, sons_dir=None, es
                 raise ValueError("parametro_invalido")
             r = {"on": ligado}
             efeitos.append(("server_down", ligado))
+        elif acao == "ring_redraw":  # friday-error-light, after it wrote to the board itself
+            r = {}
+            efeitos.append(("ring_redraw", None))
         elif acao == "system_error":  # the agent: the last System OTA failed; the red light stays until on=False
             ligado = cmd.get("on")
             if not isinstance(ligado, bool):

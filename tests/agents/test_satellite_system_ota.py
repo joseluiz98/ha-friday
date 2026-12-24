@@ -1118,6 +1118,39 @@ async def test_the_light_goes_off_when_the_failed_result_is_gone(tmp_path):
     assert lights(w) == [True, False]
 
 
+async def test_a_result_that_works_sends_nothing_when_no_light_was_asked(tmp_path):
+    w = World(tmp_path)
+    w.result("installed")
+    await w.c.step()
+    await w.c.step()
+    assert lights(w) == []
+
+
+def deaf_once(w, wanted):
+    """The first command equal to `wanted` does not reach the program."""
+    real, left = w.program.command, [1]
+
+    async def command(body):
+        if body == wanted and left:
+            left.pop()
+            raise OSError("timeout")
+        return await real(body)
+
+    w.program.command = command
+
+
+async def test_a_red_light_off_that_did_not_arrive_is_sent_again_and_then_no_more(tmp_path):
+    w = World(tmp_path, status=SICK)
+    w.result("failed")
+    await w.c.step()
+    w.result("installed", at=2.0)
+    deaf_once(w, {"acao": "system_error", "on": False})
+    await w.c.step()
+    await w.c.step()
+    await w.c.step()
+    assert lights(w) == [True, False]
+
+
 # ------------------------------------------------------------------------------------------- the light of an update
 def rings(w):
     return [c["state"] for c in w.program.commands if c.get("acao") == "ring"]
@@ -1152,3 +1185,28 @@ async def test_an_installation_that_is_not_ours_ends_with_one_off(tmp_path, rest
     await w.c.step()
     assert rings(w) == ["off"]
 
+
+
+@pytest.mark.parametrize("path", ["finished", "not_safe"])
+async def test_an_updating_off_that_did_not_arrive_is_sent_again(tmp_path, path):
+    w = World(tmp_path, offer(manual=True) if path == "not_safe" else none_offer())
+    off = {"acao": "ring", "state": "off"}
+    deaf_once(w, off)
+    if path == "finished":
+        await w.c._finished("install", SET, "installed", "", "")
+    else:
+        real = w.program.command
+
+        async def command(body):
+            if body.get("state") == "updating":
+                w.program.st["estado"] = "conversa"  # the wake word came just before
+            return await real(body)
+
+        w.program.command = command
+        await w.c.step()
+    assert off not in w.program.commands
+    w.c = w.client()  # nor does a restart of the agent lose it
+    w.http.down = True
+    await w.c.step()
+    await w.c.step()
+    assert w.program.commands.count(off) == 1

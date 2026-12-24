@@ -577,6 +577,8 @@ class OtaClient:
         await self.report_activation()
         await self._flush()
         if self._activating():
+            # again at each step: the program that restarted may not have had its port open. A repeat keeps its limit
+            await self._ring({"acao": "ring", "state": "updating"})
             return  # an activation still running (detached helper): never two at once
         if self.other_busy():
             return  # the helpers share one lock: a stage now would be refused and counted as a failed try

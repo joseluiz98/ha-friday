@@ -151,7 +151,7 @@ class Light:
         pass
 
 
-def run(mod, answers, states=None):
+def run(mod, answers, states=None, redraw=lambda: False):
     """`answers`: what the program says at each check (None = no answer). Time passes only in `sleep`."""
     light, now = Light(), [0.0]
     seen = []
@@ -164,7 +164,8 @@ def run(mod, answers, states=None):
         now[0] += seconds
         assert now[0] < 3600, "it never ended"
 
-    mod.watch(light, program=program, failed=states or (lambda: True), clock=lambda: now[0], sleep=sleep)
+    mod.watch(light, program=program, failed=states or (lambda: True), redraw=redraw, clock=lambda: now[0],
+              sleep=sleep)
     return light.calls, seen
 
 
@@ -181,9 +182,9 @@ def over(end):
     return answers, lambda: now[0] < end
 
 
-def watched(mod, fn, end=600):
+def watched(mod, fn, end=600, **kw):
     answers, states = over(end)
-    return run(mod, answers(fn), states)
+    return run(mod, answers(fn), states, **kw)
 
 
 def test_it_waits_a_minute_for_the_program_before_it_draws(tmp_path, monkeypatch):
@@ -211,6 +212,50 @@ def test_a_program_that_keeps_the_ring_is_not_written_over(tmp_path, monkeypatch
     mod = load(tmp_path, monkeypatch)
     calls, _ = watched(mod, lambda t: status if t >= 70 else None, end=300)
     assert calls == ["on"]
+
+
+@pytest.mark.parametrize("status", [{"mudo": False}, {"mudo": True}, {"mudo": False, "system_error": True}])
+def test_after_it_wrote_it_asks_the_program_to_draw_again_and_writes_nothing(tmp_path, monkeypatch, status):
+    mod = load(tmp_path, monkeypatch)
+    asked = []
+    calls, _ = watched(mod, lambda t: status if t >= 70 else None, end=300, redraw=lambda: not asked.append(1))
+    assert calls == ["on"] and asked == [1]  # once: only after our own write
+
+
+def test_a_program_that_answers_before_we_drew_is_not_asked(tmp_path, monkeypatch):
+    mod = load(tmp_path, monkeypatch)
+    asked = []
+    watched(mod, lambda t: {"mudo": False}, end=200, redraw=lambda: not asked.append(1))
+    assert asked == []
+
+
+@pytest.mark.parametrize("body,expected", [(b'{"ok": true}', True), (b'{"ok": false}', False), (None, False)])
+def test_redraw_is_a_command_with_the_programs_password(tmp_path, monkeypatch, body, expected):
+    mod = load(tmp_path, monkeypatch)
+    cfg = tmp_path / "etc/friday-satelite/config.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"porta_local": 8799, "senha_porta_local": "invented"}))
+    asked = []
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return body
+
+    def urlopen(req, timeout):
+        asked.append((req.get_method(), req.full_url, req.get_header("Authorization"), json.loads(req.data)))
+        if body is None:
+            raise mod.urllib.error.URLError("refused")
+        return Reply()
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", urlopen)
+    assert mod.redraw() is expected
+    assert asked == [("POST", "http://127.0.0.1:8799/command", "Bearer invented", {"acao": "ring_redraw"})]
 
 
 def test_the_jabra_is_written_again_after_the_program_had_it(tmp_path, monkeypatch):

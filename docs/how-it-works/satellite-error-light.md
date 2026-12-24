@@ -57,11 +57,14 @@ A conversation, an alarm and an update have priority over the error light.
 2. It also starts the script at each start of the satellite while the result stays `failed`.
 3. The script waits 60 s for the program. Then it checks every 10 s.
 4. It draws only while the program does not answer.
-5. When the program answers, the script stops its light and then looks every 60 s. The program draws from then.
+5. When the program answers, the script asks it to draw its light again (the command `ring_redraw`).
+   Then the script looks every 60 s.
 6. If the program stops to answer, the script draws again.
 7. The script ends when the result is no longer `failed`.
 
-- The program draws its own light again at each message of the agent. This removes what the script wrote on the board.
+- A program that does not know `ring_redraw` answers `ok: false`. Then the script turns its own light off.
+  It does not do so when the program is muted or already shows this error.
+- `ring_redraw` uses the local port and the password of the other commands.
 
 - The script uses only the system Python and `python3-usb`. It uses nothing of a release, which can be the broken part.
 - On the MK2 it draws low red with no pulse.

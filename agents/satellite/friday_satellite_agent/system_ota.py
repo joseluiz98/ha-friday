@@ -309,11 +309,13 @@ class SystemOtaClient:
 
     async def _ring_off(self) -> None:
         """`off` only clears what was asked from outside (`updating`), never the light of a conversation or an alarm.
-        While the OTA installs, `updating` is its own."""
-        if not self.ota.data.get("activating"):
-            await self.ota._ring({"acao": "ring", "state": "off"})
-            if self.data.pop("updating_lit", None):
-                self._save()
+        While the OTA installs, `updating` is its own. Owed on the card until the program takes it."""
+        if not self.data.get("updating_lit"):
+            self.data["updating_lit"] = True
+            self._save()
+        if not self.ota.data.get("activating") and await self.ota._ring({"acao": "ring", "state": "off"}):
+            self.data.pop("updating_lit", None)
+            self._save()
 
     async def _updating_light(self) -> None:
         """Said at each step while the helper installs or proves: a program that restarted has lost it, and a repeat
@@ -337,9 +339,9 @@ class SystemOtaClient:
                 self.data["red_light"] = True  # a result that a person removes must still put it out
                 self._save()
             await self.ota._ring({"acao": "system_error", "on": on})
-        elif state in ("installed", "went_back") or (state is None and self.data.get("red_light")):
-            await self.ota._ring({"acao": "system_error", "on": False})
-            if self.data.pop("red_light", None):
+        elif state in ("installed", "went_back", None) and self.data.get("red_light"):
+            if await self.ota._ring({"acao": "system_error", "on": False}):
+                self.data.pop("red_light", None)
                 self._save()
 
     # ---------------------------------------------------------------- the package list

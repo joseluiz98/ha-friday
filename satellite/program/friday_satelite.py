@@ -1048,7 +1048,7 @@ class Satelite:
 
     def _efeitos_provisionamento(self, efeitos, resposta):
         """Efeitos em tupla de `comandos.executar` (play_phrases, ring, wake_word_test, open_presentation, set_area,
-        server_down, system_error, anel_flash).
+        server_down, system_error, ring_redraw, anel_flash).
         Devolve a resposta, corrigida se o maestro recusou (ex.: mudo)."""
         for ef in efeitos:
             if not isinstance(ef, tuple):
@@ -1073,6 +1073,8 @@ class Satelite:
                 if arg != self._server_down_visto:
                     self._server_down_visto = arg
                     print(json.dumps({"server_down": arg}), flush=True)
+            elif nome == "ring_redraw":
+                self.anel.redraw()
             elif nome == "system_error":
                 self.anel.set_system_error(arg)
             elif nome == "contagem":

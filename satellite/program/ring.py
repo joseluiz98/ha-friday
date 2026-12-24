@@ -223,9 +223,12 @@ class _Composto:
 
     def set_system_error(self, on: bool) -> None:
         """The second cause of the persistent error: a failed System OTA (the agent's `system_error`)."""
+        self._mudar(lambda: self._estado.set_system_error(on))
+
+    def redraw(self):
+        """friday-error-light wrote to the board behind our back: the next frame goes out even if it is equal."""
         with self._trava:
-            self._estado.set_system_error(on)
-            if self._iniciado:  # friday-error-light writes to the board behind our back: every message draws again
+            if self._iniciado:
                 self._forget_frame()
                 self._redesenhar()
 
@@ -327,6 +330,7 @@ class RingDriver:
     def flash_error(self, hold_s: float = ERROR_TRANSIENT_S) -> None: ...  # erro momentâneo; novo bipe recomeça
     def set_server_down(self, on: bool) -> None: ...  # falha persistente do servidor, sem timer
     def set_system_error(self, on: bool) -> None: ...  # falha persistente do sistema (System OTA), sem timer
+    def redraw(self) -> None: ...  # outro processo escreveu na placa: desenha de novo
     def set_held(self, on: bool) -> None: ...  # retém as escritas (mudo do botão do Jabra); soltar redesenha
     def preview(self, state) -> None: ...  # prévia de um estado cru; None volta
 

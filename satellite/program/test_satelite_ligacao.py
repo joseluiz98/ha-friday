@@ -329,6 +329,12 @@ class TestComandos(Base):
             self.s.comando_porta({"acao": "system_error", "on": on})
         self.assertEqual(vistos, [True, False])
 
+    async def test_ring_redraw_reaches_the_ring(self):
+        vistos = []
+        self.s.anel = types.SimpleNamespace(redraw=lambda: vistos.append(True))
+        self.assertTrue(self.s.comando_porta({"acao": "ring_redraw"})["ok"])
+        self.assertEqual(vistos, [True])
+
     async def test_status_says_whether_the_system_error_light_is_asked(self):
         """friday-error-light leaves the ring alone when the program already shows this error."""
         self.assertFalse(self.s.estado_publico()["system_error"])

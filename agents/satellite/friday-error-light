@@ -152,19 +152,29 @@ def find_light():
     return Jabra() if jabra_node() else None
 
 
-def program():
-    """The status of the satellite program, None while it does not answer."""
+def ask(path, body=None):
+    """The answer of the satellite program on its local port, None while it does not answer."""
     try:
         with open(CONFIG, encoding="utf-8") as f:
             cfg = json.load(f)
         token = cfg.get("senha_porta_local", "")
-        req = urllib.request.Request(f"http://127.0.0.1:{cfg.get('porta_local', 8700)}/status",
+        req = urllib.request.Request(f"http://127.0.0.1:{cfg.get('porta_local', 8700)}{path}",
+                                     data=None if body is None else json.dumps(body).encode(),
                                      headers={"Authorization": f"Bearer {token}"} if token else {})
         with urllib.request.urlopen(req, timeout=5) as r:
-            st = json.loads(r.read())
+            answer = json.loads(r.read())
     except Exception:  # noqa: BLE001 - down, dying mid-answer or half started
         return None
-    return st if isinstance(st, dict) else None
+    return answer if isinstance(answer, dict) else None
+
+
+def program():
+    return ask("/status")
+
+
+def redraw():
+    """Only we know that we wrote: the program would not send an equal frame again. False from an older program."""
+    return (ask("/command", {"acao": "ring_redraw"}) or {}).get("ok") is True
 
 
 def failed():
@@ -175,7 +185,7 @@ def failed():
         return False
 
 
-def watch(light, program=program, failed=failed, clock=time.monotonic, sleep=time.sleep):
+def watch(light, program=program, failed=failed, redraw=redraw, clock=time.monotonic, sleep=time.sleep):
     draw_from, drawn = clock() + WAIT_S, False
     while failed():
         st = program()
@@ -185,8 +195,9 @@ def watch(light, program=program, failed=failed, clock=time.monotonic, sleep=tim
                 drawn = True
             sleep(CHECK_S)
             continue
-        # the program draws from here on: a muted one, or one that already shows this error, keeps the ring
-        if drawn and st.get("mudo") is False and not st.get("system_error"):
+        # the program draws from here on, over what we wrote. One that cannot be asked to: we clear the ring, unless it
+        # is muted or already shows this error
+        if drawn and not redraw() and st.get("mudo") is False and not st.get("system_error"):
             light.off(open_mic=True)
         light.forget()
         drawn = False
