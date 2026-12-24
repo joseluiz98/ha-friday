@@ -198,11 +198,13 @@ class SystemOtaClient:
         return {"ok": True}
 
     # ---------------------------------------------------------------- state and reports
-    def _save(self) -> None:
+    def _save(self) -> bool:
         try:
             ota._write_json(self.state_path, self.data, 0o600)
         except OSError as err:
             LOG.warning("System OTA state save failed: %s", type(err).__name__)
+            return False
+        return True
 
     async def _changed(self) -> None:
         if self._on_change:
@@ -287,7 +289,9 @@ class SystemOtaClient:
         if a.get("recovered") or self._clock() - self._since < ota.ACTIVATE_DEADLINE_S:
             return
         a["recovered"] = True
-        self._save()  # before the helper: it may restart this agent
+        if not self._save():  # before the helper: it restarts this agent, and without the mark we would call for ever
+            del a["recovered"]
+            return
         try:
             await self._helper(["recover"])
         except Exception as err:  # noqa: BLE001 - the next start of the satellite recovers it

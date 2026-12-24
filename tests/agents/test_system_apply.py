@@ -834,6 +834,22 @@ def test_a_card_full_before_the_first_change_refuses(env, command):
     assert len(changes(env)) == n
 
 
+def test_a_failed_that_is_written_late_starts_the_error_light_again(env):
+    """The first start of the light finds no `failed` on the card and ends."""
+    (env["tmp"] / "bad_version").write_text("1.1-1")
+    (env["tmp"] / "apt_back_fails").touch()
+    (env["tmp"] / "dpkg_i_fails").touch()
+    prepare(env)
+    script = env["tmp"] / "late.py"
+    script.write_text(FULL_CARD.replace('''    real(path, data, mode_)''', '''    once = os.environ["FAKE_DIR"] + "/full_once"
+    if data.get("state") == "failed" and not os.path.exists(once):
+        open(once, "w").close()
+        raise OSError(errno.ENOSPC, "No space left on device")
+    real(path, data, mode_)'''))
+    helper(env, "install", SET, detached=True, script=script, extra={"FULL_HELPER": str(HELPER), "FULL_MODE": "never"})
+    assert state(env)["state"] == "failed" and len(lights(env)) == 2
+
+
 def test_a_go_back_cut_at_its_first_write_is_finished_at_the_next_start(env):
     install(env)
     script = env["tmp"] / "cut_first.py"

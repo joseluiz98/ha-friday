@@ -491,6 +491,8 @@ def owns(name, path):
 
 
 def restore_conffiles(number):
+    # On a full card this raises even after the packages are back, and the end is then `failed` (or a good installation
+    # goes back). Both are the safe side; a later start with space looks again.
     folder = f"{SETS}/{number}/conf"
     for path, (n, owner) in read_json(f"{folder}/index.json").items():
         if not owns(owner, path):  # the installed version dropped the file: it must stay dropped
@@ -689,6 +691,8 @@ def guarded(st, work):
         if unwritten:  # once more, with the space that is free by now; if not, the next start repairs
             free_space(st["set"])
             record(st)
+            if not unwritten and st["state"] == "failed":
+                start_error_light()  # the first start found no `failed` on the card and ended
 
 
 def install(number, detached):

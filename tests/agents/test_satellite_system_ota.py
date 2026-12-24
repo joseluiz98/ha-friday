@@ -557,6 +557,26 @@ async def test_an_installation_stuck_past_the_deadline_gets_one_recover(tmp_path
     assert w.helper.verbs().count("recover") == 1 and not w.http.reports
 
 
+async def test_no_recover_while_its_mark_cannot_be_saved(tmp_path, monkeypatch):
+    """A full card: the mark would be lost, and each restart that `recover` makes would call it again."""
+    w = World(tmp_path, offer(manual=True))
+    await w.c.step()
+    w.result("installing", at=2.0)
+    write = ota._write_json
+
+    def full(*a, **kw):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(ota, "_write_json", full)
+    for _ in range(2):
+        w.now += ota.ACTIVATE_DEADLINE_S
+        await w.c.step()
+    assert "recover" not in w.helper.verbs()
+    monkeypatch.setattr(ota, "_write_json", write)
+    await w.c.step()
+    assert w.helper.verbs().count("recover") == 1
+
+
 async def test_an_old_result_of_the_same_set_is_not_reported(tmp_path):
     w = World(tmp_path, offer(manual=True))
     w.result("refused", at=7.0)
