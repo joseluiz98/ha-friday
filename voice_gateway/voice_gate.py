@@ -121,6 +121,7 @@ class DecisorTurno:
         self._pontuadas_em = {}              # i -> relógio quando ficou completa
         self._veredictos = []                # registro: notas recebidas
         self._ultima = None                  # última janela aceita
+        self.sobra = b""                     # after a 6 s discard: the last hop, for the next segment
         self._acao = None
         self._corte_s = None
         self._held_ms = None
@@ -342,7 +343,9 @@ class DecisorTurno:
         else:  # (B) seguimento sem voz reconhecida: descartado, e o decisor fecha
             if total < SEM_ACEITE_SEGUIDO_S * self._bps:
                 return
-            self._descartar(acoes, self._buf[0:total])
+            # a sentence can start in the last hop: no later window of the next segment would cover it
+            self.sobra = bytes(self._buf[total - self._hop:total])
+            self._descartar(acoes, self._buf[0:total - self._hop])
             self._enviado = total
             self._estado = CORTADO
             self._acao = "dropped"
@@ -552,6 +555,7 @@ class PortaoDeVoz(FrameProcessor):
         self._lock = asyncio.Lock()
         self._turno = None
         self._segmento = False        # 05/12 (C): o decisor fechou com a Pi ainda aberta; o áudio seguinte abre um segmento
+        self._sobra = b""             # the audio that the next segment starts with
         self._esperando = False       # 21/12: a new turn waits for the verdict of the one the Pi already stopped
         self._terminou = False        # EndFrame/CancelFrame seen: nothing opens after it
         self._n = 0
@@ -653,7 +657,7 @@ class PortaoDeVoz(FrameProcessor):
         if self._terminou:
             return
         async with self._lock:
-            self._segmento = False
+            self._segmento, self._sobra = False, b""
             anterior = self._turno
             if anterior is not None:  # a Pi abriu outro sem fechar o anterior: o anterior termina já, sem veredito
                 anterior.sem_aviso = True
@@ -753,7 +757,7 @@ class PortaoDeVoz(FrameProcessor):
             t.d._fechado = True
             self._turno = None
             t.resolvido.set()
-            self._segmento = True
+            self._segmento, self._sobra = True, b""  # the old turn's audio is dropped
             logger.info(f"voice-gate [{self._sessao}] turn {t.n} reset by a new turn id (held audio dropped)")
 
     def _abrir_segmento(self):
@@ -761,6 +765,8 @@ class PortaoDeVoz(FrameProcessor):
         com número de turno próprio (o registro sai por segmento) e sem a palavra de ativação."""
         self._segmento = False
         t = self._novo_turno(self._turno_da_pi(), continuacao=True)
+        t.d.audio(self._sobra)  # 1.5 s at most: no window is complete yet, so there is nothing to carry out
+        self._sobra = b""
         self._fo_drenar()
         return t
 
@@ -783,7 +789,7 @@ class PortaoDeVoz(FrameProcessor):
             return
         self._encerrar(t)
         if not t.pi_parou:  # 05/12 (C): só o Stop da Pi fecha a fala; o decisor fechado não recebe mais áudio
-            self._segmento = True
+            self._segmento, self._sobra = True, t.d.sobra
 
     # ---- veredito para o satélite --------------------------------------------
 

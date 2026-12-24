@@ -155,7 +155,8 @@ class TestDecisorTurno(unittest.TestCase):
         d.audio(s(1.5))
         acoes = d.nota(2, 0.10, None)
         self.assertEqual(tipos(acoes), ["descartado"])
-        self.assertEqual(len(acoes[0][1]), 32000 * 6)
+        self.assertEqual(len(acoes[0][1]), int(32000 * 4.5))
+        self.assertEqual(len(d.sobra), int(32000 * 1.5))  # kept for the next segment
         self.assertTrue(d.fechado)
         r = d.registro()
         self.assertEqual(r["action"], "dropped")
@@ -887,17 +888,62 @@ class TestPortaoDeVoz(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.registros[-1][0], 2)
         self.assertEqual(self.registros[-1][1]["action"], "dropped")
         self.assertEqual(self.guarda.gravados[-1][:3], ("sessao-a", 2, "dropped"))
-        self.assertEqual(len(self.guarda.gravados[-1][3]), 96000 * 2)
+        self.assertEqual(len(self.guarda.gravados[-1][3]), 96000 + 48000)  # 4.5 s: the last 1.5 s go on
         antes = len(self.saida)
-        await self.quadro(g, entrada(1.5))      # início do segmento novo: ainda em segura
+        await self.quadro(g, entrada(0.5))      # início do segmento novo: ainda em segura
         self.assertEqual(len(self.saida), antes)
-        await self.quadro(g, entrada(1.5))      # 3.0 s do segmento novo: pontua a janela 0 dele
+        await self.quadro(g, entrada(1.0))      # 1.5 s kept + 1.5 s new: its window 0
         await self.pontuar.espera(5)
         self.assertEqual(len(self.pontuar.pedidos[4]), 96000)
         self.pontuar.responde(4, 0.60, best="ana")
         await asyncio.sleep(0.01)
         self.assertEqual(tipos_de_quadro(self.saida[antes:]), ["start", "audio"])
         self.assertEqual(self.registros[-1][0], 2)  # o registro do segmento aberto sai só no Stop da Pi
+
+    async def test_drop_keeps_the_last_hop_for_the_next_segment(self):
+        # the caller started to speak at 5 s of a turn that the TV opened: the start of the sentence is in the last hop
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        await self.fala(g)
+        for n, pedaco in enumerate((b"\0\0" * 48000, b"\0\0" * 24000, b"\1\0" * 24000), 1):
+            await self.quadro(g, InputAudioRawFrame(audio=pedaco, sample_rate=16000, num_channels=1))
+            await self.pontuar.espera(n + 1)
+            self.pontuar.responde(n, 0.10)
+            await asyncio.sleep(0.01)
+        antes = len(self.saida)
+        await self.quadro(g, entrada(1.5))
+        await self.pontuar.espera(5)
+        self.pontuar.responde(4, 0.60)
+        await asyncio.sleep(0.01)
+        audio = b"".join(f.audio for f in self.saida[antes:] if isinstance(f, InputAudioRawFrame))
+        self.assertEqual(audio, b"\1\0" * 24000 + pcm(1.5))
+
+    async def test_a_new_pi_turn_does_not_take_the_kept_audio(self):
+        g = await self.montar()
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(1)
+        self.pontuar.responde(0, 0.60)
+        await self.para(g)
+        await asyncio.sleep(0.01)
+        await self.fala(g)
+        for n, segundos in enumerate((3.0, 1.5, 1.5), 1):
+            await self.quadro(g, entrada(segundos))
+            await self.pontuar.espera(n + 1)
+            self.pontuar.responde(n, 0.10)
+            await asyncio.sleep(0.01)
+        await self.para(g)                      # the Pi stops before any new audio
+        await self.fala(g)
+        await self.quadro(g, entrada(3.0))
+        await self.pontuar.espera(5)
+        self.assertEqual(len(self.pontuar.pedidos[4]), 96000)
+        await self.quadro(g, entrada(0.1))
+        self.assertEqual(len(self.pontuar.pedidos), 5)
 
     async def test_segment_closed_by_pi_stop_after_drop_adds_no_frames(self):
         # o Stop da Pi chega depois de um descarte, sem áudio novo: nada sai e nenhum registro extra
