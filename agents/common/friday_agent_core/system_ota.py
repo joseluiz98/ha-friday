@@ -39,10 +39,12 @@ BOOT_PACKAGES: tuple[str, ...] = (
 FREE_TEXT_MAX = 200                # longer free text is cut, not refused
 NOTES_MAX = 300                    # changes listed beyond this count are dropped (a first set has about 110)
 FIELD_MAX = 128                    # longer package names and versions are refused, not cut
+FILENAME_MAX = 200                 # the same for the name of a wheel
 LIST_MAX = 2000                    # longer install and remove lists are refused, not cut
 SIZE_MAX = 2 * 1024 ** 3           # a file over 2 GiB is refused
 FILE_URL_PREFIX = "/v1/system/file/"
 
+PARTS = ("packages", "python")     # what has sets of its own; an offer without a part is of the first one
 CHANNELS = ("alpha", "stable")
 RESULTS = ("installed", "went_back", "failed", "refused")
 ACTIONS = ("none", "install", "go_back")
@@ -53,6 +55,7 @@ _SET = re.compile(r"\d{4}\.\d{2}\.\d{2}(\.\d+)?", re.ASCII)
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.-]+(:[a-z0-9]+)?")
 _VERSION = re.compile(r"[A-Za-z0-9.+~:-]+")
+_WHEEL = re.compile(r"[A-Za-z0-9_.+!-]+\.whl")   # pip reads the name, version and machine from it
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 # The file route: the hash of the file, and optionally the satellite it is for. Nothing else is allowed.
 _FILE_URL = re.compile(re.escape(FILE_URL_PREFIX) + r"([0-9a-f]{64})(?:\?sat_id=([A-Za-z0-9_.:-]{1,64}))?")
@@ -100,10 +103,10 @@ def _text(value, field: str, *, required: bool = True) -> str | None:
     return value[:FREE_TEXT_MAX]
 
 
-def _pattern(value, field: str, pattern: re.Pattern, *, nullable: bool = False) -> str | None:
+def _pattern(value, field: str, pattern: re.Pattern, *, nullable: bool = False, limit: int = FIELD_MAX) -> str | None:
     if value is None and nullable:
         return None
-    if not isinstance(value, str) or len(value) > FIELD_MAX or not pattern.fullmatch(value):
+    if not isinstance(value, str) or len(value) > limit or not pattern.fullmatch(value):
         raise ValueError(f"{field}: bad value")
     return value
 
@@ -146,6 +149,17 @@ def _list(value, field: str, max_items: int | None = None) -> list:
     return value
 
 
+def _parse_parts(value) -> dict[str, dict]:
+    """The parts after `packages`, which has its fields in the status itself. A satellite of stage 1 has none."""
+    if not isinstance(value, dict):
+        raise ValueError("parts: not an object")
+    return {part: {
+        "set": _pattern(_need(value[part], "set"), "set", _SET, nullable=True),
+        "sha256": _pattern(_need(value[part], "sha256"), "sha256", _SHA256),
+        "can_back": _flag(_need(value[part], "can_back"), "can_back"),
+    } for part in PARTS[1:] if part in value}
+
+
 def parse_status(d) -> dict:
     """What a satellite sends about itself on each report."""
     return {
@@ -160,6 +174,7 @@ def parse_status(d) -> dict:
         "booted_at_boot_id": _text(_need(d, "booted_at_boot_id"), "booted_at_boot_id"),
         # the owner pressed Install in Home Assistant; an older satellite does not send it
         "install_requested": _flag(d.get("install_requested", False), "install_requested"),
+        "parts": _parse_parts(d.get("parts", {})),
     }
 
 
@@ -169,14 +184,14 @@ def parse_report(d) -> dict:
         "id": _ident(_need(d, "id"), "id"),
         "sat_id": _ident(_need(d, "sat_id"), "sat_id"),
         "set": _pattern(_need(d, "set"), "set", _SET, nullable=True),
-        "part": _choice(_need(d, "part"), "part", ("packages",)),
+        "part": _choice(_need(d, "part"), "part", PARTS),
         "result": _choice(_need(d, "result"), "result", RESULTS),
         "stage": _text(_need(d, "stage"), "stage"),
         "error": _text(_need(d, "error"), "error", required=False),
     }
 
 
-def _parse_item(d) -> dict:
+def _parse_item(d, part: str) -> dict:
     sha = _pattern(_need(d, "sha256"), "sha256", _SHA256)
     url = _need(d, "url")
     match = _FILE_URL.fullmatch(url) if isinstance(url, str) else None
@@ -190,6 +205,8 @@ def _parse_item(d) -> dict:
         "sha256": sha,
         "size": _count(_need(d, "size"), "size", SIZE_MAX),
         "url": url,
+        **({"filename": _pattern(_need(d, "filename"), "filename", _WHEEL, limit=FILENAME_MAX)}
+           if part == "python" else {}),
     }
 
 
@@ -211,14 +228,16 @@ def parse_offer(d) -> dict:
     kind = _choice(_need(d, "kind"), "kind", KINDS, nullable=True)
     if action != "none" and (set_number is None or kind is None):
         raise ValueError("set: an installation or a way back needs a set and its kind")
+    part = _choice(d.get("part", PARTS[0]), "part", PARTS)
     install = _list(_need(d, "install"), "install", LIST_MAX)
     remove = _list(_need(d, "remove"), "remove", LIST_MAX)
     notes = _list(_need(d, "notes"), "notes")
     return {
         "action": action,
+        "part": part,
         "set": set_number,
         "kind": kind,
-        "install": [_parse_item(i) for i in install],
+        "install": [_parse_item(i, part) for i in install],
         "remove": [_pattern(r, "remove", _PACKAGE) for r in remove],
         "reboot": _flag(_need(d, "reboot"), "reboot"),
         "manual": _flag(_need(d, "manual"), "manual"),
@@ -226,5 +245,7 @@ def parse_offer(d) -> dict:
         "reason": _text(_need(d, "reason"), "reason"),
         "latest": _pattern(_need(d, "latest"), "latest", _SET, nullable=True),
         "notes": [_parse_note(n) for n in notes[:NOTES_MAX]],
+        # the parts whose list the VM needs; an older server only says `send_packages`
+        "send": [_choice(p, "send", PARTS) for p in _list(d.get("send", []), "send", len(PARTS))],
     }
 

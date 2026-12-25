@@ -77,6 +77,12 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(texts["voice_gateway/requirements.lock"], "pipecat-ai==1.12.0\nnumpy==2.5.0\n")
         self.assertEqual(changes, ["voice_gateway/requirements.lock: numpy 2.4.6 -> 2.5.0"])
 
+    def test_a_library_that_has_only_source_does_not_move(self):
+        repo = self.repo({"voice_gateway/requirements.lock": "docopt==0.6.2\n"}, items=[item("docopt")])
+        fake = FakeUv("docopt==0.6.3\n")
+        self.assertEqual(rl.plan_group(repo.root, SERVER, fake), ([], {}))
+        self.assertEqual(fake.calls[0], ("docopt==0.6.2\n", "x86_64-manylinux_2_40", []))    # and it is not exempt
+
     def test_a_library_never_goes_down(self):
         repo = self.repo({"voice_gateway/requirements.lock": "numpy==2.4.6\n"}, items=[item("numpy")])
         with self.assertRaises(rl.RefreshError):
@@ -117,8 +123,12 @@ class RefreshTests(unittest.TestCase):
     def test_uv_is_asked_for_final_versions_and_binary_wheels_except_the_source_only_names(self):
         done = mock.Mock(returncode=0, stdout="", stderr="")
         with mock.patch.object(rl.subprocess, "run", return_value=done) as run:
-            rl.uv_compile("numpy>=2.4.6\n", "x86_64-manylinux_2_40", ())
-        argv = run.call_args[0][0]
+            rl.uv_compile("docopt==0.6.2\nnumpy>=2.4.6\n", "x86_64-manylinux_2_40", ())
+            rl.uv_compile("numpy>=2.4.6\n", "x86_64-manylinux_2_40", ())      # not in the lock: nothing to build
+            rl.uv_compile("docopt==0.6.2\n", "aarch64-manylinux_2_40", ())    # a satellite builds nothing
+        for call in run.call_args_list[1:]:
+            self.assertNotIn("--no-binary", call[0][0])
+        argv = run.call_args_list[0][0][0]
         self.assertEqual(argv[argv.index("--prerelease") + 1], "explicit")
         self.assertEqual(argv[argv.index("--only-binary") + 1], ":all:")
         self.assertEqual(argv[argv.index("--no-binary") + 1], "docopt")

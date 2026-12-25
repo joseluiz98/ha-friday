@@ -51,6 +51,10 @@ PIP_EXCEPTIONS = {"pip": "the installer upgrades itself, it is not a dependency"
 # Requirements files hold the pins that an install reads with `pip install -r`.
 REQUIREMENTS_RE = re.compile(r"^requirements[\w.-]*\.txt$")
 
+# Libraries that are run as programs, so no import shows them: (name, target) -> the file that runs it.
+RUN_AS_PROGRAM = {("uv", "server"): "agents/server/friday_server_agent/system_ota/pypi.py"}
+PYTHON_EXCEPTIONS = "agents/common/friday_agent_core/python_exceptions.json"
+
 APT_RE = re.compile(r"\bapt(?:-get)?(?:\s+-o\s+\S+|\s+-\S+)*\s+install\b(.*)")
 PIP_RE = re.compile(r"\bpip3?[\"']?(?:\s+-{1,2}[\w-]+)*\s+install\b(.*)")
 NPM_RE = re.compile(r"\bnpm(?:\s+-{1,2}[\w-]+)*\s+(?:install|i|add)\b(.*)")
@@ -371,6 +375,17 @@ def _check_items(items) -> list[str]:
     return problems
 
 
+def _check_exceptions(root: Path) -> list[str]:
+    """An exception of the Python resolver changes what a house gets: each one says why."""
+    path = root / PYTHON_EXCEPTIONS
+    if not path.is_file():
+        return []
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    return [f"{PYTHON_EXCEPTIONS}: {entry.get('requirement') or entry.get('name')} has no reason"
+            for kind in ("overrides", "source_only") for entry in doc.get(kind, [])
+            if not str(entry.get("reason", "")).strip()]
+
+
 def check(root: Path) -> list[str]:
     path = root / INVENTORY
     if not path.is_file():
@@ -381,7 +396,7 @@ def check(root: Path) -> list[str]:
         return [f"{INVENTORY} is not valid JSON: {exc}"]
     if doc.get("schema") != 1 or not isinstance(doc.get("items"), list):
         return [INVENTORY + " must be {\"schema\": 1, \"items\": [...]}"]
-    problems = _check_items(doc["items"])
+    problems = _check_items(doc["items"]) + _check_exceptions(root)
     items = [it for it in doc["items"] if isinstance(it, dict)]
 
     def keys(kind, name=lambda it: it.get("name")):
@@ -415,6 +430,9 @@ def check(root: Path) -> list[str]:
         pip.setdefault(key, []).extend(places)
     for key, places in imported_distributions(root, problems).items():
         pip.setdefault(key, []).extend(places)
+    for key, runner in RUN_AS_PROGRAM.items():
+        if (root / runner).is_file():
+            pip.setdefault(key, []).append(runner)
     compare(pip, "pip", "library", "pip item", name=lambda it: norm(str(it.get("name"))))
 
     # image: every FROM is declared, and every declared image is a FROM or a download
