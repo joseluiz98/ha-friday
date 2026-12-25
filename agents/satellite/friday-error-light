@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The red light of a satellite that cannot work after a System OTA, when our program is not there to draw it (spec
 2026-12-23 §12; plan Task 10). Installed as /usr/local/sbin/friday-error-light (root:root 0755);
-friday-system-apply starts friday-error-light.service when an installation ends as `failed`, and at each start while
-it stays so.
+friday-system-apply and friday-system-python start friday-error-light.service when an installation ends as `failed`,
+and at each start while it stays so.
 
 It is alone on purpose: standard library and python3-usb, nothing of a release, which may be what does not work. It
 waits for the program before it draws, and draws only while the program does not answer (one that answers draws the
@@ -18,7 +18,8 @@ import time
 import urllib.request
 
 R = os.environ.get("FRIDAY_OTA_ROOT", "").rstrip("/")
-STATE = f"{R}/var/lib/friday/system-ota.json"  # the result of friday-system-apply
+# the results of friday-system-apply and friday-system-python
+STATES = [f"{R}/var/lib/friday/{n}" for n in ("system-ota.json", "system-ota-python.json")]
 CONFIG = f"{R}/etc/friday-satelite/config.json"
 WAIT_S = 60    # for the program to start, before we draw
 CHECK_S = 10
@@ -178,11 +179,14 @@ def redraw():
 
 
 def failed():
-    try:
-        with open(STATE, encoding="utf-8") as f:
-            return json.load(f).get("state") == "failed"
-    except (OSError, ValueError, AttributeError):
-        return False
+    for path in STATES:
+        try:
+            with open(path, encoding="utf-8") as f:
+                if json.load(f).get("state") == "failed":
+                    return True
+        except (OSError, ValueError, AttributeError):
+            continue  # one part never ran, or its file is cut: the others still count
+    return False
 
 
 def watch(light, program=program, failed=failed, redraw=redraw, clock=time.monotonic, sleep=time.sleep):

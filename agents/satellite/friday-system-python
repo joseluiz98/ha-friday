@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""Root helper of the Python part of the System OTA on a satellite (spec 2026-12-23 §8.2; plan stage 2, Task 4).
+Installed as /usr/local/sbin/friday-system-python (root:root 0755); the agent (user jose) runs it through sudoers.
+
+It makes the new folder of libraries beside the one in use, exchanges the two, proves that the satellite works and
+exchanges them back when it does not. Trust: as friday-system-apply, whoever may call it may run code as root.
+
+  friday-system-python prepare <plan.json> <download-folder>   venv.next = venv with hard links, plus the new wheels
+  friday-system-python install <set>    detaches: checks, exchanges venv and venv.next, proves health or goes back
+  friday-system-python go-back          detaches: exchanges venv and venv.back (no network)
+  friday-system-python recover          at start (friday-system-recover.service): finishes what a power cut stopped
+
+All three folders are in the release that runs. `venv/.../site-packages/friday-system-ota.json` names the set of a
+folder: an OTA with the same lock file copies it along, one with a new lock file does not, and there is then no set.
+The outcome is in /var/lib/friday/system-ota-python.json: the fields of friday-system-apply, plus `release` (the
+folder that it changed, also in `last`). Messages and exit codes are those of friday-system-apply.
+
+The lock, the state file, the health check and the other common parts are those of friday-system-apply, loaded as a
+module and never changed. Its names that speak of dpkg are replaced here, in the loaded module only.
+"""
+import contextlib
+import ctypes
+import glob
+import importlib.machinery
+import importlib.metadata
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sys
+
+S = None  # friday-system-apply, loaded by main()
+R = os.environ.get("FRIDAY_OTA_ROOT", "").rstrip("/")
+SYSTEM_APPLY = f"{R}/usr/local/sbin/friday-system-apply"
+MARK = "friday-system-ota.json"
+WHEEL = re.compile(r"[A-Za-z0-9_.+!-]+\.whl")
+UNPACKED = 5  # the copy of a wheel plus what it takes unpacked, as a multiple of its size
+AT_FDCWD, RENAME_EXCHANGE = -100, 2
+
+
+def say(msg):
+    print(f"friday-system-python: {msg}", flush=True)
+
+
+# ------------------------------------------------------------------------------------------------- folders
+def release_now():
+    return os.path.realpath(S.CURRENT)
+
+
+def site_packages(folder):
+    return next(iter(glob.glob(f"{folder}/lib/python3*/site-packages")), None)
+
+
+def mark(folder):
+    sp = site_packages(folder)
+    return S.read_json(f"{sp}/{MARK}").get("set") if sp else None
+
+
+def normal(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def versions(folder):
+    sp = site_packages(folder)
+    found = importlib.metadata.distributions(path=[sp]) if sp else []
+    return {normal(d.metadata["Name"]): d.version for d in found if d.metadata["Name"]}
+
+
+def matches(want):
+    have = versions(f"{release_now()}/venv")
+    return all(have.get(n) == v for n, v in want.items())
+
+
+def drop(folder):
+    """The mark goes first: a folder that a cut left half removed never passes for a set."""
+    sp = site_packages(folder)
+    if sp:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(f"{sp}/{MARK}")
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def exchange(a, b):
+    """One atomic step: a power cut leaves the old folder or the new one under each name, never none."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(AT_FDCWD, os.fsencode(a), AT_FDCWD, os.fsencode(b), RENAME_EXCHANGE):
+        raise OSError(ctypes.get_errno(), "renameat2")
+
+
+def settle(release, number):
+    """After the exchange the old folder is still called venv.next: it becomes the way back."""
+    venv, nxt, back = (f"{release}/{n}" for n in ("venv", "venv.next", "venv.back"))
+    if mark(venv) == number and not os.path.isdir(back) and os.path.isdir(nxt):
+        os.rename(nxt, back)
+
+
+def put_back(release, number):
+    """True when `venv` does not hold the set. The set stays prepared, as venv.next. Any step may have been cut."""
+    venv, nxt, back = (f"{release}/{n}" for n in ("venv", "venv.next", "venv.back"))
+    settle(release, number)
+    if mark(venv) == number:
+        if not os.path.isdir(back):
+            return False
+        exchange(venv, back)
+    if mark(back) == number:
+        drop(nxt)  # one that was prepared meanwhile
+        os.rename(back, nxt)
+    return mark(venv) != number
+
+
+# ------------------------------------------------------------------------------------------------- prepare
+def wheel_fits(filename, item):
+    """pip reads the name and the version of a wheel from its file name, so they must be those of the item."""
+    if not isinstance(filename, str) or len(filename) > 200 or not WHEEL.fullmatch(filename):
+        return False
+    parts = filename[:-4].split("-")
+    return (len(parts) in (5, 6) and normal(parts[0]) == normal(item["name"])
+            and parts[1].lower() == item["version"].lower())
+
+
+def read_plan(path):
+    sys.path.insert(0, f"{S.CURRENT}/agent")  # the contract of the running release
+    from friday_agent_core.system_ota import parse_offer
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+        plan = parse_offer(raw)
+    except OSError:
+        raise S.Refused("args", "plan not readable") from None
+    except ValueError as e:
+        raise S.Refused("args", f"bad plan ({str(e).split(':')[0]})") from None
+    names = [normal(i["name"]) for i in plan["install"]]
+    if plan["action"] != "install" or plan["remove"] or len(set(names)) != len(names):
+        raise S.Refused("args", "not an installation, a removal, or a library named twice")
+    for item, sent in zip(plan["install"], raw["install"]):
+        item["filename"] = sent.get("filename")  # a release may run whose contract does not know the field
+        if not wheel_fits(item["filename"], item):
+            raise S.Refused("args", f"{item['name']}: bad file name")
+    return plan
+
+
+def fix_scripts(nxt, venv):
+    """pip wrote the path of venv.next into its new scripts. New files: the old ones may be hard links."""
+    for path in glob.glob(f"{nxt}/bin/*"):
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        with open(path, "rb") as f:
+            text = f.read()
+        if not text.startswith(b"#!") or os.fsencode(nxt + "/") not in text:
+            continue
+        with open(path + ".new", "wb") as f:
+            f.write(text.replace(os.fsencode(nxt + "/"), os.fsencode(venv + "/")))
+        os.chmod(path + ".new", 0o755)
+        os.replace(path + ".new", path)
+
+
+def build(venv, nxt, wheels, items):
+    if S.run(["cp", "-al", venv, nxt]).returncode != 0:
+        raise S.Refused("venv", "hardlink copy failed")
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(f"{site_packages(nxt)}/{MARK}")
+    # pip unlinks a file before it writes it, so `venv` does not change. `-m pip`: a venv of an OTA has no bin/pip
+    r = S.out([f"{nxt}/bin/python", "-I", "-m", "pip", "install", "-q", "--no-index", "--no-deps", "--no-cache-dir",
+               "--disable-pip-version-check", *wheels])
+    if r.returncode != 0:
+        raise S.Refused("pip", (r.stderr.strip().splitlines() or ["pip failed"])[-1])
+    got = versions(nxt)
+    for item in items:
+        if got.get(normal(item["name"]), "").lower() != item["version"].lower():
+            raise S.Refused("pip", f"{item['name']}: not installed")
+    fix_scripts(nxt, venv)
+
+
+def prepare(plan_path, folder):
+    plan = read_plan(plan_path)
+    number = plan["set"]
+    os.umask(0o022)  # the program runs as jose and reads these files
+    os.nice(19)      # spec §7: the voice comes first
+    S.run(["ionice", "-c", "3", "-p", str(os.getpid())])
+    with S.update_lock():
+        st, release = S.read_json(S.STATE), release_now()
+        venv, nxt = f"{release}/venv", f"{release}/venv.next"
+        S.check_not_failed(st)
+        if st.get("state") == "installing" or mark(venv) == number:
+            raise S.Refused("args", "that set is installed, or an installation is pending")
+        wheels, files = f"{S.SETS}/wheels", []
+        shutil.rmtree(wheels, ignore_errors=True)
+        drop(nxt)
+        if S.free_bytes() < UNPACKED * sum(i["size"] for i in plan["install"]) + S.SPACE_MARGIN:
+            raise S.Refused("check", "no space")
+        try:
+            os.makedirs(wheels)
+            for item in plan["install"]:
+                files.append(f"{wheels}/{item['filename']}")
+                try:
+                    S.copy_checked(os.path.join(folder, f"{item['sha256']}.whl"), files[-1], item)
+                except OSError as e:
+                    raise S.Refused("args", f"{item['name']}: {type(e).__name__}") from None
+            build(venv, nxt, files, plan["install"])
+            os.sync()  # the libraries are on the card before the mark says that the folder is whole
+            S.write_json(f"{site_packages(nxt)}/{MARK}", {"set": number})
+        except BaseException:
+            drop(nxt)
+            raise
+        finally:
+            shutil.rmtree(wheels, ignore_errors=True)
+    say(f"{number} prepared")
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------- checks
+def check_no_packages_install():
+    """One that a reboot stopped holds no lock until its recovery runs."""
+    if S.read_json(f"{S.VAR}/system-ota.json").get("state") == "installing":
+        raise S.Refused("check", "an installation is pending")
+
+
+def check_install(number, release):
+    check_no_packages_install()
+    S.check_machine()
+    why = S.unwell()  # a satellite that is sick now would be blamed on the set
+    if why:
+        raise S.Refused("check", why)
+    if S.free_bytes() < S.SPACE_MARGIN:
+        raise S.Refused("check", "no space")
+    if mark(f"{release}/venv.next") != number:
+        raise S.Refused("check", "set not prepared")
+
+
+# ------------------------------------------------------------------------------------------------- the two ways
+def way_back(st, why):
+    number = st["set"]
+    S.free_space(number)
+    tries = st.get("back_tries", 0) + 1
+    S.save(st, state="installing", step="return", error=why, back_tries=tries)
+    if tries > 2 or not put_back(st["release"], number):
+        return S.give_up(st, "return")
+    os.sync()
+    S.save(st, step="return_restart")
+    S.restart()
+    return S.prove_back(st, S.HEALTH_LIMIT_S)
+
+
+def prove(st, limit):
+    S.save(st, step="health", checks=st.get("checks", 0) + 1)
+    ok, why = S.healthy(st["after"], limit)
+    if not ok:
+        return way_back(st, why)
+    S.save(st, state="installed", step="", error="")
+    return 0
+
+
+def swap(st):
+    release, number = st["release"], st["set"]
+    venv, nxt, back = (f"{release}/{n}" for n in ("venv", "venv.next", "venv.back"))
+    drop(back)
+    exchange(venv, nxt)
+    settle(release, number)
+    os.sync()
+    S.save(st, step="restart")
+    S.restart()
+    return prove(st, S.HEALTH_LIMIT_S)
+
+
+def install(number, detached):
+    if not S.SET.fullmatch(number):
+        raise S.Refused("args", "bad set number")
+    release = release_now()
+    venv = f"{release}/venv"
+    st = S.read_json(S.STATE)
+    S.check_not_failed(st)  # before "already installed": the set in use may be the one that failed
+    # the mark and not `last`: after an OTA with a new lock file the same set comes again
+    if mark(venv) == number and st.get("state") != "installing":
+        say(f"{number} is already installed")
+        return 0
+    if not detached:
+        with S.update_lock():  # seen by the caller; released before the unit that does the work starts
+            st = S.read_json(S.STATE)
+            S.check_not_failed(st)
+            if st.get("state") == "installing":
+                raise S.Refused("check", "an installation is pending")
+            check_install(number, release)
+        return S.detach(["install", number])
+    st = {"set": number, "state": "installing", "step": "", "error": "", "before": {}, "release": release}
+    try:
+        with S.update_lock():
+            old = S.read_json(S.STATE)
+            S.check_not_failed(old)
+            st.update(last=old.get("last"), previous=mark(venv))
+            if old.get("state") == "installing":
+                raise S.Refused("check", "an installation is pending")
+            try:
+                S.save(st, step="check")
+                check_install(number, release)
+                have, want = versions(venv), versions(f"{release}/venv.next")
+                changed = [n for n in {*have, *want} if have.get(n) != want.get(n)]
+                os.sync()
+                # `last` goes: the way back that it speaks of is removed now. This is the last write that may refuse
+                S.save(st, step="swap", before={n: have.get(n) for n in changed},
+                       after={n: want.get(n) for n in changed}, last=None)
+            except S.Refused:
+                raise
+            except Exception as e:  # noqa: BLE001 - nothing has changed yet
+                st["last"] = old.get("last")
+                raise S.Refused(st["step"] or "check", type(e).__name__) from None
+            return S.guarded(st, lambda: swap(st))
+    except S.Refused as e:
+        old = S.read_json(S.STATE)
+        # never over a real failure, nor over another one's pending state
+        if old.get("state") != "failed" and (old.get("state") != "installing" or st["step"]):
+            st.setdefault("last", old.get("last"))
+            st.setdefault("previous", mark(venv))
+            with contextlib.suppress(OSError):
+                S.save(st, state="refused", step=e.step, error=e.error)
+        say(f"refused at {e.step}: {e.error}")
+        return 2
+
+
+def go_back(detached):
+    def target():
+        st = S.read_json(S.STATE)
+        last = st.get("last") or {}
+        if st.get("state") == "installing" or not S.SET.fullmatch(str(last.get("set"))):
+            raise S.Refused("check", "no installed set to go back from")
+        release = release_now()
+        if (last.get("release") != release or mark(f"{release}/venv") != last["set"]
+                or not os.path.isdir(f"{release}/venv.back")):
+            raise S.Refused("check", "the way back is not there")
+        check_no_packages_install()
+        S.check_machine()
+        return {**last, "state": "installing", "step": "", "error": "", "last": last}
+
+    try:
+        with S.update_lock():
+            st = target()
+            if detached:
+                try:
+                    S.save(st, step="return", error="go-back")
+                except Exception as e:  # noqa: BLE001 - nothing has changed yet
+                    raise S.Refused("back", type(e).__name__) from None
+                return S.guarded(st, lambda: way_back(st, "go-back"))
+    except S.Refused as e:
+        if detached:
+            with contextlib.suppress(OSError):
+                S.refuse_go_back(e)
+        raise
+    return S.detach(["go-back"])
+
+
+def recover(detached):
+    """An installation that a reboot or a power cut stopped, or a second look at a failed one."""
+    st = S.read_json(S.STATE)
+    if st.get("state") not in ("installing", "failed"):
+        return 0
+    if not detached:  # the start of the satellite waits for this unit: the work goes to the detached one
+        if S.run(["systemctl", "is-active", "-q", S.UNIT]).returncode == 0:
+            return 0
+        if st["state"] == "failed":
+            S.start_error_light()
+        return S.detach(["recover"])
+    with S.update_lock(wait=True):
+        st = S.read_json(S.STATE)
+        state, step = st.get("state"), str(st.get("step"))
+        if state not in ("installing", "failed"):
+            return 0
+        release, number = st.get("release"), st.get("set")
+        venv = f"{release}/venv"
+        ours = release == release_now()
+        if state == "failed":  # unplugging the satellite is the way out of a red light, so a start must try
+            if mark(venv) == number:
+                S.changing = True
+                if put_back(release, number) and ours:
+                    S.restart()
+            # not `look_again`: it never clears a set that changed no version. After an OTA the libraries are others
+            if S.healthy(st.get("before", {}) if ours else {}, S.HEALTH_AFTER_BOOT_S, network=False)[0]:
+                S.save(st, state="went_back", step="")
+            return 0
+        if step == "check":
+            S.save(st, state="refused", error="interrupted before any change")
+            return 0
+        if not ours:  # a release that does not run is not proved: it gets its old libraries back
+            S.changing = True
+            S.save(st, state="went_back" if put_back(release, number) else "failed", step="",
+                   error="another release runs")
+            return 0
+        if step == "swap" and mark(venv) != number:
+            S.save(st, state="refused", error="interrupted before any change")
+            return 0
+
+        def work():
+            if step == "return":
+                return way_back(st, st.get("error") or "interrupted")
+            if step.startswith("return_"):
+                if st.get("return_checks", 0) >= 2:
+                    S.save(st, state="failed", step="health", error="the health check never ended")
+                    return 2
+                return S.prove_back(st, S.HEALTH_AFTER_BOOT_S)
+            if st.get("checks", 0) >= 2:
+                return way_back(st, "the health check never ended")
+            if step != "health":  # cut before the restart: the program may hold the old libraries
+                settle(release, number)
+                S.restart()
+            return prove(st, S.HEALTH_AFTER_BOOT_S)
+
+        return S.guarded(st, work)
+
+
+# ------------------------------------------------------------------------------------------------- start
+def load():
+    """friday-system-apply with its names set for this part. Its functions read them as globals."""
+    sys.dont_write_bytecode = True  # no __pycache__ in /usr/local/sbin
+    loader = importlib.machinery.SourceFileLoader("friday_system_apply", SYSTEM_APPLY)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    record = mod.record
+
+    def record_with_release(st):
+        if st["state"] == "installed":  # go-back must know which release the way back is in
+            st["last"]["release"] = st["release"]
+        record(st)
+
+    mod.STATE = f"{mod.VAR}/system-ota-python.json"
+    mod.SETS = f"{mod.VAR}/system-python"
+    mod.KEPT = f"{mod.SETS}/conffiles.json"
+    mod.UNIT = "friday-system-python"
+    mod.__file__ = os.path.realpath(__file__)  # what `detach` starts
+    mod.say, mod.matches, mod.way_back, mod.record = say, matches, way_back, record_with_release
+    return mod
+
+
+def main(argv):
+    global S
+    try:
+        S = load()
+    except Exception as e:  # noqa: BLE001
+        say(f"refused at check: friday-system-apply cannot be loaded ({type(e).__name__})")
+        return 2
+    detached = os.environ.get("FRIDAY_SYSTEM_DETACHED") == "1"
+    try:
+        if len(argv) == 3 and argv[0] == "prepare":
+            return prepare(argv[1], argv[2])
+        if len(argv) == 2 and argv[0] == "install":
+            return install(argv[1], detached)
+        if argv == ["go-back"]:
+            return go_back(detached)
+        if argv == ["recover"]:
+            return recover(detached)
+    except S.Refused as e:
+        say(f"refused at {e.step}: {e.error}")
+        return 2
+    except Exception as e:  # noqa: BLE001
+        say(f"failed: {type(e).__name__}")
+        return 2
+    say("usage: prepare <plan.json> <folder> | install <set> | go-back | recover")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
