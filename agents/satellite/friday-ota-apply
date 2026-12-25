@@ -267,6 +267,35 @@ def stage(tarball, tag, wheels=None):
 
 
 # ------------------------------------------------------------------------------------------------- activate
+def _set_mark(release):
+    """The System OTA set of the libraries of a release (friday-system-python writes it), else None."""
+    sp = site_packages(os.path.join(release, "venv"))
+    try:
+        with open(os.path.join(sp or "", "friday-system-ota.json"), encoding="utf-8") as f:
+            return f.read() if sp else None
+    except OSError:
+        return None
+
+
+def _refresh_libraries(release):
+    """`stage` takes no lock and copies early: a set may have been installed, or gone back, since. `.complete` is away
+    while the copy is made again, so a cut leaves a release that is not staged, and the agent stages it once more."""
+    cur = os.path.realpath(CURRENT)
+    lock = manifest_of(release).get("lock_sha256")
+    if not lock or manifest_of(cur).get("lock_sha256") != lock or _set_mark(release) == _set_mark(cur):
+        return
+    complete, venv = os.path.join(release, ".complete"), os.path.join(release, "venv")
+    os.remove(complete)
+    _sync(release)
+    shutil.rmtree(venv)
+    _venv(release, None)
+    run(["chown", "-R", "root:root", venv])
+    run(["chmod", "-R", "u=rwX,go=rX", venv])
+    os.sync()  # the libraries are on the card before the release counts as staged
+    open(complete, "w").close()
+    _sync(release)
+
+
 def _migrations(release, tag, previous):
     sys.path.insert(0, os.path.join(release, "agent"))
     from friday_agent_core.ota import migrations as mg  # the runner of the release being installed
@@ -522,6 +551,13 @@ def activate(tag, detached=False):
         return _detach(["activate", tag])
     with update_lock(wait=True):
         check_no_system_install()
+        try:
+            _refresh_libraries(release)
+        except Exception as e:  # noqa: BLE001 - nothing switched; "args" makes the agent stage the release again
+            why = e.error if isinstance(e, Refused) else type(e).__name__
+            write_state(tag=tag, previous=current_tag(), state="failed", stage="args",
+                        error=f"release not staged: {why}")
+            return 2
         return _activate(tag, release)
 
 

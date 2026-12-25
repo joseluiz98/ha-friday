@@ -5,6 +5,8 @@ Every name and version is invented (openwakeword only lends its name: its featur
 import fcntl
 import hashlib
 import http.server
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
@@ -55,13 +57,15 @@ elif name == "systemd-run":
 '''
 
 
-def wheel(folder, name, version):
+def wheel(folder, name, version, script=False):
     mod = name.replace("-", "_")
     info = f"{mod}-{version}.dist-info"
     files = {f"{mod}/__init__.py": f"VERSION = {version!r}\n\ndef main():\n    pass\n",
              f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
              f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
              f"{info}/entry_points.txt": f"[console_scripts]\n{name} = {mod}:main\n"}
+    if script:  # a `.data/scripts` part: pip puts the path of the venv it installs into in its first line
+        files[f"{mod}-{version}.data/scripts/{name}-tool"] = "#!python\nimport sys\nprint(sys.prefix)\n"
     files[f"{info}/RECORD"] = "".join(f"{p},,\n" for p in [*files, f"{info}/RECORD"])
     path = folder / f"{mod}-{version}-py3-none-any.whl"
     with zipfile.ZipFile(path, "w") as z:
@@ -150,10 +154,10 @@ def env(tmp_path, template):
     srv.shutdown()
 
 
-def make_plan(env, install=NEW, number=SET, **item_fields):
+def make_plan(env, install=NEW, number=SET, script=False, **item_fields):
     items = []
     for name, version in install.items():
-        built = wheel(env["tmp"], name, version)
+        built = wheel(env["tmp"], name, version, script)
         data = built.read_bytes()
         sha = hashlib.sha256(data).hexdigest()
         (env["dl"] / f"{sha}.whl").write_bytes(data)
@@ -239,6 +243,59 @@ def test_prepare_copies_with_hard_links_and_changes_nothing(env):
     assert (nxt / "bin/alpha-lib").read_text().splitlines()[0] == f"#!{venv}/bin/python"
     assert not calls(env, "systemd-run") and not restarts(env)
     assert not list((env["root"] / "var/lib/friday/system-python").iterdir())
+
+
+def test_a_script_of_the_data_part_of_a_wheel_runs_after_the_exchange(env):
+    assert install(env, install={"alpha-lib": "1.1"}, script=True).returncode == 0
+    venv = env["rel"] / "venv"
+    tool = venv / "bin/alpha-lib-tool"
+    assert tool.read_text().splitlines()[0] == f"#!{venv}/bin/python"
+    r = subprocess.run([str(tool)], capture_output=True, text=True)
+    assert r.stdout.strip() == str(venv), r.stderr
+
+
+def fake_cp(env, body):
+    path = env["tmp"] / "fakebin" / "cp"
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_a_cut_inside_prepare_leaves_a_folder_that_is_made_again(env):
+    install(env)  # `venv` has a mark: the half copy may carry it
+    cp = fake_cp(env, '/bin/mkdir "$3" && /bin/cp -al "$2/lib" "$3/"\nkill -9 $PPID')
+    path = str(make_plan(env, install={"alpha-lib": "1.2"}, number=NEXT_SET))
+    assert helper(env, "prepare", path, str(env["dl"])).returncode == -9
+    nxt = env["rel"] / "venv.next"
+    assert nxt.is_dir() and not (nxt / "bin").exists()
+    r = helper(env, "install", NEXT_SET, detached=True)
+    assert r.returncode == 2 and "set not prepared" in r.stdout, r.stdout
+    cp.unlink()
+    assert helper(env, "prepare", path, str(env["dl"])).returncode == 0
+    assert helper(env, "install", NEXT_SET, detached=True).returncode == 0
+    assert mark(env["rel"] / "venv") == NEXT_SET
+
+
+def test_a_cut_inside_the_removal_of_a_folder_leaves_none_that_passes_for_a_set(env, monkeypatch):
+    prepare(env)
+    loader = importlib.machinery.SourceFileLoader("friday_system_python", str(HELPER))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    mod.S = type("S", (), {"read_json": staticmethod(lambda p: json.loads(Path(p).read_text()))})
+
+    def cut(*_a, **_kw):
+        raise KeyboardInterrupt
+
+    nxt = env["rel"] / "venv.next"
+    with monkeypatch.context() as m:
+        m.setattr(shutil, "rmtree", cut)
+        with pytest.raises(KeyboardInterrupt):
+            mod.drop(str(nxt))
+    assert nxt.is_dir() and mark(nxt) is None
+    r = helper(env, "install", SET, detached=True)
+    assert r.returncode == 2 and "set not prepared" in r.stdout, r.stdout
+    prepare(env)
+    assert mark(nxt) == SET
 
 
 def test_a_second_set_leaves_the_mark_of_the_first_alone(env):
@@ -467,11 +524,13 @@ def test_a_power_cut_inside_the_way_back_is_finished(env, name):
 
 
 def test_a_health_check_cut_again_and_again_ends(env):
-    cut_at(env, "health")
-    for step in ["health"] * 3 + ["return_health"] * 3:
-        helper(env, "recover", detached=True, extra={"FRIDAY_SYSTEM_CUT": step})
-    helper(env, "recover", detached=True)
-    assert state(env)["state"] in ("went_back", "failed") and have(env["rel"] / "venv") == BEFORE
+    cut_at(env, "health")  # first check of the set
+    for step in ("health", "return_health", "return_health"):  # second one, then both checks of the way back
+        assert helper(env, "recover", detached=True, extra={"FRIDAY_SYSTEM_CUT": step}).returncode == 99
+    assert helper(env, "recover", detached=True).returncode == 2
+    s = state(env)
+    assert (s["state"], s["error"], s["checks"], s["return_checks"]) == ("failed", "the health check never ended", 2, 2)
+    assert have(env["rel"] / "venv") == BEFORE
 
 
 def test_a_failed_set_is_seen_by_the_light_and_looked_at_again(env):
@@ -490,14 +549,38 @@ def test_a_failed_set_is_seen_by_the_light_and_looked_at_again(env):
     assert state(env)["state"] == "went_back" and have(env["rel"] / "venv") == BEFORE
 
 
+def test_a_failed_set_that_changed_no_version_is_cleared_by_a_healthy_start(env):
+    (env["tmp"] / "bad_set").write_text(SET)
+    prepare(env, install=OLD)
+    helper(env, "install", SET, detached=True, extra={"FRIDAY_SYSTEM_CUT": "return"})
+    (env["tmp"] / "status.json").write_text(json.dumps({"palavras_carregadas": []}))
+    helper(env, "recover", detached=True)
+    assert state(env)["state"] == "failed" and state(env)["before"] == {}
+    helper(env, "recover", detached=True)  # still sick
+    assert state(env)["state"] == "failed"
+    (env["tmp"] / "status.json").write_text("{}")
+    assert helper(env, "recover", detached=True).returncode == 0
+    assert state(env)["state"] == "went_back"
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_install_after_a_failure_is_refused_even_for_the_set_in_use(env, detached):
+    install(env)
+    path = env["root"] / "var/lib/friday/system-ota-python.json"
+    path.write_text(json.dumps(dict(state(env), state="failed")))
+    r = helper(env, "install", SET, detached=detached)
+    assert r.returncode == 2 and "failed" in r.stdout and "already installed" not in r.stdout, r.stdout
+    assert state(env)["state"] == "failed"
+
+
 # ------------------------------------------------------------------------------------------- beside the OTA
 def stage(env, tag, lock, wheels=()):
     """The real `stage` of friday-ota-apply, on a release of its own."""
     root = env["root"]
     src = env["tmp"] / f"src-{tag}"
     for name in ("program", "agent/friday_satellite_agent"):
-        (src / name).mkdir(parents=True)
-    shutil.copytree(ROOT / "agents/common/friday_agent_core", src / "agent/friday_agent_core")
+        (src / name).mkdir(parents=True, exist_ok=True)  # a release may be staged twice
+    shutil.copytree(ROOT / "agents/common/friday_agent_core", src / "agent/friday_agent_core", dirs_exist_ok=True)
     (src / "program/friday_satelite.py").touch()
     (src / "agent/friday_satellite_agent/__main__.py").touch()
     (src / "program/requirements.lock").write_text("".join(f"{n}=={v}\n" for n, v in wheels))
@@ -555,6 +638,90 @@ def test_after_an_ota_there_is_no_way_back(env, lock):
 
 
 
+def with_lock(env, lock="one"):
+    (env["rel"] / "manifest.json").write_text(json.dumps({"lock_sha256": lock}))
+
+
+def activate(env, tag="v0.9.1"):
+    return helper(env, "activate", tag, script=OTA_HELPER, extra={"FRIDAY_OTA_DETACHED": "1"})
+
+
+def ota_state(env):
+    return json.loads((env["root"] / "var/lib/friday/ota.json").read_text())
+
+
+def test_a_release_staged_during_a_proof_that_went_back_gets_the_libraries_of_today(env):
+    with_lock(env)
+    cut_at(env, "health")
+    new = stage(env, "v0.9.1", "one")
+    assert mark(new / "venv") == SET
+    (env["tmp"] / "bad_set").write_text(SET)
+    helper(env, "recover", detached=True)
+    assert state(env)["state"] == "went_back"
+    before = snapshot(env["rel"])
+    r = activate(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert have(new / "venv") == BEFORE and mark(new / "venv") is None and imports(new / "venv") == ["1.0", "0.6.0"]
+    assert (new / ".complete").exists() and ota_state(env)["state"] == "installed"
+    assert snapshot(env["rel"]) == before  # the running release is only read
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_a_release_staged_before_a_set_gets_the_set(env, first):
+    with_lock(env)
+    if not first:  # the staged copy has the mark of the set before
+        install(env)
+    new = stage(env, "v0.9.1", "one")
+    install(env, number=NEXT_SET, install={"alpha-lib": "1.2", "openwakeword": "0.7.0"})
+    r = activate(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert mark(new / "venv") == NEXT_SET and have(new / "venv")["alpha-lib"] == "1.2"
+    models = site(new / "venv") / "openwakeword" / "resources" / "models"
+    assert sorted(p.name for p in models.iterdir()) == sorted(MODELS)
+    assert not (new / "venv.back").exists()
+
+
+@pytest.mark.parametrize("lock", ["one", "two"])
+def test_activate_keeps_a_staged_copy_with_the_same_mark_or_of_another_lock(env, lock):
+    with_lock(env)
+    install(env)
+    new = stage(env, "v0.9.1", lock, wheels=() if lock == "one" else (("alpha-lib", "1.0"),))
+    before = snapshot(new / "venv")
+    r = activate(env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert snapshot(new / "venv") == before
+
+
+def test_a_cut_while_the_libraries_are_copied_again_leaves_a_release_that_is_not_staged(env):
+    with_lock(env)
+    new = stage(env, "v0.9.1", "one")
+    install(env)
+    cp = fake_cp(env, "kill -9 $PPID")
+    before = snapshot(env["rel"])
+    assert activate(env).returncode == -9
+    assert not (new / ".complete").exists() and os.readlink(env["root"] / "opt/friday/current") == "releases/v0.9.0"
+    assert snapshot(env["rel"]) == before
+    cp.unlink()
+    # "args" is what makes the agent forget its stage and ask for it again
+    r = activate(env)
+    assert r.returncode == 2 and "refused at args: release not staged" in r.stdout, r.stdout
+    stage(env, "v0.9.1", "one")
+    assert activate(env).returncode == 0 and mark(new / "venv") == SET
+
+
+def test_a_copy_that_fails_is_reported_and_nothing_switches(env):
+    with_lock(env)
+    new = stage(env, "v0.9.1", "one")
+    install(env)
+    fake_cp(env, "exit 1")
+    r = activate(env)
+    assert r.returncode == 2, r.stdout
+    s = ota_state(env)
+    assert (s["state"], s["stage"], s["tag"], s["previous"]) == ("failed", "args", "v0.9.1", "v0.9.0")
+    assert "hardlink copy failed" in s["error"]
+    assert not (new / ".complete").exists() and os.readlink(env["root"] / "opt/friday/current") == "releases/v0.9.0"
+
+
 @pytest.mark.parametrize("part", ["system-ota.json", "system-ota-python.json"])
 def test_the_ota_waits_for_a_pending_python_installation(env, part):
     (env["root"] / "var/lib/friday").mkdir(parents=True)
@@ -592,6 +759,8 @@ def test_the_new_files_reach_a_satellite_and_an_image():
     assert "/usr/local/sbin/friday-system-python" in (SAT / "sudoers.friday-satellite-agent").read_text()
     unit = (SAT / "friday-system-recover.service").read_text()
     assert "ExecStart=-/usr/local/sbin/friday-system-python recover" in unit
+    # a failure of the first one does not skip the second
+    assert "ExecStart=-/usr/local/sbin/friday-system-apply recover" in unit
 
 
 def test_the_new_ota_helper_puts_the_file_that_an_older_one_left(env):

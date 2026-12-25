@@ -268,8 +268,10 @@ def install(number, detached):
         raise S.Refused("args", "bad set number")
     release = release_now()
     venv = f"{release}/venv"
+    st = S.read_json(S.STATE)
+    S.check_not_failed(st)  # before "already installed": the set in use may be the one that failed
     # the mark and not `last`: after an OTA with a new lock file the same set comes again
-    if mark(venv) == number and S.read_json(S.STATE).get("state") != "installing":
+    if mark(venv) == number and st.get("state") != "installing":
         say(f"{number} is already installed")
         return 0
     if not detached:
@@ -370,9 +372,8 @@ def recover(detached):
                 S.changing = True
                 if put_back(release, number) and ours:
                     S.restart()
-            if ours:
-                S.look_again(st)
-            elif S.healthy({}, S.HEALTH_AFTER_BOOT_S, network=False)[0]:  # an OTA brought other libraries
+            # not `look_again`: it never clears a set that changed no version. After an OTA the libraries are others
+            if S.healthy(st.get("before", {}) if ours else {}, S.HEALTH_AFTER_BOOT_S, network=False)[0]:
                 S.save(st, state="went_back", step="")
             return 0
         if step == "check":
