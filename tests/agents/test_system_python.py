@@ -722,6 +722,30 @@ def test_a_copy_that_fails_is_reported_and_nothing_switches(env):
     assert not (new / ".complete").exists() and os.readlink(env["root"] / "opt/friday/current") == "releases/v0.9.0"
 
 
+def test_a_full_card_does_not_lose_the_result_of_a_copy_that_failed(env):
+    with_lock(env)
+    stage(env, "v0.9.1", "one")
+    install(env)
+    fake_cp(env, "exit 1")
+    (env["root"] / "var/lib/friday/ota.json.tmp").mkdir()  # the state cannot be written
+    r = activate(env)
+    assert r.returncode == 2 and "state not written" in r.stdout, r.stdout
+
+
+def test_a_rollback_to_a_release_that_a_cut_left_half_copied_is_refused(env):
+    with_lock(env)
+    (env["rel"] / ".complete").touch()  # as `stage`, migration 0001 and the image build leave every release
+    stage(env, "v0.9.1", "one")
+    assert activate(env).returncode == 0
+    install(env)
+    fake_cp(env, "kill -9 $PPID")
+    assert activate(env, "v0.9.0").returncode == -9  # by hand, back to the previous one: its libraries are old
+    for detached in ({}, {"FRIDAY_OTA_DETACHED": "1"}):
+        r = helper(env, "rollback", script=OTA_HELPER, extra=detached)
+        assert r.returncode == 2 and "refused at rollback: no previous release" in r.stdout, r.stdout
+    assert os.readlink(env["root"] / "opt/friday/current") == "releases/v0.9.1"
+
+
 @pytest.mark.parametrize("part", ["system-ota.json", "system-ota-python.json"])
 def test_the_ota_waits_for_a_pending_python_installation(env, part):
     (env["root"] / "var/lib/friday").mkdir(parents=True)

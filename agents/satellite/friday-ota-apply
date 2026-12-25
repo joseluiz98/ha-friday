@@ -555,8 +555,7 @@ def activate(tag, detached=False):
             _refresh_libraries(release)
         except Exception as e:  # noqa: BLE001 - nothing switched; "args" makes the agent stage the release again
             why = e.error if isinstance(e, Refused) else type(e).__name__
-            write_state(tag=tag, previous=current_tag(), state="failed", stage="args",
-                        error=f"release not staged: {why}")
+            _record(tag=tag, previous=current_tag(), state="failed", stage="args", error=f"release not staged: {why}")
             return 2
         return _activate(tag, release)
 
@@ -640,10 +639,15 @@ def _back(tag, previous, stage, why):
     return 2
 
 
+def _whole(tag):
+    """`.complete` is away from a release whose libraries a cut left half copied (`_refresh_libraries`)."""
+    return bool(tag) and os.path.exists(os.path.join(RELEASES, tag, ".complete"))
+
+
 def rollback(detached=False):
     st = read_state()
     prev = st.get("previous")
-    if not prev or prev == current_tag() or not os.path.isdir(os.path.join(RELEASES, prev)):
+    if prev == current_tag() or not _whole(prev):
         raise Refused("rollback", "no previous release")  # seen by the caller, before detaching
     if not detached:
         with update_lock():
@@ -652,7 +656,7 @@ def rollback(detached=False):
     with update_lock(wait=True):
         st = read_state()
         prev = st.get("previous")
-        if not prev or not os.path.isdir(os.path.join(RELEASES, prev)):
+        if not _whole(prev):
             raise Refused("rollback", "no previous release")
         _back(st.get("tag"), prev, "manual", "")
     return 0
