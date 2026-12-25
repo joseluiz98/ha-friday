@@ -1,298 +1,654 @@
-"""The box of the Python libraries of a satellite. The index, the flaws and uv are false; names are invented."""
+"""The box of the Python libraries of a satellite, with the real `uv` and the real rules. PyPI is a local one with
+invented libraries and upload times."""
 import gzip
 import hashlib
 import json
-import subprocess
-from datetime import datetime, timezone
+import random
+import shutil
 
 import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from friday_agent_core.system_ota import DAY_S
 from friday_server_agent.system_ota import packages as pk
 from friday_server_agent.system_ota import pypi
 from friday_server_agent.system_ota.python_box import PythonBox
+from tests.agents.local_pypi import DAY, LocalPyPI, iso
+from tests.agents.test_system_ota_orchestrator import HOUR, NOON, Sat, World
 
-NOW = datetime(2026, 6, 30, 12, tzinfo=timezone.utc).timestamp()
-DAY = 86400
+NOW = NOON
 
-
-def data(name, version):
-    return f"wheel of {name} {version}".encode()
-
-
-def iso(ts):
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+pytestmark = pytest.mark.skipif(not shutil.which("uv"), reason="uv is not installed")
 
 
-class World:
-    """The false index and uv. `releases[name][version] = (age in days, requires, yanked)`. uv answers with the pin of
-    a `==` line, else `best[name]`, else the newest version a week old; then what those require."""
-
-    def __init__(self, releases, best=()):
-        self.releases, self.best, self.commands, self.error = releases, dict(best), [], ""
-
-    # the index
-    def newest(self, name, now, pre=False):
-        old = [v for v, (age, _, yanked) in self.releases.get(name, {}).items()
-               if age >= 7 and not yanked and (pre or not Version(v).is_prerelease)]
-        return max(old, key=Version, default=None)
-
-    def requires(self, name, version, target):
-        return [Requirement(r) for r in self.releases.get(name, {}).get(version, (0, (), False))[1]]
-
-    def uploaded(self, name, version):
-        found = self.releases.get(name, {}).get(version)
-        return found and NOW - found[0] * DAY
-
-    def yanked(self, name, version):
-        return self.releases.get(name, {}).get(version, (0, (), False))[2]
-
-    # uv
-    def run(self, cmd, timeout):
-        with open(cmd[cmd.index("compile") + 1], encoding="utf-8") as f:
-            lines = f.read().split()
-        self.commands.append((cmd, lines))
-        if self.error:
-            return subprocess.CompletedProcess(cmd, 2, "", self.error)
-        got, todo = {}, []
-        for line in lines:
-            name, sep, version = line.partition("==")
-            if not sep:
-                name = line.partition(">=")[0]
-                version = self.best.get(name) or self.newest(name, NOW) or line.partition(">=")[2]
-            got[name] = version
-            todo.append(name)
-        while todo:
-            name = todo.pop()
-            for req in self.requires(name, got[name], None):
-                if req.name not in got:
-                    got[req.name] = self.best.get(req.name) or self.newest(req.name, NOW)
-                    todo.append(req.name)
-        lock = 'lock-version = "1.0"\n' + "".join(
-            f'[[packages]]\nname = "{n}"\nversion = "{v}"\nwheels = [{{ url = "https://files.example/'
-            f'{n.replace("-", "_")}-{v}-py3-none-any.whl", size = {len(data(n, v))}, upload-time = 2026-01-01T00:00:00Z, '
-            f'hashes = {{ sha256 = "{hashlib.sha256(data(n, v)).hexdigest()}" }} }}]\n' for n, v in got.items())
-        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as f:
-            f.write(lock)
-        return subprocess.CompletedProcess(cmd, 0, "", "")
+@pytest.fixture
+def shop(monkeypatch):
+    shop = LocalPyPI(NOW)
+    monkeypatch.setattr(pypi, "FILES", shop.url, raising=False)
+    yield shop
+    shop.close()
 
 
-class Flaws:
-    def __init__(self, fixes=()):
-        self.found = dict(fixes)
+@pytest.fixture
+def box(shop, tmp_path):
+    made = []
 
-    def fixes(self, installed):
-        return {n: v for n, v in self.found.items() if n in installed}
-
-
-def fetch(url, path, max_bytes):
-    name, version = url.rsplit("/", 1)[1].split("-")[:2]
-    with open(path, "wb") as f:
-        f.write(data(name.replace("_", "-"), version))
+    def make(pinned=(), checker=None):
+        folder = tmp_path / f"box{len(made)}"        # nothing kept from a box before it
+        made.append(folder)
+        return PythonBox(str(folder), shop.index(folder / "index"), shop.flaws(folder / "flaws"), lambda: set(pinned),
+                         checker, run=shop.run, clock=lambda: shop.now)
+    return make
 
 
-def old(*requires, age=30, yanked=False):
-    return age, requires, yanked
-
-
-def releases():
-    return {"alpha": {"1.0": old(), "1.1": old()}, "beta": {"2.0": old(), "2.1": old()},
-            "fresh": {"1.0": old(), "1.1": old(age=2)}}
-
-
-def box(tmp_path, world, pinned=(), flaws=(), checker=None):
-    return PythonBox(str(tmp_path / "box"), world, Flaws(flaws), lambda: set(pinned), checker,
-                     run=world.run, clock=lambda: NOW)
+def wire(python="3.13", **installed):
+    return gzip.compress(json.dumps({"schema": 1, "python": python, "platform": "aarch64", "packages": {
+        n.replace("_", "-"): v for n, v in installed.items()}}, sort_keys=True).encode(), mtime=0)
 
 
 def snap(python_box, **installed):
-    wire = {"schema": 1, "python": "3.13", "platform": "aarch64",
-            "packages": {n.replace("_", "-"): v for n, v in installed.items()}}
-    return python_box.snapshot(gzip.compress(json.dumps(wire).encode()))
+    return python_box.snapshot(wire(**installed))
 
 
 def found(candidates):
     return {c.name: (c.old, c.new) for c in candidates}
 
 
-def close(tmp_path, python_box, candidates, number="s1"):
+def ask(python_box, held=(), **installed):
+    """What this satellite can have, and what the box says about the rest."""
+    s = snap(python_box, **installed)
+    python_box.refresh(s)
+    got = found(python_box.candidates(s, set(held)))
+    return got, {b["name"]: b["reason"] for b in python_box.blocked()}
+
+
+def close(tmp_path, shop, python_box, candidates, number="s1"):
     set_dir = str(tmp_path / number)
-    blocked = python_box.freeze(candidates, str(tmp_path / "pool"), set_dir, fetch)
-    return set_dir, blocked
+    left_out = python_box.freeze(candidates, str(tmp_path / "pool"), set_dir, shop.download)
+    return set_dir, left_out
 
 
-def option(world, name):
-    cmd = world.commands[-1][0]
-    return [cmd[i + 1] for i, word in enumerate(cmd) if word == name]
+def basics(shop):
+    for name in ("alpha", "beta"):
+        shop.publish(name, "1.0")
+        shop.publish(name, "1.1")
 
 
-def test_a_version_waits_seven_days(tmp_path):
-    world = World(releases())
-    python_box = box(tmp_path, world)
+# ---- a week of waiting, and the only way around it
 
-    assert found(python_box.candidates(snap(python_box, fresh="1.0"), set())) == {}
-    assert option(world, "--exclude-newer") == [iso(NOW - 7 * DAY)]
-    assert option(world, "--exclude-newer-package") == []
+def test_a_version_waits_seven_days(shop, box):
+    shop.publish("alpha", "1.0")
+    shop.publish("alpha", "1.1", age=7.1)
+    shop.publish("alpha", "1.2", age=6.9)
 
-
-def test_an_installed_version_younger_than_a_week_does_not_stop_the_set(tmp_path):
-    world = World(releases())
-    python_box = box(tmp_path, world)
-
-    python_box.candidates(snap(python_box, fresh="1.1", alpha="1.0"), set())
-
-    assert option(world, "--exclude-newer-package") == [f"fresh={iso(NOW - 2 * DAY + 1)}"]
+    assert ask(box(), alpha="1.0") == ({"alpha": ("1.0", "1.1")}, {})
 
 
-def test_a_version_that_fixes_a_flaw_does_not_wait(tmp_path):
-    world = World(releases(), best={"fresh": "1.1"})
-    python_box = box(tmp_path, world, flaws={"fresh": "1.1", "alpha": "1.1"})
+def test_a_young_installed_version_opens_no_door(shop, box):
+    """A release of ours brought 1.1. Each of the others is younger than a week, and some are older than 1.1."""
+    basics(shop)
+    shop.publish("fresh", "1.0")
+    shop.publish("fresh", "1.1", age=2)
+    shop.publish("fresh", "2.0", age=3)
+    shop.publish("fresh", "2.1", age=1)
 
-    got = python_box.candidates(snap(python_box, fresh="1.0", alpha="1.0"), set())
-
-    assert found(got)["fresh"] == ("1.0", "1.1")
-    assert option(world, "--exclude-newer-package") == [f"fresh={iso(NOW)}"]     # alpha 1.1 is old enough anyway
-
-
-def test_never_lower_than_installed(tmp_path):
-    world = World(releases(), best={"alpha": "1.0"})
-    python_box = box(tmp_path, world)
-
-    assert python_box.candidates(snap(python_box, alpha="1.1"), set()) == []
-    assert world.commands[-1][1] == ["alpha>=1.1"]
-    assert python_box.newer("1.10", "1.9") and python_box.newer("2.0", "2.0rc1")
-    assert not python_box.newer("1.0", "1.0.0")
+    assert ask(box(), fresh="1.1", alpha="1.0") == ({"alpha": ("1.0", "1.1")}, {})
 
 
-def test_a_pre_release_is_never_chosen(tmp_path):
-    world = World({"alpha": {"1.0": old(), "1.1": old(), "2.0rc1": old()}})
-    python_box = box(tmp_path, world)
+def test_a_young_installed_version_moves_to_one_that_waited(shop, box):
+    """A correction of an old branch came out after the new branch."""
+    shop.publish("fresh", "1.1", age=2)
+    shop.publish("fresh", "2.0", age=30)
+
+    assert ask(box(), fresh="1.1") == ({"fresh": ("1.1", "2.0")}, {})
+
+    shop.publish("limit", "1.0", "fresh<2")
+    basics(shop)
+    assert ask(box(), fresh="1.1", limit="1.0", alpha="1.0") == (
+        {"alpha": ("1.0", "1.1")}, {"fresh": "blocked by limit"})
+
+
+def test_a_file_added_later_to_an_old_version_waits(shop, box):
+    """The version is old, and a better file for this machine came an hour ago."""
+    shop.publish("alpha", "1.0")
+    shop.publish("alpha", "1.1", age=30)
+    late = shop.publish("alpha", "1.1", age=0.04, tag="cp313-cp313-manylinux_2_28_aarch64")
+    python_box = box()
+
     got = python_box.candidates(snap(python_box, alpha="1.0"), set())
 
-    assert option(world, "--prerelease") == ["explicit"]      # only a line that names a pre-release may get one
-    assert found(got) == {"alpha": ("1.0", "1.1")}
-    assert close(tmp_path, python_box, got)[1] == []          # the rc is not "blocked"
+    assert [c.filename for c in got] == ["alpha-1.1-py3-none-any.whl"] != [late]
 
 
-def test_a_library_that_is_a_pre_release_today_can_move(tmp_path):
-    world = World({"early": {"0.1b1": old(), "0.1b2": old()}}, best={"early": "0.1b2"})
-    python_box = box(tmp_path, world)
+def test_a_version_whose_file_for_this_machine_is_young_waits(shop, box):
+    shop.publish("alpha", "1.0")
+    shop.publish("alpha", "1.1", age=30, tag="cp313-cp313-manylinux_2_28_x86_64")
+    shop.publish("alpha", "1.1", age=1, tag="cp313-cp313-manylinux_2_28_aarch64")
+
+    assert ask(box(), alpha="1.0") == ({}, {})
+
+
+def test_a_new_dependency_waits_too(shop, box):
+    shop.publish("beta", "1.0")
+    shop.publish("beta", "1.1", "helper")
+    shop.publish("beta", "1.2", "helper>=0.2")
+    shop.publish("helper", "0.1")
+    shop.publish("helper", "0.2", age=1)
+
+    assert ask(box(), beta="1.0") == ({"beta": ("1.0", "1.1"), "helper": ("", "0.1")}, {"beta": "blocked by the resolver"})
+
+
+def test_the_lowest_version_that_ends_a_flaw_does_not_wait(shop, box):
+    shop.publish("fresh", "1.0")
+    shop.publish("fresh", "1.0.5", age=3)            # does not have the fix
+    shop.publish("fresh", "1.1", age=2, yanked=True)
+    shop.publish("fresh", "1.2", age=1)
+    shop.publish("fresh", "1.3", age=1.5)
+    shop.publish("fresh", "2.0", age=0.1)
+    shop.flaw("fresh", ["1.0", "1.0.5"], "1.1")
+
+    assert ask(box(), fresh="1.0") == ({"fresh": ("1.0", "1.2")}, {})
+
+
+def test_the_fix_brings_only_the_file_that_came_with_it(shop, box):
+    shop.publish("fresh", "1.0")
+    shop.publish("fresh", "1.1", age=3)
+    shop.publish("fresh", "1.1", age=0.1, tag="cp313-cp313-manylinux_2_28_aarch64")
+    shop.flaw("fresh", ["1.0"], "1.1")
+    python_box = box()
+
+    got = python_box.candidates(snap(python_box, fresh="1.0"), set())
+
+    assert [c.filename for c in got] == ["fresh-1.1-py3-none-any.whl"]
+
+
+def test_a_fix_that_waited_already_follows_the_normal_rule(shop, box):
+    shop.publish("fresh", "1.0")
+    shop.publish("fresh", "1.1", age=20)
+    shop.publish("fresh", "1.2", age=8)
+    shop.publish("fresh", "1.3", age=1)
+    shop.flaw("fresh", ["1.0"], "1.1")
+
+    assert ask(box(), fresh="1.0") == ({"fresh": ("1.0", "1.2")}, {})
+
+
+def test_an_old_version_of_another_branch_that_has_the_flaw_is_no_fix(shop, box):
+    shop.publish("fresh", "1.0")
+    shop.publish("fresh", "2.0", age=20)
+    shop.publish("fresh", "1.5", age=1)
+    shop.publish("fresh", "2.1", age=0.5)
+    shop.flaw("fresh", ["1.0", "2.0"], "1.5", "2.1")
+
+    assert ask(box(), fresh="1.0") == ({"fresh": ("1.0", "1.5")}, {})
+
+
+def test_a_fix_that_does_not_fit_is_told_and_the_others_go_on(shop, box):
+    """It needs a library of today: nothing but the fix itself skips the wait."""
+    basics(shop)
+    shop.publish("fresh", "1.0")
+    shop.publish("fresh", "1.1", "helper", age=1)
+    shop.publish("helper", "0.1", age=1)
+    shop.flaw("fresh", ["1.0"], "1.1")
+    shop.publish("other", "1.0")
+    shop.publish("other", "1.1", age=1)
+    shop.flaw("other", ["1.0"], "1.1", number=2)
+
+    assert ask(box(), fresh="1.0", other="1.0", alpha="1.0") == (
+        {"alpha": ("1.0", "1.1"), "other": ("1.0", "1.1")}, {"fresh": "fix 1.1 blocked by the resolver"})
+
+
+def test_a_fix_outside_a_declared_limit_names_who_blocks(shop, box):
+    shop.publish("pipecat-ai", "1.0", "pillow<13")
+    shop.publish("pillow", "12.0")
+    shop.publish("pillow", "12.1")
+    shop.publish("pillow", "13.0", age=2)
+    shop.flaw("pillow", ["12.0", "12.1"], "13.0")
+
+    assert ask(box(pinned={"pipecat-ai"}), pipecat_ai="1.0", pillow="12.0") == (
+        {"pillow": ("12.0", "12.1")}, {"pillow": "fix 13.0 blocked by pipecat-ai"})
+
+
+def test_no_answer_about_the_flaws_of_a_new_version_chooses_nothing_young(shop, box):
+    shop.publish("fresh", "1.0")
+    shop.publish("fresh", "1.1", age=1)
+    shop.publish("fresh", "1.2", age=0.5)
+    shop.flaw("fresh", ["1.0"], "1.1")
+    shop.down = ("fresh/1.1/",)
+
+    assert ask(box(), fresh="1.0") == ({}, {"fresh": "no answer about its flaws"})
+
+
+def test_no_answer_about_the_flaws_is_a_line_of_the_source(shop, box):
+    basics(shop)
+    python_box = box()
+    s = snap(python_box, alpha="1.0", beta="1.0")
+    assert python_box.refresh(s) == []
+
+    shop.down = ("beta/1.0/",)
+    python_box = box()
+    assert python_box.refresh(s) == ["PyPI flaws: no answer about beta"]
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_nothing_young_is_ever_installed_but_the_lowest_fix(shop, box, tmp_path, seed):
+    """The property itself: invented indexes, two satellites in one set, and what each one would install. What they get
+    also holds together."""
+    rnd = random.Random(seed)
+    names = [f"lib-{c}" for c in "abcdef"]
+    versions = {n: [f"{major}.{minor}" for major in (1, 2) for minor in range(rnd.randint(1, 3))] for n in names}
+    for n in names:
+        for v in versions[n]:
+            needs = [f"{o}{rnd.choice(['', '>=1.0', '<2', '>=2.0', '<1.1'])}" for o in names
+                     if o != n and rnd.random() < 0.15]
+            age, yanked = rnd.choice([0.1, 1, 3, 6.9, 7.1, 20, 60]), rnd.random() < 0.1
+            for tag in rnd.sample(["py3-none-any", "cp313-cp313-manylinux_2_28_aarch64",
+                                   "cp312-cp312-manylinux_2_17_aarch64"], rnd.randint(1, 2)):
+                shop.publish(n, v, *needs, age=age if rnd.random() < 0.7 else rnd.choice([0.1, 5, 30]), tag=tag,
+                             yanked=yanked)
+        if rnd.random() < 0.4:
+            fixed = rnd.choice(versions[n])
+            shop.flaw(n, versions[n][:versions[n].index(fixed)], fixed)
+    python_box = box()
+    satellites = [snap(python_box, **{n: rnd.choice(versions[n]) for n in rnd.sample(names, rnd.randint(2, 5))})
+                  for _ in range(2)]
+    union = []
+    for s in satellites:
+        try:
+            union += python_box.candidates(s, set(rnd.sample(names, rnd.choice([0, 0, 1]))))
+        except pypi.Unsolvable:        # what is there today does not hold together
+            pass
+    set_dir, _ = close(tmp_path, shop, python_box, union)
+
+    def lowest_fix(name, installed):
+        flawed = [affected for n, affected, _ in shop.vulns if n == name and installed in affected]
+        ends = [v for v in versions[name] if Version(v) > Version(installed) and flawed and v not in flawed[0]
+                and any(not f["yanked"] and "cp312" not in filename
+                        for filename, f in shop.of(name).items() if f["version"] == v)]
+        return min(ends, key=Version, default=None)
+
+    def allowed(c):
+        file = shop.files[c.filename]
+        return (not file["yanked"] and "cp312" not in c.filename and not (c.old and Version(c.new) <= Version(c.old))
+                and (file["at"] <= NOW - 7 * DAY or c.old and c.new == lowest_fix(c.name, c.old)))
+
+    assert [c for c in union if not allowed(c)] == []          # what the VM chooses
+    for s in satellites:
+        plan = python_box.plan(s, set_dir, set(), [])
+        assert [c for c in plan.install if not allowed(c)] == []      # and what the satellite gets
+        after = {**s.packages, **{c.name: c.new for c in plan.install}}
+        for name, version in after.items():
+            for req in map(Requirement, shop.requires[name, version]):
+                holds = req.name in after and req.specifier.contains(after[req.name])
+                today = s.packages.get(name) == version and not (
+                    req.name in s.packages and req.specifier.contains(s.packages[req.name]))
+                assert holds or today, (name, version, str(req), after)
+
+
+def test_a_page_with_another_date_opens_no_door(shop, box, monkeypatch):
+    """What this program keeps about a version only says what to ask; the limit of uv and the date in its answer count."""
+    basics(shop)
+    shop.publish("fresh", "1.0")
+    shop.publish("fresh", "1.1", age=2)
+    shop.publish("fresh", "2.0", age=1)
+    shop.flaw("fresh", ["1.0"], "1.1")
+    page = shop.page
+
+    def says(days):
+        dates = {iso(NOW - age * DAY): iso(NOW - days * DAY) for age in (1, 2)}
+
+        def changed(url):
+            text = page(url).decode()
+            for old, new in dates.items():
+                text = text.replace(old, new)
+            return text.encode()
+        monkeypatch.setattr(shop, "page", changed)
+
+    says(30)                # as if both had waited: uv does not give them
+    got, blocked = ask(box(), fresh="1.0", alpha="1.0")
+    assert got == {"alpha": ("1.0", "1.1")} and blocked == {"fresh": "fix 1.1 blocked by the resolver"}
+    says(0)                 # as if both came out now: only the fix may come
+    assert ask(box(), fresh="1.0", alpha="1.0") == ({"alpha": ("1.0", "1.1"), "fresh": ("1.0", "1.1")}, {})
+
+
+def test_a_fix_in_a_set_is_young_for_a_satellite_that_does_not_need_it(shop, box, tmp_path):
+    shop.publish("fresh", "1.0")
+    shop.publish("fresh", "1.1", yanked=True)       # it has the fix, and this one got it before it was taken back
+    shop.publish("fresh", "1.2", age=1)
+    shop.flaw("fresh", ["1.0"], "1.1")
+    python_box = box()
+    flawed, other = snap(python_box, fresh="1.0"), snap(python_box, fresh="1.1")
+    set_dir, _ = close(tmp_path, shop, python_box, python_box.candidates(flawed, set()))
+
+    assert found(python_box.plan(flawed, set_dir, set(), []).install) == {"fresh": ("1.0", "1.2")}
+    assert python_box.plan(other, set_dir, set(), []).install == []
+    shop.now += 7 * DAY
+    assert found(python_box.plan(other, set_dir, set(), []).install) == {"fresh": ("1.1", "1.2")}
+
+
+# ---- what may never be chosen
+
+def test_never_lower_than_installed(shop, box):
+    shop.publish("alpha", "1.0")
+    shop.publish("alpha", "2.0")
+    shop.publish("limit", "1.0")
+    shop.publish("limit", "1.1", "alpha<2")
+    python_box = box()
+
+    assert ask(python_box, alpha="2.0", limit="1.0") == ({}, {"limit": "blocked by the resolver"})
+    assert python_box.newer("1.10", "1.9") and python_box.newer("2.0", "2.0rc1")
+    assert not python_box.newer("1.0", "1.0.0") and not python_box.newer("bad version", "1.0")
+
+
+def test_a_pre_release_is_never_chosen(shop, box):
+    basics(shop)
+    shop.publish("alpha", "2.0rc1")
+
+    assert ask(box(), alpha="1.0") == ({"alpha": ("1.0", "1.1")}, {})        # and the rc is not "blocked"
+
+
+def test_a_library_that_is_a_pre_release_today_can_move(shop, box, tmp_path):
+    shop.publish("early", "0.1b1")
+    shop.publish("early", "0.1b2")
+    python_box = box()
     s = snap(python_box, early="0.1b1")
 
     got = python_box.candidates(s, set())
-    set_dir, _ = close(tmp_path, python_box, got)
+    set_dir, _ = close(tmp_path, shop, python_box, got)
 
     assert found(got) == found(python_box.plan(s, set_dir, set(), []).install) == {"early": ("0.1b1", "0.1b2")}
 
 
-def test_a_yanked_version_is_never_chosen(tmp_path):
-    """The installed one was taken back and there is nothing above it: it stays, and the set goes on."""
-    world = World({**releases(), "gone": {"1.0": old(), "1.1": old(yanked=True)}})
-    python_box = box(tmp_path, world)
+def test_a_yanked_version_is_never_chosen(shop, box):
+    """An installed one that was taken back stays when nothing above it fits, and the others go on."""
+    basics(shop)
+    shop.publish("gone", "1.1", yanked=True)
+    shop.publish("gone", "1.2", yanked=True)
+    assert ask(box(), gone="1.1", alpha="1.0") == ({"alpha": ("1.0", "1.1")}, {})
 
-    got = python_box.candidates(snap(python_box, gone="1.1", alpha="1.0"), set())
+    shop.publish("gone", "1.3")
+    assert ask(box(), gone="1.1") == ({"gone": ("1.1", "1.3")}, {})
 
-    assert found(got) == {"alpha": ("1.0", "1.1")}
-    assert "gone==1.1" in world.commands[-1][1]
+    shop.publish("limit", "1.0", "gone<1.3")
+    assert ask(box(), gone="1.1", limit="1.0", alpha="1.0") == (
+        {"alpha": ("1.0", "1.1")}, {"gone": "blocked by limit"})
 
 
-def test_a_held_library_stays_and_the_others_go_on(tmp_path):
-    world = World(releases())
-    python_box = box(tmp_path, world)
-    s = snap(python_box, alpha="1.0", beta="2.0")
+def test_a_version_for_another_python_is_never_chosen(shop, box):
+    basics(shop)
+    shop.publish("alpha", "1.2", python=">=3.14")
+    shop.publish("alpha", "1.3", tag="cp314-cp314-manylinux_2_28_aarch64")
 
-    got = python_box.candidates(s, {"alpha", "a-package-of-debian"})
+    assert ask(box(), alpha="1.0") == ({"alpha": ("1.0", "1.1")}, {})
 
-    assert found(got) == {"beta": ("2.0", "2.1")}
-    set_dir, _ = close(tmp_path, python_box, got)
+
+# ---- what the index does not have
+
+def test_what_pypi_does_not_have_stays_and_never_stops_the_others(shop, box):
+    basics(shop)
+    shop.publish("built", "1.0", tag=None)                      # only a source package
+    shop.publish("patched", "1.0")
+    shop.publish("patched", "1.1")
+    shop.publish("user", "1.0", "built", "our-own")             # needs two of them
+    shop.publish("user", "1.1", "built", "our-own>=1")
+
+    assert ask(box(), our_own="3.0", built="1.0", patched="1.0+ours", user="1.0", alpha="1.0") == (
+        {"alpha": ("1.0", "1.1"), "user": ("1.0", "1.1")}, dict.fromkeys(("built", "our-own", "patched"), "not on PyPI"))
+
+
+def test_a_version_that_pypi_took_away_moves_up(shop, box):
+    basics(shop)
+
+    assert ask(box(), alpha="0.9", beta="1.0") == ({"alpha": ("0.9", "1.1"), "beta": ("1.0", "1.1")}, {})
+    assert ask(box(), alpha="9.0", beta="1.0") == ({"beta": ("1.0", "1.1")}, {"alpha": "not on PyPI"})
+
+
+def test_a_library_that_stays_keeps_what_it_needs(shop, box):
+    """Not even a library outside the resolve gets a neighbour that it cannot work with."""
+    basics(shop)
+    shop.publish("built", "1.0", "alpha<1.1", tag=None)
+
+    assert ask(box(), built="1.0", alpha="1.0", beta="1.0") == (
+        {"beta": ("1.0", "1.1")}, {"alpha": "blocked by built", "built": "not on PyPI"})
+
+
+def test_a_local_version_is_not_replaced_by_the_set_of_another_satellite(shop, box, tmp_path):
+    basics(shop)
+    python_box = box()
+    set_dir, _ = close(tmp_path, shop, python_box, python_box.candidates(snap(python_box, alpha="1.0"), set()))
+
+    assert python_box.plan(snap(python_box, alpha="1.0+ours"), set_dir, set(), []).install == []
+
+
+def test_a_library_that_only_has_source_is_never_built_for_a_satellite(shop, box):
+    basics(shop)
+    shop.publish("docopt", "0.6.2", tag=None)
+    shop.publish("docopt", "0.6.3", tag=None)
+    shop.publish("user", "1.0", "docopt")
+    shop.publish("user", "1.1", "docopt")
+
+    got, blocked = ask(box(), docopt="0.6.2", user="1.0", alpha="1.0")
+
+    assert got == {"alpha": ("1.0", "1.1"), "user": ("1.0", "1.1")} and blocked == {"docopt": "not on PyPI"}
+    assert all("--no-binary" not in cmd for cmd, _ in shop.commands)
+
+
+def test_a_version_that_no_offer_can_carry_stays(shop, box):
+    """The satellite refuses the whole offer for one bad version text."""
+    basics(shop)
+    shop.publish("epoch", "1.0")
+    shop.publish("epoch", "1!1.0")
+
+    assert ask(box(), epoch="1.0", alpha="1.0") == (
+        {"alpha": ("1.0", "1.1")}, {"epoch": "its file cannot be sent"})
+
+
+# ---- held and pinned
+
+def test_a_held_library_stays_and_the_others_go_on(shop, box, tmp_path):
+    basics(shop)
+    python_box = box()
+    s = snap(python_box, alpha="1.0", beta="1.0")
+
+    assert found(python_box.candidates(s, {"alpha", "a-package-of-debian"})) == {"beta": ("1.0", "1.1")}
+    set_dir, _ = close(tmp_path, shop, python_box, python_box.candidates(s, set()))
     assert [c.name for c in python_box.plan(s, set_dir, {"alpha"}, []).install] == ["beta"]
 
 
-def test_a_held_new_dependency_keeps_what_needs_it(tmp_path):
-    world = World({**releases(), "beta": {"2.0": old(), "2.1": old("helper")}, "helper": {"0.1": old()}})
-    python_box = box(tmp_path, world)
+def test_a_held_new_dependency_keeps_what_needs_it(shop, box):
+    """Up to the libraries that are installed: through a new one, and through an extra."""
+    basics(shop)
+    shop.publish("helper", "0.1")
+    shop.publish("middle", "0.1", "helper; extra == 'fast'")
+    shop.publish("gamma", "1.0")
+    shop.publish("gamma", "1.1", "middle[fast]")
+    shop.publish("delta", "1.0")
+    shop.publish("delta", "1.1", "gamma>=1.1")
+    has = {"alpha": "1.0", "gamma": "1.0", "delta": "1.0"}
 
-    got = python_box.candidates(snap(python_box, alpha="1.0", beta="2.0"), {"helper"})
+    assert set(ask(box(), **has)[0]) == {"alpha", "gamma", "delta", "middle", "helper"}
+    assert ask(box(), held={"helper"}, **has)[0] == {"alpha": ("1.0", "1.1")}
 
-    assert found(got) == {"alpha": ("1.0", "1.1")}
+
+def test_a_held_library_that_is_missing_today_stops_nobody(shop, box):
+    """What needs it is installed without it already."""
+    basics(shop)
+    shop.publish("user", "1.0", "helper")
+    shop.publish("helper", "0.1")
+
+    assert ask(box(), held={"helper"}, user="1.0", alpha="1.0") == ({"alpha": ("1.0", "1.1")}, {})
 
 
-def test_a_pinned_library_stays(tmp_path):
-    world = World(releases())
-    python_box = box(tmp_path, world, pinned={"Alpha"}, flaws={"alpha": "1.1"})
-    s = snap(python_box, alpha="1.0", beta="2.0")
+def test_a_pinned_library_stays(shop, box):
+    basics(shop)
+    shop.flaw("alpha", ["1.0"], "1.1")
+
+    assert ask(box(pinned={"Alpha"}), alpha="1.0", beta="1.0")[0] == {"beta": ("1.0", "1.1")}
+
+
+# ---- what the box tells
+
+def test_the_look_says_who_blocks(shop, box, tmp_path):
+    basics(shop)
+    shop.publish("pipecat-ai", "1.0", "pillow<13")
+    for version in ("12.0", "12.1", "13.0"):
+        shop.publish("pillow", version)
+    python_box = box(pinned={"pipecat-ai"})
+    s = snap(python_box, pipecat_ai="1.0", pillow="12.0")
+    python_box.refresh(s)
 
     got = python_box.candidates(s, set())
 
-    assert found(got) == {"beta": ("2.0", "2.1")}
-    assert "alpha==1.0" in world.commands[-1][1] and option(world, "--exclude-newer-package") == []
+    assert found(got) == {"pillow": ("12.0", "12.1")}                  # it moves inside the limit
+    assert python_box.blocked() == [{"name": "pillow", "reason": "blocked by pipecat-ai"}]
+    assert close(tmp_path, shop, python_box, got)[1] == []             # nothing was left out of the set
 
 
-def test_the_set_says_who_blocks(tmp_path):
-    world = World({"pipecat-ai": {"1.0": old("pillow<13")}, "pillow": {"12.0": old(), "12.1": old(), "13.0": old()},
-                   "lonely": {"1.0": old(), "2.0": old()}, **releases()}, best={"pillow": "12.0", "lonely": "1.0"})
-    python_box = box(tmp_path, world, pinned={"pipecat-ai"})
-    got = python_box.candidates(snap(python_box, pipecat_ai="1.0", pillow="12.0", lonely="1.0", alpha="1.0"), set())
+def test_the_list_is_that_of_the_last_full_look(shop, box):
+    basics(shop)
+    shop.publish("limit", "1.0", "alpha<1.1")
+    python_box = box()
+    one, two = snap(python_box, alpha="1.0", limit="1.0"), snap(python_box, own="1.0", beta="1.0")
+    for s in (one, two):
+        python_box.refresh(s)
+    for s in (one, two):
+        python_box.candidates(s, set())
+    everything = [{"name": "alpha", "reason": "blocked by limit"}, {"name": "own", "reason": "not on PyPI"}]
+    assert python_box.blocked() == everything
 
-    _, blocked = close(tmp_path, python_box, got)
-
-    assert sorted(blocked) == [("lonely", "blocked by the resolver"), ("pillow", "blocked by pipecat-ai")]
-
-
-def test_a_library_that_moves_inside_the_limit_is_not_left_out(tmp_path):
-    """What freeze() gives back stays out of the set, so it never names a library that the set changes."""
-    world = World({"pipecat-ai": {"1.0": old("pillow<13")}, "pillow": {"12.0": old(), "12.1": old(), "13.0": old()}},
-                  best={"pillow": "12.1"})
-    python_box = box(tmp_path, world)
-    got = python_box.candidates(snap(python_box, pipecat_ai="1.0", pillow="12.0"), set())
-
-    assert found(got) == {"pillow": ("12.0", "12.1")}
-    assert close(tmp_path, python_box, got)[1] == []
+    python_box.candidates(one, {"alpha"})                              # the same look asks again, for one try
+    assert python_box.blocked() == everything
+    python_box.refresh(two)                                            # a new look, and only one satellite is there
+    assert python_box.blocked() == everything                          # until it has an answer
+    python_box.candidates(two, set())
+    assert python_box.blocked() == [{"name": "own", "reason": "not on PyPI"}]
 
 
-def test_a_new_dependency_is_in_the_plan(tmp_path):
-    world = World({"beta": {"2.0": old(), "2.1": old("helper>=0.1")}, "helper": {"0.1": old()}})
-    python_box = box(tmp_path, world)
+# ---- closed sets
+
+def test_a_new_dependency_is_in_the_plan(shop, box, tmp_path):
+    shop.publish("beta", "2.0")
+    shop.publish("beta", "2.1", "helper[fast]>=0.1")
+    shop.publish("helper", "0.1", "quick; extra == 'fast'", "slow; extra == 'full'")
+    shop.publish("quick", "1.0")
+    shop.publish("slow", "1.0")
+    python_box = box()
     s = snap(python_box, beta="2.0")
 
     got = python_box.candidates(s, set())
-    set_dir, _ = close(tmp_path, python_box, got)
+    set_dir, _ = close(tmp_path, shop, python_box, got)
     plan = python_box.plan(s, set_dir, set(), [])
 
-    assert found(got) == found(plan.install) == {"beta": ("2.0", "2.1"), "helper": ("", "0.1")}
-    assert {c.name: python_box.depends(c) for c in plan.install} == {"beta": ["helper"], "helper": []}
+    assert found(got) == found(plan.install) == {"beta": ("2.0", "2.1"), "helper": ("", "0.1"), "quick": ("", "1.0")}
+    assert {c.name: python_box.depends(c) for c in plan.install} == {"beta": ["helper", "quick"], "helper": [], "quick": []}
     assert plan.blocked is None and plan.remove == [] and not plan.reboot
-    assert {c.filename for c in plan.install} == {"beta-2.1-py3-none-any.whl", "helper-0.1-py3-none-any.whl"}
+    assert {c.filename for c in plan.install} == {"beta-2.1-py3-none-any.whl", "helper-0.1-py3-none-any.whl",
+                                                 "quick-1.0-py3-none-any.whl"}
 
 
-def test_a_library_of_another_board_is_not_in_the_plan(tmp_path):
-    world = World({**releases(), "usb-board": {"1.0": old(), "1.1": old("board-helper")}, "board-helper": {"1": old()}})
-    python_box = box(tmp_path, world)
-    both = python_box.candidates(snap(python_box, alpha="1.0", usb_board="1.0"), set())
-    set_dir, _ = close(tmp_path, python_box, both)
+def test_a_library_of_another_board_is_not_in_the_plan(shop, box, tmp_path):
+    basics(shop)
+    shop.publish("usb-board", "1.0")
+    shop.publish("usb-board", "1.1", "board-helper")
+    shop.publish("board-helper", "1")
+    python_box = box()
+    set_dir, _ = close(tmp_path, shop, python_box,
+                       python_box.candidates(snap(python_box, alpha="1.0", usb_board="1.0"), set()))
 
     plan = python_box.plan(snap(python_box, alpha="1.0"), set_dir, set(), [])
 
     assert [c.name for c in plan.install] == ["alpha"]
 
 
-def test_a_plan_that_breaks_a_requirement_is_blocked(tmp_path):
-    world = World({"pipecat-ai": {"1.0": old("pillow<13")}, "pillow": {"12.0": old(), "13.0": old()}})
-    python_box = box(tmp_path, world)
-    set_dir, _ = close(tmp_path, python_box, python_box.candidates(snap(python_box, pillow="12.0"), set()))
+def two_pillows(shop, python_box, tmp_path):
+    """A set of two satellites: one may have pillow 13, and pipecat of the other needs one below it."""
+    basics(shop)
+    shop.publish("pipecat-ai", "1.0", "pillow<13")
+    for version in ("12.0", "12.1", "13.0"):
+        shop.publish("pillow", version)
+    shop.publish("art", "1.0")
+    shop.publish("art", "1.1", "pillow>=13")
+    free = snap(python_box, pillow="12.0", art="1.0", alpha="1.0")
+    limited = snap(python_box, pillow="12.0", art="1.0", alpha="1.0", pipecat_ai="1.0")
+    both = [*python_box.candidates(free, set()), *python_box.candidates(limited, set())]
+    return free, limited, close(tmp_path, shop, python_box, both)[0], both
+
+
+def test_each_satellite_gets_the_highest_version_that_fits_it(shop, box, tmp_path):
+    python_box = box()
+    free, limited, set_dir, _ = two_pillows(shop, python_box, tmp_path)
+
+    assert found(python_box.plan(free, set_dir, set(), []).install) == {
+        "alpha": ("1.0", "1.1"), "art": ("1.0", "1.1"), "pillow": ("12.0", "13.0")}
+    assert found(python_box.plan(limited, set_dir, set(), []).install) == {
+        "alpha": ("1.0", "1.1"), "pillow": ("12.0", "12.1")}
+
+
+def test_only_what_cannot_fit_is_left_out(shop, box, tmp_path):
+    """One library that no version of the set can satisfy does not take the others with it."""
+    for name in ("two", "three"):
+        shop.publish(name, "1.0")
+    shop.publish("two", "2.0")
+    shop.publish("one", "1.0")
+    shop.publish("one", "2.0", "two>=2")
+    shop.publish("three", "2.0", "two<2", "four>=5")
+    shop.publish("four", "5.0")
+    shop.publish("four", "1.0")
+    python_box = box()
+    union = [*python_box.candidates(snap(python_box, one="1.0", two="1.0"), set()),
+             *python_box.candidates(snap(python_box, three="1.0", four="5.0", two="1.0"), {"two"})]
+    set_dir, _ = close(tmp_path, shop, python_box, union)
+    assert {c.name for c in union} == {"one", "two", "three"}
+
+    plan = python_box.plan(snap(python_box, one="1.0", two="1.0", three="1.0", four="1.0"), set_dir, set(), [])
+
+    assert found(plan.install) == {"one": ("1.0", "2.0"), "two": ("1.0", "2.0")}
+
+
+def test_a_set_that_does_not_fit_at_all_is_blocked(shop, box, tmp_path):
+    shop.publish("pipecat-ai", "1.0", "pillow<13")
+    shop.publish("pillow", "12.0")
+    shop.publish("pillow", "13.0")
+    python_box = box()
+    set_dir, _ = close(tmp_path, shop, python_box, python_box.candidates(snap(python_box, pillow="12.0"), set()))
 
     plan = python_box.plan(snap(python_box, pillow="12.0", pipecat_ai="1.0"), set_dir, set(), [])
 
-    assert plan.blocked == "unsolvable:pipecat-ai needs pillow<13"
+    assert plan.install == [] and plan.blocked == "unsolvable:pipecat-ai needs pillow<13"
 
 
-def test_each_file_has_the_hash_of_the_index(tmp_path):
-    world = World(releases())
-    python_box = box(tmp_path, world)
-    got = python_box.candidates(snap(python_box, alpha="1.0", beta="2.0"), set())
+def test_a_requirement_that_is_not_met_today_blocks_nothing(shop, box, tmp_path):
+    basics(shop)
+    shop.publish("beta", "1.2", "alpha>=1.1")
+    shop.publish("odd", "1.0", "alpha<0.5", "never-there")
+    python_box = box()
+    set_dir, _ = close(tmp_path, shop, python_box,
+                       python_box.candidates(snap(python_box, alpha="1.0", beta="1.0"), set()))
 
-    set_dir, _ = close(tmp_path, python_box, got)
+    plan = python_box.plan(snap(python_box, alpha="1.0", beta="1.0", odd="1.0"), set_dir, set(), [])
+
+    assert found(plan.install) == {"alpha": ("1.0", "1.1"), "beta": ("1.0", "1.2")}
+
+
+def test_a_satellite_with_another_python_gets_only_files_of_its_own(shop, box, tmp_path):
+    basics(shop)
+    shop.publish("fast", "1.0", tag="cp313-cp313-manylinux_2_28_aarch64")
+    shop.publish("fast", "1.1", tag="cp313-cp313-manylinux_2_28_aarch64")
+    python_box = box()
+    set_dir, _ = close(tmp_path, shop, python_box,
+                       python_box.candidates(snap(python_box, fast="1.0", alpha="1.0"), set()))
+
+    plan = python_box.plan(python_box.snapshot(wire(python="3.14", fast="1.0", alpha="1.0")), set_dir, set(), [])
+
+    assert [c.name for c in plan.install] == ["alpha"]
+
+
+def test_each_file_has_the_hash_of_the_index(shop, box, tmp_path):
+    basics(shop)
+    python_box = box()
+    got = python_box.candidates(snap(python_box, alpha="1.0", beta="1.0"), set())
+
+    set_dir, _ = close(tmp_path, shop, python_box, got)
 
     for c in got:
         with open(f"{set_dir}/pool/{c.sha256}.whl", "rb") as f:
@@ -307,46 +663,93 @@ def test_each_file_has_the_hash_of_the_index(tmp_path):
     assert not (tmp_path / "s2" / "index.json").exists() and not list((tmp_path / "other-pool").iterdir())
 
 
-def test_no_room_no_set(tmp_path, monkeypatch):
-    world = World(releases())
-    python_box = box(tmp_path, world)
+def test_no_room_no_set(shop, box, tmp_path, monkeypatch):
+    basics(shop)
+    python_box = box()
     got = python_box.candidates(snap(python_box, alpha="1.0"), set())
     monkeypatch.setattr(pk, "FREE_MIN", 10 ** 18)
 
     with pytest.raises(pk.PoolError):
-        close(tmp_path, python_box, got)
+        close(tmp_path, shop, python_box, got)
 
 
-def test_no_answer_of_the_index_is_an_error_and_not_nothing_to_do(tmp_path):
-    world = World(releases())
-    world.error = "error: Request failed"
-    python_box = box(tmp_path, world)
-
-    with pytest.raises(pk.AptError):
+def test_no_answer_of_the_index_is_an_error_and_not_nothing_to_do(shop, box):
+    basics(shop)
+    shop.down = ("alpha/json",)
+    python_box = box()
+    with pytest.raises(pk.AptError, match="PyPI"):
         python_box.candidates(snap(python_box, alpha="1.0"), set())
 
+    shop.down, shop.host = (), "http://127.0.0.1:9/"          # the pages answer, and uv gets nothing
+    python_box = box()
+    with pytest.raises(pk.AptError) as err:
+        python_box.candidates(snap(python_box, alpha="1.0"), set())
+    assert not isinstance(err.value, pypi.Unsolvable)
 
-def test_what_a_satellite_sends_is_not_trusted(tmp_path):
-    python_box = box(tmp_path, World({}))
+
+def test_what_a_satellite_sends_is_not_trusted(shop, box):
+    python_box = box()
     good = {"schema": 1, "python": "3.13", "platform": "aarch64", "packages": {"Some_Lib": "1.0"}}
     assert python_box.installed(python_box.snapshot(gzip.compress(json.dumps(good).encode()))) == {"some-lib": "1.0"}
     for bad in ({**good, "schema": 2}, {**good, "platform": "x86_64"}, {**good, "python": "3"},
                 {**good, "packages": {"../x": "1.0"}}, {**good, "packages": {"a": "1.0 ; extra"}},
-                {**good, "packages": ["a"]}):
+                {**good, "packages": {"a" * 300: "1.0"}}, {**good, "packages": {"a": "1." + "0" * 300}},
+                {**good, "packages": {f"a{n}": "1.0" for n in range(501)}}, {**good, "packages": ["a"]}):
         with pytest.raises(ValueError):
             python_box.snapshot(gzip.compress(json.dumps(bad).encode()))
     with pytest.raises(ValueError):
         python_box.snapshot(b"not gzip")
 
 
-def test_the_rest_of_a_box(tmp_path):
-    world = World(releases())
-    python_box = box(tmp_path, world, checker=lambda record, set_dir, snaps: {"alpha": "wake scores differ"})
+def test_the_rest_of_a_box(shop, box, tmp_path):
+    basics(shop)
+    python_box = box(checker=lambda record, set_dir, snaps: {"alpha": "wake scores differ"})
     s = snap(python_box, alpha="1.0")
 
     assert (python_box.part, python_box.suffix, python_box.tool) == ("python", ".whl", None)
-    assert python_box.refresh(s) == [] and python_box.audit(s, None) is None
-    assert python_box.sources_of(s) == {"alpha"}
+    assert python_box.audit(s, None) is None and python_box.sources_of(s) == {"alpha"}
     assert python_box.bootstrap(s, str(tmp_path)) == pk.Plan()
     assert python_box.check({}, str(tmp_path), {}) == {"alpha": "wake scores differ"}
-    assert box(tmp_path, world).check({}, str(tmp_path), {}) == {}
+    assert box().check({}, str(tmp_path), {}) == {}
+
+
+# ---- in the real System OTA
+
+class LibSat(Sat):
+    def snapshot(self):
+        return wire(**{n.replace("-", "_"): v for n, v in self.installed.items()})
+
+
+def test_a_look_closes_a_set_and_the_satellites_get_it(shop, box, tmp_path):
+    """Look, set, offer, installation, proof; and an error is told with the name of the part."""
+    basics(shop)
+    shop.publish("limit", "1.0", "beta<1.1")
+    world = World(tmp_path)
+    world.fetch, world.flaws = shop.download, shop.flaws(tmp_path / "flaws")
+    world.ota = world.lane(box(), required=())
+    world.store = world.ota.store
+    has = {"alpha": "1.0", "beta": "1.0", "limit": "1.0"}
+    alpha, stable = LibSat(world, "sat-alpha", "alpha", has), LibSat(world, "sat-stable", "stable", has)
+    for sat in (alpha, stable):
+        sat.status()
+
+    number = world.close()
+    offer = alpha.status()
+
+    assert [(i["name"], i["version"], i["filename"]) for i in offer["install"]] == [
+        ("alpha", "1.1", "alpha-1.1-py3-none-any.whl")]
+    assert offer["part"] == "python" and world.ota.package_file("sat-alpha", offer["install"][0]["sha256"])
+    assert world.store.record(number)["blocked"] == []
+    assert world.ota.box.blocked() == [{"name": "beta", "reason": "blocked by limit"}]
+    assert stable.status()["action"] == "none"
+    alpha.apply(offer)
+    world.pass_time(48 * HOUR + 600, alpha, stable)
+    assert stable.status()["set"] == number
+    assert world.close() is None and world.ota.package_file("sat-alpha", offer["install"][0]["sha256"])
+
+    shop.host = "http://127.0.0.1:9/"
+    world.ota.box = box()
+    world.now += DAY_S
+    world.ota.look()
+    errors = world.store.data["source_errors"]["sat-alpha"]
+    assert errors and all(source in ("python", "PyPI", "PyPI flaws") for source in errors)
