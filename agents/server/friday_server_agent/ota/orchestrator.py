@@ -954,7 +954,9 @@ class Orchestrator:
             channel = ch.server_channel([d["channel"] for d in self.store.data["devices"].values()])
             installed = so.get("installed_tag")
             latest = self.target(channel) or installed
-            return {"installed": installed, "latest": latest, "in_progress": bool((so.get("run") or {}).get("stage")),
+            run = so.get("run") or {}
+            return {"installed": installed, "latest": latest,
+                    "in_progress": bool(run.get("stage")) and run.get("kind") != "system",  # that one is no update
                     "title": "F.R.I.D.A.Y. server", "release_url": None, "summary": None}
 
     def status(self) -> dict:

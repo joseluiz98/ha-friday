@@ -16,6 +16,9 @@ release) and `renew_agent` (other libraries for the agent). No database migrates
 previous one first and the conversations stay; the snapshot is only for when that fails too. The OTA never hears of these
 runs: their outcome waits in `system_result()`.
 
+The OTA polls in one thread and the System OTA runs in another, and a saved run does not say whether its owner is alive:
+one lock (`_live`) is held by whoever is working on a run, so `recover` only ever sees an abandoned one.
+
 The run is written to the state before every risky step (`server_ota.run`), so an agent that comes back from a crash,
 a reboot or a snapshot rollback finds it (`recover`) and puts the server back on the versions the run replaced. The
 reason of a snapshot rollback is written on the snapshot itself (Proxmox description), which the rollback keeps.
@@ -25,6 +28,7 @@ Never restarts the voice with a conversation open (activity.json; the same rule 
 from __future__ import annotations
 
 import glob
+import hashlib
 import io
 import json
 import logging
@@ -34,6 +38,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -62,7 +67,7 @@ DEFAULT_PATHS = {
     "version:server": "/opt/friday/status/FRIDAY_VERSION",
     "version:voice-gateway": "/srv/friday/app/FRIDAY_VERSION",
     "version:wwt": "/opt/friday/wwt/training/FRIDAY_VERSION",
-    "lock:server-agent": "/opt/friday/agent/friday_agent_core/LOCK_SHA256",
+    "lock:server-agent": "/opt/friday/agent/friday_agent_core/INSTALLED_LOCK",
 }
 
 
@@ -147,6 +152,8 @@ class ServerInstaller:
         self._clock, self._sleep = clock, sleep
         self.paths = {**DEFAULT_PATHS, **(paths or {})}
         self.idle = IdleTracker()
+        self._live = threading.Lock()  # not re-entrant and never waited for
+        self._unsaved = False  # a finished System OTA run that the disk did not take yet
 
     # ---------------------------------------------------------------- state
     def _ota(self) -> dict:
@@ -184,13 +191,18 @@ class ServerInstaller:
         """The set of the running image; None for an image that a release built."""
         return self._labels('{{index .Config.Labels "friday.set"}}') or None
 
-    def agent_lock(self) -> str:
-        """sha256 of the lock that the agent's install put in its venv, "" when it did not say."""
+    def _installed_lock(self) -> bytes | None:
+        """The copy of the lock that the agent's install put in its venv, None when it did not leave one."""
         try:
-            with open(self.paths["lock:server-agent"], encoding="utf-8") as f:
-                return f.read().strip()
+            with open(self.paths["lock:server-agent"], "rb") as f:
+                return f.read()
         except OSError:
-            return ""
+            return None
+
+    def agent_lock(self) -> str:
+        """sha256 of the installed lock, "" when unknown."""
+        lock = self._installed_lock()
+        return "" if lock is None else hashlib.sha256(lock).hexdigest()
 
     def installed_line(self, comp: str) -> str:
         if comp == "container":
@@ -280,9 +292,12 @@ class ServerInstaller:
                 return False
             self._sleep(5)
 
-    def _voice_up(self, since: float) -> bool:
+    def _ready(self) -> bool:
         code, body = self._http("GET", self.paths["status_url"] + "/v1/status", self._token())
-        if code != 200 or not isinstance(body, dict) or not body.get("ready"):
+        return code == 200 and isinstance(body, dict) and bool(body.get("ready"))
+
+    def _voice_up(self, since: float) -> bool:
+        if not self._ready():
             return False
         text = friday_log(str(int(since)), run=self._run)
         if text is None:
@@ -392,22 +407,6 @@ class ServerInstaller:
                 failed.append(comp)
         return failed
 
-    def _restore_snapshot(self, run: dict, err: StepFailed) -> None:
-        """Takes the VM back to the run's snapshot, for a container that already switched. The VM stops and boots, so a
-        return means that nothing was restored (no snapshot, refused, failed)."""
-        snap = run.get("snapshot")
-        if not snap or not run.get("switched") or self.snapshots is None:
-            return
-        run["stage"] = "rolling_back"
-        try:
-            self._save_run(run)
-            self._keep_evidence(run, err)  # the restore takes the whole disk back, logs included (FINDING 9)
-            self.snapshots.annotate(snap, f"{ROLLBACK_MARK} {err.stage}: {err.error}")
-            self.snapshots.wait(self.snapshots.rollback(snap, start=True), timeout=900)  # the VM stops inside this task
-            self._sleep(120)
-        except Exception as perr:  # noqa: BLE001 - Proxmox refused (e.g. no VM.PowerMgmt)
-            LOG.error("OTA: snapshot rollback refused: %s", type(perr).__name__)
-
     def _restore_image_sources(self, backup: str) -> None:
         dest = self.paths["image_dir"]
         for n in os.listdir(dest):
@@ -439,9 +438,19 @@ class ServerInstaller:
         reported as `failed`/`rollback` (the caller pushes it at once): the server may be broken."""
         done = list(run.get("done", []) if comps is None else comps)
         problems: list[str] = []
+        snap = run.get("snapshot")
+        if snap and "container" in done and run.get("switched") and self.snapshots is not None:
+            run["stage"] = "rolling_back"
+            try:
+                self._save_run(run)
+                self._keep_evidence(run, err)  # the restore takes the whole disk back, logs included (FINDING 9)
+                self.snapshots.annotate(snap, f"{ROLLBACK_MARK} {err.stage}: {err.error}")
+                # the VM stops inside this task; when it does not (refused, failed), the image path below runs
+                self.snapshots.wait(self.snapshots.rollback(snap, start=True), timeout=900)
+                self._sleep(120)
+            except Exception as perr:  # noqa: BLE001 - Proxmox refused (e.g. no VM.PowerMgmt): image rollback
+                LOG.error("OTA: snapshot rollback refused: %s", type(perr).__name__)
         if "container" in done:
-            self._restore_snapshot(run, err)  # returns only when the VM did not stop: the image path below runs
-
             try:
                 backup = run.get("image_backup")
                 if backup and os.path.isdir(backup):
@@ -469,15 +478,22 @@ class ServerInstaller:
                     "error": f"could not revert {', '.join(problems)} after {err.stage}: {err.error}"[:200]}
         return {"result": "rolled_back", "stage": err.stage, "error": err.error, "component": failed}
 
+    def _note(self, what: Callable, *args) -> None:
+        """Bookkeeping of a way back: a slow or full disk, or a silent Proxmox, never stops the way back itself."""
+        try:
+            what(*args)
+        except Exception as err:  # noqa: BLE001
+            LOG.warning("System OTA: bookkeeping failed: %s", type(err).__name__)
+
     def _rollback_system(self, run: dict, err: StepFailed) -> dict:
         """The way back of a System OTA run, in the reverse order of the OTA's: the previous image, and the snapshot
         only when that image does not come back (spec 2026-12-23 §9.5)."""
         back = True
         if run.get("switched"):
             run.update(stage="rolling_back", why=[err.stage, err.error])  # a cut from here on keeps the reason
+            self._note(self._save_run, run)
+            self._note(self._keep_evidence, run, err)  # the recreate takes the failed container's log away
             try:
-                self._save_run(run)
-                self._keep_evidence(run, err)  # the recreate takes the failed container's log away
                 since = self._clock()
                 # recreated even when it already runs (after a power cut): only a new start proves its health
                 self._compose_up(run["prev_image"].partition(":")[2], recreate=True)
@@ -485,8 +501,15 @@ class ServerInstaller:
             except Exception as ierr:  # noqa: BLE001
                 LOG.error("System OTA: image rollback failed: %s", type(ierr).__name__)
                 back = False
-            if not back:
-                self._restore_snapshot(run, err)
+        snap = run.get("snapshot")
+        if not back and snap and self.snapshots is not None:
+            self._note(self._keep_evidence, run, err)  # the restore takes the whole disk back, logs included
+            self._note(self.snapshots.annotate, snap, f"{ROLLBACK_MARK} {err.stage}: {err.error}")
+            try:
+                self.snapshots.wait(self.snapshots.rollback(snap, start=True), timeout=900)  # the VM stops inside it
+                self._sleep(120)
+            except Exception as perr:  # noqa: BLE001 - Proxmox refused (e.g. no VM.PowerMgmt)
+                LOG.error("System OTA: snapshot rollback refused: %s", type(perr).__name__)
         if not back:
             result, stage = "failed", "rollback"
             error = f"could not revert the container after {err.stage}: {err.error}"[:200]
@@ -494,6 +517,14 @@ class ServerInstaller:
             result = "failed" if run.get("component") == "server-agent" else "rolled_back"
             stage, error = err.stage, err.error
         return {"result": result, "stage": stage, "error": error}
+
+    def _end_system_run(self, outcome: dict | None = None) -> None:
+        """A disk that does not take it now takes it on a later step (`recover`): a run that is over is never undone."""
+        try:
+            self._save_run(None, outcome)
+        except Exception as err:  # noqa: BLE001
+            LOG.error("System OTA: could not clear the run: %s", type(err).__name__)
+            self._unsaved = True
 
     def _system_outcome(self, run: dict, out: dict) -> dict:
         return {**out, "tag": run["tag"], "number": run.get("number", ""), "component": run.get("component", "")}
@@ -510,6 +541,21 @@ class ServerInstaller:
         """Before every step: a run left behind (crash, reboot, snapshot rollback, silent self-update) is undone and
         reported (a System OTA run only through `system_result`). Never touches the container during a conversation (it
         comes back on a later step)."""
+        if not self._live.acquire(blocking=False):
+            return None  # the run has an owner
+        try:
+            return self._recover()
+        finally:
+            self._live.release()
+
+    def _recover(self) -> dict | None:
+        if self._unsaved:  # the run is already gone from the state in memory
+            with self.store.lock:
+                try:
+                    self.store.save()
+                    self._unsaved = False
+                except OSError as err:
+                    LOG.warning("System OTA: state still not saved: %s", type(err).__name__)
         with self.store.lock:
             run = self._ota().get("run")
         if not isinstance(run, dict) or not run.get("tag"):
@@ -525,7 +571,7 @@ class ServerInstaller:
                 return None  # absorb_self_result() takes it from here
             silent = StepFailed("handoff", "the self update left no result")
             if system:
-                self._save_run(None, self._system_outcome(run, self._rollback_system(run, silent)))
+                self._end_system_run(self._system_outcome(run, self._rollback_system(run, silent)))
                 return None
             out = self._rollback(run, "server-agent", silent)
             return {**out, "tag": run["tag"], "heavy": bool(run.get("heavy"))}
@@ -536,12 +582,14 @@ class ServerInstaller:
                 desc = self.snapshots.describe(snap)
             except Exception:  # noqa: BLE001
                 desc = ""
+                if system and not run.get("switched"):
+                    stage = "unknown"  # this may be the disk a VM rollback restored: not proof of a mere cut
             if desc.startswith(ROLLBACK_MARK):
                 stage, _, error = desc[len(ROLLBACK_MARK):].strip().partition(": ")
         if system:  # the snapshot stays usable: after a VM rollback the run is back to not switched
             stage, error = run.get("why") or (stage, error)
             out = self._rollback_system(run, StepFailed(stage, error))
-            self._save_run(None, self._system_outcome(run, out))
+            self._end_system_run(self._system_outcome(run, out))
             shutil.rmtree(run["work"], ignore_errors=True)
             return None
         out = self._rollback({**run, "snapshot": None}, run.get("component", ""), StepFailed(stage, error))
@@ -551,11 +599,15 @@ class ServerInstaller:
     def apply(self, tag: str, sha: str, manifest, manual: bool = False) -> dict:
         """Installs the server side of `tag`. Returns {"result": installed|deferred|rolled_back|failed|handed_off,
         "component", "stage", "error", "installed": [...]}. Never raises."""
+        if not self._live.acquire(blocking=False):
+            return {"result": "deferred", "stage": "busy_run", "tag": tag}
         try:
             return self._apply(tag, sha, manifest, manual)
         except Exception as err:  # noqa: BLE001 - before any change (plan, git): nothing to undo
             LOG.error("OTA: server apply failed: %s", type(err).__name__)
             return {"result": "failed", "stage": "prepare", "error": type(err).__name__, "tag": tag}
+        finally:
+            self._live.release()
 
     def _apply(self, tag: str, sha: str, manifest, manual: bool) -> dict:
         with self.store.lock:
@@ -660,8 +712,11 @@ class ServerInstaller:
         """Why nothing may start now, "" when it may."""
         with self.store.lock:
             pending = isinstance(self._ota().get("run"), dict)
+            unread = self._ota().get("system_result") is not None
         if pending:
             return "pending_run"
+        if unread:
+            return "unread_result"  # the next outcome would take its place
         if self._self_running():
             return "self_update"
         return "busy" if self.busy() else ""
@@ -669,11 +724,15 @@ class ServerInstaller:
     def switch_image(self, tag: str, number: str, manual: bool = False) -> dict:
         """Puts the built image `friday:<tag>` (set `number`) in service. Returns {"result": installed|deferred|
         rolled_back|failed|blocked, "stage", "error"}. Never raises."""
+        if not self._live.acquire(blocking=False):
+            return {"result": "deferred", "stage": "busy_run", "error": ""}
         try:
             return self._switch_image(tag, number, manual)
         except Exception as err:  # noqa: BLE001 - before any change
             LOG.error("System OTA: image switch failed: %s", type(err).__name__)
             return {"result": "failed", "stage": "prepare", "error": type(err).__name__}
+        finally:
+            self._live.release()
 
     def _switch_image(self, tag: str, number: str, manual: bool) -> dict:
         def out(result: str, stage: str = "", error: str = "") -> dict:
@@ -692,15 +751,17 @@ class ServerInstaller:
             ready = self.snapshots.readiness()
             if ready.ok is False:
                 return {**out("blocked", "preflight", ready.reason), "missing": list(ready.missing)}
+        if not self._ready():  # an image that is down proves nothing about the new one, nor gives a way back
+            return out("blocked", "preflight", "container not healthy")
         run = {"tag": tag, "kind": "system", "number": number, "done": ["container"], "component": "container",
                "stage": "prepare", "heavy": True, "prev": {}, "prev_image": prev, "snapshot": None, "switched": False}
         try:
             self._snapshot(run, tag)
         except StepFailed as err:
-            self._save_run(None)
+            self._end_system_run()
             return out("blocked", err.stage, err.error)
         if self.busy():  # a conversation opened during the snapshot
-            self._save_run(None)
+            self._end_system_run()
             return out("deferred", "busy")
         try:
             run.update(stage="switch", switched=True)
@@ -712,9 +773,9 @@ class ServerInstaller:
         except Exception as err:  # noqa: BLE001
             e = err if isinstance(err, StepFailed) else StepFailed(run["stage"], type(err).__name__)
             result = self._rollback_system(run, e)
-            self._save_run(None)
+            self._end_system_run()
             return result
-        self._save_run(None)
+        self._end_system_run()
         try:
             self._prune_images([tag, prev.partition(":")[2]])
         except (OSError, subprocess.SubprocessError) as err:  # the image is in service: only disk space waits
@@ -762,7 +823,10 @@ class ServerInstaller:
 
     def renew_agent(self, lock_text: str, number: str) -> dict:
         """Reinstalls the agent's own release with `lock_text` as its libraries (set `number`); an agent that does not
-        answer gets the release's lock back. Returns {"result": handed_off|deferred|failed, ...}. Never raises."""
+        answer gets back the lock it had (the release's when it left no copy). Returns {"result":
+        handed_off|deferred|failed, ...}. Never raises."""
+        if not self._live.acquire(blocking=False):
+            return {"result": "deferred", "stage": "busy_run", "error": ""}
         try:
             if why := self._not_now():
                 return {"result": "deferred", "stage": why, "error": ""}
@@ -771,28 +835,45 @@ class ServerInstaller:
             if not sha:
                 return {"result": "failed", "stage": "prepare", "error": "agent version unknown"}
             tag = line.split()[0]
+            installed = self._installed_lock()
             new_dir, old_dir, _ = self._self_paths()
             for d in (new_dir, old_dir):
                 shutil.rmtree(d, ignore_errors=True)
                 self._tree(tag, sha, d)
-            with open(os.path.join(new_dir, "agents", "server", "requirements.lock"), "w", encoding="utf-8") as f:
+            lock = os.path.join("agents", "server", "requirements.lock")
+            with open(os.path.join(new_dir, lock), "w", encoding="utf-8") as f:
                 f.write(lock_text)
+            if installed is not None:
+                with open(os.path.join(old_dir, lock), "wb") as f:
+                    f.write(installed)
+            with open(os.path.join(old_dir, lock), "rb") as f:
+                way_back = hashlib.sha256(f.read()).hexdigest()
             self._save_run({"tag": tag, "kind": "system", "number": number, "done": [], "component": "server-agent",
-                            "stage": "handoff", "switched": False})
+                            "stage": "handoff", "switched": False, "lock_before": way_back})
             try:
                 self._start_self_update(line, line)
             except Exception:
-                self._save_run(None)
+                self._end_system_run()
                 raise
         except Exception as err:  # noqa: BLE001 - nothing was changed
             LOG.error("System OTA: agent renewal failed: %s", type(err).__name__)
             e = err if isinstance(err, StepFailed) else StepFailed("prepare", type(err).__name__)
             return {"result": "failed", "stage": e.stage, "error": e.error}
+        finally:
+            self._live.release()
         return {"result": "handed_off"}
 
     def absorb_self_result(self) -> dict | None:
         """The outcome `self_update.sh` left for us (we may be the new agent or the old one put back). The outcome of a
         System OTA run goes to `system_result` instead."""
+        if not self._live.acquire(blocking=False):
+            return None
+        try:
+            return self._absorb_self_result()
+        finally:
+            self._live.release()
+
+    def _absorb_self_result(self) -> dict | None:
         result = self._self_paths()[2]
         try:
             with open(result, encoding="utf-8") as f:
@@ -813,10 +894,12 @@ class ServerInstaller:
         except OSError:
             pass
         if run and run.get("kind") == "system":
-            self._save_run(None, self._system_outcome(run, {
-                "result": "installed" if out.get("result") == "installed" else
-                          "failed" if out.get("result") == "failed" else "rolled_back",
-                "stage": str(out.get("stage") or ""), "error": ""}))
+            end = out.get("result") if out.get("result") in ("installed", "failed") else "rolled_back"
+            error = ""
+            if end == "rolled_back" and self.agent_lock() != run.get("lock_before"):
+                end, error = "failed", "the agent does not have the libraries it had"
+            self._end_system_run(self._system_outcome(run, {"result": end, "stage": str(out.get("stage") or ""),
+                                                            "error": error}))
             return None
         tag = str(out.get("tag") or (run or {}).get("tag") or "")
         out.update(component="server-agent", tag=tag)

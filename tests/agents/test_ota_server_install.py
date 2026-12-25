@@ -1,4 +1,5 @@
 """Server-side OTA install and rollback (plan 2026-11-10 Task 10)."""
+import hashlib
 import io
 import json
 import os
@@ -108,7 +109,7 @@ class World:
         self.paths = {"root": str(tmp / "ota"), "activity": str(tmp / "activity.json"),
                       "image_dir": str(tmp / "image"), "workspace": str(tmp / "ws"),
                       "status_url": "http://status", "evidence": str(tmp / "evidence"),
-                      "lock:server-agent": str(tmp / "LOCK_SHA256")}
+                      "lock:server-agent": str(tmp / "INSTALLED_LOCK")}
         for c in VERSIONED:
             p = tmp / "v" / c / "FRIDAY_VERSION"
             p.parent.mkdir(parents=True)
@@ -465,7 +466,15 @@ def test_a_system_run_goes_back_to_the_previous_image_and_keeps_the_conversation
 
 def test_the_snapshot_is_used_when_the_image_does_not_come_back(tmp_path):
     w = system_world(tmp_path)
-    w.broken = {f"friday:{SET}", "friday:v0.1.0"}
+    w.broken = {f"friday:{SET}"}
+    switch = w.inst._compose_up
+
+    def both_break(tag, recreate=False):  # the old image was healthy until the switch
+        if recreate:
+            w.broken.add("friday:v0.1.0")
+        switch(tag, recreate)
+
+    w.inst._compose_up = both_break
     out = w.inst.switch_image(SET, "3")
     assert [c for c in w.snaps.calls if c[0] == "rollback"][0][2] is True
     assert len(ups(w)) == 2  # the previous image was tried first
@@ -644,6 +653,7 @@ def test_renew_agent_uses_the_same_release_with_another_lock(tmp_path):
 @pytest.mark.parametrize("result", ["installed", "rolled_back"])
 def test_the_ota_never_hears_of_an_agent_renewal(tmp_path, result):
     w = World(tmp_path)
+    Path(w.paths["lock:server-agent"]).write_text("installed before\n")  # what an agent put back writes again
     w.inst.renew_agent(LOCK, "3")
     Path(w.paths["root"], "self.json").write_text(json.dumps({"tag": "v0.1.0", "result": result, "stage": ""}))
     assert w.inst.recover() is None and w.inst.absorb_self_result() is None
@@ -667,11 +677,219 @@ def test_renew_agent_that_cannot_start_changes_nothing(tmp_path):
     assert "run" not in w.store.data["server_ota"] and w.inst.system_result() is None
 
 
-def test_the_agent_lock_is_what_the_install_wrote(tmp_path):
+def test_the_agent_lock_is_the_hash_of_the_installed_copy(tmp_path):
     w = World(tmp_path)
     assert w.inst.agent_lock() == ""
-    Path(w.paths["lock:server-agent"]).write_text("abc\n")
-    assert w.inst.agent_lock() == "abc"
+    Path(w.paths["lock:server-agent"]).write_text(LOCK)
+    assert w.inst.agent_lock() == hashlib.sha256(LOCK.encode()).hexdigest()
+
+
+def test_a_renewal_goes_back_to_the_lock_that_was_installed(tmp_path):
+    w = World(tmp_path)
+    Path(w.paths["lock:server-agent"]).write_text("of the set before\n")
+    w.inst.renew_agent(LOCK, "4")
+    old = Path(w.paths["root"], "self", "old", "agents/server/requirements.lock")
+    assert old.read_text() == "of the set before\n"
+
+
+def test_the_ota_hand_off_keeps_the_lock_of_the_release(tmp_path):
+    w = World(tmp_path, changed=["agents/server/x.py"])
+    Path(w.paths["lock:server-agent"]).write_text("of the set before\n")
+    assert w.inst.apply("v0.3.0", NEW, MANIFEST)["result"] == "handed_off"
+    old = Path(w.paths["root"], "self", "old", "agents/server/requirements.lock")
+    assert old.read_text() == "the lock of the release\n"
+
+
+@pytest.mark.parametrize("left", [None, LOCK])
+def test_a_renewal_that_went_back_with_other_libraries_is_a_failure(tmp_path, left):
+    w = World(tmp_path)
+    Path(w.paths["lock:server-agent"]).write_text("installed before\n")
+    w.inst.renew_agent(LOCK, "3")
+    Path(w.paths["lock:server-agent"]).unlink()
+    if left:
+        Path(w.paths["lock:server-agent"]).write_text(left)
+    Path(w.paths["root"], "self.json").write_text('{"tag": "v0.1.0", "result": "rolled_back", "stage": "health"}')
+    w.inst.absorb_self_result()
+    assert w.inst.system_result()["result"] == "failed"
+
+
+# ---- one run at a time: the OTA polls in its own thread
+
+def intruders(w, seen):
+    busy = []
+
+    def look(*a, **kw):
+        if busy:  # the intruder's own steps do not intrude again
+            return
+        busy.append(True)
+        seen.append((w.inst.recover(), w.inst.absorb_self_result(), w.inst.apply("v0.3.0", NEW, MANIFEST)["stage"],
+                     w.inst.switch_image("v0.1.0-s9", "9", manual=True)["stage"],
+                     w.inst.renew_agent(LOCK, "9")["stage"]))
+        busy.clear()
+    return look
+
+
+@pytest.mark.parametrize("where", ["snapshot", "health"])
+def test_nothing_touches_a_live_system_run(tmp_path, where):
+    w, seen = system_world(tmp_path), []
+    look = intruders(w, seen)
+    if where == "snapshot":
+        create = w.snaps.create
+        w.snaps.create = lambda name: (look(), create(name))[1]
+    else:
+        healthy = w.inst.healthy
+        w.inst.healthy = lambda *a: (look(), healthy(*a))[1]
+    assert w.inst.switch_image(SET, "3")["result"] == "installed"
+    assert seen == [(None, None, "busy_run", "busy_run", "busy_run")]
+    assert w.image == f"friday:{SET}" and len(ups(w)) == 1
+
+
+def test_nothing_touches_a_live_ota(tmp_path):
+    w, seen = system_world(tmp_path, changed=["server/status/a.py"]), []
+    install = w.inst._install
+    w.inst._install = lambda *a: (intruders(w, seen)(), install(*a))[1]
+    assert w.inst.apply("v0.3.0", NEW, MANIFEST)["result"] == "installed"
+    assert seen == [(None, None, "busy_run", "busy_run", "busy_run")]
+    assert w.inst.switch_image(SET, "3", manual=True)["result"] == "installed"  # the lock is free again
+
+
+# ---- the way back of a system run when things around it fail
+
+def half_switched(w, **kw):
+    w.store.data["server_ota"] = {"run": {"tag": SET, "kind": "system", "number": "3", "done": ["container"],
+                                          "component": "container", "stage": "switch", "switched": True, "prev": {},
+                                          "prev_image": "friday:v0.1.0", "snapshot": "friday-ota-x", **kw}}
+
+
+@pytest.mark.parametrize("trouble", ["slow_sync", "full_disk"])
+def test_bookkeeping_never_skips_the_previous_image(tmp_path, trouble):
+    w = system_world(tmp_path)
+    w.broken = {f"friday:{SET}"}
+    healthy = w.inst.healthy
+
+    def then_the_disk(comp, tree, line, since):
+        ok = healthy(comp, tree, line, since)
+        if not ok:
+            if trouble == "slow_sync":
+                def run(cmd, **kw):
+                    if cmd == ["sync"]:
+                        raise subprocess.TimeoutExpired(cmd, 60)
+                    return w.run(cmd, **kw)
+                w.inst._run = run
+            else:
+                def full(*a, **kw):
+                    raise OSError(28, "No space left on device")
+                w.store.save = w.inst._keep_evidence = full
+        return ok
+
+    w.inst.healthy = then_the_disk
+    out = w.inst.switch_image(SET, "3")
+    assert (out["result"], out["stage"]) == ("rolled_back", "health")
+    assert w.image == "friday:v0.1.0" and "rollback" not in [c[0] for c in w.snaps.calls]
+
+
+def test_a_previous_image_that_is_gone_ends_in_the_snapshot(tmp_path):
+    w = system_world(tmp_path)
+    w.broken = {f"friday:{SET}"}
+    switch = w.inst._compose_up
+
+    def gone(tag, recreate=False):
+        if recreate:
+            raise si.StepFailed("switch", "No such image: friday:v0.1.0")
+        switch(tag, recreate)
+
+    w.inst._compose_up = gone
+    out = w.inst.switch_image(SET, "3")
+    assert (out["result"], out["stage"]) == ("failed", "rollback")
+    assert [c[0] for c in w.snaps.calls].count("rollback") == 1
+
+
+def test_a_cut_in_the_health_check_of_the_way_back(tmp_path):
+    w = system_world(tmp_path)
+    w.broken = {f"friday:{SET}"}
+    healthy, checks = w.inst.healthy, []
+
+    def cut_the_second(*a):
+        checks.append(a)
+        if len(checks) == 2:
+            raise PowerCut
+        return healthy(*a)
+
+    w.inst.healthy = cut_the_second
+    with pytest.raises(PowerCut):
+        w.inst.switch_image(SET, "3")
+    w.inst.healthy = healthy
+    w.inst._busy_run = si.threading.Lock()  # a new process
+    rebooted(w, json.loads(Path(w.store.path).read_text()))
+    assert w.inst.recover() is None
+    got = w.inst.system_result()
+    assert (got["result"], got["stage"]) == ("rolled_back", "health") and w.image == "friday:v0.1.0"
+
+
+def test_recover_of_a_system_run_waits_for_the_conversation(tmp_path):
+    w = World(tmp_path, busy=True)
+    half_switched(w)
+    assert w.inst.recover() is None and ups(w) == [] and w.inst.system_result() is None
+    w.busy_flag = False
+    w.write_activity()
+    w.inst.recover()
+    assert len(ups(w)) == 1 and w.inst.system_result()["result"] == "rolled_back"
+
+
+def test_a_system_run_waits_for_the_outcome_to_be_read(tmp_path):
+    w = system_world(tmp_path)
+    w.store.data["server_ota"] = {"system_result": {"result": "rolled_back"}}
+    assert w.inst.switch_image(SET, "3") == {"result": "deferred", "stage": "unread_result", "error": ""}
+    assert w.inst.renew_agent(LOCK, "3")["stage"] == "unread_result"
+    w.inst.system_result()
+    assert w.inst.switch_image(SET, "3")["result"] == "installed"
+
+
+def test_an_unhealthy_container_is_not_replaced(tmp_path):
+    w = system_world(tmp_path)
+    w.broken = {"friday:v0.1.0"}
+    out = w.inst.switch_image(SET, "3")
+    assert (out["result"], out["stage"]) == ("blocked", "preflight")
+    assert w.snaps.calls == [] and ups(w) == [] and "run" not in w.store.data["server_ota"]
+
+
+def test_proxmox_silent_after_a_vm_rollback_is_not_an_interruption(tmp_path):
+    w = system_world(tmp_path)
+    half_switched(w, stage="snapshot", switched=False)  # what the restored disk holds
+
+    def silent(name):
+        raise OSError("unreachable")
+
+    w.snaps.describe = silent
+    w.inst.recover()
+    assert w.inst.system_result()["stage"] == "unknown"
+
+
+def test_a_run_that_could_not_be_cleared_stays_installed(tmp_path):
+    w = system_world(tmp_path)
+    save, full = w.store.save, [True]
+
+    def save_but_the_last():
+        if full[0] and "run" not in w.store.data["server_ota"]:
+            raise OSError(28, "No space left on device")
+        save()
+
+    w.store.save = save_but_the_last
+    assert w.inst.switch_image(SET, "3")["result"] == "installed"
+    full[0] = False
+    assert w.inst.recover() is None
+    assert "run" not in json.loads(Path(w.store.path).read_text())["server_ota"]
+    assert w.image == f"friday:{SET}" and len(ups(w)) == 1 and w.inst.system_result() is None
+
+
+def test_an_ota_goes_back_to_an_image_of_a_set(tmp_path):
+    w = World(tmp_path, changed=["server/image/Dockerfile"], refuse=True)
+    w.image, w.release_label, w.set_label = f"friday:{SET}", "v0.1.0", "3"
+    w.broken = {"friday:v0.3.0"}
+    out = w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)
+    assert out["result"] == "rolled_back" and w.image == f"friday:{SET}"
+
+
 
 
 # ---- the orchestrator drives the installer toward the server channel's target
@@ -1111,3 +1329,10 @@ def test_evidence_keeps_the_container_log_when_an_old_file_is_corrupt(tmp_path):
     w.inst.apply("v0.3.0", NEW, MANIFEST, manual=True)
     d = next(Path(w.paths["evidence"]).iterdir())
     assert "doctor --fix" in (d / "docker-friday.log").read_text()
+
+
+@pytest.mark.parametrize("kind, shown", [(None, True), ("system", False)])
+def test_the_update_entity_shows_only_an_ota_in_progress(tmp_path, kind, shown):
+    w = _orch(tmp_path, [rel("v0.3.0")])
+    w.store.data["server_ota"]["run"] = {"tag": "v0.3.0", "stage": "switch", **({"kind": kind} if kind else {})}
+    assert w.orch.server_entity()["in_progress"] is shown

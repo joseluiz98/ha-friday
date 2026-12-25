@@ -3,7 +3,7 @@
 
   scripts/drift.py <host> <git-ref>      host: vm | ha | mk1 | mk2 | user@address (a satellite)
 Exit 1 on any difference. Each line: <install dir>/<file>  changed | missing | extra.
-Ignored everywhere: __pycache__, *.pyc, venv/, FRIDAY_VERSION, LOCK_SHA256, *.bak*. Brain skills are rendered from local config,
+Ignored everywhere: __pycache__, *.pyc, venv/, FRIDAY_VERSION, INSTALLED_LOCK, *.bak*. Brain skills are rendered from local config,
 so only their presence is checked by the install script, not here.
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ IGNORE_DIRS = {"__pycache__", "venv", ".venv"}
 def _ignored(rel: str) -> bool:
     parts = rel.split("/")
     name = parts[-1]
-    return (any(p in IGNORE_DIRS for p in parts[:-1]) or name in ("FRIDAY_VERSION", "LOCK_SHA256") or name.endswith(".pyc")
+    return (any(p in IGNORE_DIRS for p in parts[:-1]) or name in ("FRIDAY_VERSION", "INSTALLED_LOCK") or name.endswith(".pyc")
             or ".bak" in name)
 
 

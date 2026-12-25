@@ -239,13 +239,13 @@ def test_wwt_install_without_satellites_writes_no_path_unit(tmp_path):
     assert not (sd / "friday-wwt-featcache.path").exists() and (sd / "friday-wwt-featcache.timer").exists()
 
 
-def test_the_lock_hash_is_written_only_after_pip(tmp_path):
+def test_the_lock_copy_is_written_only_after_pip(tmp_path):
     """agents/server/install.sh with a false pip; the false python3 stops it before it reaches /etc and systemd."""
     agent, secrets, bin_dir = tmp_path / "agent", tmp_path / "secrets", tmp_path / "bin"
     bin_dir.mkdir()
     (agent / "venv" / "bin").mkdir(parents=True)
     (agent / "friday_agent_core").mkdir()
-    mark = agent / "friday_agent_core" / "LOCK_SHA256"
+    mark = agent / "friday_agent_core" / "INSTALLED_LOCK"
     pip = agent / "venv" / "bin" / "pip"
     stubs = {bin_dir / "python3": '#!/bin/sh\n[ "$2" = "import ensurepip" ]\n',
              agent / "venv" / "bin" / "python": "#!/bin/sh\necho token\n", pip: "#!/bin/sh\nexit 1\n"}
@@ -260,4 +260,4 @@ def test_the_lock_hash_is_written_only_after_pip(tmp_path):
     pip.write_text("#!/bin/sh\nexit 0\n")
     _run("agents/server/install.sh", env)
     lock = (ROOT / "agents" / "server" / "requirements.lock").read_bytes()
-    assert mark.read_text().strip() == hashlib.sha256(lock).hexdigest()
+    assert mark.read_bytes() == lock
