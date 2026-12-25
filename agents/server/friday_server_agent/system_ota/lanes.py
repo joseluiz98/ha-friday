@@ -4,6 +4,10 @@ the daily limit, one offer at a time for each satellite, which part a fault is o
 
 A satellite says one thing about its health and one about an installation. The lane that it is about hears it. For the
 others the satellite is like one with the voice switched off: no proof, and no fault.
+
+A fault has one owner at a time, but any set there can be the cause. So from its start until its verdict, or until the
+satellite is well again, no unproven set that this alpha has gets proof, from any alpha: others() says `fault`, and
+rules.py holds the proofs.
 """
 from __future__ import annotations
 
@@ -13,7 +17,7 @@ import threading
 from friday_agent_core.system_ota import PARTS, number_key, parse_report, parse_status
 
 from .orchestrator import SystemOta
-from .rules import HEALTHY, VOICE_OFF, new_device
+from .rules import HEALTHY, VOICE_OFF
 from .store import EVENTS_SHOWN
 from .view import STATES
 
@@ -28,10 +32,27 @@ def taken(lanes: dict[str, SystemOta]) -> list[str]:
 
 
 def others(lanes: dict[str, SystemOta], part: str, sat_id: str) -> dict:
-    """What the other parts did and do on this satellite."""
-    found = [d for p, lane in lanes.items() if p != part and (d := lane.store.data["devices"].get(sat_id))]
-    return {"history": [at for d in found for at in d["history"]],
-            "busy": any(d["installing"] or d["offer_open"] or d["go_back"] for d in found)}
+    """What the other parts did and do on this satellite, and if it has a fault that no part has cleared. One lane alone
+    has no such fault: it holds its own sets."""
+    there = {p: d for p, lane in lanes.items() if (d := lane.store.data["devices"].get(sat_id))}
+    works = {p: d for p, d in there.items() if sat_id not in lanes[p].deaf}
+    return {"history": [at for p, d in there.items() if p != part for at in d["history"]],
+            "busy": any(_active(d) for p, d in works.items() if p != part),
+            "fault": len(lanes) > 1 and any(d["sick"] or d["broken"] or _judging(d) for d in works.values())}
+
+
+def _active(d: dict) -> bool:
+    return bool(d["installing"] or d["offer_open"] or d["go_back"])
+
+
+def _judging(d: dict) -> bool:
+    """It goes back because of a fault, and nobody knows yet if its set is guilty."""
+    return bool(d["go_back"]) and d["go_back"]["why"] == "fault" and not d["go_back"]["judged"]
+
+
+def _turn(d: dict) -> tuple:
+    """Who goes first when nothing is open: the part whose last try was not refused, then the one that waits longer."""
+    return bool(d["refused"]), d["refused_at"] if d["refused"] else 0, max(d["history"], default=0)
 
 
 def _weight(offer: dict) -> int:
@@ -61,41 +82,62 @@ class Lanes:
             devices = {}
             for part, lane in self.lanes.items():
                 if part in said:
-                    devices[part] = dict(lane.store.data["devices"].get(s["sat_id"]) or new_device())
+                    d = lane._device(s["sat_id"])
+                    if not s["installing"]:      # a lane reads the others before they hear this status
+                        d["installing"] = False
+                        if s["health"] != VOICE_OFF:
+                            d["sick"] = s["health"] != HEALTHY
+                    devices[part] = dict(d)
                 else:
-                    lane.absent(s["sat_id"])
+                    self._safe(part, lane.absent, s["sat_id"])
             whose = self._whose(s, said, devices)
         # what goes back is first, then what the fault is of (it can go back now), then the open offer
-        order = sorted(devices, key=lambda p: (not devices[p]["go_back"], p != whose, not devices[p]["offer_open"]))
+        order = sorted(devices, key=lambda p: (not devices[p]["go_back"], p != whose, not devices[p]["offer_open"],
+                                               _turn(devices[p])))
         offers, failed = [], None
         for part in order:
             mine = said[part]
             try:
                 offers.append(self.lanes[part].hear({**s, "set": mine["set"], "packages_sha256": mine["sha256"]},
                                                     concerned=whose in (None, part), can_back=mine["can_back"]))
+                self.lanes[part].deaf.discard(s["sat_id"])
             except Exception as err:  # noqa: BLE001 - a damaged part does not stop the updates of another
                 LOG.warning("System OTA %s: status failed: %s", part, type(err).__name__)
                 failed = err
+                if not (s["installing"] and whose == part):      # what it had open there may never end
+                    self.lanes[part].deaf.add(s["sat_id"])
         if not offers:
             raise failed
         return {**min(offers, key=_weight), "send": [part for offer in offers for part in offer["send"]]}
 
+    @staticmethod
+    def _safe(part: str, call, *args, default=None):
+        """What one part says. A damaged part does not stop the others."""
+        try:
+            return call(*args)
+        except Exception as err:  # noqa: BLE001
+            LOG.warning("System OTA %s: %s failed: %s", part, call.__name__, type(err).__name__)
+            return default
+
     def _whose(self, s: dict, said: dict, devices: dict[str, dict]) -> str | None:
         """The part that an installation or a fault is of. None: nothing is wrong, so it is about all of them.
 
-        A fault is of the part that goes back already, until that is judged. Else of the newest installation without a
-        proof, among those that can go back: when the fault stays after that, the next one is asked."""
+        A fault is of the part that goes back already, until that is judged, also when the satellite is well again. Else
+        of a part that is broken there, else of the newest unproven installation that can go back: when the fault stays
+        after that, the next one is asked. Last comes one that cannot go back: the owner is told."""
+        works = {p: d for p, d in devices.items() if s["sat_id"] not in self.lanes[p].deaf}
         if s["installing"]:
-            return max(devices, key=lambda p: (devices[p]["installing"], devices[p]["offer_open"],
-                                               bool(devices[p]["go_back"])))
-        if s["health"] in (HEALTHY, VOICE_OFF):
+            return max(devices, key=lambda p: (p in works and _active(devices[p]), devices[p]["installing"],
+                                               devices[p]["offer_open"], bool(devices[p]["go_back"])))
+        judging = [p for p, d in works.items() if _judging(d)]
+        if s["health"] == VOICE_OFF or s["health"] == HEALTHY and not judging:
             return None
-        back = [p for p in devices if devices[p]["go_back"]]
-        if back:
-            return back[0]
-        suspects = [p for p in devices if devices[p]["can_back"] and said[p]["can_back"]
-                    and self.lanes[p].unproven(said[p]["set"])]
-        return max(suspects, key=lambda p: (devices[p]["installed_at"], PARTS.index(p)), default=MAIN)
+        if owner := judging or [p for p, d in works.items() if d["go_back"]] or [
+                p for p, d in works.items() if d["broken"]]:
+            return owner[0]
+        unproven = [p for p in works if self._safe(p, self.lanes[p].unproven, said[p]["set"])]
+        return max(unproven, key=lambda p: (works[p]["can_back"] and said[p]["can_back"], works[p]["installed_at"],
+                                            PARTS.index(p)), default=MAIN)
 
     def report(self, data: dict) -> dict:
         part = parse_report(data)["part"]
@@ -121,18 +163,20 @@ class Lanes:
             if part not in self.lanes:
                 return {"ok": False, "error": "unknown_part"}
             if name == "go_back":       # an offer that is only open does not count: the way back goes before it
-                there = [lane.store.data["devices"].get(sat_id) for p, lane in self.lanes.items() if p != part]
+                there = [lane.store.data["devices"].get(sat_id) for p, lane in self.lanes.items()
+                         if p != part and sat_id not in lane.deaf]
                 if any(d and (d["installing"] or d["go_back"]) for d in there):
                     return {"ok": False, "error": "installing"}
             return self.lanes[part].action(name, set_number, sat_id)
 
     def overall(self) -> str:
-        return min((lane.overall() for lane in self.lanes.values()), key=STATES.index)
+        return min((self._safe(part, lane.overall, default="error") for part, lane in self.lanes.items()),
+                   key=STATES.index)
 
     def view(self) -> dict:
         """The page: the shape of one lane. A target shows its part in the worst state, and each one in `parts`."""
         with self._lock:
-            views = {part: lane.view() for part, lane in self.lanes.items()}
+            views = {part: self._safe(part, lane.view) or lane.view_damaged() for part, lane in self.lanes.items()}
         found: dict[str, list[dict]] = {}
         audit: dict[str, dict] = {}
         for part, view in views.items():

@@ -240,7 +240,7 @@ class SystemOtaLook:
             return
         if not union() or group and not open_try and not set(group) & {c.name for c in union()}:
             return               # every satellite has the group: the healthy time of its testers is the try
-        record = self._freeze(union(), snaps, errors, numbers)
+        record = self._freeze(union(), snaps, errors)
         if record and not self._open(mark, group, wanted, record["number"], record):
             shutil.rmtree(self.store.set_dir(record["number"]), ignore_errors=True)
             self._wake()
@@ -284,7 +284,7 @@ class SystemOtaLook:
     def _read_flaws(self, union, snaps) -> None:
         self.flaws.refresh({c.source for c in union}.union(*map(self.box.sources_of, snaps.values())))
 
-    def _freeze(self, union, snaps, errors, numbers) -> dict | None:
+    def _freeze(self, union, snaps, errors) -> dict | None:
         """Downloads the files and writes the frozen index. Gives the record of the set, or None."""
         now = self._clock()
         number = next_number(date.fromtimestamp(now), self._taken())

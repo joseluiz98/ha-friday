@@ -520,13 +520,255 @@ def test_a_voice_that_is_off_is_off_for_both_parts(house):
     assert house.reason("alpha", "packages") == house.reason("alpha", "python") == "voice_off"
 
 
+# ---- a fault of one satellite holds every set that it may be of, until its verdict
+
+def both_alphas(house, *parts):
+    """Two alphas install a set of each part, 3 h apart, and a stable satellite waits. Gives the numbers."""
+    house.add("other")
+    house.add("stable", "stable")
+    numbers = []
+    for i, part in enumerate(parts):
+        numbers.append(house.installs("alpha", part, at=hours(3 * i)))
+        house.sats["other"].apply(house.sats["other"].status())
+    return numbers
+
+
+def lives(house, seconds, sick, refuses=lambda: False):
+    """Time passes, and alpha does what it is asked. `sick()` says if it works now. Gives what stable was offered."""
+    alpha, offered, end = house.sats["alpha"], set(), house.now + seconds
+    while house.now < end:
+        house.now += minutes(4)
+        alpha.health = "no network" if sick() else "ok"
+        offer = alpha.status()
+        if offer["action"] == "go_back" and refuses():
+            alpha.tell("refused", offer["set"], offer["part"], "low voltage")
+        elif offer["action"] == "go_back":
+            house.goes_back("alpha", offer["part"])
+        for name, sat in house.sats.items():
+            if name != "alpha" and (offer := sat.status())["action"] == "install":
+                offered.add(offer["set"])
+        house.ota.watch()
+    return offered
+
+
+def healthy_s(house, part, number):
+    return house.lanes[part].store.data["proofs"][number]["healthy_s"]
+
+
+def test_a_set_does_not_end_its_proof_while_another_part_is_blamed(house):
+    """The set of `packages` is bad, and shows it only just before the other alpha ends its proof."""
+    both_alphas(house, "packages", "python")
+    alpha = house.sats["alpha"]
+    house.at(hours(47.7))
+    assert lives(house, hours(2), lambda: alpha.installed["tool"] == "2.0") == set()
+    assert house.failed("packages") and not house.failed("python")
+    assert alpha.set is None and alpha.python_set is None
+
+
+def test_a_refused_way_back_does_not_let_the_other_set_go_to_stable(house):
+    number, _ = both_alphas(house, "packages", "python")
+    alpha = house.sats["alpha"]
+    house.at(hours(30))
+    bad = lambda: alpha.installed["tool"] == "2.0"
+    assert lives(house, hours(18), bad, refuses=lambda: True) == set()
+    assert healthy_s(house, "packages", number) < hours(31)
+    assert lives(house, hours(2), bad) == set()
+    assert house.failed("packages") and not house.failed("python")
+
+
+def test_the_proof_goes_on_after_the_verdict(house):
+    number, bad = both_alphas(house, "packages", "python")
+    alpha = house.sats["alpha"]
+    house.at(hours(40))
+    assert lives(house, hours(7), lambda: alpha.libs["lib-one"] == "2.0") == set()
+    assert house.failed("python") and not house.failed("packages")
+    assert lives(house, hours(3), lambda: False) == {number}
+
+
+def test_a_way_back_without_a_verdict_holds_the_other_set_also_when_the_satellite_is_well_again(house):
+    number, _ = both_alphas(house, "packages", "python")
+    house.at(hours(40))
+    until = house.now + minutes(20)
+    assert lives(house, hours(10), lambda: house.now < until, refuses=lambda: True) == set()
+    assert healthy_s(house, "packages", number) < hours(41)
+
+
+def test_the_promotion_of_the_owner_wins_over_a_fault(house):
+    number, _ = both_alphas(house, "packages", "python")
+    house.fault("alpha", at=hours(30))
+    assert house.ota.action("promote", number) == {"ok": True}
+    assert lives(house, minutes(5), lambda: True, refuses=lambda: True) == {number}
+
+
+def test_a_set_that_only_the_healthy_alpha_has_goes_on_with_its_proof(house):
+    both_alphas(house, "packages", "python")
+    house.sats["alpha"].health = "no network"
+    house.sats["alpha"].status()
+    number = house.release("packages")
+    other = house.sats["other"]
+    house.at(DAY_S)
+    other.apply(other.status())
+    lives(house, hours(5), lambda: True, refuses=lambda: True)
+    assert healthy_s(house, "packages", number) > hours(4)
+
+
+def test_an_alpha_that_never_comes_back_does_not_hold_the_sets_for_ever(house):
+    number, _ = both_alphas(house, "packages", "python")
+    house.fault("alpha", at=hours(30))
+    del house.sats["alpha"]
+    house.at(hours(33))
+    assert healthy_s(house, "packages", number) < hours(31)
+    house.now += 7 * DAY_S
+    house.stay(hours(19), *house.sats.values())
+    assert house.offer("stable") == ("install", "packages")
+
+
+@pytest.mark.parametrize("part", PARTS)
+def test_a_set_without_a_way_back_is_told_and_does_not_go_to_stable(house, part):
+    """After an OTA the old folder of libraries is gone."""
+    (number,) = both_alphas(house, part)
+    alpha = house.sats["alpha"]
+    alpha.can_back = False
+    house.device("alpha", part)["can_back"] = False
+    house.at(hours(2))
+    assert lives(house, hours(49), lambda: True) == set()
+    assert house.device("alpha", part)["broken"] == number
+    assert len(house.sent) == 1 and number in house.sent[0]
+    assert next(t for t in house.ota.view()["targets"] if t["sat_id"] == "sat-alpha")["state"] == "error"
+    before = healthy_s(house, part, number)
+    lives(house, hours(1), lambda: False)
+    assert healthy_s(house, part, number) > before + minutes(50)
+
+
+def test_a_set_without_a_way_back_is_blamed_after_the_ones_that_can_go_back(house):
+    house.installs("alpha", "packages", at=0)
+    house.installs("alpha", "python", at=hours(3))
+    house.sats["alpha"].can_back = False
+    house.fault("alpha", at=hours(4))
+    house.goes_back("alpha", "packages")
+    house.stay(minutes(30), house.sats["alpha"])
+    assert house.device("alpha", "python")["broken"] == house.sats["alpha"].python_set
+    assert not house.failed("packages")
+
+
+def test_a_part_that_is_broken_keeps_the_fault(house):
+    number, _ = both_alphas(house, "packages", "python")
+    house.at(hours(28))
+    alpha, bad = house.sats["alpha"], house.release("python")
+    assert house.offer("alpha") == ("install", "python")
+    alpha.tell("failed", bad, "python", "no wake words")
+    assert lives(house, hours(30), lambda: True) == set()
+    assert alpha.set == number and not house.failed("packages")
+    assert house.device("alpha", "python")["broken"] == bad and house.device("alpha", "packages")["go_back"] is None
+
+
+def test_a_satellite_that_is_silent_in_an_installation_holds_the_other_part(house):
+    number, _ = both_alphas(house, "packages", "python")
+    house.at(hours(28))
+    house.release("python")
+    house.sats["alpha"].status()
+    house.sats["alpha"].status(installing=True)
+    house.now += minutes(16)
+    house.ota.watch()
+    before = healthy_s(house, "packages", number)
+    house.stay(hours(30), house.sats["other"], house.sats["stable"])
+    assert healthy_s(house, "packages", number) == before and house.offer("stable")[0] == "none"
+
+
+def test_one_part_alone_holds_its_sets_as_stage_1_does(house):
+    house.installs("alpha", "packages", at=0)
+    house.sats["alpha"].health = "no network"
+    house.sats["alpha"].status()
+    assert ln.others(house.lanes, "packages", "sat-alpha")["fault"]
+    assert not ln.others({"packages": house.lanes["packages"]}, "packages", "sat-alpha")["fault"]
+
+
+# ---- the turn of each part
+
+def test_a_part_that_is_refused_again_and_again_lets_the_other_go(house):
+    alpha, tried = house.sats["alpha"], []
+    house.release("packages", "python")
+    for i in range(6):
+        house.now += minutes(2)
+        offer = alpha.status(install_requested=i == 0)
+        tried.append(offer["part"])
+        alpha.status(installing=True)
+        alpha.tell("refused", offer["set"], offer["part"], "no space")
+    assert tried == ["packages", "python"] * 3
+
+
+def test_the_parts_take_turns(house):
+    """More sets than a satellite may install: no part takes the whole limit of the day."""
+    alpha, count = house.sats["alpha"], dict.fromkeys(PARTS, 0)
+    house.installs("alpha", "packages", at=0)
+    for half_day in range(1, 11):
+        house.at(half_day * DAY_S / 2 - HOUR)
+        house.release(*PARTS)                        # both wait for the end of the limit
+        house.at(half_day * DAY_S / 2)
+        offer = alpha.status()
+        while offer["action"] == "install":
+            count[offer["part"]] += 1
+            offer = alpha.apply(offer)
+    assert count == {"packages": 5, "python": 5}
+
+
 # ---- a part that does not work
+
+def broken(*args, **kw):
+    raise OSError("record")
+
+
+def test_an_open_offer_of_a_damaged_part_does_not_keep_the_other_from_its_turn(house, monkeypatch):
+    house.release("python")
+    assert house.offer("alpha") == ("install", "python")
+    house.release("packages")
+    hear = house.lanes["python"].hear
+    monkeypatch.setattr(house.lanes["python"], "hear", broken)
+    assert house.sats["alpha"].status(installing=True)["action"] == "none"     # it installs that part now
+    assert house.offer("alpha") == ("install", "packages")
+    house.sats["alpha"].apply(house.sats["alpha"].status())
+    monkeypatch.setattr(house.lanes["python"], "hear", hear)
+    assert house.offer("alpha") == ("install", "python")
+
+
+def test_a_way_back_of_a_damaged_part_does_not_keep_the_other_from_its_turn(house, monkeypatch):
+    number = house.installs("alpha", "python", at=0)
+    second = house.installs("alpha", "packages", at=hours(1))
+    assert house.ota.action("go_back", number, "sat-alpha") == {"ok": True}
+    monkeypatch.setattr(house.lanes["python"], "hear", broken)
+    house.sats["alpha"].status()
+    assert house.ota.action("go_back", second, "sat-alpha") == {"ok": True}
+    assert house.offer("alpha") == ("go_back", "packages")
+    house.goes_back("alpha", "packages")
+    house.sats["alpha"].status()
+    house.release("packages")
+    assert house.reason("alpha", "packages") == "daily_limit"      # and not `busy`
+
+
+def test_a_fault_is_of_a_part_that_works_when_the_other_is_damaged(house, monkeypatch):
+    house.installs("alpha", "packages", at=0)
+    house.installs("alpha", "python", at=hours(3))
+    monkeypatch.setattr(house.lanes["python"], "unproven", broken)
+    house.fault("alpha", at=hours(4))
+    assert house.offer("alpha") == ("go_back", "packages")
+
+
+@pytest.mark.parametrize("part, other", [PARTS, PARTS[::-1]])
+def test_a_damaged_part_shows_an_error_and_the_other_part_stays_on_the_page(house, monkeypatch, part, other):
+    house.release(other)
+    for name in ("absent", "view", "overall"):
+        monkeypatch.setattr(house.lanes[part], name, broken)
+    view = house.ota.view()
+    target = view["targets"][0]
+    assert target["state"] == "error" == house.ota.overall()
+    assert {p["part"]: p["state"] for p in target["parts"]} == {part: "error", other: "waiting"}
+    assert [s["part"] for s in view["sets"]] == [other]
+    house.sats["alpha"].python = False              # an older program: that part is told that it is absent
+    assert house.sats["alpha"].ask()["reason"] in ("", "up_to_date", None)
+
 
 def test_a_damaged_part_does_not_stop_the_other(house, monkeypatch):
     house.release("packages", "python")
-
-    def broken(*args, **kw):
-        raise OSError("record")
     for name in ("hear", "watch", "look"):
         monkeypatch.setattr(house.lanes["packages"], name, broken)
     assert house.offer("alpha") == ("install", "python")
