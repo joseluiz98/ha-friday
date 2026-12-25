@@ -5,6 +5,7 @@ import hashlib
 import json
 import random
 import shutil
+from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
@@ -13,8 +14,9 @@ from packaging.version import Version
 from friday_agent_core.system_ota import DAY_S
 from friday_server_agent.system_ota import packages as pk
 from friday_server_agent.system_ota import pypi
+from friday_server_agent.system_ota import python_box as pb
 from friday_server_agent.system_ota.python_box import PythonBox
-from tests.agents.local_pypi import DAY, LocalPyPI, iso
+from tests.agents.local_pypi import DAY, LocalPyPI, Missing, iso
 from tests.agents.test_system_ota_orchestrator import HOUR, NOON, Sat, World
 
 NOW = NOON
@@ -753,3 +755,63 @@ def test_a_look_closes_a_set_and_the_satellites_get_it(shop, box, tmp_path):
     world.ota.look()
     errors = world.store.data["source_errors"]["sat-alpha"]
     assert errors and all(source in ("python", "PyPI", "PyPI flaws") for source in errors)
+
+
+# ---- what one look may take
+
+def test_a_source_that_did_not_answer_is_not_asked_again_in_that_look():
+    asked, now = [], [0.0]
+
+    def fetch(url):
+        asked.append(url)
+        raise OSError("silent") if "down" in url else Missing()
+    limit = pypi.Limit(fetch, None, run=lambda cmd, timeout: timeout, clock=lambda: now[0])
+    with limit.look():
+        for url in ("https://down.invalid/a", "https://down.invalid/b", "https://up.invalid/a",
+                    "https://up.invalid/b"):
+            with pytest.raises(OSError):
+                limit.fetch(url)
+        assert asked == ["https://down.invalid/a", "https://up.invalid/a", "https://up.invalid/b"]
+        assert limit.run([], 600) == 600
+        now[0] = pypi.LOOK_MAX_S - 30
+        assert limit.run([], 600) == 30
+        now[0] += 30
+        for late in (lambda: limit.run([], 600), lambda: limit.fetch("https://up.invalid/c"),
+                     lambda: limit.download("https://up.invalid/f", "f", 1)):
+            with pytest.raises(OSError, match="too long"):
+                late()
+    assert limit.run([], 600) == 600      # no look, no limit
+    with pytest.raises(OSError, match="silent"):
+        limit.fetch("https://down.invalid/c")
+
+
+def test_the_late_fixes_go_in_one_run_of_uv(shop, box):
+    for number, name in enumerate(("one", "two")):
+        shop.publish(name, "1.0")
+        shop.publish(name, "1.1", age=1)
+        shop.flaw(name, ["1.0"], "1.1", number=number)
+
+    assert ask(box(), one="1.0", two="1.0") == ({"one": ("1.0", "1.1"), "two": ("1.0", "1.1")}, {})
+    assert len(shop.commands) == 2       # the normal rule, then both fixes
+
+
+def test_blocked_forgets_the_lists_that_no_satellite_has(shop, box):
+    basics(shop)
+    python_box = box()
+    with python_box.looking():
+        assert ask(python_box, alpha="1.0", ours="1.0")[1] == {"ours": "not on PyPI"}
+    with python_box.looking():
+        pass
+    assert python_box.blocked() == []
+
+
+def test_a_uv_cache_over_its_limit_is_removed(box, monkeypatch):
+    python_box = box()
+    cache = Path(python_box.root) / "uv-cache"
+    cache.mkdir(parents=True)
+    (cache / "file").write_bytes(b"x" * 10)
+    with python_box.looking():
+        assert cache.exists()
+    monkeypatch.setattr(pb, "UV_CACHE_MAX", 9)
+    with python_box.looking():
+        assert not cache.exists()

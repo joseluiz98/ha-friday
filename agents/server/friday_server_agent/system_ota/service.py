@@ -11,17 +11,20 @@ import asyncio
 import logging
 import os
 import shutil
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import Awaitable, Callable
 
 from friday_agent_core import third_party
-from friday_agent_core.system_ota import LOOK_S
+from friday_agent_core.system_ota import LOOK_S, PARTS
 
 from ..ota import loop as otaloop
+from . import lanes as ln
 from . import packages as pk
 from . import store as st
 from . import versions, web
 from .flaws import Flaws
+from .look import _OUR_PATH
 from .orchestrator import SystemOta
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -34,23 +37,68 @@ ANSWER_S = 8            # a satellite gets an answer, or a 503, in less than 10 
 
 
 def build(*, auto_install, next_reminder_at, room_of, ota_busy, notifier, wake, root: str = st.ROOT,
-          files: str = st.FILES, which=shutil.which) -> SystemOta:
-    """Raises when this machine cannot run it (a tool is missing, a folder cannot be made, the state is not usable)."""
+          files: str = st.FILES, which=shutil.which) -> ln.Lanes:
+    """Raises when this machine cannot run the part `packages` (a tool is missing, a folder cannot be made, the state is
+    not usable). Another part that cannot start is left out, and the page says it."""
     for tool in TOOLS:
         if not which(tool):
             raise OSError(f"{tool} is missing")
     os.makedirs(root, exist_ok=True)
     os.makedirs(files, exist_ok=True)
-    return SystemOta(
+    lanes: dict[str, SystemOta] = {}
+    off: dict[str, str] = {}
+    unused: list[str] = []          # the numbers of a part that is off: no other set gets one of them
+
+    def lane(store, box, flaws, required, **kw) -> SystemOta:
+        return SystemOta(store, box, flaws, notifier, auto_install=auto_install, next_reminder_at=next_reminder_at,
+                         room_of=room_of, ota_busy=ota_busy, required_for=required, wake=wake,
+                         taken=lambda: ln.taken(lanes) + unused,
+                         others=lambda sat_id: ln.others(lanes, box.part, sat_id), **kw)
+
+    lanes[PARTS[0]] = lane(
         st.SystemStore(root, files),
         pk.AptBox(os.path.join(files, "apt"), raspberry_keyring=RASPBERRY_KEYRING),
         Flaws(web.fetch_page, os.path.join(files, "flaws"), versions.compare),
-        notifier, auto_install=auto_install, next_reminder_at=next_reminder_at, room_of=room_of, ota_busy=ota_busy,
-        required_for=lambda board: third_party.required_packages(third_party.load(), board), wake=wake)
+        lambda board: third_party.required_packages(third_party.load(), board))
+    try:
+        lanes["python"] = _python(lane, root, files, which)
+    except Exception as err:  # noqa: BLE001 - the packages go on without it
+        LOG.error("System OTA: the Python part did not start: %s: %s", type(err).__name__, err)
+        off["python"] = _OUR_PATH.sub("(file)", f"{type(err).__name__}: {err}")[:200]
+        try:
+            unused += st.SystemStore(root, files, part="python").numbers()
+        except OSError:
+            pass
+    try:
+        from .watched import Watched          # needs `packaging`, as the Python part does
+        watched = Watched(web.fetch_page, os.path.join(root, "watched.json"))
+    except Exception as err:  # noqa: BLE001 - only a notice
+        LOG.error("System OTA: no watch of releases: %s: %s", type(err).__name__, err)
+        watched = None
+    return ln.Lanes(lanes, off, watched)
+
+
+def _python(lane, root: str, files: str, which) -> SystemOta:
+    """The part of the Python libraries of the satellites. Imported here: what it lacks stops only this part."""
+    from . import pypi
+    from .python_box import PythonBox
+
+    uv = os.path.join(os.path.dirname(sys.executable), "uv")      # in the venv of the agent, not in PATH
+    if not which(uv):
+        raise OSError("uv is missing")
+    limit = pypi.Limit(web.fetch_page, web.download)
+    flaws = pypi.PythonFlaws(limit.fetch, os.path.join(files, "flaws"))
+    box = PythonBox(
+        os.path.join(files, "python"), pypi.Index(limit.fetch, os.path.join(files, "pypi")), flaws,
+        lambda: {i["name"] for i in third_party.load()
+                 if i["kind"] == "pip" and i["target"] == "satellite" and i["mode"] != "auto"},
+        checker=None,      # the tests of a closed set (python_tests.py) come in here
+        run=limit.run, limit=limit)
+    return lane(st.SystemStore(root, files, part="python"), box, flaws, lambda board: [], fetch=limit.download)
 
 
 class Service:
-    def __init__(self, make: Callable[[Callable[[], None]], SystemOta],
+    def __init__(self, make: Callable[[Callable[[], None]], ln.Lanes],
                  push: Callable[[dict], Awaitable] | None = None):
         """Call inside the event loop. `make(wake)` gives the orchestrator; `push(changes)` sends the sensor."""
         self._loop = asyncio.get_running_loop()
@@ -64,7 +112,7 @@ class Service:
         self._watch_pool = ThreadPoolExecutor(1, "system-ota-watch")
         self._requests = ThreadPoolExecutor(2, "system-ota-request")
         try:
-            self.system: SystemOta | None = make(self.wake)
+            self.system: ln.Lanes | None = make(self.wake)
         except Exception as err:  # noqa: BLE001 - the agent starts without it
             LOG.error("System OTA not started: %s: %s", type(err).__name__, err)
             self.system = None
@@ -104,7 +152,7 @@ class Service:
         self.kick.kick(full)
 
     def status_value(self) -> str:
-        if self.system is None or self._failed or self.system.store.damaged or self.system.blind:
+        if self.system is None or self._failed or self.system.damaged or self.system.blind:
             return "error"
         try:
             return self.system.overall()
