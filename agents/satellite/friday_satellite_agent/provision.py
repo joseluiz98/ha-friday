@@ -29,6 +29,9 @@ from . import capabilities as cap
 LOG = logging.getLogger("friday_satellite_agent")
 
 DOWNLOAD_TIMEOUT_S = 300
+# the verifier conversion (verifier_math.py prepare): 47 s measured on the MK1 at the agent's 20% CPU quota (Home
+# Assistant waits 480 s for the command)
+PREPARE_TIMEOUT_S = 180
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 VERIFIER = "friday_verificador.pkl"
 RESTART_WAIT_S = 120
@@ -45,13 +48,19 @@ SYNC_HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$")
 KNOWN_HOSTS = "known_hosts_satsync"
 
 
-async def run_capture(argv: list[str]) -> tuple[int, str]:
-    """Runs a command; returns (exit code, stdout). Never raises for a missing binary."""
+async def run_capture(argv: list[str], timeout: float = 60) -> tuple[int, str]:
+    """Runs a command; returns (exit code, stdout). Never raises for a missing binary. Past `timeout` the process
+    is killed and reaped, so it never keeps working after the caller has gone on."""
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-        out, _ = await asyncio.wait_for(proc.communicate(), 60)
-    except (OSError, asyncio.TimeoutError):
+    except OSError:
+        return 1, ""
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
         return 1, ""
     return proc.returncode or 0, out.decode(errors="replace")
 
@@ -452,7 +461,8 @@ class Provisioner:
             LOG.warning("verifier copy not prepared: the program has no verifier_math.py")
             return
         try:
-            code, _ = await self._run([sys.executable, script, "prepare", src, self.models_dir])
+            code, _ = await self._run([sys.executable, script, "prepare", src, self.models_dir],
+                                      timeout=PREPARE_TIMEOUT_S)
         except Exception as err:  # noqa: BLE001
             LOG.warning("verifier copy not prepared: %s", type(err).__name__)
             return
