@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -189,19 +190,32 @@ def _program_with_verifier_math(env):
     (env / "program" / "verifier_math.py").write_text("# the program's copy of the conversion")
 
 
+async def test_a_command_past_its_limit_is_killed(tmp_path):
+    """Tarefa 3 (correção): ao passar do limite o processo morre; não fica rodando depois de a espera acabar."""
+    pidfile = tmp_path / "pid"
+    t0 = time.monotonic()
+    r = await pv.run_capture(["sh", "-c", f"echo $$ > {pidfile}; exec sleep 30"], timeout=0.5)
+    assert r == (1, "")
+    assert time.monotonic() - t0 < 10
+    pid = int(pidfile.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)  # já morto e recolhido
+
+
 async def test_verifier_is_prepared_before_it_is_in_place(env):
     """Tarefa 3 (correção): o agente prepara a cópia do verificador antes de o .pkl chegar à pasta do satélite."""
     _program_with_verifier_math(env)
     blob = tar_bytes(VOICES)
     chamadas = []
 
-    async def run(argv):
-        chamadas.append((list(argv), (env / "models" / "friday_verificador.pkl").exists()))
+    async def run(argv, timeout=60):
+        chamadas.append((list(argv), (env / "models" / "friday_verificador.pkl").exists(), timeout))
         return 0, ""
     p, *_ = make(env, {"http://vm/v": blob}, run=run)
     await p.apply_bundle("voices", "http://vm/v", sha(blob))
     assert len(chamadas) == 1
-    argv, pkl_ja_estava = chamadas[0]
+    argv, pkl_ja_estava, limite = chamadas[0]
+    assert limite == pv.PREPARE_TIMEOUT_S == 180
     assert argv[0] == sys.executable
     assert argv[1] == str(env / "program" / "verifier_math.py")
     assert argv[2] == "prepare" and os.path.basename(argv[3]) == "friday_verificador.pkl"
@@ -214,7 +228,7 @@ async def test_failed_prepare_warns_and_the_verifier_is_still_copied(env, caplog
     _program_with_verifier_math(env)
     blob = tar_bytes(VOICES)
 
-    async def run(argv):
+    async def run(argv, timeout=60):
         return 1, "ValueError: pipeline com outro passo"
     p, *_ = make(env, {"http://vm/v": blob}, run=run)
     with caplog.at_level("WARNING", logger="friday_satellite_agent"):
@@ -228,7 +242,7 @@ async def test_missing_program_file_warns_and_never_runs_the_command(env, caplog
     blob = tar_bytes(VOICES)
     chamadas = []
 
-    async def run(argv):
+    async def run(argv, timeout=60):
         chamadas.append(argv)
         return 0, ""
     p, *_ = make(env, {"http://vm/v": blob}, run=run)  # sem verifier_math.py na pasta do programa
