@@ -12,8 +12,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -41,6 +43,7 @@ FILES = "https://files.pythonhosted.org/"
 WAIT_S = 7 * 24 * 3600      # harmful packages on PyPI are usually found in days
 INDEX_TTL_S = 3600          # one look asks many times
 UV_TIMEOUT_S = 600
+LOOK_MAX_S = 20 * 60         # all the sources and uv of one look
 
 _NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
@@ -74,6 +77,68 @@ class ResolveError(pk.AptError):
 
 class Unsolvable(ResolveError):
     """uv answered: these versions do not hold together."""
+
+
+class NotAsked(OSError):
+    """Only what is kept may serve here."""
+
+
+class Limit:
+    """A slow or silent source must not hold the look thread. Inside look(), a host that did not answer is not asked
+    again (what is kept serves), and everything ends at one deadline. Inside kept(), nothing is asked at all. Other
+    threads are not limited."""
+
+    def __init__(self, fetch: Callable[[str], bytes], download: Callable, run=pk.run_limited,
+                 clock: Callable[[], float] = time.monotonic):
+        self._fetch, self._download, self._run, self._clock = fetch, download, run, clock
+        self._here = threading.local()
+
+    @contextmanager
+    def look(self):
+        self._here.end, self._here.silent = self._clock() + LOOK_MAX_S, set()
+        try:
+            yield
+        finally:
+            del self._here.end
+
+    @contextmanager
+    def kept(self):
+        self._here.kept = True
+        try:
+            yield
+        finally:
+            del self._here.kept
+
+    def _left(self) -> float | None:
+        """Seconds until the deadline, or None outside a look. Raises OSError after it."""
+        end = getattr(self._here, "end", None)
+        if end is None:
+            return None
+        if end <= self._clock():
+            raise OSError("the look took too long")
+        return end - self._clock()
+
+    def fetch(self, url: str) -> bytes:
+        if getattr(self._here, "kept", False):
+            raise NotAsked("not kept")
+        limited, host = self._left() is not None, urlsplit(url).hostname
+        if limited and host in self._here.silent:
+            raise OSError("no answer before in this look")
+        try:
+            return self._fetch(url)
+        except OSError as err:
+            # with another status the host did answer: it is this page that fails
+            if limited and getattr(err, "code", None) in (None, 429, 503):
+                self._here.silent.add(host)
+            raise
+
+    def download(self, url: str, path: str, max_bytes: int):
+        self._left()
+        return self._download(url, path, max_bytes)
+
+    def run(self, cmd: list[str], timeout: float):
+        left = self._left()
+        return self._run(cmd, timeout if left is None else max(1.0, min(timeout, left)))
 
 
 def exceptions(path: str | Path = EXCEPTIONS) -> dict:
@@ -248,7 +313,12 @@ def choose(installed: dict[str, str], stay: set[str], index: Index, flaws: Pytho
                         lambda name: [str(v) for v, (_, yanked) in released[name].items() if not yanked])
     late = {n: Ask(v, True, released[n][Version(v)][0] + 1) for n, v in fixes.items()
             if v and (n not in got or flaws.left(n, installed[n], got[n].version))}
-    lines, got = add(lines, got, late)
+    try:        # all in one run of uv; one by one only when they do not hold together
+        if late:
+            got = ask({**lines, **late})
+            lines = {**lines, **late}
+    except Unsolvable:
+        lines, got = add(lines, got, late)
     return Choice(got, {n for n, line in lines.items() if not line}, fixes)
 
 
@@ -275,8 +345,9 @@ def _cached(path: str, ttl: float, fetch, url: str, reduce: Callable[[dict], obj
         if getattr(err, "code", None) != 404:
             if kept is None:
                 raise
-            LOG.warning("system_ota: %s not read (%s); keeps the last good data", urlsplit(url).hostname,
-                        type(err).__name__)
+            if not isinstance(err, NotAsked):
+                LOG.warning("system_ota: %s not read (%s); keeps the last good data", urlsplit(url).hostname,
+                            type(err).__name__)
             return kept["data"], False
         data, gone = missing, True
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -396,6 +467,10 @@ class PythonFlaws(fl.Flaws):
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
             LOG.warning("system_ota: flaws of a library not read (%s)", type(err).__name__)
             return None, False
+
+    def known(self, name: str, version: str) -> bool:
+        """Somebody can say which flaws this version has, at least from what is kept."""
+        return self._of(name, version)[0] is not None
 
     def unread(self, installed: dict[str, str]) -> list[str]:
         """The libraries that PyPI says nothing about now: a flaw of them can be there without a word."""

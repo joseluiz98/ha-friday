@@ -11,6 +11,7 @@ import re
 import shutil
 import time
 import zlib
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import unquote, urlsplit
@@ -25,6 +26,7 @@ from . import packages as pk
 from . import pypi
 
 LIBRARIES_MAX = 500                  # a satellite has about 45
+UV_CACHE_MAX = 1024 ** 3             # uv never removes by itself
 _PYTHON = re.compile(r"3\.\d{1,2}")
 
 
@@ -61,11 +63,11 @@ class PythonBox:
     tool = None          # the way back is the old folder: nothing to install first
 
     def __init__(self, folder: str, index, flaws, pinned: Callable[[], set[str]], checker=None, *,
-                 run=pk.run_limited, clock: Callable[[], float] = time.time):
+                 run=pk.run_limited, clock: Callable[[], float] = time.time, limit: pypi.Limit | None = None):
         """`pinned()`: the libraries of the inventory that only a release of ours changes. `checker(record, set_dir,
         snaps)` tests a closed set and gives {name: reason} of what must stay out."""
         self.root, self.index, self.flaws, self.pinned = folder, index, flaws, pinned
-        self._checker, self._run, self._clock = checker, run, clock
+        self._checker, self._run, self._clock, self._limit = checker, run, clock, limit
         self._blocked: dict[str, dict[str, str]] = {}   # list of libraries -> {name: reason}, of the last full look
         self._looking: set[str] = set()                 # the lists of the look that runs now
         self._told: set[str] = set()                    # those of them that have their answer
@@ -111,6 +113,19 @@ class PythonBox:
         return json.loads(c.stanza)["depends"]
 
     # ---- choosing
+
+    @contextmanager
+    def looking(self):
+        """Around one look: its time limit, a uv cache that does not grow for ever, and blocked() without the lists
+        that no satellite has any more."""
+        self._looking, self._told = set(), set()
+        cache = os.path.join(self.root, "uv-cache")
+        size = sum(os.lstat(os.path.join(at, name)).st_size for at, _, names in os.walk(cache) for name in names)
+        if size > UV_CACHE_MAX:
+            shutil.rmtree(cache, ignore_errors=True)
+        with self._limit.look() if self._limit else nullcontext():
+            yield
+        self._blocked = {k: v for k, v in self._blocked.items() if k in self._looking}
 
     def refresh(self, snap: Snapshot) -> list[str]:
         """A look starts. The index keeps its own age; the lines say what could not be read."""
@@ -279,7 +294,13 @@ class PythonBox:
 
     def plan(self, snap: Snapshot, set_dir: str, held: set[str], required: list[str]) -> pk.Plan:
         """What a closed set changes on this satellite: newer versions of what it has, and what those need. A set can
-        hold several versions of a library, and files for more than one Python."""
+        hold several versions of a library, and files for more than one Python.
+
+        A satellite waits for this answer: only what the looks kept is read, and a page that is not there is no plan."""
+        with self._limit.kept() if self._limit else nullcontext():
+            return self._plan(snap, set_dir, held)
+
+    def _plan(self, snap: Snapshot, set_dir: str, held: set[str]) -> pk.Plan:
         installed, target = snap.packages, self._target(snap)
         stay = {canonicalize_name(n) for n in (*held, *self.pinned())}
         with open(os.path.join(set_dir, "index.json"), encoding="utf-8") as f:
@@ -308,8 +329,13 @@ class PythonBox:
         if entry["uploaded"] <= self._clock() - pypi.WAIT_S:
             return True
         # it did not wait because it ends a flaw there: here too?
-        return has is not None and version == self.flaws.fixes({name: has}, lambda n: [
-            str(v) for v, (_, yanked) in self.index.releases(n, target).items() if not yanked]).get(name)
+        if has is None:
+            return False
+        fixes = self.flaws.fixes({name: has}, lambda n: [
+            str(v) for v, (_, yanked) in self.index.releases(n, target).items() if not yanked])
+        if not self.flaws.known(name, has) or name in fixes and fixes[name] is None:
+            raise pypi.ResolveError(f"{name}: its flaws are not known")    # not the same as "nothing to install"
+        return version == fixes.get(name)
 
     def bootstrap(self, snap: Snapshot, set_dir: str) -> pk.Plan:
         return pk.Plan()
