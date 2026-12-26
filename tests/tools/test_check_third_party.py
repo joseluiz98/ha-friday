@@ -245,6 +245,19 @@ class GapTests(unittest.TestCase):
                 self.assertFlagged(files, "mutant-e")
         self.assertFlagged({"server/x.sh": "pip install $EXTRA\n"}, "$EXTRA")
 
+    def test_the_image_that_the_system_ota_builds_takes_no_version_of_the_day(self):
+        """Nobody looks at that build, and what came out this morning did not wait its week."""
+        items = [item("lib", "pip", target="server"), item("tool", "npm", target="server")]
+        image, tool = "server/image/Dockerfile", {"server/image/package.json": '{"dependencies": {"tool": "1.0.0"}}'}
+        for line in ("pip install --upgrade pip", "pip install --no-build-isolation lib",
+                     "pip install --no-build-isolation 'lib>=1'", "npm install -g tool@1.0.0", "npm install",
+                     "pip install -c x.lock -r requirements.txt"):       # pip fetches what builds a source package
+            with self.subTest(line=line):
+                self.assertFlagged({image: f"RUN pip install --require-hashes -r r.txt lib==1.0 && {line}\n", **tool},
+                                   f"{image}:1: ", items=items)
+        self.assertClean({image: "RUN npm ci && pip install --require-hashes -r r.txt \\\n"
+                                 " && pip install --no-build-isolation -c x.lock lib==1.0\n", **tool}, items=items)
+
     def test_pip_option_values_are_not_packages(self):
         self.assertClean({"satellite/x.sh": '"$D/venv/bin/pip" install -q --find-links "$W" '
                                             '-r "$R/program/requirements.lock" -c $C\n'})
@@ -281,7 +294,7 @@ class GapTests(unittest.TestCase):
                            "mutantlib")
 
     def test_a_declaration_covers_its_own_target_only(self):
-        server = {"server/image/Dockerfile": "RUN apt-get install -y curl && pip install lib\n"}
+        server = {"server/aec/Dockerfile": "RUN apt-get install -y curl && pip install lib\n"}
         satellite = {"satellite/x.sh": "apt-get install -y curl\n", "satellite/program/a.py": "import lib\n"}
         items = [item("curl", "apt", target="server"), item("lib", "pip", target="server")]
         self.assertClean(server, items=items)
@@ -355,7 +368,7 @@ class RealInventoryTests(unittest.TestCase):
     def test_an_ota_item_in_a_folder_dependabot_does_not_read_is_a_gap(self):
         text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
         items = [{"name": "invented-lib", "kind": "pip", "target": "server", "mode": "ota"}]
-        gaps = dependabot_gaps(items, {("invented-lib", "server"): ["server/image/requirements.txt:1"]}, text)
+        gaps = dependabot_gaps(items, {("invented-lib", "server"): ["server/invented/requirements.txt:1"]}, text)
         self.assertEqual(len(gaps), 1, gaps)
 
     def test_a_pip_item_that_names_verify_image_is_in_its_import_line(self):

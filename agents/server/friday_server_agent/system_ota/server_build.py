@@ -149,7 +149,7 @@ class ServerBuild:
         return json.loads(self._docker("image", "inspect", image, "--format", "{{json .RootFS.Layers}}"))
 
     def libraries(self, image: str) -> dict[str, str]:
-        """name -> version of the voice gateway. pip itself is not in the lock: each build brings the newest one."""
+        """name -> version of the voice gateway, without what only builds it (server/image/requirements-build.txt)."""
         out = self._inside(image, *PIP, "list", "--format", "json")
         if out.returncode:
             raise pk.AptError(f"pip in the image: {_why(out.stderr)}")
