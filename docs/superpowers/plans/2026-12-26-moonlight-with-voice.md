@@ -138,6 +138,9 @@ PR #60 has the logic, but its base is old: `run()` now has `installing`. Port it
 
 ### Task 3: the program stops the listening beam during a game
 
+**Before this task:** if Task 1 of `2026-12-26-pi3-hardware-use.md` (LiteRT) is installed, do round B of Gate 0 again. It
+is step 4 of Task 6 there. If B passes, skip this task: the listening beam stays on during a game.
+
 **Files:** Create `satellite/program/game_stream.py` and `test_game_stream.py`. Modify `feixe_escuta.py`,
 `friday_satelite.py` (`_escuta_tique`), `test_feixe_escuta.py`, `test_satelite_feixe_escuta.py`.
 
@@ -154,9 +157,6 @@ PR #60 has the logic, but its base is old: `run()` now has `installing`. Port it
 - [ ] Tests: start and stop of a game; a game that starts in a conversation; `listen_beam` off before the game stays off
       after it; a satellite without the XVF3800 does nothing.
 - [ ] Run `cd satellite/program && python3 -m unittest -q`.
-
-**Before this task:** if the LiteRT change of `2026-12-26-pi3-hardware-use.md` is installed, do round B of Gate 0 again.
-If B passes, skip this task: the listening beam stays on during a game.
 
 ### Task 4: one command starts the game with the measured options
 
@@ -199,7 +199,8 @@ test with a fake `moonlight`. The install is optional: only on a satellite that 
 ## 7. If the Pi cannot do it
 
 1. **Less work per wake word.** The plan `2026-12-26-pi3-hardware-use.md` (branch `docs/pi3-hardware-plan`) moves the
-   feature extractor to LiteRT. That session measured 43.0 to 25.7 ms for each frame on the MK1 (40% less). It estimates
+   feature extractor to LiteRT (its Task 1). The scores did not change on real clips, 11 of them real activations. Its
+   Task 3 also frees about 90 MB in each process, which helps C5. That session measured 43.0 to 25.7 ms for each frame on the MK1 (40% less). It estimates
    143% to about 95% of a core on the MK2, for the two processes. It did not measure the memory bandwidth or a game.
 2. **Moonlight in the TV itself.** A Tizen port exists ([moonlight-chrome-tizen](https://github.com/OneLiberty/moonlight-chrome-tizen)),
    and the TV is a 2021 model. The Pi then has no game load at all. It needs the developer mode of the TV, and nobody
