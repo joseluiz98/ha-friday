@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "agents" / "server"))
 
 from friday_agent_core import third_party  # noqa: E402
 from friday_agent_core.ota import retry  # noqa: E402
-from friday_agent_core.system_ota import LOOK_S, PROOF_S  # noqa: E402
+from friday_agent_core.system_ota import LOOK_S, PROOF_S, parse_offer  # noqa: E402
 from friday_server_agent import collectors, reminders, satellite_names  # noqa: E402
 from friday_server_agent.ota import image as im  # noqa: E402
 from friday_server_agent.system_ota import http as sh  # noqa: E402
@@ -535,6 +535,12 @@ def test_a_lane_that_cannot_start_leaves_the_others(tmp_path, caplog):
     notice, = system.view()["notices"]
     assert (notice["kind"], notice["part"], notice["detail"]) == ("part_off", "python", "OSError: uv is missing")
     assert system.overall() == "current" and not system.damaged and not system.blind
+    assert list(system.off) == ["python"]
+
+
+async def test_a_part_that_did_not_start_shows_error(tmp_path):
+    svc = make_service(lambda wake: sv.build(**parts(tmp_path, which=without_uv, wake=wake)))
+    assert svc.system is not None and svc.status_value() == "error"
 
 
 def test_a_part_that_is_off_keeps_its_set_numbers(tmp_path):
@@ -601,25 +607,30 @@ def shop(monkeypatch):
     shop.close()
 
 
+def python_list(**libraries):
+    return gzip.compress(json.dumps({"schema": 1, "python": "3.13", "platform": "aarch64",
+                                     "packages": libraries}).encode(), mtime=0)
+
+
 async def two_parts(tmp_path, shop, aiohttp_client):
     """An alpha and a stable satellite that told their libraries, and a Python set on offer to the alpha."""
     for version in ("1.0", "1.1"):
         shop.publish("alpha", version)
     world = TwoParts(tmp_path, shop)
     c = await client(aiohttp_client, service_of(world))
-    listed = gzip.compress(json.dumps({"schema": 1, "python": "3.13", "platform": "aarch64",
-                                       "packages": {"alpha": "1.0"}}).encode(), mtime=0)
+    listed = python_list(alpha="1.0")
     sats = {}
     for sat_id, channel, token in ((ALPHA, "alpha", "tok-alpha"), (OTHER, "stable", "tok-other")):
         sat = sats[sat_id] = Sat(world, sat_id, channel)
 
         async def ask(sat=sat, headers=bearer(token)):
-            mine = {"set": sat.python_set, "sha256": hashlib.sha256(listed).hexdigest(), "can_back": False}
+            mine = {"set": sat.python_set, "sha256": hashlib.sha256(sat.listed).hexdigest(), "can_back": False}
             r = await c.post("/v1/system/status", json=sat.message(parts={"python": mine}), headers=headers)
             assert r.status == 200
-            return await r.json()
+            body = await r.json()
+            return parse_offer(body) | {"reason": body["reason"]}
 
-        sat.python_set, sat.ask = None, ask
+        sat.python_set, sat.listed, sat.ask = None, listed, ask
         assert (await ask())["send"] == ["packages", "python"]
         for part, raw in (("packages", sat.snapshot()), ("python", listed)):
             r = await c.put(f"/v1/system/packages?sat_id={sat_id}&part={part}", data=raw, headers=bearer(token))
@@ -644,10 +655,11 @@ async def test_a_python_set_goes_from_the_list_to_stable(tmp_path, shop, aiohttp
     assert r.status == 200 and hashlib.sha256(await r.read()).hexdigest() == item["sha256"]
 
     number = alpha.python_set = offer["set"]
-    r = await c.post("/v1/system/report", headers=H, json={
-        "id": "p1", "sat_id": ALPHA, "set": number, "part": "python", "result": "installed", "stage": "health",
-        "error": ""})
-    assert await r.json() == {"ok": True}
+    assert alpha.report("installed", number, part="python") == {"ok": True}
+    alpha.listed = python_list(alpha="1.1")                # the new list, asked for and sent
+    assert (await alpha.ask())["send"] == ["python"]
+    r = await c.put(f"/v1/system/packages?sat_id={ALPHA}&part=python", data=alpha.listed, headers=H)
+    assert r.status == 200, await r.text()
     assert (await stable.ask())["action"] == "none"       # not proven yet
     end = world.now + PROOF_S + STEP
     while world.now < end:
@@ -656,7 +668,7 @@ async def test_a_python_set_goes_from_the_list_to_stable(tmp_path, shop, aiohttp
     await asyncio.to_thread(world.ota.watch)
     view = await (await c.get("/v1/system/view", headers=PAGE)).json()
     assert [(s["number"], s["state"], s["part"]) for s in view["sets"]] == [(number, "stable", "python")]
-    assert view["behind"] == [] and view["notices"] is not None
+    assert view["behind"] == []
     offer = await stable.ask()
     assert (offer["action"], offer["part"], offer["set"]) == ("install", "python", number)
 
@@ -676,6 +688,7 @@ async def test_a_file_is_only_for_the_satellite_of_its_offer(tmp_path, shop, aio
     assert (await c.get(f"/v1/system/file/{sha}?sat_id={ALPHA}", headers=H)).status == 200
     assert (await c.get(f"/v1/system/file/{sha}?sat_id={OTHER}", headers=bearer("tok-other"))).status == 404
     assert (await c.get(f"/v1/system/file/{sha}?sat_id={ALPHA}", headers=bearer("tok-other"))).status == 401
+
 
 def test_build_fails_when_the_folders_cannot_be_made(tmp_path):
     (tmp_path / "file").write_text("x")

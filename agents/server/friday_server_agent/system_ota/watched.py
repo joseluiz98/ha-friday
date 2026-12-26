@@ -16,6 +16,7 @@ from . import packages as pk
 LOG = logging.getLogger("friday_server_agent.system_ota")
 RELEASES_URL = "https://api.github.com/repos/{repo}/releases?per_page=30"
 EVERY_S = 24 * 3600
+PAGE_MAX = 5 * 1024 * 1024
 
 
 def _version(tag: str) -> Version | None:
@@ -25,32 +26,42 @@ def _version(tag: str) -> Version | None:
         return None
 
 
+def _sound(known) -> bool:
+    """A kept entry that look() and notices() can use."""
+    try:
+        return isinstance(known["at"], (int, float)) and (known["version"] is None or bool(
+            Version(known["version"])) and isinstance(known["since"], (int, float)))
+    except (KeyError, TypeError, InvalidVersion):
+        return False
+
+
 class Watched:
-    def __init__(self, fetch: Callable[[str], bytes], state_path: str, clock: Callable[[], float] = time.time):
+    def __init__(self, fetch: Callable[[str, int], bytes], state_path: str, clock: Callable[[], float] = time.time):
         self._fetch, self._path, self._clock = fetch, state_path, clock
         self._items: list[dict] = []
         try:
             with open(state_path, encoding="utf-8") as f:
-                self._state = dict(json.load(f))      # repo -> {"at", "version", "since"}
+                kept = dict(json.load(f))      # repo -> {"at", "version", "since"}
+            self._state = {repo: known for repo, known in kept.items() if _sound(known)}
         except (OSError, ValueError, TypeError):
             self._state = {}
 
     def look(self, items: list[dict]) -> None:
-        """A repository that does not answer is asked again at the next look, and keeps what was known."""
+        """A repository that does not answer keeps what was known, and is asked again a day later."""
         self._items = [i for i in items if i.get("watch")]
         for repo in {i["watch"] for i in self._items}:
             known, now = self._state.get(repo, {}), self._clock()
             if now - known.get("at", 0) < EVERY_S:
                 continue
             try:
-                found = [v for release in json.loads(self._fetch(RELEASES_URL.format(repo=repo)))
+                found = [v for release in json.loads(self._fetch(RELEASES_URL.format(repo=repo), PAGE_MAX))
                          if not release["draft"] and not release["prerelease"]
                          and (v := _version(release["tag_name"])) and not v.is_prerelease]
+                newest = str(max(found)) if found else None
+                since = known.get("since") if newest == known.get("version") else now
             except (OSError, ValueError, KeyError, TypeError) as err:
                 LOG.warning("System OTA: releases of %s not read (%s)", repo, type(err).__name__)
-                continue
-            newest = str(max(found)) if found else None
-            since = known.get("since") if newest == known.get("version") else now
+                newest, since = known.get("version"), known.get("since")
             self._state = {**self._state, repo: {"at": now, "version": newest, "since": since}}
             try:
                 os.makedirs(os.path.dirname(self._path), exist_ok=True)

@@ -785,6 +785,62 @@ def test_a_source_that_did_not_answer_is_not_asked_again_in_that_look():
         limit.fetch("https://down.invalid/c")
 
 
+@pytest.mark.parametrize("code,again", [(500, True), (403, True), (429, False), (503, False), (None, False)])
+def test_only_a_host_that_gives_no_answer_is_left_alone(code, again):
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        err = OSError("failed")
+        err.code = code
+        raise err
+    limit = pypi.Limit(fetch, None)
+    with limit.look():
+        for url in ("https://up.invalid/a", "https://up.invalid/b"):
+            with pytest.raises(OSError):
+                limit.fetch(url)
+    assert len(asked) == (2 if again else 1)
+
+
+def test_a_plan_reads_only_what_is_kept(shop, tmp_path):
+    """A plan is made while a satellite waits for its answer."""
+    basics(shop)
+    asked = []
+
+    def page(url):
+        asked.append(url)
+        return shop.page(url)
+    limit = pypi.Limit(page, shop.download, run=shop.run)
+    python_box = PythonBox(str(tmp_path / "box"), pypi.Index(limit.fetch, str(tmp_path / "index")),
+                           pypi.PythonFlaws(limit.fetch, str(tmp_path / "flaws")), lambda: set(), run=limit.run,
+                           clock=lambda: shop.now, limit=limit)
+    listed = snap(python_box, alpha="1.0")
+    set_dir = tmp_path / "set"
+    set_dir.mkdir()
+
+    def close(uploaded):
+        (set_dir / "index.json").write_text(json.dumps({"schema": 1, "packages": [
+            {"name": "alpha", "version": "1.1", "url": shop.url + "a", "sha256": "0" * 64, "size": 1,
+             "filename": "alpha-1.1-py3-none-any.whl", "depends": [], "uploaded": uploaded}]}))
+
+    def plan():
+        before = len(asked)
+        try:
+            return [(c.name, c.new) for c in python_box.plan(listed, str(set_dir), set(), []).install]
+        finally:
+            assert len(asked) == before
+
+    close(0)
+    with pytest.raises(pypi.ResolveError):
+        plan()                                              # nothing is kept
+    python_box.candidates(listed, set())
+    assert plan() == [("alpha", "1.1")]
+    shutil.rmtree(tmp_path / "flaws")
+    close(shop.now)                                         # young: only its flaws can say that it may come
+    with pytest.raises(pypi.ResolveError):
+        plan()
+
+
 def test_the_late_fixes_go_in_one_run_of_uv(shop, box):
     for number, name in enumerate(("one", "two")):
         shop.publish(name, "1.0")

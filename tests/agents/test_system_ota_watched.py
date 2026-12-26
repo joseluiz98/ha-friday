@@ -5,12 +5,14 @@ import sys
 import threading
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "agents" / "server"))
 
 from friday_agent_core import third_party  # noqa: E402
 from friday_server_agent.system_ota import lanes as ln  # noqa: E402
-from friday_server_agent.system_ota.watched import EVERY_S, Watched  # noqa: E402
+from friday_server_agent.system_ota.watched import EVERY_S, PAGE_MAX, Watched  # noqa: E402
 from tests.agents.test_system_ota_lanes import House  # noqa: E402
 
 ITEM = {"name": "satellite/sendspin/sendspin-cli.tar.gz", "watch": "example/player", "version": "0.3.0",
@@ -26,7 +28,8 @@ class GitHub:
         self.now, self.releases, self.asked, self.down = 1_000_000.0, [], [], False
         self.path = str(tmp / "watched.json")
 
-    def fetch(self, url):
+    def fetch(self, url, max_bytes):
+        assert max_bytes == PAGE_MAX < 100 * 1024 * 1024
         self.asked.append(url)
         if self.down:
             raise OSError("down")
@@ -90,6 +93,25 @@ def test_releases_are_read_once_a_day_and_a_silent_github_keeps_what_was_known(t
     github.now, github.down = github.now + 1, True
     watched.look([ITEM])
     assert len(github.asked) == 2 and told(watched) == [("new_version", None, "sendspin-cli 0.4.0", since)]
+    github.now += EVERY_S - 1
+    watched.look([ITEM])
+    again = github.watched()
+    again.look([ITEM])
+    assert len(github.asked) == 2 and told(again) == [("new_version", None, "sendspin-cli 0.4.0", since)]
+
+
+@pytest.mark.parametrize("kept", [1, {}, {"at": "x", "version": "0.4.0", "since": 1},
+                                  {"at": 1, "version": "not one", "since": 1}, {"at": 1, "version": 4, "since": 1},
+                                  {"at": 1, "version": "0.4.0"}])
+def test_a_damaged_entry_is_dropped_and_read_again(tmp_path, kept):
+    github = GitHub(tmp_path)
+    github.releases = [release("v0.4.0")]
+    Path(github.path).write_text(json.dumps({"example/player": kept}))
+    watched = github.watched()
+    watched._items = [ITEM]                        # the page is asked before the first look
+    assert told(watched) == []
+    watched.look([ITEM])
+    assert told(watched) == [("new_version", None, "sendspin-cli 0.4.0", github.now)]
 
 
 def test_two_looks_never_run_at_the_same_time_over_the_lanes(tmp_path):

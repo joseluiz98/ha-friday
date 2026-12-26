@@ -79,9 +79,14 @@ class Unsolvable(ResolveError):
     """uv answered: these versions do not hold together."""
 
 
+class NotAsked(OSError):
+    """Only what is kept may serve here."""
+
+
 class Limit:
     """A slow or silent source must not hold the look thread. Inside look(), a host that did not answer is not asked
-    again (what is kept serves), and everything ends at one deadline. Other threads are not limited."""
+    again (what is kept serves), and everything ends at one deadline. Inside kept(), nothing is asked at all. Other
+    threads are not limited."""
 
     def __init__(self, fetch: Callable[[str], bytes], download: Callable, run=pk.run_limited,
                  clock: Callable[[], float] = time.monotonic):
@@ -96,6 +101,14 @@ class Limit:
         finally:
             del self._here.end
 
+    @contextmanager
+    def kept(self):
+        self._here.kept = True
+        try:
+            yield
+        finally:
+            del self._here.kept
+
     def _left(self) -> float | None:
         """Seconds until the deadline, or None outside a look. Raises OSError after it."""
         end = getattr(self._here, "end", None)
@@ -106,13 +119,16 @@ class Limit:
         return end - self._clock()
 
     def fetch(self, url: str) -> bytes:
+        if getattr(self._here, "kept", False):
+            raise NotAsked("not kept")
         limited, host = self._left() is not None, urlsplit(url).hostname
         if limited and host in self._here.silent:
             raise OSError("no answer before in this look")
         try:
             return self._fetch(url)
         except OSError as err:
-            if limited and getattr(err, "code", None) != 404:
+            # with another status the host did answer: it is this page that fails
+            if limited and getattr(err, "code", None) in (None, 429, 503):
                 self._here.silent.add(host)
             raise
 
@@ -329,8 +345,9 @@ def _cached(path: str, ttl: float, fetch, url: str, reduce: Callable[[dict], obj
         if getattr(err, "code", None) != 404:
             if kept is None:
                 raise
-            LOG.warning("system_ota: %s not read (%s); keeps the last good data", urlsplit(url).hostname,
-                        type(err).__name__)
+            if not isinstance(err, NotAsked):
+                LOG.warning("system_ota: %s not read (%s); keeps the last good data", urlsplit(url).hostname,
+                            type(err).__name__)
             return kept["data"], False
         data, gone = missing, True
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -450,6 +467,10 @@ class PythonFlaws(fl.Flaws):
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
             LOG.warning("system_ota: flaws of a library not read (%s)", type(err).__name__)
             return None, False
+
+    def known(self, name: str, version: str) -> bool:
+        """Somebody can say which flaws this version has, at least from what is kept."""
+        return self._of(name, version)[0] is not None
 
     def unread(self, installed: dict[str, str]) -> list[str]:
         """The libraries that PyPI says nothing about now: a flaw of them can be there without a word."""

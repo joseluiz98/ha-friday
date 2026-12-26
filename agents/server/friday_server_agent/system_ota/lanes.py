@@ -49,9 +49,9 @@ class Lanes:
         """`packages` is always there. Make it before any thread uses a lane, with the lanes in the order of PARTS and
         with `taken` and `others` of this module, bound to the same dict. `off`: part -> why it did not start.
         `watched`: the releases that are only told (watched.Watched)."""
-        self.lanes, self.watched = lanes, watched
+        self.lanes, self.watched, self.off = lanes, watched, off or {}
         self._off = [{"kind": "part_off", "sat_id": None, "detail": why, "since": clock(), "part": part}
-                     for part, why in (off or {}).items()]
+                     for part, why in self.off.items()]
         self._lock = lanes[MAIN].store.lock
         self._looking = threading.Lock()                 # two looks could give one number to two sets
         for lane in lanes.values():

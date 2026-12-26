@@ -294,7 +294,13 @@ class PythonBox:
 
     def plan(self, snap: Snapshot, set_dir: str, held: set[str], required: list[str]) -> pk.Plan:
         """What a closed set changes on this satellite: newer versions of what it has, and what those need. A set can
-        hold several versions of a library, and files for more than one Python."""
+        hold several versions of a library, and files for more than one Python.
+
+        A satellite waits for this answer: only what the looks kept is read, and a page that is not there is no plan."""
+        with self._limit.kept() if self._limit else nullcontext():
+            return self._plan(snap, set_dir, held)
+
+    def _plan(self, snap: Snapshot, set_dir: str, held: set[str]) -> pk.Plan:
         installed, target = snap.packages, self._target(snap)
         stay = {canonicalize_name(n) for n in (*held, *self.pinned())}
         with open(os.path.join(set_dir, "index.json"), encoding="utf-8") as f:
@@ -323,8 +329,13 @@ class PythonBox:
         if entry["uploaded"] <= self._clock() - pypi.WAIT_S:
             return True
         # it did not wait because it ends a flaw there: here too?
-        return has is not None and version == self.flaws.fixes({name: has}, lambda n: [
-            str(v) for v, (_, yanked) in self.index.releases(n, target).items() if not yanked]).get(name)
+        if has is None:
+            return False
+        fixes = self.flaws.fixes({name: has}, lambda n: [
+            str(v) for v, (_, yanked) in self.index.releases(n, target).items() if not yanked])
+        if not self.flaws.known(name, has) or name in fixes and fixes[name] is None:
+            raise pypi.ResolveError(f"{name}: its flaws are not known")    # not the same as "nothing to install"
+        return version == fixes.get(name)
 
     def bootstrap(self, snap: Snapshot, set_dir: str) -> pk.Plan:
         return pk.Plan()
