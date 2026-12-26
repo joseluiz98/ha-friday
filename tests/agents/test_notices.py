@@ -346,7 +346,7 @@ def test_texto_wake_threshold_brake_and_not_judged():
     """Task 11b (owner 15/12): the night job's two notices, plain Portuguese, no internals."""
     assert texto("wake_threshold_braked", SAMPLE["wake_threshold_braked"]) == (
         "O satélite ainda acorda com a TV mais do que o combinado na palavra Friday (0,105 vez por hora); subir mais "
-        "o limiar faria perder chamadas, então ele fica em 0,2.")
+        "o limiar faria perder chamadas: o mais alto que o som da sala permite é 0,2.")
     assert texto("wake_threshold_not_judged", SAMPLE["wake_threshold_not_judged"]) == (
         "O satélite não ajusta sozinho o limiar da palavra Sexta-feira: ainda não sei reconhecer essa palavra no som "
         "da sala, então o limiar fica como está.")
