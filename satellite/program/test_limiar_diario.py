@@ -21,6 +21,12 @@ ATIVO = {"limiar_palavra": 0.5, "verificador": "/v.pkl"}  # automático, com o v
 
 
 class TestDecidir(unittest.TestCase):
+    def test_mudanca_dentro_do_ruido_nao_aplica(self):
+        r = resposta(0.4)
+        r["proposal"]["support"] = {"0.4": 0.42, "0.5": 0.58}
+        self.assertEqual(ld.decidir(ATIVO, "friday", SHA, r),
+                         {"acao": "nada", "motivo": verificador.MOTIVO_RUIDO})
+
     def test_manual_vence_tudo(self):
         cfg = dict(ATIVO, limiar_palavra_manual=True)
         self.assertEqual(ld.decidir(cfg, "friday", SHA, resposta(0.3)), {"acao": "nada", "motivo": "manual"})
