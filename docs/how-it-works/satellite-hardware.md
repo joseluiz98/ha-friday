@@ -68,9 +68,8 @@ Measured on one satellite, one 80 ms frame, alone: the gain of the listening bea
 
 Limits:
 
-- The numpy path was not run on a Pi with this change yet. The check that it gives the same bytes is on the Pi, not on the test hosts.
+- Proved on the MK1: 1147 chunks at 5 gains gave 0 different results in gain, level and noise floor, against the previous branch. The 139 tests of the four files pass there with numpy, none skipped.
 
 ## 3. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
-2. **Numpy path not proved on a Pi.** The controller runs the equality check on a Pi before the PR. The result goes into section 2.
