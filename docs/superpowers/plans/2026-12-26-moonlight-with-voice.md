@@ -155,6 +155,9 @@ PR #60 has the logic, but its base is old: `run()` now has `installing`. Port it
       after it; a satellite without the XVF3800 does nothing.
 - [ ] Run `cd satellite/program && python3 -m unittest -q`.
 
+**Before this task:** if the LiteRT change of `2026-12-26-pi3-hardware-use.md` is installed, do round B of Gate 0 again.
+If B passes, skip this task: the listening beam stays on during a game.
+
 ### Task 4: one command starts the game with the measured options
 
 **Files:** Create `satellite/game/friday-game`, `satellite/game/friday-game.service`, `satellite/game/README.md` and a
@@ -195,8 +198,9 @@ test with a fake `moonlight`. The install is optional: only on a satellite that 
 
 ## 7. If the Pi cannot do it
 
-1. **Less work per wake word.** The session "pi3-hardware-optimization-plan" studies this. A cheaper model run helps
-   here in the same measure, and can keep the listening beam on during a game. Read its result before Task 3.
+1. **Less work per wake word.** The plan `2026-12-26-pi3-hardware-use.md` (branch `docs/pi3-hardware-plan`) moves the
+   feature extractor to LiteRT. That session measured 43.0 to 25.7 ms for each frame on the MK1 (40% less). It estimates
+   143% to about 95% of a core on the MK2, for the two processes. It did not measure the memory bandwidth or a game.
 2. **Moonlight in the TV itself.** A Tizen port exists ([moonlight-chrome-tizen](https://github.com/OneLiberty/moonlight-chrome-tizen)),
    and the TV is a 2021 model. The Pi then has no game load at all. It needs the developer mode of the TV, and nobody
    tested our model, its delay or this gamepad. Do not update the TV firmware for it.
