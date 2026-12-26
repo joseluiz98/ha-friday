@@ -7,6 +7,7 @@ The recipe of the retraining (tools/wakeword/training/score.py) and of the satel
 chunks of silence first, one score each 80 ms, and from 0.2 up the score of the WakeSense file takes its place. One
 thread and a fixed seed, so the same clip gives the same score again."""
 import functools
+import io
 import json
 import os
 import pickle
@@ -45,7 +46,8 @@ def scores(model, verifiers: dict, data) -> dict[str, float]:
         heard = base[key][SILENCE:]
         if heard:
             said = verifier.predict_proba(np.asarray(feats[key][SILENCE:], dtype=np.float16))[:, -1]
-            out[key] = round(max(float(v) if b >= ENTRY else b for b, v in zip(heard, said)), 6)
+            # np.max, not max: one nan makes the score nan, so it does not count as a score
+            out[key] = round(float(np.max([v if b >= ENTRY else b for b, v in zip(heard, said)])), 6)
     return out
 
 
@@ -66,10 +68,12 @@ def main(request_path, out_path, clips="/clips"):
     p.reset = functools.partial(start_again, p, p.feature_buffer.copy())
     out = {word: {} for word in words.values()}
     for name in request["clips"]:
+        with open(os.path.join(clips, name), "rb") as f:      # a file that is not there is a fault of the machine
+            raw = io.BytesIO(f.read())
         try:
-            rate, data = scipy.io.wavfile.read(os.path.join(clips, name))
-        except (OSError, ValueError):
-            continue                          # the same with both sets of libraries
+            rate, data = scipy.io.wavfile.read(raw)
+        except Exception:  # noqa: BLE001 - a damaged clip has no score; that is worse only when the other set gives one
+            continue
         if rate != 16000 or data.ndim != 1:
             continue
         data = np.concatenate([np.zeros(CHUNK * SILENCE, dtype=np.int16), data.astype(np.int16)])

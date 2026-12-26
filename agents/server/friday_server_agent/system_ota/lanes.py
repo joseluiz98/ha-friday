@@ -150,6 +150,7 @@ class Lanes:
             return [{**line, "part": part} for part, view in views.items() for line in view[what]]
 
         return {"targets": targets, "audit": audit, "notices": joined("notices"),
+                "testing": [{**view["testing"], "part": part} for part, view in views.items() if view["testing"]],
                 "sets": sorted(joined("sets"), key=lambda s: number_key(s["number"]), reverse=True),
                 "history": sorted(joined("history"), key=lambda e: e["at"], reverse=True)[:EVENTS_SHOWN]}
 

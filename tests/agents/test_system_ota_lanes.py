@@ -575,7 +575,7 @@ def test_the_view_has_one_target_for_each_satellite(house):
     new = house.release("python")
     house.sats["alpha"].status()
     view = house.ota.view()
-    assert set(view) == {"targets", "sets", "history", "audit", "notices"}
+    assert set(view) == {"targets", "sets", "history", "audit", "notices", "testing"} and view["testing"] == []
     assert [t["sat_id"] for t in view["targets"]] == ["sat-alpha", "sat-stable"]
     target = view["targets"][0]
     assert set(target) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held", "can_go_back",
@@ -591,6 +591,16 @@ def test_the_view_has_one_target_for_each_satellite(house):
     assert [e["at"] for e in view["history"]] == sorted((e["at"] for e in view["history"]), reverse=True)
     assert set(view["audit"]) == {"sat-alpha", "sat-stable"}
     assert [c["name"] for c in view["sets"][0]["changes"]] == ["lib-one"]
+
+
+def test_the_page_tells_that_a_set_is_tested(house):
+    house.installs("alpha", "packages", at=0)
+    seen = []
+    house.lanes["python"].box.check = lambda record, set_dir, snaps: seen.append(
+        (house.ota.view()["testing"], record["number"])) or {}
+    number = house.release("python")
+    assert seen == [([{"set": number, "since": house.now, "part": "python"}], number)]
+    assert house.ota.view()["testing"] == []
 
 
 def test_the_page_shows_the_real_health_while_a_fault_is_of_the_other_part(house):

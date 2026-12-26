@@ -180,8 +180,12 @@ No test uses a paid model. The recordings and the scores never leave the VM.
 The VM cannot prove Wi-Fi, USB audio, or the kernel on a real Pi. Only a satellite proves them.
 
 **Limits for this work:** 1 of the 4 cores, 2 GB of memory, low priority, never together with an image build or an OTA
-installation. The VM has no swap: a test without a limit could stop her. A test that reaches the limit fails and runs
-again later. The two numbers are initial values; stage 1 measures them.
+installation. The VM has no swap: a test without a limit could stop her. The two numbers are initial values; stage 1
+measures them.
+
+**A set opens only after a complete comparison.** A test that gives no answer with the libraries of today, or that
+reaches the memory limit, says nothing: no set opens, and it runs again later. When only the new libraries give no
+answer (a crash, the time limit, no score), it is their failure.
 
 ## 7. Safe moment
 

@@ -32,6 +32,7 @@ def _note(errors: dict[str, str], line: str) -> None:
 class SystemOtaLook:
     _blind_looks = 0             # looks in a row that could read no satellite
     _asked = _answered = False   # in this look: apt was asked for candidates, and gave them for a satellite
+    testing: dict | None = None  # {set, since}: the box tests this frozen set now, for the page
 
     @property
     def blind(self) -> bool:
@@ -252,6 +253,7 @@ class SystemOtaLook:
     def _tested(self, record: dict, snaps, errors) -> bool:
         """The box tests the frozen set, which can take hours. What fails is held, and the next look closes a set
         without it."""
+        self.testing = {"set": record["number"], "since": self._clock()}
         try:
             bad = self.box.check(record, self.store.set_dir(record["number"]), snaps)
         except pk.AptError as err:
@@ -261,6 +263,8 @@ class SystemOtaLook:
                 for sat_errors in errors.values():
                     _note(sat_errors, f"test: {err}")
             return False
+        finally:
+            self.testing = None
         if bad:
             versions = {c["name"]: c["new"] for c in record["changes"]}
             with self.store.lock:

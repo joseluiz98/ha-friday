@@ -5,15 +5,20 @@ It runs inside look() of the Python lane, after the packages lane. It can take h
 result is kept: a stop for an OTA, a restart or a set that closes again does not run it twice. `check` gives
 {library: why} of what must stay out, and raises NoVerdict when nothing can be said now.
 
+A set opens only after a complete comparison. Without an answer of the libraries of today there is no verdict; when only
+the new ones give none (a crash, a time limit, no score), it is their failure.
+
 No clip and no score goes to a record or to the log: only `worst` and `changed`.
 """
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import io
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -38,12 +43,16 @@ CONTAINER = "friday-system-tests"           # one name: never two at a time
 PYTHON = "3.13"                             # of the image, and of a satellite
 DOCKERFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "image", "Dockerfile")
 SCORES_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "env_scores.py")
+REPORT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "env_report.py")
+BUILD = ["env", "DOCKER_BUILDKIT=0", "docker", "build", "--platform", "linux/arm64", "--cpu-period", "100000",
+         "--cpu-quota", "100000", "--cpu-shares", "128", "--memory", "2g"]      # BuildKit has no limits
 LIMITS = ["--platform", "linux/arm64", "--cpus", "1", "--memory", "2g", "--cpu-shares", "128"]   # spec §6
 TIMEOUT_S = 3 * 3600                        # the program tests took 43 min here
 BUILD_TIMEOUT_S = 3600
+ASK_S = 5                                   # a container ends this soon after an installation or an image build starts
 SCORE_DIFF = 0.01
-CLIPS_MAX, CLIPS_MIN = 200, 20
-SCORE_BATCH = 50                            # 200 clips take 1.5 h: an OTA gets its turn between batches
+CLIPS_MAX, CLIPS_MIN = 60, 20
+SCORE_BATCH = 20                            # ~9 min: what a stop loses
 GROUPS_MAX = 6
 AGAIN = 2                                   # the emulator is slow, and some tests have time limits
 ENVS_KEPT = 2
@@ -53,6 +62,8 @@ SOURCES = ["satellite", "agents/satellite", "agents/common", "agents/server", "t
            "pyproject.toml", "vault/manifest.json", "ota/release.json"]
 SUITES = ("program", "agent")
 CRASHED = "(crashed)"
+_PIP_REFUSES = "No matching distribution found"     # no wheel of the set is for this machine
+_PYTEST_ANSWERS = (0, 1, 5)                 # 5: each module that was asked for skipped itself
 _DOCKER_FAILED = (125, 126, 127, 137)       # docker itself, or the memory limit: nothing about the libraries
 
 
@@ -64,8 +75,32 @@ class Stopped(NoVerdict):
     """An OTA installation or an image build goes first."""
 
 
+class TimeLimit(NoVerdict):
+    """With the new libraries this is an answer, when the ones of today end the same step in time."""
+
+
 class NotInstalled(Exception):
     pass
+
+
+def run_until(cmd: list[str], timeout: float, stop: Callable[[], bool] = lambda: False,
+              every: float = ASK_S) -> subprocess.CompletedProcess:
+    """subprocess.run that also ends the command, with Stopped, when `stop()` says so."""
+    end = time.monotonic() + timeout
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace") as process:
+        try:
+            while True:
+                try:
+                    out, err = process.communicate(timeout=min(every, max(0.0, end - time.monotonic())))
+                    return subprocess.CompletedProcess(cmd, process.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if stop():
+                        raise Stopped("an installation or an image build goes first") from None
+                    if time.monotonic() >= end:
+                        raise
+        except BaseException:
+            process.kill()
+            raise
 
 
 @dataclass
@@ -93,11 +128,14 @@ def compare(old: dict[str, float], new: dict[str, float], threshold: float) -> D
 def newest_clips(sat_id: str, incoming: str = wake_rates.INCOMING, most: int = CLIPS_MAX) -> list[str]:
     """Calls and other sounds that the wake word heard on this satellite, newest first."""
     folder = os.path.join(incoming, sat_id, "gravacoes", "ativacoes")
+    clips = []
     try:
         with os.scandir(folder) as found:
-            clips = [(e.stat().st_mtime, e.path) for e in found if e.name.endswith(".wav")
-                     and not e.name.startswith("contexto_") and e.is_file(follow_symlinks=False)]
-    except OSError:
+            for e in found:
+                if e.name.endswith(".wav") and not e.name.startswith("contexto_") and e.is_file(follow_symlinks=False):
+                    with contextlib.suppress(FileNotFoundError):      # it can go away now
+                        clips.append((e.stat().st_mtime, e.path))
+    except FileNotFoundError:       # this satellite sent none; another error says nothing about that
         return []
     return [path for _, path in sorted(clips, reverse=True)[:most]]
 
@@ -137,33 +175,44 @@ def _link(source: str, target: str) -> None:
 
 
 class Checker:
-    def __init__(self, folder: str, releases: Callable[[], dict[str, str]], clips: Callable[[str], list[str]] = newest_clips,
-                 *, source: Callable[[str, list], bytes], busy: Callable[[], bool],
-                 models: Callable[[str], list[Word]] = wake_words, run=subprocess.run):
+    def __init__(self, folder: str, releases: Callable[[], dict[str, str]],
+                 clips: Callable[[str], list[str]] = newest_clips, *, plan: Callable[..., pk.Plan],
+                 source: Callable[[str, list], bytes], busy: Callable[[], bool],
+                 models: Callable[[str], list[Word]] = wake_words, run=run_until):
         """`folder`: <files>/lanes/python. `releases()`: tag -> folder of the satellite package (meta.json,
-        satellite.tar.gz), for the releases in use. `source(sha, paths)`: a tar from the clone of the repository.
+        satellite.tar.gz), for the releases in use. `plan(snap, set_dir)`: what the satellite installs of this set, by
+        the code that makes the offer (PythonBox.plan). `source(sha, paths)`: a tar from the clone of the repository.
         `busy()`: an OTA installation or an image build runs."""
         self.root = os.path.abspath(folder)
         self.envs = os.path.join(self.root, "envs")
         self._releases, self._clips, self._models = releases, clips, models
-        self._source, self._busy, self._run = source, busy, run
-        self._image = ""
+        self._plan, self._source, self._busy, self._run = plan, source, busy, run
         self._verdicts: dict[str, list] = {}
+        self._job = ""                                            # the folder of the check that runs now
+        self._wheels: dict[tuple, dict[str, str]] = {}            # (library, version) -> {file name: path}
 
     def check(self, record: dict, set_dir: str, snaps: dict) -> dict[str, str]:
         """Also writes `scores` in the record: {sat_id, word, worst, changed} or {sat_id, [word], not_compared}."""
+        try:
+            return self._check(record, set_dir, snaps)
+        except (OSError, subprocess.SubprocessError) as err:      # the disk or docker: nothing about the libraries
+            raise NoVerdict(type(err).__name__) from err
+
+    def _check(self, record: dict, set_dir: str, snaps: dict) -> dict[str, str]:
         os.makedirs(self.envs, exist_ok=True)
+        for left in glob.glob(os.path.join(glob.escape(self.root), ".job-*")):   # of an agent that was killed
+            shutil.rmtree(left, ignore_errors=True)
         self._verdicts = wake_rates._load(os.path.join(self.root, "verdicts.json"))
         record["scores"] = []
-        job = tempfile.mkdtemp(prefix=".job-", dir=self.root)
+        self._job = tempfile.mkdtemp(prefix=".job-", dir=self.root)
         try:
-            releases = self._trees(job)
-            wheels = self._wheelhouse(job, set_dir, releases)
+            releases = self._trees()
+            self._wheels = self._wheelhouse(set_dir, releases)
             bad: dict[str, str] = {}
             lists = []
             for sat_id, snap in sorted(snaps.items()):
                 old = dict(snap.packages)
-                new = self._after(record, old)
+                new = {**old, **{c.name: c.new for c in self._plan(snap, set_dir).install}}
                 if new == old:
                     continue
                 if snap.python != PYTHON:
@@ -172,28 +221,14 @@ class Checker:
                     [n for n in new if old.get(n) != new[n]], record["depends"])]
                 if (old, new) not in lists:      # satellites with the same libraries need one run of the program
                     lists.append((old, new))
-                    self._hold(bad, old, new, groups, self._program(job, releases, wheels, old, new))
-                self._scores(job, record, wheels, sat_id, old, new, groups, bad)
+                    self._hold(bad, old, new, groups, self._program(releases, old, new))
+                self._scores(record, sat_id, old, new, groups, bad)
+            if not lists:
+                raise NoVerdict("no satellite would install a library of this set")
             return bad
         finally:
-            shutil.rmtree(job, ignore_errors=True)
+            shutil.rmtree(self._job, ignore_errors=True)
             self._prune()
-
-    @staticmethod
-    def _after(record: dict, old: dict) -> dict:
-        versions: dict[str, str] = {}
-        for c in record["changes"]:
-            if c["name"] not in versions or Version(c["new"]) > Version(versions[c["name"]]):
-                versions[c["name"]] = c["new"]
-        new = dict(old)
-        new.update({n: v for n, v in versions.items() if n in old and Version(v) > Version(old[n])})
-        todo = [n for n in new if new[n] != old[n]]
-        while todo:
-            for name in record["depends"].get(todo.pop(), ()):
-                if name not in new and name in versions:
-                    new[name] = versions[name]
-                    todo.append(name)
-        return new
 
     @staticmethod
     def _hold(bad: dict, old: dict, new: dict, groups: list[dict], probe) -> None:
@@ -218,12 +253,12 @@ class Checker:
 
     # ---- the program tests
 
-    def _trees(self, job: str) -> list[dict]:
+    def _trees(self) -> list[dict]:
         """One source tree for each release in use: the tests from the clone, what a satellite installs on top."""
         out = []
         for tag, folder in sorted(self._releases().items()):
             meta = wake_rates._load(os.path.join(folder, "meta.json"))
-            tree = os.path.join(job, f"tree-{len(out)}")
+            tree = os.path.join(self._job, f"tree-{len(out)}")
             try:
                 with tarfile.open(fileobj=io.BytesIO(self._source(meta["sha"], SOURCES))) as tar:
                     tar.extractall(tree, filter="data")
@@ -239,38 +274,57 @@ class Checker:
             raise NoVerdict("no release is in use")
         return out
 
-    def _program(self, job: str, releases: list[dict], wheels: dict, old: dict, new: dict):
-        """A probe: a test that fails with these libraries, not with the old ones, and fails each time."""
+    def _program(self, releases: list[dict], old: dict, new: dict):
+        """A probe: a test that never passes with these libraries, and passes with the old ones."""
         failed: list[tuple[dict, str, list[str]]] = []      # what failed with the whole set: the search runs only that
+
+        def worse(release: dict, suite: str, libs: dict, ids: list[str]) -> list[str]:
+            found = self._fails(release, suite, libs, ids)
+            if not found:
+                return []
+            before = self._fails(release, suite, old, ids if found == [CRASHED] else found, today=True)
+            if before:
+                LOG.info("System OTA python: %d tests of %s do not pass with the libraries of today either, so they say "
+                         "nothing", len(before), suite)
+            return sorted(set(found) - set(before))
 
         def probe(libs: dict) -> str | None:
             if libs == new:
                 for release in releases:
                     for suite in SUITES:
-                        found = self._tests(wheels, release, suite, libs, [])
-                        found = self._new_only(wheels, release, suite, libs, old, found)
-                        if found:
+                        if found := worse(release, suite, libs, []):
                             failed.append((release, suite, found))
                 return "program tests" if failed else None
-            self._env(wheels, libs, False)      # a group that does not install has no test to run
+            self._env(libs, False)      # a group that does not install has no test to run
             for release, suite, ids in failed:
-                if self._new_only(wheels, release, suite, libs, old, self._tests(wheels, release, suite, libs, ids)):
+                if worse(release, suite, libs, [] if ids == [CRASHED] else ids):
                     return "program tests"
             return None
 
         return probe
 
-    def _new_only(self, wheels: dict, release: dict, suite: str, libs: dict, old: dict, found: list[str]) -> list[str]:
-        if found:
-            found = sorted(set(found) - set(self._tests(wheels, release, suite, old, found, old=True)))
-        for again in range(1, AGAIN + 1):
-            if found:
-                found = sorted(set(found) & set(self._tests(wheels, release, suite, libs, found, again=again)))
+    def _fails(self, release: dict, suite: str, libs: dict, ids: list[str], today: bool = False) -> list[str]:
+        """The tests that pass in none of 1 + AGAIN runs, or [CRASHED] when no run gave an answer. For the libraries of
+        today that is no verdict."""
+        found = [CRASHED]
+        for again in range(1 + AGAIN):
+            try:
+                got = self._tests(release, suite, libs, ids, again, today)
+            except TimeLimit:
+                if today:
+                    raise
+                break                   # hours: one time says enough
+            if got is not None:
+                found = ids = got
+            if not found:
+                break
+        if today and found == [CRASHED]:
+            raise NoVerdict("the program tests give no answer with the libraries of today")
         return found
 
-    def _tests(self, wheels: dict, release: dict, suite: str, libs: dict, ids: list[str], *, again: int = 0,
-               old: bool = False) -> list[str]:
-        """The tests that failed; `ids` empty: the whole suite."""
+    def _tests(self, release: dict, suite: str, libs: dict, ids: list[str], again: int,
+               today: bool) -> list[str] | None:
+        """The tests that did not pass; `ids` empty: of the whole suite. None: not each of them has an answer."""
         def step():
             tree = release["tree"]
             if suite == "program":
@@ -281,85 +335,101 @@ class Checker:
                 everything = sorted(os.path.relpath(p, tree) for p in glob.glob(
                     os.path.join(glob.escape(tree), "tests", "agents", "test_satellite*.py")))
                 if not everything:
-                    return []
-            asked = everything if not ids or CRASHED in ids else ids
-            env = self._env(wheels, libs, old)
-            got = self._docker(["--network", "none", "-v", f"{tree}:/src", "-v", f"{env}:/env:ro", "-w", where,
-                                "-e", "PYTHONPATH=/env", "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE,
-                                "python", "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider",
-                                "--continue-on-collection-errors", *what, *asked])
-            if got.returncode == 0:
-                return []
-            failed = [line.split(" ", 1)[1].split(" - ")[0] for line in got.stdout.split("\n")
-                      if line.startswith(("FAILED ", "ERROR "))]
-            # any other end is of the libraries: they can crash Python
-            return sorted(set(failed)) if got.returncode == 1 and failed else [CRASHED]
+                    return None
+            env, out = self._env(libs, today), tempfile.mkdtemp(prefix="report-", dir=self._job)
+            got = self._docker(["--network", "none", "-v", f"{tree}:/src:ro", "-v", f"{env}:/env:ro", "-v", f"{out}:/out",
+                                "-v", f"{REPORT_SCRIPT}:/code/env_report.py:ro", "-w", where,
+                                "-e", "PYTHONPATH=/env:/code", "-e", "FRIDAY_REPORT=/out/report.json",
+                                "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE,
+                                "python", "-m", "pytest", "-q", "-p", "env_report", "-p", "no:cacheprovider",
+                                "--continue-on-collection-errors", *what, *(ids or everything)])
+            report = wake_rates._load(os.path.join(out, "report.json"))
+            if got.returncode not in _PYTEST_ANSWERS or not report.get("complete"):
+                return None
+            passed, not_passed = report["passed"], report["not_passed"]
+            answered = set(ids) <= {*passed, *not_passed} if ids else any("::" in p for p in passed)
+            return not_passed if answered and (not_passed or got.returncode == 0) else None
 
-        return self._kept(_sha("tests", self._image_id(), release["sha"], suite, libs, ids, again), step)
+        return self._kept(_sha("tests", self._image_id(), _file_sha(REPORT_SCRIPT), release["sha"], suite, libs, ids,
+                               again), step)
 
     # ---- the wake word scores
 
-    def _scores(self, job: str, record: dict, wheels: dict, sat_id: str, old: dict, new: dict, groups: list[dict],
-                bad: dict) -> None:
-        def not_compared(why: str) -> None:
-            record["scores"].append({"sat_id": sat_id, "not_compared": why})
+    def _scores(self, record: dict, sat_id: str, old: dict, new: dict, groups: list[dict], bad: dict) -> None:
+        def not_compared(why: str, **word) -> None:
+            record["scores"].append({"sat_id": sat_id, **word, "not_compared": why})
             LOG.info("System OTA python: scores of %s not compared: %s", sat_id, why)
 
-        clips, words = self._clips(sat_id), self._models(sat_id)
-        if len(clips) < CLIPS_MIN:
+        clips, words = self._chosen(sat_id, old, new), self._models(sat_id)
+        if not clips:
             return not_compared("few clips")
         for w in words:
             if not w.model:
-                record["scores"].append({"sat_id": sat_id, "word": w.word,
-                                         "not_compared": "no wake word model on the VM"})
+                not_compared("no wake word model on the VM", word=w.word)
         words = [w for w in words if w.model]
         if not words:
             return not_compared("no wake word model on the VM")
-        inputs = [(w.word, _file_sha(w.model), _file_sha(w.verifier)) for w in words]
+        models = tempfile.mkdtemp(prefix="models-", dir=self._job)      # a voice learning can change them meanwhile
+        for w in words:
+            shutil.copyfile(w.model, os.path.join(models, f"{w.word}.onnx"))
+            shutil.copyfile(w.verifier, os.path.join(models, f"{w.word}.pkl"))
+        inputs = {name: _file_sha(os.path.join(models, name)) for name in sorted(os.listdir(models))}
+        request = [{"word": w.word, "model": f"/models/{w.word}.onnx", "verifier": f"/models/{w.word}.pkl"}
+                   for w in words]
         names = [os.path.basename(c) for c in clips]
 
-        def batch(libs: dict, is_old: bool, some: list[str]) -> dict | None:
+        def batch(libs: dict, today: bool, some: list[str]) -> dict | None:
             def step():
-                out = tempfile.mkdtemp(prefix="scores-", dir=job)
-                request = {"clips": some, "words": []}
-                for w in words:
-                    _link(w.model, os.path.join(out, f"{w.word}.onnx"))
-                    _link(w.verifier, os.path.join(out, f"{w.word}.pkl"))
-                    request["words"].append({"word": w.word, "model": f"/job/{w.word}.onnx",
-                                             "verifier": f"/job/{w.word}.pkl"})
+                out = tempfile.mkdtemp(prefix="scores-", dir=self._job)
                 with open(os.path.join(out, "request.json"), "w", encoding="utf-8") as f:
-                    json.dump(request, f)
-                env = self._env(wheels, libs, is_old)
-                got = self._docker(["--network", "none", "-v", f"{out}:/job", "-v", f"{os.path.dirname(clips[0])}:/clips:ro",
-                                    "-v", f"{env}:/env:ro", "-v", f"{SCORES_SCRIPT}:/code/env_scores.py:ro",
-                                    "-e", "PYTHONPATH=/env", "-e", "OMP_NUM_THREADS=1", "-e", "OPENBLAS_NUM_THREADS=1",
-                                    IMAGE, "python", "/code/env_scores.py", "/job/request.json", "/job/out.json"])
-                if got.returncode != 0:
-                    return None
-                return wake_rates._load(os.path.join(out, "out.json")) or None
+                    json.dump({"clips": some, "words": request}, f)
+                env = self._env(libs, today)
+                args = ["--network", "none", "-v", f"{out}:/job", "-v", f"{os.path.dirname(clips[0])}:/clips:ro",
+                        "-v", f"{models}:/models:ro", "-v", f"{env}:/env:ro",
+                        "-v", f"{SCORES_SCRIPT}:/code/env_scores.py:ro",
+                        "-e", "PYTHONPATH=/env", "-e", "OMP_NUM_THREADS=1", "-e", "OPENBLAS_NUM_THREADS=1",
+                        IMAGE, "python", "/code/env_scores.py", "/job/request.json", "/job/out.json"]
+                for _ in range(1 + AGAIN):
+                    try:
+                        if self._docker(args).returncode == 0:
+                            return wake_rates._load(os.path.join(out, "out.json")) or None
+                    except TimeLimit:
+                        if today:
+                            raise
+                        break
+                return None
 
-            return self._kept(_sha("scores", self._image_id(), _file_sha(SCORES_SCRIPT), libs, inputs, some), step)
+            return self._kept(_sha("scores", self._image_id(), _file_sha(SCORES_SCRIPT), sat_id, libs, inputs, some),
+                              step)
 
-        def scores(libs: dict, is_old: bool = False) -> dict | None:
-            found: dict[str, dict] = {}
+        def scores(libs: dict, today: bool = False) -> dict[str, dict[str, float]] | None:
+            found: dict[str, dict[str, float]] = {w.word: {} for w in words}
             for i in range(0, len(names), SCORE_BATCH):
-                part = batch(libs, is_old, names[i:i + SCORE_BATCH])
+                part = batch(libs, today, names[i:i + SCORE_BATCH])
+                if not all(map(os.path.isfile, clips)):
+                    raise NoVerdict("a recording went away during the test")
                 if part is None:
                     return None
-                for word, values in part.items():
-                    found.setdefault(word, {}).update(values)
+                for word, values in found.items():
+                    values.update({c: v for c, v in part.get(word, {}).items() if math.isfinite(v)})
             return found
 
         before = scores(old, True)
         if before is None:
-            return not_compared("the libraries of today give no score")
+            raise NoVerdict("the libraries of today give no wake word score")
+        for word, values in before.items():
+            if len(values) < CLIPS_MIN:
+                not_compared("few clips", word=word)
+        words = [w for w in words if len(before[w.word]) >= CLIPS_MIN]
+        if not words:
+            return
         worst: dict[str, Difference] = {}
 
         def probe(libs: dict) -> str | None:
             after = scores(libs)
             if after is None:
                 return "no wake word score"
-            found = {w.word: compare(before.get(w.word, {}), after.get(w.word, {}), w.threshold) for w in words}
+            found = {w.word: compare(before[w.word], after[w.word], w.threshold) for w in words}
             if libs == new:
                 worst.update(found)
             over = [d for d in found.values() if d.worst > SCORE_DIFF or d.changed]
@@ -373,10 +443,18 @@ class Checker:
             record["scores"].append({"sat_id": sat_id, "word": word, "worst": d.worst, "changed": d.changed})
             LOG.info("System OTA python: %s on %s: worst %.3f, changed %d", word, sat_id, d.worst, d.changed)
 
+    def _chosen(self, sat_id: str, old: dict, new: dict) -> list[str]:
+        """The same recordings at each look while this set is tested: a new one would move each batch, and all would run
+        again. Empty: too few."""
+        key = _sha("clips", sat_id, old, new)
+        if key in self._verdicts and not all(map(os.path.isfile, self._verdicts[key][1])):
+            del self._verdicts[key]
+        return self._kept(key, lambda: clips if len(clips := self._clips(sat_id)) >= CLIPS_MIN else None) or []
+
     # ---- containers and folders
 
     def _kept(self, key: str, step):
-        """The result of a step that ran to its end, this time or an earlier one. None is not kept."""
+        """The answer of a step, of this time or an earlier one. None, no answer, is not kept."""
         if key in self._verdicts:
             return self._verdicts[key][1]
         value = step()
@@ -395,38 +473,42 @@ class Checker:
 
     def _build(self) -> None:
         want = self._image_id()
-        if self._image == want:
-            return
         got = self._run(["docker", "image", "inspect", "-f", '{{index .Config.Labels "dockerfile"}}', IMAGE],
-                        capture_output=True, text=True, timeout=60)
-        if got.returncode != 0 or got.stdout.strip() != want:
-            self._go_on()
-            built = self._run(["docker", "build", "--platform", "linux/arm64", "--label", f"dockerfile={want}",
-                               "-t", IMAGE, os.path.dirname(DOCKERFILE)],
-                              capture_output=True, text=True, timeout=BUILD_TIMEOUT_S)
-            if built.returncode != 0:
-                raise NoVerdict("the test image did not build")
-        self._image = want
+                        timeout=60)
+        if got.returncode == 0 and got.stdout.strip() == want:
+            return
+        built = self._run([*BUILD, "--label", f"dockerfile={want}", "-t", IMAGE, os.path.dirname(DOCKERFILE)],
+                          timeout=BUILD_TIMEOUT_S, stop=self._busy)
+        if built.returncode != 0:
+            raise NoVerdict("the test image did not build")
+
+    def _remove(self) -> None:
+        self._run(["docker", "rm", "-f", CONTAINER], timeout=60)
 
     def _docker(self, args: list[str]) -> subprocess.CompletedProcess:
+        self._remove()          # of an agent that was killed
         self._go_on()
         self._build()
-        self._go_on()       # a build takes minutes
+        self._go_on()           # a build takes minutes
         try:
-            got = self._run(["docker", "run", "--rm", "--name", CONTAINER, *LIMITS, *args],
-                            capture_output=True, text=True, errors="replace", timeout=TIMEOUT_S)
-        except subprocess.TimeoutExpired as err:   # ending the client leaves the container
-            self._run(["docker", "kill", CONTAINER], capture_output=True, timeout=60)
-            raise NoVerdict("a test reached the time limit") from err
+            got = self._run(["docker", "run", "--rm", "--name", CONTAINER, *LIMITS, *args], timeout=TIMEOUT_S,
+                            stop=self._busy)
+        except subprocess.TimeoutExpired as err:
+            self._remove()      # ending the client leaves the container
+            raise TimeLimit("a test reached the time limit") from err
+        except Stopped:
+            self._remove()
+            raise
         if got.returncode in _DOCKER_FAILED:
             raise NoVerdict(f"a container ended with {got.returncode}")
         return got
 
-    def _wheelhouse(self, job: str, set_dir: str, releases: list[dict]) -> dict:
-        """(library, version) -> a wheel that the VM has: the bundles of the releases and the frozen sets."""
-        out = {}
+    def _wheelhouse(self, set_dir: str, releases: list[dict]) -> dict[tuple, dict[str, str]]:
+        """(library, version) -> the wheels that the VM has: the bundles of the releases and the frozen sets. A set can
+        have a file for each Python: pip takes the right one."""
+        out: dict[tuple, dict[str, str]] = {}
         for i, release in enumerate(releases):
-            folder = os.path.join(job, f"bundle-{i}")
+            folder = os.path.join(self._job, f"bundle-{i}")
             try:
                 with tarfile.open(release["wheels"]) as tar:
                     tar.extractall(folder, filter="data")
@@ -438,15 +520,15 @@ class Checker:
                     library, version, *_ = parse_wheel_filename(name)
                 except InvalidWheelFilename:
                     continue
-                out[library, version] = (os.path.join(folder, name), name)
+                out.setdefault((library, version), {})[name] = os.path.join(folder, name)
         for index in glob.glob(os.path.join(glob.escape(os.path.dirname(set_dir)), "*", "index.json")):
             for e in wake_rates._load(index).get("packages", []):
                 path = os.path.join(os.path.dirname(index), "pool", e["sha256"] + ".whl")
                 if os.path.isfile(path):
-                    out[e["name"], Version(e["version"])] = (path, e["filename"])
+                    out.setdefault((e["name"], Version(e["version"])), {})[e["filename"]] = path
         return out
 
-    def _env(self, wheels: dict, libs: dict, old: bool) -> str:
+    def _env(self, libs: dict, today: bool) -> str:
         """A folder with exactly these libraries. One for each list; a wheel that the VM has not comes from PyPI."""
         folder = os.path.join(self.envs, _sha(self._image_id(), libs))
         done = os.path.join(folder, ".complete")
@@ -454,27 +536,30 @@ class Checker:
             os.utime(done)
             return folder
         shutil.rmtree(folder, ignore_errors=True)
+        if shutil.disk_usage(self.root).free < pk.FREE_MIN:
+            raise NoVerdict("less than 3 GB is free on the disk of the VM")
         os.makedirs(folder)
-        house = tempfile.mkdtemp(prefix=".wheels-", dir=self.root)
+        house = tempfile.mkdtemp(prefix="wheels-", dir=self._job)
+        missing = False
+        for name, version in libs.items():
+            found = self._wheels.get((name, Version(version)), {})
+            missing = missing or not found
+            for filename, path in found.items():
+                _link(path, os.path.join(house, filename))
+        source = ["--only-binary=:all:"] if missing else ["--no-index"]
         try:
-            missing = False
-            for name, version in libs.items():
-                if found := wheels.get((name, Version(version))):
-                    _link(found[0], os.path.join(house, found[1]))
-                else:
-                    missing = True
-            source = ["--only-binary=:all:"] if missing else ["--no-index"]
             got = self._docker([*([] if missing else ["--network", "none"]), "-v", f"{house}:/wheels:ro",
                                 "-v", f"{folder}:/env", IMAGE, "pip", "install", "-q", "--no-deps", "--no-cache-dir",
                                 *source, "--find-links", "/wheels", "--target", "/env",
                                 *(f"{n}=={v}" for n, v in sorted(libs.items()))])
-        finally:
-            shutil.rmtree(house, ignore_errors=True)
+        except TimeLimit as err:
+            raise NoVerdict("pip reached the time limit") from err
         if got.returncode != 0:
-            shutil.rmtree(folder, ignore_errors=True)
-            if old or missing:      # the old libraries run on a satellite, and the network can fail
+            # the old libraries run on a satellite; the network, the disk and docker can fail
+            if today or missing or _PIP_REFUSES not in got.stderr:
                 raise NoVerdict("a folder of libraries could not be made")
             raise NotInstalled
+        os.sync()       # a cut of the power must not leave the mark without the files
         open(done, "w").close()
         return folder
 
@@ -486,4 +571,6 @@ class Checker:
                 return 0.0
 
         for name in sorted(os.listdir(self.envs), key=used, reverse=True)[ENVS_KEPT:]:
+            with contextlib.suppress(FileNotFoundError):      # first: a stop in the middle leaves a part of the files
+                os.remove(os.path.join(self.envs, name, ".complete"))
             shutil.rmtree(os.path.join(self.envs, name), ignore_errors=True)
