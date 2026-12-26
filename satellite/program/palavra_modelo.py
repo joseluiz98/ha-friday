@@ -105,10 +105,11 @@ def _carregar_pkl(caminho, avisar):
 
 
 def criar(fabrica, cfg, avisar, carregar=None):
-    """Devolve (modelo, a Friday tem verificador). O openWakeWord 0.6 consulta `custom_verifier_models` no predict, e
-    o padrão desse dicionário é um só para todos os modelos. Por isso o modelo nasce sem verificador, cada um
-    (o da Friday e o de cada extra) é carregado por `carregar` e o modelo recebe um dicionário NOVO. Um verificador
-    que não carrega é avisado e fica de fora; os outros seguem. O limiar é um só (custom_verifier_threshold)."""
+    """Devolve (modelo, a Friday tem verificador). O modelo nasce sem verificador; cada um (o da Friday e o de cada
+    extra) é carregado por `carregar` e entra num dicionário próprio, que o modelo recebe depois de construído. O
+    openWakeWord 0.6 já dá a cada modelo o seu dicionário; atribuir o nosso só é mais simples e não muda nada. Um
+    verificador que não carrega é avisado e fica de fora; os outros seguem. O limiar é um só
+    (custom_verifier_threshold)."""
     v, lv = cfg.get("verificador"), entrada_do_verificador(cfg)
     carregar = carregar or (lambda caminho: _carregar_pkl(caminho, avisar))
     extras = _verificadores_extras(cfg, avisar)

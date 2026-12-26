@@ -68,7 +68,7 @@ def env(tmp_path):
     return tmp_path
 
 
-def make(env, payloads=None, program=None, restart=None, exits=None, agent_applied=None):
+def make(env, payloads=None, program=None, restart=None, exits=None, agent_applied=None, run=None):
     payloads = payloads if payloads is not None else {}
     program = program or FakeProgram()
     exits = exits if exits is not None else []
@@ -95,6 +95,7 @@ def make(env, payloads=None, program=None, restart=None, exits=None, agent_appli
         program_dir=str(env / "program"), bundles_dir=str(env / "bundles"), voices_dir=str(env / "voices"),
         models_dir=str(env / "models"), program=program, restart_program=restart or restart_program,
         apply_agent=apply_agent, fetch=fetch, exit_fn=exits.append, ip_fn=lambda: "192.0.2.50",
+        **({"run": run} if run else {}),
     ), program, exits, agent_applied
 
 
@@ -182,6 +183,60 @@ async def test_voices_copies_tree_and_verifier(env):
     assert (env / "voices" / "bia" / "xvf3800" / "b.wav").read_bytes() == b"B"
     assert (env / "models" / "friday_verificador.pkl").read_bytes() == b"PKL"
     assert program.cfg["verificador"] == str(env / "models" / "friday_verificador.pkl")
+
+
+def _program_with_verifier_math(env):
+    (env / "program" / "verifier_math.py").write_text("# the program's copy of the conversion")
+
+
+async def test_verifier_is_prepared_before_it_is_in_place(env):
+    """Tarefa 3 (correção): o agente prepara a cópia do verificador antes de o .pkl chegar à pasta do satélite."""
+    _program_with_verifier_math(env)
+    blob = tar_bytes(VOICES)
+    chamadas = []
+
+    async def run(argv):
+        chamadas.append((list(argv), (env / "models" / "friday_verificador.pkl").exists()))
+        return 0, ""
+    p, *_ = make(env, {"http://vm/v": blob}, run=run)
+    await p.apply_bundle("voices", "http://vm/v", sha(blob))
+    assert len(chamadas) == 1
+    argv, pkl_ja_estava = chamadas[0]
+    assert argv[0] == sys.executable
+    assert argv[1] == str(env / "program" / "verifier_math.py")
+    assert argv[2] == "prepare" and os.path.basename(argv[3]) == "friday_verificador.pkl"
+    assert argv[4] == str(env / "models")
+    assert pkl_ja_estava is False
+    assert (env / "models" / "friday_verificador.pkl").read_bytes() == b"PKL"
+
+
+async def test_failed_prepare_warns_and_the_verifier_is_still_copied(env, caplog):
+    _program_with_verifier_math(env)
+    blob = tar_bytes(VOICES)
+
+    async def run(argv):
+        return 1, "ValueError: pipeline com outro passo"
+    p, *_ = make(env, {"http://vm/v": blob}, run=run)
+    with caplog.at_level("WARNING", logger="friday_satellite_agent"):
+        r = await p.apply_bundle("voices", "http://vm/v", sha(blob))
+    assert r["ok"]
+    assert (env / "models" / "friday_verificador.pkl").read_bytes() == b"PKL"
+    assert any("verifier" in m for m in caplog.messages)
+
+
+async def test_missing_program_file_warns_and_never_runs_the_command(env, caplog):
+    blob = tar_bytes(VOICES)
+    chamadas = []
+
+    async def run(argv):
+        chamadas.append(argv)
+        return 0, ""
+    p, *_ = make(env, {"http://vm/v": blob}, run=run)  # sem verifier_math.py na pasta do programa
+    with caplog.at_level("WARNING", logger="friday_satellite_agent"):
+        await p.apply_bundle("voices", "http://vm/v", sha(blob))
+    assert chamadas == []
+    assert (env / "models" / "friday_verificador.pkl").read_bytes() == b"PKL"
+    assert any("verifier" in m for m in caplog.messages)
 
 
 async def test_voices_does_not_override_an_existing_verifier_setting(env):
@@ -290,7 +345,9 @@ async def test_reset_level_2_wipes_every_verifier_with_the_default_paths(env):
     (o teste acima troca os caminhos e não veria isto)."""
     models = env / "models"
     names = ["friday_verificador.pkl", "sexta_feira_verificador.pkl", ".verificador-friday-x.pkl",
-             ".verifier-0123456789abcdef.npz"]
+             ".verifier-0123456789abcdef.npz", "friday_verificador.pkl.anterior",
+             "friday_verificador.pkl.bak.20261226", "friday_verificador.pkl.tmp-a1b2c3",
+             ".tmp-verifier-1a2b3c.part"]
     for n in names + ["friday.onnx", "sexta_feira.onnx"]:
         (models / n).write_bytes(b"x")
     (env / "gravacoes" / "ativacoes").mkdir(parents=True)

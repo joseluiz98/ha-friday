@@ -1,7 +1,6 @@
 """verifier_math: o verificador da palavra sem scikit-learn (Tarefa 3 do plano 2026-12-26).
 Os testes com `numpy` rodam no Pi (ou onde houver numpy e scikit-learn); o resto roda sem eles.
 Rodar pelo unittest (`python3 -m unittest test_verifier_math`): a conversão carrega este módulo pelo nome."""
-import glob
 import hashlib
 import importlib.util
 import math
@@ -17,8 +16,9 @@ HAS_SKLEARN = HAS_NUMPY and importlib.util.find_spec("sklearn") is not None
 
 
 def flatten_features(x):
-    """Mesmo nome do passo de openwakeword (`flatten_features`): é ele que o pickle guarda."""
-    return x.reshape(x.shape[0], -1)
+    """Igual ao passo do openwakeword: uma lista de arrays, que o scikit-learn converte em float64 (o pickle guarda
+    esta função, por isso a conta do pipeline de teste tem de ser a mesma)."""
+    return [i.flatten() for i in x]
 
 
 def _pkl(pasta, nome, conteudo):
@@ -239,7 +239,41 @@ class TestPipelineReal(unittest.TestCase):
             diff = np.max(np.abs(v.predict_proba(X[:200])[:, 1] - pipe.predict_proba(X[:200])[:, 1]))
             self.assertLessEqual(diff, 1e-9)
             self.assertEqual(v.predict_proba(X[:1]).shape, (1, 2))
-            self.assertEqual(len(glob.glob(os.path.join(d, ".verifier-*.npz"))), 1)
+            self.assertEqual([n for n in os.listdir(d) if n.startswith(".verifier-")], [os.path.basename(vm.converted_path(p))])
+
+
+class TestPrepare(unittest.TestCase):
+    """`prepare IN FOLDER` (Tarefa 3, correção): a cópia certa já na pasta do satélite, antes do .pkl chegar lá."""
+    def test_converted_path_numa_outra_pasta(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as pasta:
+            p = _pkl(d, "friday_verificador.pkl", b"abc")
+            esperado = os.path.join(pasta, os.path.basename(vm.converted_path(p)))
+            self.assertEqual(vm.converted_path(p, pasta), esperado)
+
+    def test_com_copia_boa_nao_faz_nada(self):
+        """Com uma cópia boa na pasta, `prepare` não lê o pickle (que exigiria o scikit-learn)."""
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as pasta:
+            p = _pkl(d, "friday_verificador.pkl", b"abc")
+            _pkl(pasta, os.path.basename(vm.converted_path(p, pasta)), b"bom")
+            with mock.patch.object(vm, "_ler", return_value=object()), \
+                    mock.patch.object(vm.pickle, "load", side_effect=AssertionError("não devia ler o pickle")):
+                vm.prepare(p, pasta)
+
+    def test_sem_copia_converte_na_pasta_e_confere(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as pasta:
+            p = _pkl(d, "friday_verificador.pkl", b"abc")
+            gravados = []
+            with mock.patch.object(vm.pickle, "load", return_value="pipeline"), \
+                    mock.patch.object(vm, "save", side_effect=lambda pipe, npz: gravados.append((pipe, npz))), \
+                    mock.patch.object(vm, "_ler", side_effect=[ValueError("sem cópia"), object()]):
+                vm.prepare(p, pasta)
+            self.assertEqual(gravados, [("pipeline", vm.converted_path(p, pasta))])
+
+    def test_cli_prepare_chama_prepare(self):
+        """A linha de comando: `prepare IN FOLDER` (o agente a roda, ver provision.py)."""
+        with mock.patch.object(vm, "prepare") as prep:
+            vm.main(["verifier_math.py", "prepare", "/a.pkl", "/pasta"])
+        prep.assert_called_once_with("/a.pkl", "/pasta")
 
 
 if __name__ == "__main__":

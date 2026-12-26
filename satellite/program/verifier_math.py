@@ -8,11 +8,12 @@ só lê o `.npz`, e o treino grava a cópia logo depois de aprender, para o proc
 
 Linha de comando: `python3 verifier_math.py convert IN.pkl OUT.npz`. Numpy entra só dentro das funções: o módulo
 importa sem ele."""
-import glob
 import hashlib
 import os
+import pickle
 import subprocess
 import sys
+import time
 
 PREFIXO = ".verifier-"       # cópia convertida: .verifier-<16 hex>.npz, uma por conteúdo de .pkl
 TEMPO_CONVERSAO_S = 120
@@ -37,11 +38,13 @@ class LinearVerifier:
         return np.stack([1.0 - p, p], axis=1)
 
 
-def converted_path(pkl_path: str) -> str:
-    """A cópia de um .pkl: o nome vem do conteúdo, então um .pkl novo nunca usa uma cópia velha."""
+def converted_path(pkl_path: str, pasta: str | None = None) -> str:
+    """A cópia de um .pkl, na pasta dele ou em `pasta`: o nome vem do conteúdo, então um .pkl novo nunca usa uma
+    cópia velha."""
     with open(pkl_path, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()
-    return os.path.join(os.path.dirname(os.path.abspath(pkl_path)), f"{PREFIXO}{digest[:16]}.npz")
+    pasta = pasta or os.path.dirname(os.path.abspath(pkl_path))
+    return os.path.join(pasta, f"{PREFIXO}{digest[:16]}.npz")
 
 
 def _ler(caminho: str) -> LinearVerifier:
@@ -67,8 +70,14 @@ def convert(pkl_path: str, npz_path: str) -> None:
 
 
 def _limpar(pasta: str) -> None:
-    """Apaga cópias que não têm mais .pkl na pasta. Nunca levanta: uma falha aqui não derruba o load."""
+    """Apaga cópias que não têm mais .pkl na pasta, e temporários de `save` com mais de uma hora. Nunca levanta: uma
+    falha aqui não derruba o load."""
     try:
+        agora = time.time()
+        for n in os.listdir(pasta):  # temporário parado (o processo que o criou morreu no meio)
+            caminho = os.path.join(pasta, n)
+            if n.startswith(TEMPORARIO) and agora - os.path.getmtime(caminho) > 3600:
+                os.remove(caminho)
         # as cópias são listadas ANTES dos .pkl: uma cópia nova só some se o seu .pkl também não foi visto
         copias = [n for n in os.listdir(pasta) if n.startswith(PREFIXO) and n.endswith(".npz")]
         if not copias:
@@ -81,6 +90,20 @@ def _limpar(pasta: str) -> None:
                 os.remove(caminho)
     except Exception:  # noqa: BLE001 - limpeza é conforto; o verificador já foi lido
         pass
+
+
+def prepare(pkl_path: str, pasta: str) -> None:
+    """Põe a cópia do `.pkl` na pasta `pasta` (o agente roda isto antes de copiar o verificador de um servidor, para o
+    satélite não converter na primeira escuta). Não faz nada se a cópia já estiver lá e ler bem."""
+    npz = converted_path(pkl_path, pasta)
+    try:
+        _ler(npz)
+        return
+    except Exception:  # noqa: BLE001 - sem cópia boa: gera uma
+        pass
+    with open(pkl_path, "rb") as f:
+        save(pickle.load(f), npz)
+    _ler(npz)  # confere que a cópia nova lê bem
 
 
 def load(pkl_path: str, convert=convert) -> LinearVerifier:
@@ -125,14 +148,24 @@ def save(pipeline, npz_path: str) -> None:
         raise
 
 
+TEMPORARIO = ".tmp-verifier-"
+
+
 def _temporario(pasta):
     import tempfile
-    return tempfile.mkstemp(dir=pasta, prefix=".tmp-verifier-", suffix=".part")  # modo 0600
+    return tempfile.mkstemp(dir=pasta, prefix=TEMPORARIO, suffix=".part")  # modo 0600
+
+
+def main(argv) -> None:
+    """Linha de comando: `convert IN.pkl OUT.npz` (usada por `convert`) e `prepare IN.pkl PASTA` (usada pelo agente)."""
+    if len(argv) == 4 and argv[1] == "convert":
+        with open(argv[2], "rb") as f:
+            save(pickle.load(f), argv[3])
+    elif len(argv) == 4 and argv[1] == "prepare":
+        prepare(argv[2], argv[3])
+    else:
+        sys.exit("uso: verifier_math.py convert IN.pkl OUT.npz | prepare IN.pkl PASTA")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] != "convert":
-        sys.exit("uso: verifier_math.py convert IN.pkl OUT.npz")
-    import pickle
-    with open(sys.argv[2], "rb") as f:
-        save(pickle.load(f), sys.argv[3])
+    main(sys.argv)

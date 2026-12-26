@@ -72,7 +72,8 @@ class TestCriar(unittest.TestCase):
             self.assertEqual(m.custom_verifier_models, {"friday": ("pkl", v.name)})
 
     def test_modelo_recebe_um_dicionario_novo(self):
-        """openWakeWord usa um só dicionário como padrão de todos os modelos: o da Friday não pode ir nele."""
+        """O modelo recebe um dicionário próprio (o do criar), nunca o que veio do construtor; o openWakeWord 0.6 já dá
+        um a cada modelo, então isto é só mais simples e não muda o resultado."""
         padrao = {}
 
         class FabricaPadrao:
@@ -188,8 +189,8 @@ class TestPalavrasExtras(unittest.TestCase):
 
 
 class FabricaVerif:
-    """Fábrica com o construtor do openWakeWord 0.6 (sem verificador no construtor, que a conferência recusava com
-    mais de um); o dicionário de verificadores começa vazio, como no openWakeWord."""
+    """Fábrica com o construtor do openWakeWord 0.6 sem o verificador (o criar o põe depois); o dicionário começa
+    vazio."""
     def __init__(self):
         self.chamadas = []
 

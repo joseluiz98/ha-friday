@@ -91,8 +91,8 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
             oww_light.install()
             from openwakeword.vad import VAD
             vad = VAD()
+        chave_modelo = palavra_modelo.chave(cfg)  # antes do criar: uma troca durante a carga aparece na próxima cfg
         modelo, _ = palavra_modelo.criar(fabrica, cfg, _avisar)
-        chave_modelo = palavra_modelo.chave(cfg)
         saida.put(("pronto",))  # I4: o pai só manda quadros depois deste aviso
         while True:
             msg = entrada.get()
@@ -112,9 +112,10 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
                     vad.reset()
             elif tipo == "cfg":
                 cfg = msg[1]
-                if palavra_modelo.chave(cfg) != chave_modelo:
+                nova = palavra_modelo.chave(cfg)
+                if nova != chave_modelo:
+                    chave_modelo = nova
                     modelo, _ = palavra_modelo.criar(fabrica, cfg, _avisar)
-                    chave_modelo = palavra_modelo.chave(cfg)
                 palavra_modelo.ajustar(modelo, cfg)
     except Exception as e:  # noqa: BLE001 - um erro do modelo vira uma linha na saída, não um processo morto em silêncio
         saida.put(("erro", f"{type(e).__name__}: {e}"))

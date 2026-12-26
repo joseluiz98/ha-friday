@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import secrets
+import sys
 import shutil
 import tarfile
 import tempfile
@@ -216,10 +217,15 @@ class Provisioner:
         self._armed_until: float | None = None
         self._wipe_paths = wipe_paths if wipe_paths is not None else [
             os.path.join(self.voices_dir, "*"),
-            # every word's verifier (a word that came from the voice of a person), and the copies that load them
+            # every word's verifier (a word that came from the voice of a person), its backups and temporaries, and
+            # the copies that load them
             os.path.join(self.models_dir, "*_verificador.pkl"),
+            os.path.join(self.models_dir, "*_verificador.pkl.anterior"),
+            os.path.join(self.models_dir, "*_verificador.pkl.bak.*"),
+            os.path.join(self.models_dir, "*_verificador.pkl.tmp-*"),
             os.path.join(self.models_dir, ".verificador-*.pkl"),
             os.path.join(self.models_dir, ".verifier-*.npz"),
+            os.path.join(self.models_dir, ".tmp-verifier-*.part"),
             os.path.join(os.path.dirname(self.voices_dir), "gravacoes", "*")]
         self._pending_facts: dict | None = None
         self._exit_task: asyncio.Task | None = None
@@ -438,7 +444,25 @@ class Provisioner:
             await self._sleep(5)
         return "deferred"
 
+    async def _prepare_verifier(self, src: str) -> None:
+        """Best effort: the copy without scikit-learn is made before the .pkl is in place, so the listening thread
+        does not convert it on its first wake word. A failure is one warning; the .pkl is copied anyway."""
+        script = os.path.join(self.program_dir, "verifier_math.py")
+        if not os.path.isfile(script):
+            LOG.warning("verifier copy not prepared: the program has no verifier_math.py")
+            return
+        try:
+            code, _ = await self._run([sys.executable, script, "prepare", src, self.models_dir])
+        except Exception as err:  # noqa: BLE001
+            LOG.warning("verifier copy not prepared: %s", type(err).__name__)
+            return
+        if code != 0:
+            LOG.warning("verifier copy not prepared: exit %s", code)
+
     async def _apply_voices(self, parts: dict, stamp: str) -> dict:
+        if parts["verifier"]:
+            await self._prepare_verifier(parts["verifier"])
+
         def copy() -> None:
             if parts["voices"]:
                 _copy_tree(parts["voices"], self.voices_dir, stamp)
