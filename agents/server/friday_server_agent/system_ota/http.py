@@ -12,6 +12,8 @@ from typing import Callable
 
 from aiohttp import web
 
+from friday_agent_core.system_ota import PARTS
+
 from ..ota.http import SAT_ID, _bearer
 from . import packages as pk
 from . import service as sv
@@ -85,10 +87,12 @@ def add_routes(app: web.Application, service: sv.Service, sat_token_ok: Callable
             if len(raw) > pk.PACKED_MAX:     # a chunked body says no length
                 return _error(413, "too_big")
 
+        part = request.query.get("part", PARTS[0])
+
         def put() -> dict:
-            service.system.put_packages(sat_id, bytes(raw))
+            service.system.put_packages(sat_id, bytes(raw), part)
             return {"ok": True}
-        return await ask(put)
+        return await ask(put, timeout=sv.ANSWER_S)
 
     async def package_file(request: web.Request) -> web.StreamResponse:
         sat_id, sha = request.query.get("sat_id"), request.match_info["sha256"]
@@ -117,11 +121,11 @@ def add_routes(app: web.Application, service: sv.Service, sat_token_ok: Callable
         if service.system is None:
             return _error(503, "unavailable")
         body = await _json(request) or {}
-        name, number, sat_id = body.get("action"), body.get("set"), body.get("sat_id")
-        if not isinstance(name, str) or not all(v is None or isinstance(v, str) for v in (number, sat_id)):
+        name, number, sat_id, part = body.get("action"), body.get("set"), body.get("sat_id"), body.get("part")
+        if not isinstance(name, str) or not all(v is None or isinstance(v, str) for v in (number, sat_id, part)):
             return _error(400, "bad_request")
         try:
-            out = await service.call(service.system.action, name, number, sat_id)
+            out = await service.call(service.system.action, name, number, sat_id, part)
         except Exception as err:  # noqa: BLE001
             LOG.warning("System OTA action failed: %s", type(err).__name__)
             return _error(500, "internal")
