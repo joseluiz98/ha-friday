@@ -150,7 +150,8 @@ def conversation_open(cfg_path=CFG_PATH, http_get=_http_get) -> bool:
 
 def update_installing(now, var=VAR) -> bool:
     """A System OTA or an OTA installs: a reboot would cut it in the middle. Any error -> False."""
-    for name, state in (("system-ota.json", "installing"), ("ota.json", "activating")):
+    for name, state in (("system-ota.json", "installing"), ("system-ota-python.json", "installing"),
+                        ("ota.json", "activating")):
         try:
             with open(os.path.join(var, name)) as f:
                 res = json.load(f)

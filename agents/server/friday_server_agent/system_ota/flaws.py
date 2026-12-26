@@ -59,6 +59,8 @@ class Flaws:
     not send anything that identifies the house (a generic User-Agent, no cookie, no token). For a page that does not
     exist it raises an error with `code` 404, as urllib does."""
 
+    _ID = _CVE      # what may be asked of OSV
+
     def __init__(self, fetch: Callable[[str], bytes], cache_dir: str, compare: Callable[[str, str, str], bool],
                  release: str = "trixie", clock: Callable[[], float] = time.time):
         self._fetch = fetch
@@ -178,7 +180,7 @@ class Flaws:
         """Severe by CVSS 3 (AV:N, AC:L, PR:N, UI:N, C:H, I:H, A:H). Only an answer with a vector is kept for ever:
         OSV often gets the vector later, so without one the CVE is asked again after a day. A CVE with no answer is
         not severe for now."""
-        if not _CVE.match(cve):
+        if not self._ID.match(cve):
             return False
         if cve in self._osv:
             return self._osv[cve]

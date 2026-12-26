@@ -1,12 +1,19 @@
 # Imagem de produção da F.R.I.D.A.Y. (spec 2026-10-18). Debian (glibc) porque o Pipecat e dependências nativas do
 # OpenClaw (node-pty, sqlite-vec, onnxruntime...) não têm build para Alpine/musl.
-FROM node:24-trixie-slim
+# The System OTA (spec 2026-12-23 §9) builds the same release again with a new BASE digest and SYSTEM_SET; a release
+# build gives neither.
+ARG BASE=node:24-trixie-slim
+FROM ${BASE}
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_NO_CACHE_DIR=1 \
     PYTHONUNBUFFERED=1
 
-RUN apt-get update \
+# SYSTEM_SET has no effect on the image: a new value only makes each apt layer run again.
+ARG SYSTEM_SET=
+RUN : "set ${SYSTEM_SET}" \
+ && apt-get update \
+ && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends \
       python3 python3-venv ca-certificates curl git jq openssl socat tini \
  && rm -rf /var/lib/apt/lists/*
@@ -24,11 +31,12 @@ RUN cd /opt/oc && npm ci --omit=dev --no-audit --no-fund && npm cache clean --fo
 # The LiveKit turn detector (voice_gateway/turn_model.py, v1-mini): the model is not in the repo, it is the weights inside
 # the livekit-local-inference wheel (numpy is its only dependency), fetched here at build time (pinned in the lock). The
 # second RUN loads it once while the network is still there, so a missing or broken model fails the build, not a call.
+# requirements-ota.txt holds the pins of the ota items (pipecat among them), which only a release moves.
 COPY requirements.lock /opt/pc-requirements.lock
+COPY requirements-ota.txt /opt/pc-requirements-ota.txt
 RUN python3 -m venv /opt/pc \
  && /opt/pc/bin/pip install --upgrade pip \
- && /opt/pc/bin/pip install -c /opt/pc-requirements.lock "pipecat-ai[google,webrtc,mcp,runner]==1.12.0" \
-      "livekit-local-inference==0.3.2" "aiosendspin[server]==14.0.0"
+ && /opt/pc/bin/pip install -c /opt/pc-requirements.lock -r /opt/pc-requirements-ota.txt
 # The gateway runs on Python 3.13 (Debian trixie). A base change that brings another Python fails here, not at a call.
 RUN /opt/pc/bin/python -c "import sys; assert sys.version_info[:2] == (3, 13)"
 RUN /opt/pc/bin/python -c "from livekit.local_inference import EOT, init_eot; init_eot(); EOT()"
@@ -36,7 +44,8 @@ RUN /opt/pc/bin/python -c "from livekit.local_inference import EOT, init_eot; in
 # ffmpeg para o TTS do OpenClaw (01/10): o Gemini TTS devolve PCM, e a nota de voz do Telegram precisa
 # de Opus. Antes a Sexta-feira instalava com apt-get dentro do container, e a instalação sumia a cada
 # recriação. Camada própria, depois do npm e do pip, para o rebuild não refazer as anteriores.
-RUN apt-get update \
+RUN : "set ${SYSTEM_SET}" \
+ && apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg chromium openssh-client \
  && rm -rf /var/lib/apt/lists/*
 

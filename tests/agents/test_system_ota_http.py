@@ -3,8 +3,10 @@ the orchestrator: the OTA state, the next reminder, the room, the Raspberry Pi k
 store are real; apt, the flaw lists, the downloads and the clock are false."""
 import asyncio
 import base64
+import gzip
 import hashlib
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -20,19 +22,25 @@ sys.path.insert(0, str(ROOT / "agents" / "server"))
 
 from friday_agent_core import third_party  # noqa: E402
 from friday_agent_core.ota import retry  # noqa: E402
-from friday_agent_core.system_ota import LOOK_S  # noqa: E402
+from friday_agent_core.system_ota import LOOK_S, PROOF_S, parse_offer  # noqa: E402
 from friday_server_agent import collectors, reminders, satellite_names  # noqa: E402
 from friday_server_agent.ota import image as im  # noqa: E402
 from friday_server_agent.system_ota import http as sh  # noqa: E402
+from friday_server_agent.system_ota import lanes as ln  # noqa: E402
+from friday_server_agent.system_ota import pypi  # noqa: E402
+from friday_server_agent.system_ota.python_box import PythonBox  # noqa: E402
+from friday_server_agent.system_ota.store import SystemStore  # noqa: E402
 from friday_server_agent.system_ota import packages as pk  # noqa: E402
 from friday_server_agent.system_ota import service as sv  # noqa: E402
 
 from tests.agents.test_ota_orchestrator import SAT, World as OtaWorld, rel  # noqa: E402
-from tests.agents.test_system_ota_orchestrator import World, content  # noqa: E402
+from tests.agents.local_pypi import LocalPyPI  # noqa: E402
+from tests.agents.test_system_ota_orchestrator import NOON, STEP, Sat, World, content  # noqa: E402
 
 ALPHA, OTHER = "sat-0000a1", "sat-0000b2"
 TOKENS = {ALPHA: "tok-alpha", OTHER: "tok-other"}
 PAGE_TOKEN = "tok-page"
+needs_uv = pytest.mark.skipif(not shutil.which("uv"), reason="uv is not installed")
 
 
 def bearer(token):
@@ -64,8 +72,8 @@ def make_service(make, **kw):
 
 
 def service(world, **kw):
-    """The real service around the test's orchestrator. Call inside the event loop."""
-    return make_service(lambda wake: world.ota, **kw)
+    """The real service around the test's orchestrator, as the only part. Call inside the event loop."""
+    return make_service(lambda wake: ln.Lanes({"packages": world.ota}), **kw)
 
 
 def broken_service():
@@ -170,13 +178,13 @@ async def test_a_slow_answer_is_503_and_the_satellite_asks_later(world, aiohttp_
     monkeypatch.setattr(sv, "ANSWER_S", 0.2)
     sat = world.sat(ALPHA)
     release = threading.Event()
-    monkeypatch.setattr(world.ota, "status", lambda data: release.wait(10))
+    monkeypatch.setattr(world.ota, "hear", lambda *a, **kw: release.wait(10))
     monkeypatch.setattr(world.ota, "report", lambda data: release.wait(10))
     c = await client(aiohttp_client, service(world))
     started = time.monotonic()
     try:
         assert (await c.post("/v1/system/status", json=sat.message(), headers=H)).status == 503
-        assert (await c.post("/v1/system/report", json={"sat_id": ALPHA}, headers=H)).status == 503
+        assert (await c.post("/v1/system/report", json=done("2026.11.10"), headers=H)).status == 503
         assert time.monotonic() - started < 5
     finally:
         release.set()
@@ -498,7 +506,12 @@ def parts(tmp_path, **kw):
 
 
 def test_build_gives_the_real_parts(tmp_path):
-    system = sv.build(**parts(tmp_path))
+    built = sv.build(**parts(tmp_path))
+    assert list(built.lanes) == ["packages", "python"] and built.watched is not None
+    python = built.lanes["python"]
+    assert isinstance(python.box, PythonBox) and isinstance(python.flaws, pypi.PythonFlaws)
+    assert python.store.part == "python" and python._required("xvf3800") == []
+    system = built.lanes["packages"]
     assert (tmp_path / "state").is_dir() and (tmp_path / "files").is_dir()
     assert system.box.keyrings["raspberry"] == sv.RASPBERRY_KEYRING
     assert system.flaws._compare is sv.versions.compare
@@ -510,6 +523,171 @@ def test_build_gives_the_real_parts(tmp_path):
 def test_build_refuses_a_machine_without_the_tools(tmp_path, missing):
     with pytest.raises(OSError, match=missing):
         sv.build(**parts(tmp_path, which=lambda tool: None if tool == missing else tool))
+
+
+def without_uv(tool):
+    return None if tool.endswith("uv") else tool
+
+
+def test_a_lane_that_cannot_start_leaves_the_others(tmp_path, caplog):
+    system = sv.build(**parts(tmp_path, which=without_uv))
+    assert list(system.lanes) == ["packages"] and "uv is missing" in caplog.text
+    notice, = system.view()["notices"]
+    assert (notice["kind"], notice["part"], notice["detail"]) == ("part_off", "python", "OSError: uv is missing")
+    assert system.overall() == "current" and not system.damaged and not system.blind
+    assert list(system.off) == ["python"]
+
+
+async def test_a_part_that_did_not_start_shows_error(tmp_path):
+    svc = make_service(lambda wake: sv.build(**parts(tmp_path, which=without_uv, wake=wake)))
+    assert svc.system is not None and svc.status_value() == "error"
+
+
+def test_a_part_that_is_off_keeps_its_set_numbers(tmp_path):
+    store = SystemStore(str(tmp_path / "state"), str(tmp_path / "files"), part="python")
+    store.write_record({"number": "2026.11.10.1"})
+    system = sv.build(**parts(tmp_path, which=without_uv))
+    assert system.lanes["packages"]._taken() == ["2026.11.10.1"]
+
+
+async def test_an_unknown_part_is_refused(world, aiohttp_client):
+    sat = world.sat(ALPHA)
+    kept = world.store.read_snapshot(ALPHA)
+    c = await client(aiohttp_client, service(world))
+    for part in ("kernel", "", "python"):      # `python` did not start here
+        r = await c.put(f"/v1/system/packages?sat_id={ALPHA}&part={part}", data=sat.snapshot(), headers=H)
+        assert r.status == 400 and (await r.json())["error"] == "part", part
+    assert world.store.read_snapshot(ALPHA) == kept
+    r = await c.post("/v1/system/action", json={"action": "stop", "set": "x", "part": "kernel"}, headers=PAGE)
+    assert r.status == 200 and await r.json() == {"ok": False, "error": "unknown_part"}
+    r = await c.post("/v1/system/action", json={"action": "stop", "set": "x", "part": 1}, headers=PAGE)
+    assert r.status == 400
+
+
+async def test_a_slow_package_list_is_503_too(world, aiohttp_client, monkeypatch):
+    monkeypatch.setattr(sv, "ANSWER_S", 0.2)
+    sat = world.sat(ALPHA)
+    release = threading.Event()
+    monkeypatch.setattr(world.ota, "put_packages", lambda *a: release.wait(10))
+    c = await client(aiohttp_client, service(world))
+    try:
+        r = await c.put(f"/v1/system/packages?sat_id={ALPHA}", data=sat.snapshot(), headers=H)
+        assert r.status == 503
+    finally:
+        release.set()
+
+
+# ---- the two real parts
+
+class TwoParts(World):
+    """The real Lanes: apt is the false one, the Python part is the real box, `uv` and rules over a local PyPI."""
+
+    def __init__(self, tmp, shop):
+        self.shop, self.tmp_box = shop, tmp / "box"
+        super().__init__(tmp)
+
+    def start(self):
+        lanes = {}
+        shared = {"taken": lambda: ln.taken(lanes)}
+        lanes["packages"] = self.lane(self.apt, others=lambda s: ln.others(lanes, "packages", s), **shared)
+        limit = pypi.Limit(self.shop.page, self.shop.download, run=self.shop.run)
+        flaws = pypi.PythonFlaws(limit.fetch, str(self.tmp_box / "flaws"))
+        box = PythonBox(str(self.tmp_box), pypi.Index(limit.fetch, str(self.tmp_box / "index")), flaws, lambda: set(),
+                        run=limit.run, clock=lambda: self.now, limit=limit)
+        python = lanes["python"] = self.lane(box, (), others=lambda s: ln.others(lanes, "python", s), **shared)
+        python.flaws, python._fetch = flaws, limit.download
+        self.ota, self.store = ln.Lanes(lanes), lanes["packages"].store
+
+
+@pytest.fixture
+def shop(monkeypatch):
+    shop = LocalPyPI(NOON)
+    monkeypatch.setattr(pypi, "FILES", shop.url)
+    yield shop
+    shop.close()
+
+
+def python_list(**libraries):
+    return gzip.compress(json.dumps({"schema": 1, "python": "3.13", "platform": "aarch64",
+                                     "packages": libraries}).encode(), mtime=0)
+
+
+async def two_parts(tmp_path, shop, aiohttp_client):
+    """An alpha and a stable satellite that told their libraries, and a Python set on offer to the alpha."""
+    for version in ("1.0", "1.1"):
+        shop.publish("alpha", version)
+    world = TwoParts(tmp_path, shop)
+    c = await client(aiohttp_client, service_of(world))
+    listed = python_list(alpha="1.0")
+    sats = {}
+    for sat_id, channel, token in ((ALPHA, "alpha", "tok-alpha"), (OTHER, "stable", "tok-other")):
+        sat = sats[sat_id] = Sat(world, sat_id, channel)
+
+        async def ask(sat=sat, headers=bearer(token)):
+            mine = {"set": sat.python_set, "sha256": hashlib.sha256(sat.listed).hexdigest(), "can_back": False}
+            r = await c.post("/v1/system/status", json=sat.message(parts={"python": mine}), headers=headers)
+            assert r.status == 200
+            body = await r.json()
+            return parse_offer(body) | {"reason": body["reason"]}
+
+        sat.python_set, sat.listed, sat.ask = None, listed, ask
+        assert (await ask())["send"] == ["packages", "python"]
+        for part, raw in (("packages", sat.snapshot()), ("python", listed)):
+            r = await c.put(f"/v1/system/packages?sat_id={sat_id}&part={part}", data=raw, headers=bearer(token))
+            assert r.status == 200, await r.text()
+        await ask()
+    await asyncio.to_thread(world.ota.look)
+    return world, c, sats[ALPHA], sats[OTHER]
+
+
+def service_of(world):
+    return make_service(lambda wake: world.ota)
+
+
+@needs_uv
+async def test_a_python_set_goes_from_the_list_to_stable(tmp_path, shop, aiohttp_client):
+    world, c, alpha, stable = await two_parts(tmp_path, shop, aiohttp_client)
+    offer = await alpha.ask()
+    assert (offer["action"], offer["part"]) == ("install", "python")
+    item, = offer["install"]
+    assert (item["name"], item["version"], item["filename"]) == ("alpha", "1.1", "alpha-1.1-py3-none-any.whl")
+    r = await c.get(item["url"], headers=H)
+    assert r.status == 200 and hashlib.sha256(await r.read()).hexdigest() == item["sha256"]
+
+    number = alpha.python_set = offer["set"]
+    assert alpha.report("installed", number, part="python") == {"ok": True}
+    alpha.listed = python_list(alpha="1.1")                # the new list, asked for and sent
+    assert (await alpha.ask())["send"] == ["python"]
+    r = await c.put(f"/v1/system/packages?sat_id={ALPHA}&part=python", data=alpha.listed, headers=H)
+    assert r.status == 200, await r.text()
+    assert (await stable.ask())["action"] == "none"       # not proven yet
+    end = world.now + PROOF_S + STEP
+    while world.now < end:
+        world.now += STEP
+        await alpha.ask()
+    await asyncio.to_thread(world.ota.watch)
+    view = await (await c.get("/v1/system/view", headers=PAGE)).json()
+    assert [(s["number"], s["state"], s["part"]) for s in view["sets"]] == [(number, "stable", "python")]
+    assert view["behind"] == []
+    offer = await stable.ask()
+    assert (offer["action"], offer["part"], offer["set"]) == ("install", "python", number)
+
+
+@needs_uv
+@pytest.mark.parametrize("part", ["packages", "python"])
+async def test_a_file_is_only_for_the_satellite_of_its_offer(tmp_path, shop, aiohttp_client, part):
+    world, c, alpha, _ = await two_parts(tmp_path, shop, aiohttp_client)
+    if part == "packages":
+        world.newer(tool="2.0")
+        shop.publish("alpha", "1.1", yanked=True)      # no Python set in the way
+        world.ota.lanes["python"].action("stop", world.ota.lanes["python"].store.numbers()[0])
+        await asyncio.to_thread(world.ota.look)
+    offer = await alpha.ask()
+    assert (offer["action"], offer["part"]) == ("install", part)
+    sha = offer["install"][0]["sha256"]
+    assert (await c.get(f"/v1/system/file/{sha}?sat_id={ALPHA}", headers=H)).status == 200
+    assert (await c.get(f"/v1/system/file/{sha}?sat_id={OTHER}", headers=bearer("tok-other"))).status == 404
+    assert (await c.get(f"/v1/system/file/{sha}?sat_id={ALPHA}", headers=bearer("tok-other"))).status == 401
 
 
 def test_build_fails_when_the_folders_cannot_be_made(tmp_path):

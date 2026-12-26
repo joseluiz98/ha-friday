@@ -313,6 +313,16 @@ def test_failed_is_what_the_result_file_says(tmp_path, monkeypatch):
         assert mod.failed() is expected
 
 
+def test_a_failed_state_of_any_part_counts(tmp_path, monkeypatch):
+    mod = load(tmp_path, monkeypatch)
+    folder = tmp_path / "var/lib/friday"
+    folder.mkdir(parents=True)
+    (folder / "system-ota-python.json").write_text(json.dumps({"state": "failed"}))
+    assert mod.failed()  # the file of the other part does not exist
+    (folder / "system-ota.json").write_text("cut")
+    assert mod.failed()
+
+
 def test_the_program_is_asked_with_its_own_password(tmp_path, monkeypatch):
     mod = load(tmp_path, monkeypatch)
     cfg = tmp_path / "etc/friday-satelite/config.json"

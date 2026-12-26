@@ -19,7 +19,7 @@ may run code as root; the path checks below are robustness against mistakes, not
 
 The outcome of `activate` is in /var/lib/friday/ota.json (0644): {"tag","previous","state","stage","error","at"},
 state = activating | installed | rolled_back | failed. Exit codes: 0 ok, 2 refused/failed (nothing switched).
-activate, rollback, recover and prune share /run/friday-update.lock with friday-system-apply; activate also waits for the
+activate, rollback, recover and prune share /run/friday-update.lock with the System OTA helpers; activate also waits for the
 end of a system installation.
 FRIDAY_OTA_ROOT / FRIDAY_OTA_FAKE_BIN / FRIDAY_OTA_STATUS_URL / FRIDAY_OTA_HEALTH_TIMEOUT / FRIDAY_OTA_AGENT_STABLE_S
 exist for tests only: sudo's env_reset drops them in production.
@@ -54,7 +54,8 @@ OPT = f"{R}/opt/friday"
 RELEASES = f"{OPT}/releases"
 CURRENT = f"{OPT}/current"
 STATE = f"{R}/var/lib/friday/ota.json"
-SYSTEM_STATE = f"{R}/var/lib/friday/system-ota.json"  # written by friday-system-apply
+# one for each part of the System OTA, written by friday-system-apply and friday-system-python
+SYSTEM_STATES = [f"{R}/var/lib/friday/{n}" for n in ("system-ota.json", "system-ota-python.json")]
 MIGRATIONS = f"{R}/var/lib/friday/migrations.json"
 DOWNLOADS = f"{R}/var/lib/friday/ota/downloads"
 CONFIG = f"{R}/etc/friday-satelite/config.json"
@@ -71,6 +72,7 @@ SYSTEM = {
     "sync_recordings.sh": (f"{R}/home/jose/satelite-sync", 0o755),
     "friday-agent-apply": (f"{R}/usr/local/sbin", 0o755), "friday-wifi-apply": (f"{R}/usr/local/sbin", 0o755),
     "friday-ota-apply": (f"{R}/usr/local/sbin", 0o755), "friday-system-apply": (f"{R}/usr/local/sbin", 0o755),
+    "friday-system-python": (f"{R}/usr/local/sbin", 0o755),
     "friday-error-light": (f"{R}/usr/local/sbin", 0o755),  # spec 2026-12-23 §12
 }
 SUDOERS_SRC, SUDOERS_DEST = "sudoers.friday-satellite-agent", f"{R}/etc/sudoers.d/friday-satellite-agent"
@@ -124,13 +126,14 @@ def update_lock(wait=False):
 
 def check_no_system_install():
     """A system installation that a reboot stopped holds no lock until its recovery runs; the state says it."""
-    try:
-        with open(SYSTEM_STATE, encoding="utf-8") as f:
-            pending = json.load(f).get("state") == "installing"
-    except (OSError, ValueError):
-        return
-    if pending:
-        raise Refused("lock", "a system installation is pending")
+    for path in SYSTEM_STATES:
+        try:
+            with open(path, encoding="utf-8") as f:
+                pending = json.load(f).get("state") == "installing"
+        except (OSError, ValueError):
+            continue
+        if pending:
+            raise Refused("lock", "a system installation is pending")
 
 
 def read_state():
@@ -264,6 +267,35 @@ def stage(tarball, tag, wheels=None):
 
 
 # ------------------------------------------------------------------------------------------------- activate
+def _set_mark(release):
+    """The System OTA set of the libraries of a release (friday-system-python writes it), else None."""
+    sp = site_packages(os.path.join(release, "venv"))
+    try:
+        with open(os.path.join(sp or "", "friday-system-ota.json"), encoding="utf-8") as f:
+            return f.read() if sp else None
+    except OSError:
+        return None
+
+
+def _refresh_libraries(release):
+    """`stage` takes no lock and copies early: a set may have been installed, or gone back, since. `.complete` is away
+    while the copy is made again, so a cut leaves a release that is not staged, and the agent stages it once more."""
+    cur = os.path.realpath(CURRENT)
+    lock = manifest_of(release).get("lock_sha256")
+    if not lock or manifest_of(cur).get("lock_sha256") != lock or _set_mark(release) == _set_mark(cur):
+        return
+    complete, venv = os.path.join(release, ".complete"), os.path.join(release, "venv")
+    os.remove(complete)
+    _sync(release)
+    shutil.rmtree(venv)
+    _venv(release, None)
+    run(["chown", "-R", "root:root", venv])
+    run(["chmod", "-R", "u=rwX,go=rX", venv])
+    os.sync()  # the libraries are on the card before the release counts as staged
+    open(complete, "w").close()
+    _sync(release)
+
+
 def _migrations(release, tag, previous):
     sys.path.insert(0, os.path.join(release, "agent"))
     from friday_agent_core.ota import migrations as mg  # the runner of the release being installed
@@ -519,6 +551,12 @@ def activate(tag, detached=False):
         return _detach(["activate", tag])
     with update_lock(wait=True):
         check_no_system_install()
+        try:
+            _refresh_libraries(release)
+        except Exception as e:  # noqa: BLE001 - nothing switched; "args" makes the agent stage the release again
+            why = e.error if isinstance(e, Refused) else type(e).__name__
+            _record(tag=tag, previous=current_tag(), state="failed", stage="args", error=f"release not staged: {why}")
+            return 2
         return _activate(tag, release)
 
 
@@ -601,10 +639,15 @@ def _back(tag, previous, stage, why):
     return 2
 
 
+def _whole(tag):
+    """`.complete` is away from a release whose libraries a cut left half copied (`_refresh_libraries`)."""
+    return bool(tag) and os.path.exists(os.path.join(RELEASES, tag, ".complete"))
+
+
 def rollback(detached=False):
     st = read_state()
     prev = st.get("previous")
-    if not prev or prev == current_tag() or not os.path.isdir(os.path.join(RELEASES, prev)):
+    if prev == current_tag() or not _whole(prev):
         raise Refused("rollback", "no previous release")  # seen by the caller, before detaching
     if not detached:
         with update_lock():
@@ -613,7 +656,7 @@ def rollback(detached=False):
     with update_lock(wait=True):
         st = read_state()
         prev = st.get("previous")
-        if not prev or not os.path.isdir(os.path.join(RELEASES, prev)):
+        if not _whole(prev):
             raise Refused("rollback", "no previous release")
         _back(st.get("tag"), prev, "manual", "")
     return 0

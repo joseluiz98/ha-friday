@@ -33,4 +33,14 @@ FRIDAY_SELF_URL=http://127.0.0.1:$PORT/v1/ota/offer bash "$HERE/self_update.sh" 
   "$T/r.json" 10
 grep -q '"tag": "v0.3.0", "result": "installed"' "$T/r.json" || { echo "FAIL: $(cat "$T/r.json")"; exit 1; }
 [ "$(cat "$T/installed")" = "v0.3.0 b" ] || { echo "FAIL: new tree not kept"; exit 1; }
+# 3) the libraries of the agent (System OTA): the same release with another lock; an agent that does not answer gets
+#    its old libraries back
+for v in new old; do
+  printf '#!/bin/sh\ncp agents/server/requirements.lock %s/libraries\n' "$T" > "$T/$v/agents/server/install.sh"
+  echo "$v libraries" > "$T/$v/agents/server/requirements.lock"
+done
+FRIDAY_SELF_URL=http://127.0.0.1:9/x bash "$HERE/self_update.sh" "$T/new" "v0.3.0 b" "$T/old" "v0.3.0 b" "$T/r.json" 1 \
+  && { echo "FAIL: exit 0 on an unhealthy agent"; exit 1; } || true
+grep -q '"result": "rolled_back"' "$T/r.json" || { echo "FAIL: $(cat "$T/r.json")"; exit 1; }
+[ "$(cat "$T/libraries")" = "old libraries" ] || { echo "FAIL: old libraries not back"; exit 1; }
 echo "self_update: ok"

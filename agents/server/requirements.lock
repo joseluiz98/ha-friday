@@ -16,4 +16,5 @@ protobuf==6.33.6
 sherpa-onnx-core==2.0.3
 sherpa-onnx==2.0.3
 sympy==1.14.0
+uv==0.13.17
 yarl==1.25.1
