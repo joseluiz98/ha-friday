@@ -208,7 +208,13 @@ Each part installs, proves its health and goes back alone. Order: `packages`, `p
 the parts before it.
 
 **Health** = the health check of the OTA (program, wake words, network, agent) + the microphone delivers audio at real
-time + the installed versions are the versions of the set. Time limit: 3 min after a restart, 10 min after a reboot.
+time + the installed versions are the versions of the set + (parts `packages` and `boot`) the network that was there
+before: every interface, and a link when there was one. Time limit for all of it: 3 min after a restart, 10 min after a
+reboot. The network is no part of the health of a way back.
+
+**Network, changed on 26/12 [call]:** the program does not say in time that the network is out, and a satellite with no
+link cannot get a `Go back`. No link at the limit = way back, except when the radio hears other networks and not ours: then
+our router is off, and the set stays. A cable that lost its link goes back only when there is no Wi-Fi link either.
 
 ### 8.1 `packages`
 

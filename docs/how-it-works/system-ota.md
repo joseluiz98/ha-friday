@@ -3,7 +3,7 @@
 This page tells how the satellites update the software that is not ours. It tells the sets, the channels, the proof,
 the failures and what you can do.
 
-Status: after v0.5.1 (branch `feat/system-ota-packages`). It is not in a release. Last change: 24/12/2026.
+Status: after v0.5.1 (branch `feat/system-ota-packages`). It is not in a release. Last change: 26/12/2026.
 No real satellite proved it yet.
 Code: `agents/common/friday_agent_core/system_ota.py`, `agents/server/friday_server_agent/system_ota/`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-system-apply`,
@@ -116,6 +116,24 @@ again.
 
 **Done.** The satellite checks its health after each installation. The limit is 3 minutes, or 10 minutes after a reboot.
 If the check fails, the satellite installs the previous versions again. It needs no network for that.
+
+The check includes the network, because nobody can reach a satellite with no link to press `Go back`.
+Before a change of system packages, the satellite writes which network interfaces it has and which have a link.
+
+| After the installation, at the time limit | Result |
+|---|---|
+| All interfaces are there, and one has a link | The set stays. |
+| An interface is missing | The satellite goes back. |
+| No link, and the satellite hears our Wi-Fi | The satellite goes back. |
+| No link, and the satellite hears no Wi-Fi | The satellite goes back. |
+| No link, and the satellite hears only other Wi-Fi networks | The set stays: our router is off. |
+| No link, and before the set there was no link | The set stays. |
+
+Limits:
+
+- With our router off and no other Wi-Fi in range, a good set goes back.
+- A Wi-Fi with a hidden name counts as a router that is off.
+- A link that carries no data passes the check.
 
 | The satellite that failed | What is held |
 |---|---|
@@ -233,6 +251,7 @@ After 1 hour, these reboots can occur again, also when the installation did not 
 6. **Satellite that goes back to v0.5.1.** The timers of `apt` stay off, and no System OTA runs.
    A link of the service `friday-system-recover` stays. It does no harm.
 7. **Network that fails during an installation.** A satellite with no network for 15 minutes makes the set guilty.
+   This is the count of the VM. The check of the satellite (§5) does not change it.
    Telegram sends the urgent message, also when the satellite works.
 8. **File capabilities.** A way back loses a file capability that a person set by hand.
 9. **Root certificates.** A new `ca-certificates` can turn off old root certificates. A way back does not turn them on again.

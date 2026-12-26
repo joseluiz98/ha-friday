@@ -30,7 +30,8 @@ The owner merges this pull request only after stage 1 ran 7 days on the alpha sa
 - Public repository: no address, satellite id, name, installed version or set of a house. Test data is invented.
 - No paid model in any test. No new voice tool, and no text that the models read.
 - Update protocol v1 (`/v1/ota/*`, `tests/contract/update_v1`) does not change.
-- **`agents/satellite/friday-system-apply` does not change.** It is in its proof period. The new helper imports it.
+- **`agents/satellite/friday-system-apply` does not change.** It is in its proof period. The new helper imports it. **One exception (26/12):** the link check (spec §8). Without it, a set that breaks NetworkManager or `wpa_supplicant` counts as good, and no `Go back` can reach the satellite. The parts `packages` and `boot` use it. The part `python` does not: it cannot break the link. Stage 2 ships after the proof period of stage 1.
+- Accepted limits of the link check: our router off and no neighbour heard = a good set goes back; a hidden SSID, or a 5 GHz network that the new firmware does not hear while it hears others, counts as a router that is off; a link with no traffic passes; an installation that the old helper started has no `links.json`, so its network is not checked, and the log says so; a new library of NetworkManager in a set with no reboot shows only at the next start.
 - New Home Assistant entity: `system` (update) on the server. No other. No new setting.
 - `ota` items keep their versions: OpenClaw, mcporter, Pipecat, `google-genai`, `livekit-local-inference`, `aiosendspin`, the announcement player, and the libraries of the audio job images. `notice` items never change by themselves: the music player, the base models of openWakeWord, Silero VAD, `xvf_host.py`.
 - Never a version lower than the installed one (an exception is a way back), and a pre-release only for a library whose installed version is one.
@@ -153,7 +154,7 @@ def test_a_fault_that_stays_goes_back_from_the_next_part(house):
 
 **Interfaces:**
 - Commands: `prepare <plan.json> <folder>`, `install <set>`, `go-back`, `recover`, with the exit codes and the messages of `friday-system-apply` (`refused at <step>: <error>`).
-- It loads `/usr/local/sbin/friday-system-apply` as a module (`importlib`, `SourceFileLoader`), and sets its `STATE` to `/var/lib/friday/system-ota-python.json` before any call. It uses its lock, `save`, `unwell`, `healthy`, `restart`, `check_machine`, `free_bytes` and `start_error_light`. It never edits it.
+- It loads `/usr/local/sbin/friday-system-apply` as a module (`importlib`, `SourceFileLoader`), and sets its `STATE` to `/var/lib/friday/system-ota-python.json` before any call. It uses its lock, `save`, `unwell`, `healthy`, `restart`, `check_machine`, `free_bytes` and `start_error_light`. It never edits it; the file has one change of its own (the link check, see Global Constraints), and this helper does not use it.
 - `prepare` reads `<sha256>.whl` files from the folder of the caller, and gives each one its `filename` in a folder of root before `pip` sees it.
 - Folders, in the release that runs: `venv` (in use), `venv.next` (prepared), `venv.back` (way back).
 - Mark, inside the libraries: `site-packages/friday-system-ota.json` = `{"set": "2027.01.06"}`.
