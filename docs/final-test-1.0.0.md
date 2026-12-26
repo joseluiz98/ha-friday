@@ -9,14 +9,14 @@ The test asks one question for each of the three anti-goals of the Home Assistan
 | B | "If I do not find actions or options that I want to do or change" | The owner finds each option without help |
 | C | "If it is counter-intuitive" | The owner says what each control does before a touch |
 
-Status: not started. Last change: 24/12/2026.
+Status: accepted by the owner (26/12). The test did not start. Last change: 26/12/2026.
 Spec: house document `2026-10-29-friday-ha-integration-design.md` §2 and §4 (not in this repository).
 Plan: house document `2026-10-29-friday-ha-integration.md`, Task 20 Step 4 (not in this repository).
 
 ## Before the test
 
-- [ ] The names and removals of [names-before-1.0.0.md](evolution/names-before-1.0.0.md) have a decision. The accepted ones are in a stable release.
-- [ ] Each gap of the table below has a decision.
+- [ ] The names and removals of [names-before-1.0.0.md](evolution/names-before-1.0.0.md) are in a stable release. The owner decided them on 26/12.
+- [x] Each gap of the table below has a decision (owner, 26/12).
 - [ ] The server and all satellites run the same stable release. Write it here: `v_____`.
 - [ ] No release goes out during the week. If one must go out, the week starts again.
 
@@ -29,12 +29,12 @@ The owner approved the list of §4 as "everything in the first version" (29/10).
 
 | # | Item of §4 | State on 24/12/2026 | Proposal | Decision |
 |---|---|---|---|---|
-| G1 | Simple equalizer (bass, mid, treble) | The code is there. No satellite has the audio plugin, so the controls do not appear. The live test ([SPIKE.md](../agents/satellite/eq/SPIKE.md)) has no result. | Out. Music Assistant has an equalizer for each player. | |
-| G2 | Change of the embeddings model | The integration refuses it. The reason was found in OpenClaw 2026.9.9 and not checked again in 2026.11.6. | Out. Show the model, as today. | |
-| G3 | Speaking rate and brief mode | The two options are in the settings. Nobody measured their effect. The measurement costs money. | Keep. Judge them by ear in part B. | |
-| G4 | Buttons "Restart Voice Gateway" and "Restart Brain" | They do not exist. The [README](../README.md#restart-and-reboot-actions) gives the technical reason. The spec permits this. | Out. "Restart F.R.I.D.A.Y." does the job. | |
-| G5 | Room temperature and humidity | The entities are there, with no source. The two rooms have no sensor. | Buy a sensor for each room, or out. | |
-| G6 | Age of the essentials backup, on the server device | Home Assistant has it as a sensor of the house, not of the server device. | Out. The house sensor stays. | |
+| G1 | Simple equalizer (bass, mid, treble) | The code is there. No satellite has the audio plugin, so the controls do not appear. The live test ([SPIKE.md](../agents/satellite/eq/SPIKE.md)) has no result. | Out. Music Assistant has an equalizer for each player. | Out of 1.0.0 (owner, 26/12). Still wanted: [satellite-equalizer.md](evolution/satellite-equalizer.md). |
+| G2 | Change of the embeddings model | The integration refuses it. The reason was found in OpenClaw 2026.9.9 and not checked again in 2026.11.6. | Out. Show the model, as today. | Out (owner, 26/12). |
+| G3 | Speaking rate and brief mode | The two options are in the settings. Nobody measured their effect. The measurement costs money. | Keep. Judge them by ear in part B. | Keep (owner, 26/12). |
+| G4 | Buttons "Restart Voice Gateway" and "Restart Brain" | They do not exist. The [README](../README.md#restart-and-reboot-actions) gives the technical reason. The spec permits this. | Out. "Restart F.R.I.D.A.Y." does the job. | Out (owner, 26/12). |
+| G5 | Room temperature and humidity | The entities are there, with no source. The two rooms have no sensor. | Buy a sensor for each room, or out. | Out (owner, 26/12). The entities stay ready for a sensor. |
+| G6 | Age of the essentials backup, on the server device | Home Assistant has it as a sensor of the house, not of the server device. | Out. The house sensor stays. | Out (owner, 26/12). |
 
 ## Part A: the voice does not depend on the integration
 
