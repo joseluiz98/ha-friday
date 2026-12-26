@@ -77,26 +77,30 @@ Limits:
 **Done in the code.** The listening processes do not import scikit-learn. The verifier of each word is one logistic regression. The satellite reads its weights from a copy and computes the score with numpy.
 
 1. The voice learning saves a copy of the final model in the models folder, next to its `.pkl`. The copy has the first 16 hex digits of the SHA-256 of the `.pkl` in its name.
-2. At start, the satellite reads the copy of each verifier. If there is no copy, or it does not read, the satellite converts the `.pkl` once. The conversion runs in its own process with `nice`, with a limit of 120 s.
-3. If the conversion or the read fails, the satellite uses the `.pkl` with scikit-learn, as before. It prints `{"verificador_sem_copia": ...}`.
-4. After each read, the satellite deletes the copies that have no `.pkl` in their folder. A hidden `.verificador-*.pkl` (a learning in progress) keeps its copy.
+2. When the server sends a verifier, the agent makes the copy before the `.pkl` is in place. A failure is one warning. The copy is then made later, as in step 3.
+3. At start, the satellite reads the copy of each verifier. If there is no copy, or it does not read, the satellite converts the `.pkl` once. The conversion runs in its own process with `nice`, with a limit of 120 s.
+4. If the conversion or the read fails, the satellite uses the `.pkl` with scikit-learn, as before. It prints `{"verificador_sem_copia": ...}`.
+5. After each read, the satellite deletes the copies that have no `.pkl` in their folder. A hidden `.verificador-*.pkl` (a learning in progress) keeps its copy. It also deletes temporary copies older than one hour.
 
 - The copy is made only from a pipeline of the voice learning: flatten, scaler, logistic regression, classes 0 and 1. Another pipeline is refused.
 - The stub module replaces the openwakeword module before openwakeword loads. The listening processes never call the functions of the voice learning.
-- A factory reset (level 2) deletes the verifier of every word and their copies, not only the main word.
+- A factory reset (level 2) deletes the verifier of every word. It also deletes their backup copies and temporary copies, and the copies that load them.
 - The feature embeddings run one window at a time. The results are the same. The batch of 41 windows of 4 s kept about 26 MB in the onnx arena.
 
-Expected, not measured yet:
+Measured on one MK1 satellite, 26/12/2026, with copies of both installed verifiers. Bench, not real use:
 
-- About 90 MB less private memory in each listening process: 66 MB of the scikit-learn and scipy import, and the arena of the batch.
-- The first start after the update converts each verifier once. About 10 s for each verifier.
+- Private memory of one listening process, LiteRT included: 124 MB before, 54 MB after. That is 70 MB less.
+- Processor time of one start: 10.7 s before, 3.9 s after.
+- The first start converts both verifiers. It takes about 20 s more. Later starts build in 1.8 s.
+- Score difference between the pipeline and the copy: 0.0. Checked on 360 real frames of each verifier and on 4000 random inputs.
 
 Limits:
 
-- The score difference against scikit-learn (1e-9 in the tests) runs on a Pi with numpy and scikit-learn. It has not run yet.
-- The stub only covers the listening processes. The voice learning still imports scikit-learn.
+- A verifier with no copy (after a failed conversion) is converted when the wake word is built. Without listening, that takes about 10 s.
+- The first start after the update takes about 10 s more for each verifier.
+- The stub covers only the listening processes. The voice learning still imports scikit-learn.
+- Measured on the MK1 only. The MK2 has two listening processes and was not measured.
 
 ## 4. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
-2. **Pi measurements of section 3 pending.** The copy test against scikit-learn and the memory bench (`model ready` at 60 MB or less) run on the MK1 with numpy and scikit-learn. Until they run, the memory figure is expected only.
