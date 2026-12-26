@@ -169,7 +169,7 @@ def _name(job: str) -> str:
 
 def _docker(job: str, sat: str, image: str, mounts: list[str], script: str, *args: str, memory: str = "3g") -> list[str]:
     cmd = ["docker", "run", "--rm", "--name", _name(job), "--network", "none", "--read-only", "--tmpfs", "/tmp", "--cpu-shares", "128",
-           "--cpus", "2", "--memory", memory, "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "TZ=UTC", "-e", "HF_HUB_OFFLINE=1", "-v", f"{job}:/job"]
+           "--cpus", "2", "--memory", memory, "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "TZ=UTC", "-e", "ORT_DISABLE_TELEMETRY=1", "-e", "HF_HUB_OFFLINE=1", "-v", f"{job}:/job"]
     for m in mounts:
         cmd += ["-v", m]
     return cmd + ["--entrypoint", "nice", image, "-n", "15", "python", script, *args]

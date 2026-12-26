@@ -60,5 +60,8 @@ RUN mkdir -p /share && ln -s /mnt/haos/config /homeassistant \
  && for n in .claude CLAUDE.md claude-voice friday alexa-rotinas alexa-uso; do ln -s /mnt/haos/share/$n /share/$n; done
 RUN chmod +x /run.sh
 
+# onnxruntime >= 1.29 sends telemetry to Microsoft at import. Last, so the layers above stay in the cache.
+ENV ORT_DISABLE_TELEMETRY=1
+
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/run.sh"]

@@ -105,7 +105,7 @@ $SSH "mkdir -p /tmp/gsess"
 scp -q -i /data/.ssh/id_ed25519 "$HERE/../wakeword-analysis/rescore.py" "$PI:/tmp/gsess/"
 for f in "${GRAVADOS[@]}"; do
   case "$f" in *tentativas_sexta_feira_*) M=sexta_feira;; *) M=friday;; esac
-  $SSH "sudo systemd-run --scope -q -p MemoryMax=450M -p CPUQuota=120% nice -n 19 sudo -u jose \
+  $SSH "sudo systemd-run --scope -q -p MemoryMax=450M -p CPUQuota=120% nice -n 19 sudo -u jose env ORT_DISABLE_TELEMETRY=1 \
     ~/oww/bin/python /tmp/gsess/rescore.py /home/jose/modelos/$M.onnx /tmp/gsess/s.ndjson $f && cat /tmp/gsess/s.ndjson ${f%.wav}.json" \
   | python3 "$HERE/score_sessions.py"
 done

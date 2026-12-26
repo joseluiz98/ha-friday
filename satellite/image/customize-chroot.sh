@@ -3,6 +3,7 @@
 # Everything it needs is in /payload (copied there by build.sh and removed at the end). Idempotent enough to re-run.
 # Nothing from the house goes in: no token, no id, no voice, no recording (spec 2026-11-05 §6.1).
 set -euo pipefail
+export ORT_DISABLE_TELEMETRY=1   # onnxruntime telemetry: nothing sent and no device id baked into the image
 export DEBIAN_FRONTEND=noninteractive
 P=/payload
 H=/home/jose

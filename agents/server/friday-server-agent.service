@@ -4,6 +4,8 @@ After=network-online.target docker.service
 
 [Service]
 User=root
+# onnxruntime >= 1.29 sends telemetry to Microsoft at import; children inherit this
+Environment=ORT_DISABLE_TELEMETRY=1
 WorkingDirectory=/opt/friday/agent
 Environment=PYTHONPATH=/opt/friday/agent
 Environment=FRIDAY_AGENT_TOKEN_FILE=/srv/friday/secrets/agent_token
