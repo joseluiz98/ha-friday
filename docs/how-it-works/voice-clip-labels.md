@@ -2,7 +2,7 @@
 
 This page tells how a person labels short voice clips, and where the labels go.
 
-Status: after v0.5.1 (branch `feat/turn-arbiter-identity`); languages on branch `feat/page-languages`. Last change: 23/12/2026.
+Status: v0.5.2 (branches `feat/turn-arbiter-identity` and `feat/page-languages`). Last change: 24/12/2026.
 Code: `agents/server/friday_server_agent/labels.py`, `custom_components/friday/labels_panel.py`,
 `custom_components/friday/page_titles.py`, `custom_components/friday/frontend/friday-labels.js`,
 `custom_components/friday/frontend/labels-format.js`, `custom_components/friday/frontend/i18n.js`.

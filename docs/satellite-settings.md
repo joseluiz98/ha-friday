@@ -4,7 +4,7 @@ The settings dialog of each satellite (gear → Advanced) keeps its help texts s
 It is the one place for the key, the meaning, the default and the fallback of these settings.
 The how-it-works pages tell what each mechanism does, and link here.
 
-Status: after v0.5.1 (branches `fix/desk-check-findings` and `feat/system-ota-packages`). Last change: 24/12/2026.
+Status: v0.5.2 (branches `fix/desk-check-findings` and `feat/system-ota-packages`). Last change: 24/12/2026.
 Code: `agents/satellite/friday_satellite_agent/capabilities.py` (keys and ranges in Home Assistant),
 `satellite/program/configuracao.py` (Pi keys, defaults and limits).
 
