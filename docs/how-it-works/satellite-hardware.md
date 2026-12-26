@@ -36,6 +36,8 @@ Measured on the MK1, 26/12/2026, one satellite, with no conversation open. One 8
 | Mel spectrogram | 3.5 ms | 2.7 ms |
 | Complete `predict`, two words | 42.5 ms | 25.6 ms (about 40% less) |
 
+A second run on the MK1, with the program's own check, gave 42.2 ms against 25.3 ms for one frame. It used 17 clips (748 frames, 12 with an activation): largest difference 0.000009, no frame on another side.
+
 Results were the same. 32 real clips from the MK1 (1408 frames, 11 clips with an activation): the largest score
 difference was 0.000006. No frame changed side at 0.2 or 0.5.
 

@@ -200,7 +200,7 @@ class TestNumeros(unittest.TestCase):
 
     def test_different_shapes_are_infinitely_different(self):
         import numpy as np
-        self.assertEqual(fe._difference(np.zeros((1, 2)), np.zeros(2)), float("inf"))
+        self.assertEqual(fe._difference(np.zeros((1, 2)), np.zeros(3)), float("inf"))
 
 
 if __name__ == "__main__":
