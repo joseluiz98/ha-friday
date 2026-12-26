@@ -3,7 +3,7 @@
 This page tells how the satellites update the software that is not ours. It tells the sets, the channels, the proof,
 the failures and what you can do.
 
-Status: v0.5.2 (branch `feat/system-ota-packages`). Last change: 24/12/2026.
+Status: v0.5.2 (branch `feat/system-ota-packages`). Last change: 26/12/2026.
 No real satellite proved it yet.
 Code: `agents/common/friday_agent_core/system_ota.py`, `agents/server/friday_server_agent/system_ota/`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-system-apply`,
@@ -55,7 +55,10 @@ Plan: `docs/superpowers/plans/2026-12-23-system-ota-stage-1.md`.
 **Done.**
 
 - Every 6 hours, the VM reads the package sources of the satellites. The button `Check for updates` does it now.
-- The VM closes a set only when something changed. The VM keeps the files of the set.
+- The VM closes a set only when something changed.
+- The VM keeps the files of each set that a satellite has, had, or can get now.
+- It also keeps the set that a satellite gets if you stop the newer one, or if the newer one fails there.
+- A satellite never gets a set with no files. If the newest set lost its files, the VM closes its changes in a new set.
 - The set number is the date, for example `2027.01.06`. A second set of that day is `2027.01.06.1`.
 - Before an offer, the VM simulates the installation for that satellite.
 - The VM does not offer a set that cannot install, or that removes a required package.
