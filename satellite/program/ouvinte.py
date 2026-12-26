@@ -3,8 +3,9 @@
 
 O processo recebe quadros de 80 ms (`("quadro", seq, pcm)`) e devolve `(seq, {palavra: nota}, voz)`. Nunca bloqueia quem
 chama: `enviar` usa `put_nowait` e devolve False com a fila cheia (25 quadros = 2 s). Usa o contexto `spawn`, então o
-corpo (`correr`) e qualquer fábrica de teste são funções de topo. Sem numpy na importação: o numpy só entra na hora de
-ler as amostras, e o modelo/VAD padrão (openwakeword) só são importados dentro de `correr`.
+corpo (`correr`) e qualquer fábrica de teste são funções de topo. O módulo importa sem numpy: `pcm_math` escolhe a versão
+uma vez, no import; `_amostras` importa o numpy só na hora de ler as amostras, e o modelo/VAD padrão (openwakeword) só são
+importados dentro de `correr`.
 """
 import array
 import multiprocessing

@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 import oww_patch
+import pcm_math  # noqa: F401 - the real module, bound before setUp puts a fake numpy in sys.modules
 
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 if HAS_NUMPY:

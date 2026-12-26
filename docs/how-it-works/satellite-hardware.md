@@ -62,7 +62,7 @@ The voice learning writes its failure line to stderr, which the satellite progra
 
 ## 2. Gain and level in numpy
 
-**Done.** The satellite does three audio sums with numpy, not sample by sample. They are the gain of the listening beam, the gain of the end-of-speech detector and the noise floor of the room. The results are the same bytes. Without numpy, the test hosts run the same arithmetic in Python.
+**Done.** The satellite does four audio sums with numpy, not sample by sample. They are the gain of the listening beam, the gain of the end-of-speech detector and the noise floor of the room. The fourth is the level for the echo gate and the echo meter. The results are the same bytes. Without numpy, the test hosts run the same arithmetic in Python.
 
 Measured on one satellite, one 80 ms frame, alone: the gain of the listening beam went from 2.8 ms to 0.12 ms. The noise floor went from 0.92 ms to 0.05 ms.
 
