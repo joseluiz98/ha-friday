@@ -4,8 +4,7 @@ This page tells every part of the satellite that uses the direction of sound (ow
 direction, beam lock, release, room floor during a lock, listen direction, two-beam listening, TV direction and re-aim.
 The room report also has direction data.
 
-Status: after v0.5.1. The new code of §1, §2, §3, §5 and §8 is in branch `docs/doa-word-window`. It is not in a release.
-The changes of 24/12 are in branch `fix/desk-check-findings`.
+Status: v0.5.2 (branches `docs/doa-word-window` and `fix/desk-check-findings`).
 Last change: 24/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.
 Code: `satellite/program/doa.py`, `satellite/program/friday_satelite.py`, `satellite/program/xvf_link.py`,
