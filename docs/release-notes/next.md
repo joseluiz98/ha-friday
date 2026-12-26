@@ -20,9 +20,9 @@ This release starts an announcement for the house at the same instant on all fre
 - **The chime of an announcement in sync comes from the gateway.** The chime setting of a satellite has no effect on it. That setting still applies when the satellite plays its own copy. (#118)
 - **The server container runs on Debian 13 with Python 3.13.** She acts the same. ffmpeg, OpenSSH and Chromium are newer. This is a heavy release: the container is built again. (#115)
 - **The start of a conversation on the MK2 uses the microphone channel that hears you.** Before, the start of a request said right after "Friday" was often lost. With music on the satellite, the complete conversation uses that channel. (#PR)
-- **The wake word on a second satellite ends the conversation left open on the first one.** It ends without a sound. Her speech, a tool or a request to the brain ends first. If two persons speak to two satellites at the same time, the second "Friday" ends the first conversation. (#PR)
+- **The wake word on a second satellite ends the conversation left open on the first one.** From then on, the first one takes no new request, and it ends without a sound. Her speech, a tool or a request to the brain ends first. If two persons speak to two satellites at the same time, the second "Friday" ends the first conversation. (#PR)
 - **`Wake word tolerant to music` is now on by default on the MK2.** With music on the satellite, "Friday" with a high score opens the conversation without the voice verifier. A value that you set by hand stays. (#PR)
-- **On both satellites, music no longer turns off the normal rule of the wake word.** A call with a low score that the voice verifier accepts now wakes her with music too. (#PR)
+- **On the MK1, a call with a low score that the voice verifier accepts now wakes her with music too.** The rule that it had with music stays. (#PR)
 - **She plays music with one tool only.** The voice no longer sees `media_player__search_media` and `media_player__play_media` when the house has the script `music_play`. Taught routines keep them. (#PR)
 - **"Friday" with no request keeps the protection of your first request.** A request that you open with the word or the button is never ignored as the voice of another person. (#119)
 - **An answer that comes late waits for you.** If you speak when it arrives, she waits until you stop, 8 s at most. (#119)
@@ -144,7 +144,9 @@ This release starts an announcement for the house at the same instant on all fre
 - After a way back over a new `ca-certificates`, two old root certificates stay off. The version of the package is the old one.
 - One time a day, the satellite reads its package list for about 1 second. A phrase in that second can miss its voice score.
 
-- **Microphone channel:** how the voice model hears a complete conversation on the channel used with music is not measured.
+- **Microphone channel:** how the voice model hears a complete conversation on the channel used with music is not measured. The voice check accepts the owner the same on both channels, but a TV voice on the new channel is not measured.
+- A satellite that you left for another one shows its listening light for 2 s or more, and does not take requests in that time.
+- The nightly measure of the wake word threshold does not count false wakes that skip the voice verifier with music.
 - Two persons who talk to two satellites at the same time: the second "Friday" ends the conversation of the first person.
 - The new rule of the wake word with music was proved on 2.4 h of recorded sound. That is not enough to know the rate of false wakes.
 
@@ -182,7 +184,8 @@ Both satellites were read on 24/12: update state `installed`, none stuck. (#117)
 - [ ] **7 days** with conversation, music, timers and reminders. Pass: no restart outside a safe moment, the wake word rate stays in its normal range, and an OTA and a set that come together install one after the other.
 - [ ] **The start of a request on the MK2.** Say "Friday" and a request in one breath, 10 times, 5 of them with music on that satellite. Pass: she does the 10 requests, and each `conversation_channel` line of the journal has `asr_s` of 0.9 or more, with `music` true in the 5 with music.
 - [ ] **"Friday" with music on the MK2.** Say it 10 times over music on that satellite. Pass: 9 or more wake at the first try. Then let music play for 5 h in total with nobody calling. Pass: one false wake or none, in the lines `"music_relaxed": true` of `eventos_palavra.ndjson`.
-- [ ] **One person, one conversation.** Open a conversation on one satellite, say nothing, and call the other one. Pass: the first one goes back to idle without a sound in less than 1 s, and only the second one answers. Repeat it with a question that needs the brain on the first one. Pass: its answer is spoken.
+- [ ] **"Friday" with music on the MK1.** Say it 10 times over music on that satellite. Pass: at least as many wake at the first try as with v0.5.1.
+- [ ] **One person, one conversation.** Open a conversation on one satellite, say nothing, and call the other one. Pass: the first one goes back to idle without a sound in about 2 s, and only the second one answers. Repeat it with a question that needs the brain on the first one. Pass: its answer is spoken.
 - [ ] **One tool for music.** Ask for three songs with the artist. Pass: the record of each conversation has `script__music_play` and no `media_player__play_media`, and she tells the song that plays.
 - [ ] **An announcement and a System OTA.** Send a house announcement while a set installs on one satellite. Pass: the other satellite plays it, and the set installs.
 - [ ] **The two pages.** Open them with the profile in Portuguese, then in English, and save one label. Pass: no text of the other language stays, and the clip leaves the list.

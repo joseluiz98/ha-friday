@@ -55,9 +55,11 @@ Rules:
 
 1. A person opens a conversation on a satellite, with the wake word or the button.
 2. The VM looks for conversations that a person opened on other satellites.
-3. A conversation with no work in progress ends at once. It plays no sound.
-4. Work in progress ends first: her speech, a tool, or a request to the brain.
+3. From that moment, such a conversation takes no new request. A sentence that already started goes to its end.
+4. With no work in progress, it ends after 2 s. It plays no sound.
+5. Work in progress ends first: her speech, a tool, or a request to the brain.
    Then the conversation ends after 4 s with no new work.
+6. If "Friday" cuts her answer there, the person is back. That conversation goes on, and the other one ends by the same rule.
 
 - Reason: a satellite with an open microphone does not look for the wake word. It sends no claim, so it never loses a round.
 - Measured, 17/11 to 26/12: 76 pairs of conversations overlapped. In almost all, the same person had called again on the other satellite.
@@ -68,6 +70,8 @@ Limits:
 
 - Two persons who speak to two satellites at the same time: the second wake word ends the conversation of the first person.
   The gateway cannot tell them apart, because the MK1 has no VoiceAnchor. The 76 pairs show no clear case of this.
+- Until the first conversation ends, its light tells that it listens, but it does not take requests.
+- A request that waits for the VoiceAnchor check at that moment can be lost.
 - A false wake word on one satellite ends a conversation on the other one.
 
 ## 2. Offsets

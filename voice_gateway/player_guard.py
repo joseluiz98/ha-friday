@@ -92,7 +92,7 @@ async def read_state_http(entity_id, ha_url, token, timeout_s=READ_TIMEOUT_S):
 
 
 # Home Assistant's own search and play. They answer {"success": true} whatever plays, so she says "pronto" over a wrong
-# song (26/12/2026: "De 12 horas por" played Los Parranderos). `music_play` does both and tells the title and artist.
+# song (26/12/2026: she asked for one artist and another one played). `music_play` does both and tells the title and artist.
 NATIVE_MUSIC_TOOLS = frozenset({"media_player__search_media", "media_player__play_media"})
 
 

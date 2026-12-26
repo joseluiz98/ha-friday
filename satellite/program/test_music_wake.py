@@ -151,6 +151,22 @@ class TestJudge(unittest.TestCase):
     def test_a_threshold_above_the_sure_score_wins(self):
         self.assertEqual(self.judge(0.6, 0.1, {"friday": 0.7})[:2], ({"friday": 0.1}, set()))
 
+    def test_a_sure_word_stays_sure_until_it_ends(self):
+        """One "Friday": 0.6, 0.45, 0.7. The verifier (0.06) in the middle re-armed the detector: two wakes."""
+        v = self.Personal(0.06)
+        b, m = mw.VerifierBypass(), self.Model({"friday": v})
+        b.set(m, True)
+        seen = [b.judge(m, {"friday": s}, 0.2, {"friday": 0.25}) for s in (0.6, 0.45, 0.7, 0.1, 0.45)]
+        self.assertEqual([s["friday"] for s, _ in seen], [0.6, 0.45, 0.7, 0.1, 0.06])
+        self.assertEqual([bool(c) for _, c in seen], [True, True, True, False, False])
+
+    def test_the_jabra_keeps_the_threshold_of_the_word_as_its_floor(self):
+        """27/11: a chopped "Friday" at 0.40, verifier 0.06, wakes the office satellite with music."""
+        b, m = mw.VerifierBypass(), self.Model({"friday": self.Personal(0.06)})
+        b.set(m, True)
+        self.assertEqual(b.judge(m, {"friday": 0.4}, 0.2, {"friday": 0.25}, mw.sure_score("jabra"))[1], {"friday"})
+        self.assertEqual(mw.sure_score("xvf3800"), mw.SURE_SCORE)
+
     def test_a_word_without_verifier_keeps_its_own_threshold(self):
         b, m = mw.VerifierBypass(), self.Model({"friday": self.Personal(0.1)})
         b.set(m, True)

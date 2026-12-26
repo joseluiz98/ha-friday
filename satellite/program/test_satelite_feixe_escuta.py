@@ -606,7 +606,10 @@ class TestConversationChannelWiring(Base2):
         if placa == "xvf3800":
             self.ligar_escuta()
 
+        self.perguntas = 0
+
         async def musica():
+            self.perguntas += 1
             return tocando
         self.s._musica_agora = musica
         self.s._agir("conectar", {"wake_word": "friday"})
@@ -633,8 +636,26 @@ class TestConversationChannelWiring(Base2):
 
     async def test_the_jabra_asks_nothing_and_sends_its_only_channel(self):
         await self._abre(True, placa="jabra")
-        self.assertEqual(self.s.canal.pick(b"1", None, time.monotonic()), b"1")
-        self.assertIsNone(self.s.canal.closed())
+        self.assertEqual((self.perguntas, self.s.canal.conversation), (0, 0))
+
+    async def test_the_end_of_the_lock_after_the_answer_and_the_90_s_ceiling_bridge(self):
+        await self._abre(False)
+        for acao in (lambda: self.s._agir("fim_da_resposta", None),):
+            self.s.canal._bridge_until = 0.0
+            self.s.doa_trava = mock.Mock(travado=True)
+            self.s.doa_regra = mock.Mock()
+            self.s.doa_regra.resposta_acabou.side_effect = lambda: setattr(self.s.doa_trava, "travado", False)
+            acao()
+            self.assertEqual(self.s.canal.pick(b"1", b"0", time.monotonic()), b"1")
+
+    async def test_music_that_starts_during_her_answer(self):
+        await self._abre(False)
+        self.s.cfg["no_follow_up_while_music"] = False
+        self.s._musica_agora = mock.AsyncMock(return_value=True)
+        self.s.evento("ela_parou")
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        self.assertEqual(self.s.canal.pick(b"1", b"0", time.monotonic() + 5), b"1")
 
 
 class TestCapturaFiacao(Base2):

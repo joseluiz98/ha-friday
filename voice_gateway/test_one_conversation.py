@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 class Conversation:
     def __init__(self):
-        self.working, self.closed = False, 0
+        self.working, self.closed, self.leaving = False, 0, []
 
     def close(self):
         self.closed += 1
@@ -18,19 +18,45 @@ class Conversation:
 
 class OneConversationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.o = oc.OpenConversations(step_s=0.01, settle_s=0.05)
+        self.o = oc.OpenConversations(step_s=0.01, settle_s=0.05, idle_s=0.02)
 
     def join(self, name, sat):
         c = Conversation()
-        self.o.joined(name, sat, busy=lambda: c.working, close=c.close)
+        self.o.joined(name, sat, busy=lambda: c.working, close=c.close, leave=c.leaving.append)
         return c
 
-    async def test_the_idle_conversation_of_the_other_satellite_ends_at_once(self):
+    async def test_the_idle_conversation_of_the_other_satellite_ends(self):
         """26/12 10:34: the office answered 4 times to a person who was already talking to the living room."""
         office = self.join("a", "sat-office")
         room = self.join("b", "sat-room")
-        await asyncio.sleep(0)
+        self.assertEqual((office.leaving, room.leaving), ([True], []))  # no new request there from now on
+        await asyncio.sleep(0.045)
         self.assertEqual((office.closed, room.closed), (1, 0))
+
+    async def test_a_request_just_said_has_time_to_become_a_tool(self):
+        """The person asks the office for the light and 1 s later calls the living room: the light still turns on."""
+        office = self.join("a", "sat-office")
+        self.join("b", "sat-room")
+        await asyncio.sleep(0.005)
+        office.working = True
+        await asyncio.sleep(0.05)
+        self.assertEqual(office.closed, 0)
+
+    async def test_the_word_that_cuts_her_brings_the_person_back(self):
+        office = self.join("a", "sat-office")
+        office.working = True
+        room = self.join("b", "sat-room")
+        self.o.returned("a")
+        office.working = False
+        await asyncio.sleep(0.1)
+        self.assertEqual((office.closed, office.leaving), (0, [True, False]))
+        self.assertEqual((room.closed, room.leaving), (1, [True]))
+
+    async def test_a_cut_in_a_conversation_that_she_opened_changes_nothing(self):
+        room = self.join("b", "sat-room")
+        self.o.returned("reminder")
+        await asyncio.sleep(0.04)
+        self.assertEqual((room.closed, room.leaving), (0, []))
 
     async def test_work_in_progress_ends_first(self):
         office = self.join("a", "sat-office")
@@ -85,7 +111,7 @@ class OneConversationTest(unittest.IsolatedAsyncioTestCase):
         self.o.joined("a", "sat-office", busy=lambda: False, close=broken)
         with self.assertLogs(level="ERROR"):
             self.join("b", "sat-room")
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.06)
 
 
 class WiringTest(unittest.TestCase):
@@ -104,14 +130,21 @@ class WiringTest(unittest.TestCase):
         body = self.src[self.src.index("async def on_client_connected"):self.src.index("async def on_client_disconnected")]
         self.assertLess(body.index("if takeover_session.superseded:"), body.index("CONVERSAS_ABERTAS.joined("))
 
+    def test_it_stops_hearing_and_the_word_brings_it_back(self):
+        i = self.src.index("CONVERSAS_ABERTAS.joined(")
+        self.assertIn("leave=takeover_session.leave", self.src[i:i + 200])
+        cut = self.src.index('msg.type == "cortar_fala"')
+        self.assertIn("CONVERSAS_ABERTAS.returned(chave_aberta)", self.src[cut:cut + 200])
+
     def test_it_leaves_in_the_finally_block(self):
         run = self.src.index("await runner.run()")
         self.assertIn("CONVERSAS_ABERTAS.left(chave_aberta)", self.src[run:self.src.index("def _registrar_ram")])
 
     def test_work_is_her_speech_a_tool_or_the_brain(self):
         i = self.src.index("def trabalhando()")
-        body = self.src[i:i + 300]
-        for fact in ("estado.voz_falando", "takeover_session.running", "na_janela[0]", "estado.pendentes"):
+        body = self.src[i:i + 330]
+        for fact in ("takeover_session.turn_open", "estado.voz_falando", "takeover_session.running",
+                     "pelo_telegram.segurando(na_janela[0] + estado.pendentes)"):
             self.assertIn(fact, body)
 
 

@@ -377,14 +377,14 @@ class Satelite:
         except Exception:
             return False
 
-    async def _marcar_musica(self):
+    async def _marcar_musica(self, ao_maestro=True):
+        """26/12: a resposta vale para o canal da conversa que perguntou (com música, o canal 1) e, com `ao_maestro`,
+        para a regra da continuação."""
+        conversa = self.canal.conversation
         tocando = await self._musica_agora()
-        self.canal.music(tocando)
-        self.evento("musica", tocando)
-
-    async def _musica_na_abertura(self):
-        """26/12: com música no satélite a conversa sai pelo canal 1. A resposta chega dentro da ponte da abertura."""
-        self.canal.music(await self._musica_agora())
+        self.canal.music(tocando, conversa)
+        if ao_maestro:
+            self.evento("musica", tocando)
 
     async def laco_musica(self):
         """27/11 (music_wake.py): pergunta ao Sendspin a cada POLL_S se há música, só com a palavra tolerante ligada."""
@@ -699,7 +699,10 @@ class Satelite:
         if self.doa_regra is None:
             return
         if nome == "fim_da_resposta":  # 21/11: a primeira resposta terminou (mic reabriu ou a palavra a cortou)
+            travado = self.doa_trava.travado
             self.doa_regra.resposta_acabou()
+            if travado and not self.doa_trava.travado:
+                self.canal.beams_moved(time.monotonic())
         elif nome == "parada":
             ouvido, desde = self.ouvido, self.doa_trava.travada_desde
             self.doa_regra.conversa_fechou()
@@ -751,6 +754,8 @@ class Satelite:
                 self._reapontar(theta, self.doa_livre.polls(agora))
         if nome == "ela_comecou" and self.cfg.get("no_follow_up_while_music", True):
             asyncio.ensure_future(self._marcar_musica())  # 04/11: assíncrono, fora do laço de captura
+        elif nome in ("ela_comecou", "ela_parou") and self.conexao and self.placa == "xvf3800":
+            asyncio.ensure_future(self._marcar_musica(ao_maestro=False))  # 26/12: a música pode ter começado na resposta
         if nome == "ela_parou":
             resumo = self.medidor_eco.resumo()
             if resumo:
@@ -837,8 +842,9 @@ class Satelite:
             arg = self._escuta_ao_conectar(arg)  # Tarefa 12: conversa aberta: o feixe de escuta sai do ar
             self._linha_modo(pi, motivo, desbloqueado)
             if self.placa == "xvf3800":  # 26/12: depois das escritas dos feixes; o canal 0 leva até 1,2 s para voltar
-                self.canal.opened(time.monotonic())
-                asyncio.ensure_future(self._musica_na_abertura())
+                agora = time.monotonic()
+                self.canal.opened(agora, self.reproducao.active(agora, 0.0))
+                asyncio.ensure_future(self._marcar_musica(ao_maestro=False))
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa
                 arg = dict(arg, claim_id=self._claim_id)
             self.proto.zerar()
@@ -2197,7 +2203,10 @@ class Satelite:
         self._escuta_tique()  # Tarefa 12: saúde do worker, aprendizado diário, roteamento ocioso
         self._resumo_tique(time.monotonic())  # Tarefa 13: amostra por segundo, tempo ligado e virada da hora
         if self.doa_trava is not None and self.doa_trava.travado:  # 17/11: teto de 90 s da trava de feixe
+            travado = self.doa_trava.travado
             self.doa_trava.tique()
+            if travado and not self.doa_trava.travado:  # 26/12: o teto de 90 s também mexe nos feixes
+                self.canal.beams_moved(time.monotonic())
             if not self.doa_trava.travado:
                 self.anel.fixar_direcao(None)
         if not self._claim_pendente:  # no máximo 0,3 s: o tique não abre a fila de entregas por cima do aviso
@@ -2541,7 +2550,7 @@ class Satelite:
                 self.contexto0.append(conversa)
             quadro = (None, False, 0.0, 0.0, False)  # inferência pulada: não entra no pico
             extras_pred = {}  # spec 2026-10-24: nota de cada palavra extra não desligada neste quadro
-            # 27/11: com música (Jabra), verificadores de lado e porta de voz mais baixa, para todas as palavras
+            # 27/11, 26/12: com música, a palavra com nota base alta dispensa o verificador e pede menos voz
             com_musica = music_wake.enabled(self.cfg, self.placa) and self.reproducao.active(
                 time.monotonic(), self.cfg.get("music_hold_s", music_wake.HOLD_DEFAULT_S))
             limiar_voz_q = music_wake.voice_threshold(self.cfg, com_musica)
@@ -2605,7 +2614,8 @@ class Satelite:
                 if desvio.active:  # 26/12: nota base alta passa sozinha; nas outras o verificador segue decidindo
                     pred, certas = desvio.judge(palavra, pred, palavra_modelo.entrada_do_verificador(self.cfg),
                                                 {"friday": dp.limiar, **{e["nome"]: e["limiar"]
-                                                                         for e in self.cfg.get("palavras_extras", [])}})
+                                                                         for e in self.cfg.get("palavras_extras", [])}},
+                                                music_wake.sure_score(self.placa))
                 lider_f, lider = "auto", {}
                 if usa_escuta:  # Tarefa 12: o feixe de escuta funde-se ao automático, palavra a palavra (regra única)
                     pred, voz_f, lider = fus.fundir(seq_q, pred, voz)
@@ -2850,10 +2860,10 @@ class Satelite:
                 ela_falando = ult is not None and time.monotonic() - ult < 0.3
                 # 18/11: XVF = canal 0 deste quadro; Jabra = o canal único (pareado na fila). 26/12: na abertura e com
                 # música o canal 0 some com a voz de quem fala: vai o canal 1 (conversation_channel.py)
-                saida = self.canal.pick(pcm, conversa, time.monotonic(), ela_falando)
                 if ela_falando:  # 21/11: o medidor roda também com o microfone fechado (nada vai ao Gemini então)
-                    self.medidor_eco.alimentar(saida)
+                    self.medidor_eco.alimentar(conversa or pcm)
                 if self.microfone_aberto or self.guardando_pausa:  # a pausa guarda o áudio na conexão
+                    saida = self.canal.pick(pcm, conversa, time.monotonic(), self.alto.ultima_voz)
                     self.loop.call_soon_threadsafe(self.conexao.enviar, portao_eco(saida, ela_falando, self.cfg.get("eco_portao_db")))
 
     def botao(self):

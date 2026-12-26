@@ -192,6 +192,42 @@ class SupersededSessionTest(unittest.IsolatedAsyncioTestCase):
 
 
 @unittest.skipUnless(IN_CONTAINER, "needs pipecat: runs in the friday image (scripts/test-all.sh)")
+class LeavingSessionTest(unittest.IsolatedAsyncioTestCase):
+    """26/12 (one_conversation.py): the person went to another satellite."""
+    def audio(self):
+        return InputAudioRawFrame(audio=b"\x01\x00", sample_rate=16000, num_channels=1)
+
+    async def test_the_open_turn_goes_to_the_end_and_nothing_after_it(self):
+        session = to.Session("s1")
+        drop = to.DropSupersededInput(session)
+        seen = await ligar(drop)
+        start, last, stop = UserStartedSpeakingFrame(), self.audio(), UserStoppedSpeakingFrame()
+        await drop.process_frame(start, D)
+        session.leave(True)
+        self.assertTrue(session.turn_open)
+        await drop.process_frame(last, D)
+        await drop.process_frame(stop, D)
+        self.assertFalse(session.turn_open)
+        for f in (UserStartedSpeakingFrame(), self.audio(), UserStoppedSpeakingFrame()):
+            await drop.process_frame(f, D)
+        self.assertEqual([f for f in seen if f in (start, last, stop)], [start, last, stop])
+        self.assertEqual(len(seen), 3)
+        self.assertFalse(session.turn_open)
+
+    async def test_it_hears_again_when_the_person_comes_back(self):
+        session = to.Session("s1")
+        drop = to.DropSupersededInput(session)
+        seen = await ligar(drop)
+        session.leave(True)
+        await drop.process_frame(self.audio(), D)
+        self.assertEqual(seen, [])
+        session.leave(False)
+        back = self.audio()
+        await drop.process_frame(back, D)
+        self.assertEqual(seen, [back])
+
+
+@unittest.skipUnless(IN_CONTAINER, "needs pipecat: runs in the friday image (scripts/test-all.sh)")
 class GuardedToolsTest(unittest.IsolatedAsyncioTestCase):
     class Params:
         def __init__(self):

@@ -2389,6 +2389,7 @@ async def bot(runner_args: RunnerArguments):
                 logger.info(f"botão vermelho [{sessao}]: {n} tarefa(s) cancelada(s)")
                 await runner.cancel()
             elif msg.type == "cortar_fala":  # v0.3.7 (M6): a palavra cortou o recado na Pi
+                CONVERSAS_ABERTAS.returned(chave_aberta)  # 26/12: a pessoa voltou para este satélite
                 if fala_desde[0] is not None and time.monotonic() - fala_desde[0] <= 2.0:
                     corte_cedo[0] = True  # Task 13 (spec Part 6 cond. 3): her answer was cut within 2 s
                 armou = corte.cut()
@@ -2442,8 +2443,9 @@ async def bot(runner_args: RunnerArguments):
         if connected[0]:  # antes de conectar, o aviso sai no on_client_connected
             _manter(asyncio.create_task(close_superseded()))
 
-    def trabalhando() -> bool:  # 26/12: fala dela, ferramenta ou cérebro: termina antes de a conversa encerrar
-        return bool(estado.voz_falando or takeover_session.running or na_janela[0] + estado.pendentes > 0)
+    def trabalhando() -> bool:  # 26/12: pedido já começado, fala dela, ferramenta ou cérebro: termina antes de encerrar
+        return bool(takeover_session.turn_open or estado.voz_falando or takeover_session.running
+                    or pelo_telegram.segurando(na_janela[0] + estado.pendentes) > 0)
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
@@ -2457,7 +2459,8 @@ async def bot(runner_args: RunnerArguments):
             await avisar_pi(sm.MSG_ENCERRAR_TAKEOVER)
             return
         if eh_satelite and not (id_entrega or timer or apresentacao):  # aberta por uma pessoa
-            CONVERSAS_ABERTAS.joined(chave_aberta, satelite_id, busy=trabalhando, close=on_superseded)
+            CONVERSAS_ABERTAS.joined(chave_aberta, satelite_id, busy=trabalhando, close=on_superseded,
+                                     leave=takeover_session.leave)
         aperto = tsn.TurnSession.handshake(turn_cfg)
         if aperto:  # the Pi only proposes ends after this; without it it closes turns as today
             await avisar_pi(aperto)

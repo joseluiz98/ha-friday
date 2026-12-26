@@ -128,14 +128,17 @@ Limits:
 |---|---|
 | During the bridge | 1 |
 | Music plays on this satellite when the conversation opens, or when she starts an answer | 1, for the rest of the conversation or until a later check finds no music |
-| She speaks and the microphone is open | 0 |
+| Her voice plays, and 0.5 s after it | 0 |
 | All other times | 0 |
 
-- The bridge starts when a conversation opens, when "Friday" moves beam A, and when the caller moves (§5).
+- The bridge starts when a conversation opens and when "Friday" moves beam A.
+  It also starts when the lock ends in a conversation (§5, the first answer, or the limit of 90 s).
 - Reason for the bridge: channel 0 is silent while the board moves its beams. A request said right after "Friday" lost its start.
 - Reason for the music rule: the echo suppression of channel 0 removes the voice of the person together with the music.
 - Reason for channel 0 while she speaks: it is the only channel without the rest of her own voice.
-- The satellite asks Sendspin about the music. The answer arrives during the bridge.
+- The sounds of the satellite (for example the start sound) are not her voice. They do not change the channel.
+- The satellite asks Sendspin about the music when a conversation opens, and when her voice starts and stops.
+  Until the first answer, the last regular check counts (every 3 s).
 - The MK1 has one channel. Nothing changes there.
 
 Measured on the MK2, 07/12 to 26/12, 433 wake words with both channels recorded, 0.3 s to 1.5 s after the word:
@@ -152,6 +155,9 @@ Limits:
 
 - The level changes when the bridge ends: channel 0 is about 20 dB louder. This is not new: the first 0.7 s always came from channel 1.
 - Not measured: how the voice model hears a complete conversation on channel 1.
+- VoiceAnchor now gets channel 1 in these situations. MK2, 07/12 to 26/12, last 3 s of the clips of 362 wake words, both channels:
+  the owner's voices pass 84% of the time on each channel. With music (13 clips) it is 100% on channel 1 and 85% on channel 0.
+  The score of a TV voice on channel 1 is not measured.
 - Music that starts from another satellite or a TV does not count.
 
 ## 3. Listen direction (θL)
@@ -253,7 +259,7 @@ Limits:
 | `two_beam_config` | Mode on or off, TV direction, `why_not`. Each start. |
 | `two_beam_reaim` | Old and new direction of beam A, number of polls, the list of polls (`poll_log`) and `cause`. |
 | `turn_direction` | One line each time the satellite judges a confirmed turn with a locked beam. A turn can have two lines (§5, step 5). `result` is one of the results of §5, step 6. Numbers: `turn_id`, `to_deg`, `off_deg`, `resultant`, `n`, `span_ms`, `beam_a_deg`. `far` is the share of readings more than 45° from the beam. `poll_log` holds the last 40 polls. |
-| `conversation_channel` | One line at the end of a conversation: seconds sent from channel 1 (`asr_s`) and from channel 0 (`conference_s`), and `music`. |
+| `conversation_channel` | One line at the end of a conversation: seconds sent from channel 1 (`asr_s`) and from channel 0 (`conference_s`), and `music` (true if music played at any time in it). |
 | `two_beam_summary` | Lock time (`lock_s`) and release reason at the end of a conversation. |
 
 Poll list (`poll_log`):

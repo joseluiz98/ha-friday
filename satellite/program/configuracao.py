@@ -49,7 +49,8 @@ PADROES = {
     # spec 2026-11-17 (XVF3800): atraso do sistema (amostras a 16 kHz, fábrica 12) e trava de feixe (switch Beam lock)
     "xvf_sys_delay": 12, "beam_lock": True,
     # 18/11 (dono, opção b): no XVF a conversa vai ao Gemini pelo canal 0 do chip (com a supressão do eco residual);
-    # palavra, VAD e gravações seguem no canal 1. False = tudo pelo canal 1, como antes
+    # palavra, VAD e gravações seguem no canal 1. 26/12: na abertura e com música vai o canal 1
+    # (conversation_channel.py). False = tudo pelo canal 1, como antes
     "xvf_conversa_canal0": True,
     # spec 2026-11-04: portão de eco, dBFS; None = desligado (o áudio passa inalterado). Ligar só depois de medir.
     "eco_portao_db": None,
@@ -60,8 +61,8 @@ PADROES = {
     # 04/11: continuação no estilo Alexa. Sem continuação com música tocando nem depois de comando da casa; pausa de fim
     # de fala (s) que o DetectorFala e o VAD do Gemini esperam (0,8 = o de sempre)
     "no_follow_up_while_music": True, "no_follow_up_after_home_commands": True, "end_of_speech_pause_s": 0.8,
-    # 27/11 (music_wake.py): with music playing, every word's verifier is set aside and the voice gate drops to
-    # music_voice_threshold, until music_hold_s after it stops. None = auto (Jabra only); bool = forced on any board
+    # 27/11 (music_wake.py): with music playing, a word with a sure base score skips its verifier and its voice gate
+    # drops to music_voice_threshold, until music_hold_s after it stops. None = auto (on, 26/12); bool = forced
     "music_relaxed_wake": None, "music_voice_threshold": 0.35, "music_hold_s": 5.0,
     # 21/11: com ela falando nada vai ao Gemini; só a palavra a interrompe (a resposta vira recado)
     "only_wake_word_interrupts": True,
