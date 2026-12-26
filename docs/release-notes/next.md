@@ -108,6 +108,7 @@ This release starts an announcement for the house at the same instant on all fre
 ## Known limits
 
 - A satellite that was busy plays alone later, not in step with the others.
+- The certainty rule of the wake word threshold was tested with invented room data. No morning in the house ran it yet. (#PR)
 - After a cut, a satellite takes no part in the common sound for 5 s. After its own copy, for about 1 s.
 - For 3 to 7 s after a restart of the gateway, each satellite plays its own copy.
 - A message for one room can pass ahead of a house announcement that waits.
