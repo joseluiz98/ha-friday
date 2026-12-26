@@ -2,9 +2,9 @@
 
 This page tells how the satellite program uses the processor of the Raspberry Pi 3, and what each change does.
 
-Status: code on branches `perf/satellite-pcm-numpy` (on top of `feat/litert-feature-models`) and `perf/satellite-cheap-checks`, not released. Last change: 26/12/2026.
+Status: code on branches from `feat/litert-feature-models` to `perf/satellite-cheap-checks` (one on top of the other), not released. Last change: 26/12/2026.
 Hardware scope: the MK1 (Jabra) was measured. The MK2 (XMOS XVF3800) was not measured with this change.
-Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/netwatch_quick.py`, `satellite/program/netwatch.py`, `satellite/program/friday-netwatch.service`, `agents/satellite/friday_satellite_agent/hardware.py` (`NetworkFacts`).
+Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/verifier_math.py`, `satellite/program/oww_light.py`, `satellite/program/process_priority.py`, `satellite/program/netwatch_quick.py`, `satellite/program/netwatch.py`, `satellite/program/friday-netwatch.service`, `agents/satellite/friday_satellite_agent/hardware.py` (`NetworkFacts`).
 Spec: none. The plan below holds the design.
 Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.md` (Findings section).
 
@@ -16,6 +16,8 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.m
 | LiteRT | The runtime of Google for `.tflite` models. The satellite uses the Python package `ai-edge-litert`. |
 | onnx path | The first way: onnxruntime runs the same two models as `.onnx` files. It is the fallback. |
 | Wake engine | The engine that runs the feature models: `litert` or `onnx`. |
+| Verifier copy | The `.npz` file next to a verifier `.pkl`, with its four weight arrays. Named `.verifier-<hash>.npz`. The listening process reads it instead of the `.pkl`. |
+| Stub module | An empty replacement of `openwakeword.custom_verifier_model`, so the listening process does not import scikit-learn (`oww_light.py`). |
 | Quick check | `netwatch_quick.py`, started by the timer each minute. With all well, it runs one `nmcli`, one route read and one ping. |
 | Full check | `netwatch.py`: three pings and the recovery ladder. The quick check starts it when something is not at rest. |
 | Network facts | The network sensors of the satellite in Home Assistant: IP address, MAC address, Wi-Fi network and Wi-Fi signal. |
@@ -73,7 +75,54 @@ Limits:
 
 - Proved on the MK1: 1147 chunks at 5 gains gave 0 different results in gain, level and noise floor, against the previous branch. The 139 tests of the four files pass there with numpy, none skipped.
 
-## 3. Network check every minute
+## 3. The verifier without scikit-learn
+
+**Done in the code.** The listening processes do not import scikit-learn. The verifier of each word is one logistic regression. The satellite reads its weights from a copy and computes the score with numpy.
+
+1. The voice learning saves a copy of the final model in the models folder, next to its `.pkl`. The copy has the first 16 hex digits of the SHA-256 of the `.pkl` in its name.
+2. When the server sends a verifier, the agent makes the copy before the `.pkl` is in place. A failure is one warning. The copy is then made later, as in step 3.
+3. At start, the satellite reads the copy of each verifier. If there is no copy, or it does not read, the satellite converts the `.pkl` once. The conversion runs in its own process with `nice`, with a limit of 120 s.
+4. If the conversion or the read fails, the satellite uses the `.pkl` with scikit-learn, as before. It prints `{"verificador_sem_copia": ...}`.
+5. After each read, the satellite deletes the copies that have no `.pkl` in their folder. A hidden `.verificador-*.pkl` (a learning in progress) keeps its copy. It also deletes temporary copies older than one hour.
+
+- The copy is made only from a pipeline of the voice learning: flatten, scaler, logistic regression, classes 0 and 1. Another pipeline is refused.
+- The stub module replaces the openwakeword module before openwakeword loads. The listening processes never call the functions of the voice learning.
+- A factory reset (level 2) deletes the verifier of every word. It also deletes their backup copies and temporary copies, and the copies that load them.
+- The feature embeddings run one window at a time. The results are the same. The batch of 41 windows of 4 s kept about 26 MB in the onnx arena.
+
+Measured on one MK1 satellite, 26/12/2026, with copies of both installed verifiers. Bench, not real use:
+
+- Private memory of one listening process, LiteRT included: 124 MB before, 54 MB after. That is 70 MB less.
+- Processor time of one start: 10.7 s before, 3.9 s after.
+- The first start converts both verifiers. It takes about 20 s more. Later starts build in 1.8 s.
+- Score difference between the pipeline and the copy: 0.0. Checked on 360 real frames of each verifier and on 4000 random inputs.
+
+Limits:
+
+- A verifier with no copy (after a failed conversion) is converted when the wake word is built. The satellite does not listen during that time, about 10 s.
+- The first start after the update takes about 10 s more for each verifier.
+- The stub covers only the listening processes. The voice learning still imports scikit-learn.
+- Measured on the MK1 only. The MK2 has two listening processes and was not measured.
+
+## 4. Memory priority
+
+**Done in the code.** When memory runs out, the kernel stops the upload or the listening beam first. It stops the voice last.
+
+1. The voice program starts with `OOMScoreAdjust=-500`. The kernel stops it last.
+2. The satellite agent starts with 200. The upload of the recordings starts with 800, so the kernel stops it first.
+3. The listening worker sets its own value to 300 and its nice value to +5.
+4. The voice learning and the verifier `convert` command set 300 too. They start from the voice, which would give them -500.
+
+- Child processes of the voice keep -500: `arecord`, `aplay`, the mixer and the status checks. The voice needs them.
+- The player of a synchronized announcement also keeps -500: it speaks for the voice. The music player is a separate service.
+
+Limits:
+
+- No real lack of memory was provoked on a satellite. The order comes from the units and the code. The kernel's choice was not tested on a Pi.
+- The upload unit no longer has `MemoryMax=150M`. That limit had no effect with this kernel.
+- If the kernel stops a conversion for lack of memory, the voice process loads scikit-learn itself until it starts again.
+
+## 5. Network check every minute
 
 **Done.** The timer starts the quick check each minute. The quick check starts the full check only when something is not at rest.
 
@@ -85,7 +134,7 @@ Limits:
 - Why nothing is written: a healthy full check writes only `last_check`. Nothing reads it while `failing_since` is null.
 - The full check is unchanged: three pings, the recovery ladder and its JSON result line.
 
-Measured on the MK1, 4 runs each, 26/12/2026: the full check used 0.76 s of processor time per check and 2.8 s in total. The quick check used 0.32 s and 0.3 s.
+Measured on the MK1, 4 runs each, 26/12/2026: the full check used 0.76 s of processor time per check, and took 2.8 s. The quick check used 0.32 s, and took 0.3 s.
 
 Before this change, the full check ran every minute on the MK2. It used 1.0 to 1.15 s of CPU per check (1.8% of the CPU, scan of 26/12/2026).
 
@@ -95,7 +144,7 @@ Limits:
 
 - The MK2 was not measured with the quick check.
 
-## 4. Network sensors read again only on change
+## 6. Network sensors read again only on change
 
 **Done.** The agent reads the network sensors again only when they can have changed, and at least every 5 minutes.
 
@@ -113,7 +162,7 @@ Limits:
 - A change that shows neither in the route table nor in the local addresses reaches Home Assistant within 5 minutes.
 - The `nmcli` saving of this cache is not measured.
 
-## 5. Open items
+## 7. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
-2. **`nmcli` saving of the network sensors: not measured.** The quick check CPU is measured (section 3). Branch `perf/satellite-cheap-checks`.
+2. **`nmcli` saving of the network sensors: not measured.** The quick check CPU is measured (section 5). Branch `perf/satellite-cheap-checks`.

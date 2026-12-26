@@ -13,9 +13,11 @@ import os
 import queue
 import time
 
+import oww_light
 import oww_patch
 import palavra_modelo
 import pcm_math
+import process_priority
 
 FILA_MAX = 25          # 25 quadros de 80 ms = 2 s de atraso no máximo
 QUADRO_S = 0.08
@@ -81,14 +83,17 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
     """Corpo do processo. `fabrica` é o Model do openWakeWord e `vad` o VAD (padrão: os da biblioteca). Um erro de
     construção (ou de inferência) sai uma vez como ("erro", texto) e encerra o processo."""
     try:
+        # o substituto do verificador vai antes de qualquer import do openwakeword (oww_patch também o importa)
         if fabrica is None:
+            oww_light.install()
             oww_patch.aplicar(avisar=_avisar)
             from openwakeword.model import Model as fabrica
         if vad is None:
+            oww_light.install()
             from openwakeword.vad import VAD
             vad = VAD()
+        chave_modelo = palavra_modelo.chave(cfg)  # antes do criar: uma troca durante a carga aparece na próxima cfg
         modelo, _ = palavra_modelo.criar(fabrica, cfg, _avisar)
-        chave_modelo = palavra_modelo.chave(cfg)
         saida.put(("pronto",))  # I4: o pai só manda quadros depois deste aviso
         while True:
             msg = entrada.get()
@@ -108,12 +113,21 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
                     vad.reset()
             elif tipo == "cfg":
                 cfg = msg[1]
-                if palavra_modelo.chave(cfg) != chave_modelo:
+                nova = palavra_modelo.chave(cfg)
+                if nova != chave_modelo:
+                    chave_modelo = nova
                     modelo, _ = palavra_modelo.criar(fabrica, cfg, _avisar)
-                    chave_modelo = palavra_modelo.chave(cfg)
                 palavra_modelo.ajustar(modelo, cfg)
     except Exception as e:  # noqa: BLE001 - um erro do modelo vira uma linha na saída, não um processo morto em silêncio
         saida.put(("erro", f"{type(e).__name__}: {e}"))
+
+
+def _processo(*args) -> None:
+    """Alvo do processo do worker: atrás da voz na CPU (nice +5) e na memória (oom_score_adj 300); depois o corpo.
+    Top level: o contexto spawn pickla a função. `correr` não mexe na prioridade (os testes o chamam no próprio processo)."""
+    os.nice(5)
+    process_priority.yield_memory(300)
+    correr(*args)
 
 
 def _ler_ticks(pid):
@@ -131,7 +145,7 @@ class Ouvinte:
     def __init__(self, cfg, ganho_db, ctx=multiprocessing.get_context("spawn"), fabrica=None, vad=None):
         self._entrada = ctx.Queue(maxsize=FILA_MAX)
         self._saida = ctx.Queue()
-        self._p = ctx.Process(target=correr, args=(self._entrada, self._saida, cfg, ganho_db, fabrica, vad), daemon=True)
+        self._p = ctx.Process(target=_processo, args=(self._entrada, self._saida, cfg, ganho_db, fabrica, vad), daemon=True)
         self._p.start()
         self._cpu_anterior = None  # (ticks, instante) da última leitura de cpu_pct
         self._fechado = False

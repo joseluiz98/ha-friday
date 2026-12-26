@@ -3,6 +3,8 @@ Registro: uma linha JSON por abertura no journald (sem áudio, nunca)."""
 import asyncio, collections, datetime, glob, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, wave
 import aiohttp
 import numpy as np
+import oww_light
+oww_light.install()  # antes do openwakeword: sem o scikit-learn do verificador no processo que escuta (Tarefa 3)
 from openwakeword.model import Model
 from openwakeword.vad import VAD
 import ambiente

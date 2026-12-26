@@ -12,6 +12,8 @@ import feature_engine as fe
 import negativos as ng
 import palavras as pw
 import verificador as vf
+import verifier_math as vm
+import process_priority
 
 RAIZ = "/home/jose/vozes"
 MODELO_BASE = pw.MODELO_PRINCIPAL
@@ -24,6 +26,7 @@ def _baixa_prioridade():
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
     except OSError:
         pass
+    process_priority.yield_memory()  # herdou -500 da voz: sem isto, o aprendizado (memória pesada) seria protegido também
 
 
 class Extrator:
@@ -179,6 +182,10 @@ def executar(ident, nome, pasta_nova, limiar_voz, antes, saida_dir="/home/jose/m
     fd, tmp = tempfile.mkstemp(dir=saida_dir, prefix=f".verificador-{palavra}-", suffix=".pkl")
     with os.fdopen(fd, "wb") as f:
         pickle.dump(final, f)
+    try:  # a cópia sem scikit-learn: o processo que escuta a acha pronta e não converte (Tarefa 3)
+        vm.save(final, vm.converted_path(tmp))
+    except Exception as e:  # noqa: BLE001 - o aprendizado segue; o satélite converte na primeira carga
+        print(f"verificador: cópia não gravada ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
     return {"palavra": palavra, "tabela": vf.tabela_para_json(tabela), "modelo_tmp": tmp, "negativos": resumo}
 
 
