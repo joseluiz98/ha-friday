@@ -22,7 +22,7 @@ class TestBuildNotebook(unittest.TestCase):
 
     def test_ordem_das_marcas(self):
         esperado = ["# 0.", "# P. params", "# 1.", "# 2.", "# 3.", "# 4.", "# 5.", "# 6.", "# 7.", "# 8.", "# 9.",
-                    "# 10.", "# 11.", "# 11b", "# 11c", "# 11d", "# 12.", "# 13.", "# 14.", "# 15.", "# 16."]
+                    "# 10.", "# 11.", "# 11b", "# 11c", "# 11d", "# 12.", "# 13.", "# 14.", "# 15.", "# 15b", "# 16."]
         primeiras = marcas(self.nb)
         self.assertEqual(len(primeiras), len(esperado))
         for lin, esp in zip(primeiras, esperado):
@@ -115,6 +115,41 @@ class TestNegativosDoParams(unittest.TestCase):
     def test_peso_maximo_dos_negativos(self):
         c10 = next(s for s in self.src if s.startswith("# 10."))
         self.assertIn("'max_negative_weight': PARAMS.get('max_negative_weight', 1500),", c10)
+
+
+class TestCabecas(unittest.TestCase):
+    """26/12: comparação de cabeças na mesma rodada; sem `heads` no params, o notebook faz o mesmo de antes."""
+    @classmethod
+    def setUpClass(cls):
+        cls.c = next(s for s in ["".join(c["source"]) for c in bn.build()["cells"]] if s.startswith("# 15b"))
+
+    def test_compila(self):
+        compile(self.c, "15b", "exec")
+
+    def test_sem_heads_nao_treina_nada(self):
+        self.assertIn("for _v in PARAMS.get('heads', []):", self.c)
+        for m in ("friday", "sexta_feira"):
+            self.assertNotIn("heads", json.load(open(os.path.join(QUI, "..", "params", m + ".json"))))
+
+    def test_lote_das_salas_tem_a_mesma_proporcao(self):
+        self.assertIn("torch.ones(32, device=DEVICE), torch.zeros(96, device=DEVICE)", self.c)
+
+    def test_confere_o_onnx_com_lote_de_um(self):
+        self.assertIn("_t = torch.randn(1, 16, 96)", self.c)
+        self.assertIn("'ONNX diferente do torch'", self.c)
+
+
+class TestAmbienteTravado(unittest.TestCase):  # 26/12: o torch 2.16 tirou o torch.jit.script, que o gerador do Piper usa
+    @classmethod
+    def setUpClass(cls):
+        cls.c1 = [s for s in ["".join(c["source"]) for c in bn.build()["cells"]] if s.startswith("# 1. ")][0]
+
+    def test_data_vale_antes_da_primeira_instalacao_do_uv(self):
+        self.assertIn("os.environ['UV_EXCLUDE_NEWER'] = '2026-12-08T09:00:00Z'", self.c1)
+        self.assertLess(self.c1.index("UV_EXCLUDE_NEWER"), self.c1.index("!uv pip install"))
+
+    def test_falta_do_jit_para_na_instalacao(self):
+        self.assertIn("assert hasattr(torch.jit, 'script')", self.c1)
 
 
 class TestPatchG(unittest.TestCase):

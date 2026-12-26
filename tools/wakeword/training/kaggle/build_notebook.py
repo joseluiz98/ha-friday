@@ -280,6 +280,93 @@ assert len(_idx_ck) == len(ALL_CKPTS) > 0, 'nenhum checkpoint exportado'
 print(f'  checkpoints exportados: {len(_idx_ck)} em {_dir_ck}')
 """
 
+HEADS = """# 15b comparação de cabeças: treina, com os MESMOS dados desta rodada, as cabeças de PARAMS['heads'] (26/12/2026)
+# A cabeça original achata a janela 16x96 e não sabe a ordem dos quadros. Aqui: 'tcn' (convoluções no tempo + atenção)
+# e 'gru' (recorrente), contra a original ('dnn'). 'room': true soma o som real das salas (room_features.npz do dataset:
+# pos, neg, bg em janelas 16x96); 'init': 'installed' parte dos pesos do modelo em uso (dnn). Cada variante exporta os
+# seus checkpoints em /kaggle/working/ckpts_<nome>/; a escolha é na VM, no áudio inteiro da casa. Sem 'heads', nada muda.
+import gc, glob, json, os
+import numpy as np
+import torch
+import torch.nn as nn
+
+class TcnHead(nn.Module):
+    def __init__(self, d=64):
+        super().__init__()
+        self.norm = nn.LayerNorm(96); self.proj = nn.Linear(96, d)
+        self.convs = nn.ModuleList([nn.Conv1d(d, d, 3, padding=k, dilation=k) for k in (1, 2, 4)])
+        self.norms = nn.ModuleList([nn.LayerNorm(d) for _ in range(3)])
+        self.drop = nn.Dropout(0.1); self.att = nn.Linear(d, 1); self.out = nn.Linear(2 * d, 1)
+    def forward(self, x):
+        h = torch.relu(self.proj(self.norm(x)))
+        for c, n in zip(self.convs, self.norms):
+            h = h + self.drop(torch.relu(n(c(h.transpose(1, 2)).transpose(1, 2))))
+        a = torch.softmax(self.att(h), dim=1)
+        return self.out(torch.cat([(a * h).sum(1), h[:, -1]], dim=1))
+
+class GruHead(nn.Module):
+    def __init__(self, d=64):
+        super().__init__()
+        self.norm = nn.LayerNorm(96); self.proj = nn.Linear(96, d); self.gru = nn.GRU(d, d, batch_first=True)
+        self.drop = nn.Dropout(0.1); self.out = nn.Linear(2 * d, 1)
+    def forward(self, x):
+        h, _ = self.gru(torch.relu(self.proj(self.norm(x))))
+        return self.out(self.drop(torch.cat([h.mean(1), h[:, -1]], dim=1)))
+
+HEAD_CLASSES = {'dnn': WakewordModel, 'tcn': TcnHead, 'gru': GruHead}
+_base_build_batch = build_batch
+_room = None
+_rf = sorted(glob.glob('/content/real_data/**/room_features.npz', recursive=True) + glob.glob('/kaggle/input/**/room_features.npz', recursive=True))
+if _rf:
+    _z = np.load(_rf[0])
+    _room = {k: torch.from_numpy(_z[k].astype(np.float32)).to(DEVICE) for k in ('pos', 'neg', 'bg')}
+    _init = {k: torch.from_numpy(_z['w_' + k]) for k in ('layer1.weight', 'layer1.bias', 'layernorm1.weight', 'layernorm1.bias', 'layer2.weight', 'layer2.bias')}
+    print('  som das salas:', {k: tuple(v.shape) for k, v in _room.items()})
+
+def _pick(t, n):
+    return t[torch.randint(0, t.shape[0], (n,), device=DEVICE)]
+
+def room_batch():
+    # mesmo tamanho e proporção do lote original (32 pos, 96 neg): metade de cada parte vem das salas
+    acav = torch.from_numpy(random_acav_window_batch(32)).to(DEVICE)
+    x = torch.cat([_pick(pos_train, 16), _pick(_room['pos'], 16), _pick(neg_train, 16), _pick(_room['neg'], 16), acav, _pick(_room['bg'], 32)])
+    return x, torch.cat([torch.ones(32, device=DEVICE), torch.zeros(96, device=DEVICE)])
+
+HEADS_DONE = {}
+for _v in PARAMS.get('heads', []):
+    _n = _v['name']; _st = 300 if PARAMS.get('smoke') else int(_v.get('steps', PARAMS['steps'])); _lr = float(_v.get('lr', 1e-4))
+    assert not _v.get('room') or _room is not None, 'variante com som das salas sem room_features.npz'
+    print(f'\\n######## variante {_n}: {_v}', flush=True)
+    _seed = int(_v.get('seed', 20261226)); torch.manual_seed(_seed); np.random.seed(_seed)
+    model = HEAD_CLASSES[_v['head']]().to(DEVICE)
+    if _v.get('init') == 'installed':
+        model.load_state_dict(_init)
+    build_batch = room_batch if _v.get('room') else _base_build_batch
+    history = {'val_recall': [], 'val_accuracy': [], 'val_fp_per_hour': [], 'val_n_fp': [], 'loss': []}
+    best_models = []; ALL_CKPTS = []
+    _w = MAX_NEG_W
+    for _i, (_s, _l, _f) in enumerate(((_st, _lr, 0.25), (max(300, _st // 10), _lr / 10, 1.0), (max(300, _st // 10), _lr / 100, 1.0)), 1):
+        run_stage(_i, _s, lr=_l, max_neg_w=_w, val_window_frac=_f)
+        if history['val_fp_per_hour'] and min(history['val_fp_per_hour']) > TARGET_FP_PER_HR:
+            _w *= 2
+    _d = f'/kaggle/working/ckpts_{_n}'; os.makedirs(_d, exist_ok=True); _idx = []
+    _c = HEAD_CLASSES[_v['head']]().to('cpu').eval()
+    for _i, (_lab, _sd, _sc) in enumerate(ALL_CKPTS):
+        _c.load_state_dict(_sd); _p = f'{_d}/ckpt_{_i:03d}.onnx'; _e = WakewordExportable(_c).eval(); _x = torch.randn(3, 16, 96)
+        torch.onnx.export(_e, _x, _p, opset_version=14, dynamo=False, input_names=['onnx::Flatten_0'], output_names=['output'],
+                          dynamic_axes={'onnx::Flatten_0': {0: 'batch'}, 'output': {0: 'batch'}})
+        if _i == 0:  # o ONNX tem de dar a mesma nota que o torch, com outro tamanho de lote (a Pi usa lote 1)
+            _t = torch.randn(1, 16, 96)
+            _o = ort.InferenceSession(_p, providers=['CPUExecutionProvider']).run(None, {'onnx::Flatten_0': _t.numpy()})[0]
+            assert abs(float(_o.reshape(-1)[0]) - float(_e(_t).detach().reshape(-1)[0])) < 1e-4, 'ONNX diferente do torch'
+        _idx.append({'i': _i, 'arquivo': os.path.basename(_p), 'etapa': _lab, **_sc})
+    with open(f'{_d}/ckpts.json', 'w') as _fo:
+        json.dump(_idx, _fo, indent=1)
+    HEADS_DONE[_n] = len(_idx); print(f'  {_n}: {len(_idx)} checkpoints em {_d}', flush=True)
+    gc.collect()
+assert set(HEADS_DONE) == {v['name'] for v in PARAMS.get('heads', [])}, 'faltou variante'
+print('  cabeças comparadas:', HEADS_DONE)"""
+
 PATCH_G = """# Patch G (Sexta-feira, 05/10 e de novo 25/10): "sesta", "fayra" e "fera" não estão no dicionário inglês (CMU).
 # Sem a pronúncia, o gerador de negativas baixa o DeepPhonemizer de um S3 que responde 403 e o pacote `dp`
 # nem está instalado (a rodada de 25/10 quebrou assim na célula 11). Damos a pronúncia na mão; a Friday não é afetada.
@@ -354,6 +441,18 @@ def build():
     s = sub(s, "for arq in [out_path, out_path + '.data']:", "for arq in [out_path, out_path + '.data']:  # metrics.json já está em /kaggle/working")
     c16 = code(s)
 
+    # cell 1 (índice 2): o ambiente 3.12 fica nas versões da última rodada boa (08/12, torch 2.15.0). Sem a data, o uv traz a
+    # versão do dia: em 26/12 veio o torch 2.16, sem torch.jit.script, e o gerador do Piper não fez nenhum clipe.
+    s = g(2)
+    assert s.startswith("# 1.")
+    s = sub(s, "PY12 = '/opt/py312/bin/python'\n",
+            "PY12 = '/opt/py312/bin/python'\nimport os\n"
+            "os.environ['UV_EXCLUDE_NEWER'] = '2026-12-08T09:00:00Z'  # subir a data só com um teste curto que passe\n")
+    s = sub(s, "import torch, torchinfo, torchmetrics, scipy, numpy\n",
+            "import torch, torchinfo, torchmetrics, scipy, numpy\n"
+            "assert hasattr(torch.jit, 'script'), f'torch {torch.__version__} sem torch.jit.script: o gerador do Piper precisa dele'\n")
+    c1 = code(s)
+
     # cell 3 (índice 4): patches + G
     c4 = code(sub(g(4), "print()\nprint('All 6 patches applied (idempotent).')", PATCH_G))
 
@@ -362,7 +461,7 @@ def build():
     # dentro (smoke da Sexta, 27/10: "Clip does not have the correct sample rate!"). Agora confere TODOS os arquivos.
     c12 = code(sub(g(13), "    for f in files[:20]:\n", "    for f in files:  # 27/10: todos, não uma amostra\n"))
 
-    novas = [md(MD0)] + c[1:2] + [code(P_CELL)] + c[2:4] + [c4] + c[5:8] + [c8] + c[9:11] + [c11] + [c[12], code(C11B), code(C11C), code(C11D)] + [c12] + [c[14], c14] + [c15, c16]
+    novas = [md(MD0)] + c[1:2] + [code(P_CELL), c1, c[3], c4] + c[5:8] + [c8] + c[9:11] + [c11] + [c[12], code(C11B), code(C11C), code(C11D)] + [c12] + [c[14], c14] + [c15, code(HEADS), c16]
     nb["cells"] = novas
     return nb
 
