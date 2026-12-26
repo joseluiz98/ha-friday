@@ -4,6 +4,8 @@
   renamed (entity, service, event, setting, voice tool)? does she act differently? is there a step in the house outside
   the release? The answers go into `docs/release-notes/next.md` (`Breaking changes`, `Behaviour changes`,
   `House side`), in the same PR. The last PR of the release gives the number. Check with `python3 scripts/public_surface.py`.
+- **Names are always in English** (owner, 26/12): entities, settings, values, routes, voice tools, files and code. A new name is never in
+  Portuguese. An old one changes in an approved plan ([names-before-1.0.0.md](docs/evolution/names-before-1.0.0.md)).
 - Nothing is edited in production; merge and tag only after the owner's OK.
 - **How it works:** every change to how F.R.I.D.A.Y. behaves updates its subject page in `docs/how-it-works/` in the same
   PR. Before you edit anything in `docs/how-it-works/`, invoke the skill `writing-friday-how-it-works` with the Skill tool
