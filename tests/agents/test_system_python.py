@@ -304,11 +304,15 @@ def test_a_second_set_leaves_the_mark_of_the_first_alone(env):
     assert mark(env["rel"] / "venv") == SET and mark(env["rel"] / "venv.next") == NEXT_SET
 
 
-@pytest.mark.parametrize("field,value", [
-    ("sha256", "0" * 64), ("filename", "../alpha_lib-1.1-py3-none-any.whl"),
-    ("filename", "other_lib-1.1-py3-none-any.whl"), ("filename", "alpha_lib-9.9-py3-none-any.whl"),
-    ("filename", "alpha_lib-1.1-" + "x" * 200 + ".whl"), ("filename", None)])
-def test_a_wrong_hash_is_refused(env, field, value):
+@pytest.mark.parametrize("field,value,why", [
+    ("sha256", "0" * 64, "alpha-lib"),
+    ("filename", "other_lib-1.1-py3-none-any.whl", "alpha-lib"),
+    ("filename", "alpha_lib-9.9-py3-none-any.whl", "alpha-lib"),
+    # the contract of the release refuses these before the helper looks
+    ("filename", "../alpha_lib-1.1-py3-none-any.whl", "bad plan (filename)"),
+    ("filename", "alpha_lib-1.1-" + "x" * 200 + ".whl", "bad plan (filename)"),
+    ("filename", None, "bad plan (filename)")])
+def test_a_wrong_hash_is_refused(env, field, value, why):
     path = make_plan(env, install={"alpha-lib": "1.1"})
     plan = json.loads(path.read_text())
     item = plan["install"][0]
@@ -318,7 +322,7 @@ def test_a_wrong_hash_is_refused(env, field, value):
     item[field] = value
     path.write_text(json.dumps(plan))
     r = helper(env, "prepare", str(path), str(env["dl"]))
-    assert r.returncode == 2 and "refused at args: alpha-lib" in r.stdout, r.stdout
+    assert r.returncode == 2 and f"refused at args: {why}" in r.stdout, r.stdout
     assert not (env["rel"] / "venv.next").exists() and have(env["rel"] / "venv") == BEFORE
 
 
