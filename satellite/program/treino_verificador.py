@@ -8,6 +8,7 @@ from threadpoolctl import threadpool_limits
 from openwakeword.model import Model
 from openwakeword.vad import VAD
 from openwakeword.custom_verifier_model import train_verifier_model
+import feature_engine as fe
 import negativos as ng
 import palavras as pw
 import verificador as vf
@@ -31,6 +32,8 @@ class Extrator:
     def __init__(self, modelo=MODELO_BASE, palavra=pw.PRINCIPAL):
         self.modelo, self.palavra = modelo, palavra
         self.m = Model(wakeword_models=[modelo], inference_framework="onnx")
+        # stdout of this program is parsed (friday_satelite.py), so the warning goes to stderr
+        fe.attach(self.m, lambda t: print(t, file=sys.stderr))
 
     def __call__(self, caminho):
         # 23/11: o cache vale por palavra: a nota de cada clipe vem do modelo base daquela palavra

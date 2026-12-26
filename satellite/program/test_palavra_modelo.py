@@ -1,5 +1,6 @@
 """cd /homeassistant/tools/satelite/programa && python3 -m unittest test_palavra_modelo -v"""
 import json, os, tempfile, unittest
+from unittest import mock
 import palavra_modelo as pm
 
 
@@ -258,3 +259,22 @@ class EntradaDoVerificadorTest(unittest.TestCase):
         self.assertEqual(m.custom_verifier_threshold, 0.1)
 
 
+class ModeloComPreprocessor:
+    preprocessor = object()
+
+
+class TestMotorDoCriar(unittest.TestCase):
+    """Task 1: criar says which engine runs the features, once per build, only for a model that has a preprocessor."""
+    def test_anuncia_o_motor_quando_ha_preprocessor(self):
+        avisos = []
+        with mock.patch.object(pm.fe, "attach", return_value="litert") as attach:
+            pm.criar(lambda **kw: ModeloComPreprocessor(), {"verificador": None}, avisar=avisos.append)
+        attach.assert_called_once()
+        self.assertEqual(avisos, [json.dumps({"wake_engine": "litert"})])
+
+    def test_sem_preprocessor_nao_anuncia(self):
+        avisos = []
+        with mock.patch.object(pm.fe, "attach") as attach:
+            pm.criar(Fabrica(), {"verificador": None}, avisar=avisos.append)
+        attach.assert_not_called()
+        self.assertEqual(avisos, [])
