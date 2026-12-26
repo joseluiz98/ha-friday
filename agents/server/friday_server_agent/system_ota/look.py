@@ -13,6 +13,7 @@ from ..ota import notify as nt
 from . import packages as pk
 from . import proof as pr
 from . import suspects
+from .python_tests import Stopped
 from .rules import NO_WAY_BACK
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -241,9 +242,33 @@ class SystemOtaLook:
         if not union() or group and not open_try and not set(group) & {c.name for c in union()}:
             return               # every satellite has the group: the healthy time of its testers is the try
         record = self._freeze(union(), snaps, errors, numbers)
+        if record and not self._tested(record, snaps, errors):
+            shutil.rmtree(self.store.set_dir(record["number"]), ignore_errors=True)
+            return
         if record and not self._open(mark, group, wanted, record["number"], record):
             shutil.rmtree(self.store.set_dir(record["number"]), ignore_errors=True)
             self._wake()
+
+    def _tested(self, record: dict, snaps, errors) -> bool:
+        """The box tests the frozen set, which can take hours. What fails is held, and the next look closes a set
+        without it."""
+        try:
+            bad = self.box.check(record, self.store.set_dir(record["number"]), snaps)
+        except pk.AptError as err:
+            if isinstance(err, Stopped):
+                self._wake()
+            else:
+                for sat_errors in errors.values():
+                    _note(sat_errors, f"test: {err}")
+            return False
+        if bad:
+            versions = {c["name"]: c["new"] for c in record["changes"]}
+            with self.store.lock:
+                for name, why in bad.items():
+                    self._hold([name], why, versions)
+                self.store.save()
+            self._wake()
+        return not bad
 
     def _has_all(self, sat_id: str, group: list[str]) -> bool:
         """This satellite has the whole group already: its healthy time is the try."""

@@ -36,6 +36,9 @@ class Python:
     def installed(self, snap):
         return snap
 
+    def check(self, record, set_dir, snaps):
+        return {}
+
     def audit(self, snap, board):
         return None
 
