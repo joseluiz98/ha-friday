@@ -39,7 +39,7 @@ def format_rollback_failed(tag: str, error: str, withdrawn: bool = False) -> str
 
 def format_blocked(tag: str, reason: str, missing: list[str]) -> str:
     why = ("o acesso ao Proxmox perdeu permissões: " + ", ".join(missing)) if reason == "missing_privileges" \
-        else "o Proxmox não consegue tirar snapshot da VM"
+        else "falta espaço no disco da VM" if reason == "disk" else "o Proxmox não consegue tirar snapshot da VM"
     return (f"F.R.I.D.A.Y.: a atualização {tag} do servidor não foi iniciada: {why}, e esta atualização não poderia "
             "ser desfeita se falhasse. Nada foi alterado no servidor; a atualização só segue depois que o problema for corrigido.")
 
@@ -118,10 +118,12 @@ def format_system_server_broken(number: str, error: str) -> str:
             "O servidor pode estar fora do ar.")
 
 
-def format_system_server_fault_stays(number: str) -> str:
-    """The previous image does not work either, so the fault is not of the set."""
+def format_system_server_fault_stays(number: str, waits: bool = False) -> str:
+    """The previous image does not work either, so the fault is not of the set. `waits`: for the owner, from now on."""
     return (f"F.R.I.D.A.Y.: o servidor não está funcionando. Voltar atrás da atualização do sistema {number} não "
-            "resolveu: a causa é outra.")
+            "resolveu: a causa é outra." + (
+                " Já é a segunda vez, então ela só entra de novo quando você apertar Retomar na página System OTA."
+                if waits else ""))
 
 
 SYSTEM_SERVER_WAITS = {     # why the server did not change; any other text is an error, and is shown as it is
@@ -131,6 +133,7 @@ SYSTEM_SERVER_WAITS = {     # why the server did not change; any other text is a
     "satellite": "sempre havia um satélite em atualização",
     "reminder": "sempre havia um lembrete para a hora seguinte",
     "held": "as versões novas falharam e estão retidas",
+    "proof": "a atualização anterior ainda está em prova",
 }
 
 

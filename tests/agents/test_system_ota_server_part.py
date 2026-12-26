@@ -5,6 +5,8 @@ import json
 import re
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -47,6 +49,7 @@ class House:
         self.switches, self.renewals, self.cmds, self.docker = [], [], [], {}
         self.answers, self.agent_answer, self.space = [], "installed", (30 * GB, 6 * GB)
         self.sent, self.bad_tests, self.first_only = [], {}, set()
+        self.in_use, self.recipes = set(), []       # images that docker does not remove; what agent locks were tried
         self.installer = self
         self.start()
 
@@ -80,7 +83,7 @@ class House:
                 "set": labels.get("set")}
 
     def health(self):
-        return None if self.run_saved else self.tag not in self.sick
+        return None if self.run_saved or self.status != "running" else self.tag not in self.sick
 
     def pending(self):
         return self.run_saved
@@ -139,7 +142,7 @@ class House:
 
     # - docker -
 
-    def run(self, cmd, timeout):
+    def run(self, cmd, timeout, stop=None):
         self.cmds.append(cmd)
         out = self._run(cmd)
         rc, stdout, stderr = out if isinstance(out, tuple) else (0, out or "", "")
@@ -151,6 +154,10 @@ class House:
             return done.returncode, done.stdout, done.stderr
         if cmd[0] == "systemctl":
             return ""
+        if cmd[0] == "systemd-run":
+            if "install" in cmd:
+                self.recipes.append(Path(cmd[-1]).read_text())
+            return self.docker.get("agent pip" if "install" in cmd else "agent import" if "-c" in cmd else "", "")
         what = cmd[1]
         if what in self.docker:
             answer = self.docker[what]
@@ -164,6 +171,8 @@ class House:
             return json.dumps([digest, "layer"] if "@" not in cmd[3] else [digest])
         if what == "images":
             return "\n".join(self.images)
+        if what == "rmi" and cmd[2].partition(":")[2] in self.in_use:
+            return 1, "", "Error: conflict: the image is being used by a container"
         if what == "rmi":
             self.images.pop(cmd[2].partition(":")[2], None)
         if what == "build":
@@ -403,6 +412,47 @@ def test_no_answer_is_no_verdict_but_not_for_ever(house, shop, trouble):
     assert len(house.builds) == sp.TRIES
 
 
+@pytest.mark.parametrize("said, verdict", [
+    ("ERROR: Ignored async-timeout 5.1: it needs another version", True),
+    ("ModuleNotFoundError: No module named 'codec'", True), ("npm error code ENOTFOUND", False),
+    ("pip._vendor.urllib3.exceptions.ReadTimeoutError: Read timed out.", False),
+    ("ConnectTimeoutError(<HTTPSConnection>)", False), ("Err:3 http://deb.debian.org Timeout was reached", False),
+    ("failed to do request: dial tcp: i/o timeout", False), ("npm error code ETIMEDOUT", False)])
+def test_the_name_of_a_library_is_no_network_error(house, shop, said, verdict):
+    shop.publish("codec", "1.1")
+    house.docker["build"] = (1, "", said)
+    house.look()
+    assert bool(house.store.data["held"]) == verdict
+
+
+@pytest.mark.parametrize("during", ["the build", "the tests of the agent"])
+def test_an_ota_ends_the_build_and_it_is_no_try(house, shop, during):
+    shop.publish("httpfast", "1.1")
+    began, start = threading.Event(), house.run
+
+    def run(cmd, timeout, stop):
+        if cmd[:2] == ["docker", "build"] or "install" in cmd and during != "the build":
+            began.set()
+            return sb.run_docker(["sleep", "60"], 60, stop)
+        return start(cmd, timeout, stop)
+
+    house.part._build._start = run
+    now = time.monotonic()
+    look = threading.Thread(target=house.look)
+    look.start()
+    assert began.wait(60)
+    house.part.watch()
+    assert look.is_alive()
+    house.busy = True                               # an OTA, or the image of a satellite
+    house.part.watch()
+    look.join(30)
+    assert not look.is_alive() and time.monotonic() - now < 50
+    s = house.part._s
+    assert not house.store.numbers() and s["tries"] is None and s["error"] is None and s["next_look"] == 0
+    house.part._build._start, house.busy = start, False
+    assert house.look()                             # now, not a day later
+
+
 def test_a_build_that_stops_the_machine_is_counted(house, shop):
     shop.publish("codec", "1.1")
     house.docker["build"] = PowerCut()
@@ -446,6 +496,37 @@ def test_the_newest_images_and_the_previous_one_stay(house, shop):
     house.look()
     assert set(house.images) == {"v0.8.0", "v0.9.0", ready}      # an image of a release is not ours
     assert any("prune" in c for c in house.cmds)
+
+
+def test_an_image_that_somebody_uses_does_not_keep_the_others(house, shop):
+    old = ["v0.9.0-s2026.01.02", "v0.9.0-s2026.01.03"]
+    for tag in old:
+        house.images[tag] = house.images["v0.9.0"]
+    house.in_use = {old[0]}
+    house.look()
+    assert old[0] in house.images and old[1] not in house.images and any("prune" in c for c in house.cmds)
+
+
+@pytest.mark.parametrize("guilty", ["gateway", "debian", "agent"])
+def test_only_one_part_is_held_and_the_others_get_their_own_set(house, shop, guilty):
+    """A security fix of Debian does not wait 14 days for a library."""
+    house.apt = {"libssl3": "3.1"}
+    shop.publish("codec", "1.1")
+    if guilty == "agent":
+        shop.publish("httpfast", "1.1")
+        house.docker["agent import"] = (1, "", "Traceback\nModuleNotFoundError: No module named 'httpfast'")
+    elif guilty == "gateway":
+        house.bad_tests = {"codec==1.1": {"test_audio.Codec.test_reads"}}
+    else:
+        house.docker["test_python_version.sh"] = (1, "FALHA - python", "")
+    assert house.look() is None
+    assert set(house.store.data["held"]) == ({"agent httpfast"} if guilty == "agent" else {"gateway codec"})
+    number = house.look()
+    if guilty == "debian":
+        assert number is None and set(house.store.data["held"]) == {"gateway codec", "image"}
+        return
+    places = {("image", "libssl3")} | ({("gateway", "codec"), ("gateway", "httpfast")} if guilty == "agent" else set())
+    assert set(changes(house, number)) == places
 
 
 def test_numbers_are_new_over_all_parts(house, shop):
@@ -562,6 +643,30 @@ def test_a_stop_holds_it_until_resume(house, shop):
     house.part.action("resume", number)
     house.later(60)
     assert len(house.switches) == 1
+
+
+@pytest.mark.parametrize("ota", [False, True])
+def test_a_stopped_set_stays_until_the_owner_says_so(house, shop, ota):
+    """Else the look of the next day made the same set again, and it went in."""
+    shop.publish("codec", "1.1")
+    first = house.look()
+    house.part.action("stop", first)
+    shop.publish("codec", "1.2")
+    if ota:                                         # its image is of the release before: this one must be made again
+        house.images["v0.9.1"] = {**house.images["v0.9.0"], "labels": {"sha": SHA2}}
+        house.tag, house.release, house.sha = "v0.9.1", "v0.9.1", SHA2
+    for _ in range(3):
+        house.now += DAY_S
+        house.cycle()
+        house.part.look(full=True)
+    last = house.part._s["ready"]
+    assert not house.switches and (last == first) != ota and len(house.store.numbers()) == 1 + ota
+    assert house.state == "held" and house.part.target()["held"] == [first] and house.part.entity()["latest"] == "base"
+    assert {s["stopped_by"] for s in house.part.sets()} == {first} and not house.sent
+    assert house.part.action("promote", last) == {"ok": False, "error": "stopped"}
+    house.part.action("resume", first)
+    house.later(120)
+    assert house.part._s["set"] == last
 
 
 # ---- the end of a change
@@ -717,6 +822,20 @@ def test_a_fault_in_the_proof_goes_back_once(house, shop):
     assert len(house.builds) == 1
 
 
+@pytest.mark.parametrize("before", [60, FAULT_S - 60, FAULT_S + 60])
+def test_a_container_that_the_owner_stopped_is_not_started(house, shop, before):
+    """`docker stop friday`: the watch can still see it not ready, one time or for minutes."""
+    shop.publish("codec", "1.1")
+    house.cycle()
+    house.sick = {house.tag}
+    house.answers = [{"result": "deferred", "stage": "busy"}] * 9        # with a way back that already waits, too
+    house.later(before)
+    asked, house.status = len(house.switches), "exited"
+    house.later(3 * FAULT_S)
+    assert len(house.switches) == asked and house.part._s["go_back"] is None
+    assert house.part.target()["can_go_back"]
+
+
 def test_a_short_fault_or_one_after_the_proof_changes_nothing(house, shop):
     shop.publish("codec", "1.1")
     house.cycle()
@@ -741,6 +860,65 @@ def test_a_fault_that_stays_is_not_of_the_set(house, shop):
     house.sick = set()
     house.later(DAY_S)
     assert house.part._s["set"] == number         # back in its proof
+
+
+def test_a_set_that_is_not_guilty_two_times_waits_for_the_owner(house, shop):
+    """The machine has a fault that comes and goes: the set must not go in and out for ever."""
+    shop.publish("codec", "1.1")
+    number = house.cycle()
+    house.sick = {house.tag, "v0.9.0"}
+    house.later(FAULT_S + 300)
+    house.sick = set()
+    house.now += DAY_S
+    house.later(300)
+    assert house.part._s["set"] == number           # its second and last try
+    shop.publish("httpfast", "1.1")
+    house.part.look(full=True)
+    other = house.part._s["ready"]
+    assert other not in (None, number)
+    house.sick = {house.tag, "v0.9.0"}
+    house.later(FAULT_S + 300)
+    house.sick = set()
+    house.later(5 * DAY_S, step=300)
+    house.cycle()
+    assert len(house.switches) == 4 and house.tag == "v0.9.0" and house.part._s["ready"] == number
+    assert house.sent == [nt.format_system_server_fault_stays(number), nt.format_system_server_fault_stays(number, True)]
+    house.part.action("resume", number)
+    house.later(120)
+    assert house.part._s["set"] == number
+    assert ("gateway", "httpfast") in changes(house, house.look())       # the other one is not forgotten
+
+
+@pytest.mark.parametrize("why", ["owner", "fault"])
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_a_cut_during_the_way_back(house, shop, why, where):
+    """`before` the container changed, or `after`: the agent stopped, and nobody wrote the end of it."""
+    shop.publish("codec", "1.1")
+    number = house.cycle()
+
+    def cut_back():
+        house.answers = [PowerCut()]
+        with pytest.raises(PowerCut):
+            house.later(FAULT_S + 120)
+        if where == "after":
+            house.tag = "v0.9.0"
+        house.start()
+
+    if why == "owner":
+        house.part.action("go_back")
+    else:
+        house.sick = {house.tag}
+    cut_back()
+    if where == "after":
+        house.part.watch()
+        assert house.part._s["set"] is None and house.state == "held" and len(house.switches) == 2
+        return
+    cut_back()
+    house.later(HOUR)
+    assert len(house.switches) == 3 and house.part._s["set"] == number and len(house.sent) == 1
+    assert house.part.action("go_back") == {"ok": True}      # it was never tried: the button stays
+    house.later(60)
+    assert house.tag == "v0.9.0" and house.state == "held"
 
 
 def test_go_back_uses_the_previous_image(house, shop):
@@ -863,6 +1041,103 @@ def test_a_set_with_libraries_for_the_agent_only_makes_no_image(house, shop):
     agent_restarts(house)
     assert not house.builds and not house.switches and len(house.renewals) == 1
     assert house.part.entity()["installed"] == house.store.numbers()[-1]
+
+
+def test_the_libraries_of_the_agent_are_tried_before_the_set_is_ready(house, shop):
+    shop.publish("httpfast", "1.1")
+    house.look()
+    assert len(house.recipes) == 1 and "httpfast==1.1 --hash=sha256:" in house.recipes[0]
+    mine = [c for c in house.cmds if c[0] == "systemd-run"]
+    assert mine and all(c[c.index("--slice") + 1] == sb.SLICE for c in mine)
+    assert house.cmds.index(mine[-1]) < house.cmds.index(house.builds[0])       # the short one first
+    assert not Path(house.store.files, "work").exists()
+
+
+def test_a_download_that_fails_for_the_agent_is_no_verdict(house, shop):
+    shop.publish("httpfast", "1.1")
+    house.docker["agent pip"] = (1, "", "ReadTimeoutError: Read timed out.")
+    assert house.look() is None and not house.store.data["held"] and house.part._s["error"]
+
+
+@pytest.mark.parametrize("when", ["before it changed", "in the way back"])
+def test_an_ota_of_the_agent_only_keeps_its_libraries(house, shop, when):
+    """The container has the same release, so only the lock says it: the lock of the set is older than that agent."""
+    shop.publish("httpfast", "1.1")
+    house.look()
+    house.now += 60
+    house.part.watch()                              # the container has the set, and the agent is next
+    if when == "in the way back":
+        house.part.watch()
+        agent_restarts(house)
+        house.part.action("go_back")
+        house.part.watch()
+    renewals = len(house.renewals)
+    house.lock = "httpfast==1.0\nneedful==3.0\nuv==1.0\n"
+    house.later(300)
+    assert len(house.renewals) == renewals and "needful" in house.lock and house.part._s["agent"] is None
+    assert not house.sent and house.part._s["next_look"] == 0
+    shop.publish("needful", "3.0", age=300)
+    if when == "before it changed":
+        assert changes(house, house.look()) == {("agent", "httpfast"): ("1.0", "1.1")}
+
+
+def test_a_set_that_was_only_for_the_old_agent_leaves(house, shop):
+    house.images["v0.9.0"]["libs"]["httpfast"] = "1.1"
+    shop.publish("httpfast", "1.1")
+    house.look()
+    house.part.watch()
+    house.lock = "httpfast==1.1\nuv==1.0\nneedful==3.0\n"
+    house.part.watch()
+    assert not house.renewals and house.part.entity()["installed"] == "base"
+
+
+def test_an_agent_that_left_no_copy_of_its_lock_still_changes(house, shop):
+    shop.publish("httpfast", "1.1")
+    house.look()
+    house.agent_lock = lambda: ""
+    house.later(120)
+    assert len(house.renewals) == 1
+
+
+def test_the_proof_begins_when_the_agent_has_its_libraries(house, shop):
+    shop.publish("httpfast", "1.1")
+    house.look()
+    house.satellites = False
+    house.now += 60
+    house.part.watch()
+    house.satellites = True
+    house.later(PROOF_S + HOUR, step=300)
+    assert not house.renewals and house.part._proof(house.part._s["set"]).healthy_s == 0
+    house.sick = {house.tag}                        # a fault still counts
+    house.later(FAULT_S + 120)
+    assert house.tag == "v0.9.0"
+
+
+def test_a_set_for_the_agent_waits_for_the_proof_of_the_image(house, shop):
+    """Else it takes the place of the way back to the image before."""
+    house.images["v0.9.0"]["libs"]["httpfast"] = "1.1"
+    shop.publish("httpfast", "1.1", age=6)          # the agent can have it tomorrow
+    shop.publish("codec", "1.1")
+    first = house.cycle()
+    house.now += DAY_S
+    second = house.cycle()
+    assert second != first and house.part.target()["reason"] == "proof" and house.part._s["set"] == first
+    house.sick = {house.tag}
+    house.later(FAULT_S + 300)
+    assert house.tag == "v0.9.0" and not house.renewals
+
+
+def test_no_space_for_the_copy_of_the_agent_waits_and_is_told_once(house, shop):
+    shop.publish("httpfast", "1.1")
+    renew = house.renew_agent
+    house.renew_agent = lambda lock, number: {"result": "blocked", "stage": "disk", "error": "less than 2 GB free"}
+    number = house.cycle()
+    house.later(3 * HOUR)
+    assert house.sent == [nt.format_blocked(f"do sistema {number}", "disk", [])] and "disco" in house.sent[0]
+    assert not house.store.data["held"]
+    house.renew_agent = renew
+    house.later(HOUR + 60)
+    assert len(house.renewals) == 1
 
 
 def test_an_agent_that_goes_back_holds_only_its_libraries(house, shop):
@@ -1005,8 +1280,9 @@ def test_a_power_cut_at_any_point_ends_in_a_set_that_runs(house, shop, tmp_path,
         real.rebooted(w, json.loads(Path(w.store.path).read_text()))
         agent()
         minutes(HOUR)
-        assert w.image == "friday:v0.1.0" and house.part._s["ready"] == number and house.part._s["strikes"] == 1
-        minutes(DAY_S)
+        if step in ("snapshot", "switch"):          # else the new image works, and nobody undoes it
+            assert w.image == "friday:v0.1.0" and house.part._s["ready"] == number and house.part._s["strikes"] == 1
+            minutes(DAY_S)
     else:
         minutes(HOUR)
     assert w.image == f"friday:v0.1.0-s{number}" and house.part._s["set"] == number

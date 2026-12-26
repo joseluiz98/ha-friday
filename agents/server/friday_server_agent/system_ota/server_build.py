@@ -12,7 +12,10 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
+import threading
+import time
 from typing import Callable
 
 from packaging.requirements import Requirement
@@ -37,19 +40,57 @@ _BAD_TEST = re.compile(r"(?m)^(?:FAIL|ERROR): \S+ \((?:unittest\.loader\._Failed
 _RAN = re.compile(r"(?m)^Ran ([1-9]\d*) tests? in")
 # what a build says when the network or the machine failed, and not the set
 _NO_VERDICT = re.compile(
-    r"(?i)temporary failure|could not resolve|failed to resolve source|failed to fetch|name resolution|timed out|timeout"
-    r"|connection (?:reset|refused|broken|aborted)|network is unreachable|econnreset|eai_again|enotfound|bad gateway"
-    r"|service unavailable|too many requests|no space left|exit code: 137|cannot connect to the docker daemon")
+    r"(?i)temporary failure|could not resolve|failed to resolve source|failed to fetch|name resolution|timed out"
+    r"|(?:read|connect)timeouterror|(?:i/o|handshake|network) timeout|timeout was reached|deadline exceeded|\betimedout\b"
+    r"|connection (?:reset|refused|broken|aborted)|network is unreachable|\beconnreset\b|\beai_again\b|\benotfound\b|bad"
+    r" gateway|service unavailable|too many requests|no space left|exit code: 137|cannot connect to the docker daemon")
+
+
+# Every module of the agent, and the libraries that it loads only when it needs them (a name that is not installed is one
+# of our own, found by its folder at that moment: what a library lacks is for `pip check`).
+IMPORT_AGENT = """
+import ast, importlib, importlib.util, pathlib, pkgutil
+import friday_agent_core, friday_server_agent
+for root in (friday_agent_core, friday_server_agent):
+    for m in pkgutil.walk_packages(root.__path__, root.__name__ + "."):
+        importlib.import_module(m.name)
+    for path in pathlib.Path(root.__path__[0]).rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else \\
+                [node.module] if isinstance(node, ast.ImportFrom) and not node.level else []
+            for name in {n.partition(".")[0] for n in names}:
+                if importlib.util.find_spec(name):
+                    importlib.import_module(name)
+"""
 
 
 class SetFailed(Exception):
     """This set does not work: it is not built again with the same versions."""
 
 
-def run_docker(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
+class Stopped(pk.AptError):
+    """Something else needs the machine: neither a verdict nor a try."""
+
+
+def run_docker(cmd: list[str], timeout: float, stop: threading.Event) -> subprocess.CompletedProcess:
     """A child of the agent, so the end of the agent also ends a build. The limits are those of SLICE."""
-    return subprocess.run(["nice", "-n", "19", "ionice", "-c", "3", *cmd], capture_output=True, text=True,
-                          errors="replace", timeout=timeout)
+    child = subprocess.Popen(["nice", "-n", "19", "ionice", "-c", "3", *cmd], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            out, err = child.communicate(timeout=1)
+            return subprocess.CompletedProcess(cmd, child.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            if not stop.is_set() and time.monotonic() < end:
+                continue
+        os.killpg(child.pid, signal.SIGTERM)        # docker is more than one process, and it then ends the build
+        try:
+            child.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.communicate()
+        raise subprocess.TimeoutExpired(cmd, timeout)
 
 
 def free() -> tuple[int, int]:
@@ -85,7 +126,17 @@ def _why(text: str) -> str:
 
 class ServerBuild:
     def __init__(self, folder: str, run: Callable = run_docker):
-        self.folder, self._run = folder, run          # the output of the last build stays there, for a person
+        self.folder, self._start = folder, run        # the output of the last build stays there, for a person
+        self.stop = threading.Event()                 # ends what runs now; look() clears it
+
+    def _run(self, cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
+        try:
+            if not self.stop.is_set():
+                return self._start(cmd, timeout, self.stop)
+        except subprocess.TimeoutExpired:
+            if not self.stop.is_set():
+                raise
+        raise Stopped("the machine is needed for another update")
 
     def _docker(self, *args: str, timeout: float = ANSWER_TIMEOUT_S) -> str:
         try:
@@ -113,8 +164,11 @@ class ServerBuild:
             out = self._run(["docker", "run", "--rm", "--name", RUN_NAME, "--cgroup-parent", SLICE,
                              *(() if network else ("--network", "none")), *options, "--entrypoint", cmd[0], image,
                              *cmd[1:]], timeout)
-        except (OSError, subprocess.TimeoutExpired) as err:
+        except Stopped:
             self._forget_run()              # the end of the client does not end the container
+            raise
+        except (OSError, subprocess.TimeoutExpired) as err:
+            self._forget_run()
             raise pk.AptError(f"{cmd[0].rsplit('/', 1)[-1]} in the image: {type(err).__name__}") from None
         if out.returncode in (125, 137):    # docker could not start it, or the memory limit ended it
             raise pk.AptError(f"{cmd[0].rsplit('/', 1)[-1]} in the image: ended with {out.returncode}")
@@ -122,7 +176,7 @@ class ServerBuild:
 
     def _forget_run(self) -> None:
         try:
-            self._run(["docker", "rm", "-f", RUN_NAME], 60)
+            self._start(["docker", "rm", "-f", RUN_NAME], 60, threading.Event())      # also after a stop
         except (OSError, subprocess.TimeoutExpired):
             pass
 
@@ -227,6 +281,31 @@ class ServerBuild:
         if failed and (failed := failed - self._gateway(today, gateway, failed)):
             raise SetFailed(f"gateway tests: {', '.join(sorted(failed))}"[:200])
 
+    def test_agent(self, folder: str, tree: str, lock: str) -> None:
+        """The libraries of `lock` with the agent of `tree`, in a venv of its own in `folder`. On the machine and not in an
+        image: the Python and the system libraries are then those that the agent has."""
+        venv, limits = os.path.join(folder, "agent-venv"), ["systemd-run", "--scope", "--quiet", "--slice", SLICE]
+        recipe = os.path.join(folder, "agent.lock")
+        pk._write(recipe, lock)
+        steps = ((["python3", "-m", "venv", "--clear", venv], "venv"),
+                 ([f"{venv}/bin/pip", "--disable-pip-version-check", "install", "-q", "--no-cache-dir", "-r", recipe], "pip"),
+                 ([f"{venv}/bin/pip", "--disable-pip-version-check", "check"], "pip check"),
+                 (["env", f"PYTHONPATH={tree}/agents/server:{tree}/agents/common", "PYTHONDONTWRITEBYTECODE=1",
+                   f"{venv}/bin/python", "-c", IMPORT_AGENT], "import"))
+        try:
+            for cmd, what in steps:
+                out = self._run([*limits, *cmd], ANSWER_TIMEOUT_S)
+                if out.returncode:
+                    said = out.stdout + out.stderr
+                    if what == "import":        # the last line of a traceback is the error
+                        said = said.strip().rpartition("\n")[2]
+                    no_answer = what == "venv" or out.returncode in (-9, 137) or what == "pip" and _NO_VERDICT.search(said)
+                    raise (pk.AptError if no_answer else SetFailed)(f"agent {what}: {_why(said)}")
+        except (OSError, subprocess.TimeoutExpired) as err:
+            raise pk.AptError(f"agent: {type(err).__name__}") from None
+        finally:
+            shutil.rmtree(venv, ignore_errors=True)
+
     def _gateway(self, image: str, tree: str, only: set[str] = frozenset()) -> set[str]:
         """The tests of the voice gateway that fail."""
         out = self._inside(image, "/opt/pc/bin/python", "-m", "unittest", "-q", *sorted(only), options=(
@@ -247,7 +326,10 @@ class ServerBuild:
         try:
             for tag in self._docker("images", "friday", "--format", "{{.Tag}}").split():
                 if IMAGES.fullmatch(tag) and tag not in keep:
-                    self._docker("rmi", f"friday:{tag}")
+                    try:
+                        self._docker("rmi", f"friday:{tag}")
+                    except pk.AptError as err:      # a container of somebody uses it: the others still go
+                        LOG.warning("System OTA: old image not removed: %s", err)
             self._docker("builder", "prune", "-f", "--filter", "until=24h")
         except pk.AptError as err:
-            LOG.warning("System OTA: old images not removed: %s", err)
+            LOG.warning("System OTA: disk not cleaned: %s", err)

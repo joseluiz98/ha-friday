@@ -10,21 +10,27 @@ SystemStore), and it is saved before each step:
 | current | the daily look finds nothing new | current | `next_look` | current |
 | current, ready | the look finds something new | (builds) | `tries` of these versions | nothing yet |
 | (builds) | the agent stops, or no answer | as before; 3 tries, then held | - | the error, after a day |
-| (builds) | the build or a test fails | current + held versions | record, `held` | held, set failed |
+| (builds) | an OTA or an image build begins | the build ends; as before, looks again after it | - | as before |
+| (builds) | the build or a test fails | current + held: the libraries of the part that failed; Debian only when alone | record, `held` | held, set failed |
 | (builds) | it passes | ready | record, `ready` | waiting, or no satellite in alpha |
 | ready | an OTA brought another release | current, looks again now | `sha` | current |
-| ready | a safe moment | step `switch` | `step` | installing |
+| ready | `Stop` | the same set, and no look, until `Resume`; also what an OTA made again of it | `proofs` | held, promotion stopped |
+| ready | a safe moment; for a set with no image, also no proof under way | step `switch` | `step` | installing |
 | `switch` | deferred, blocked | ready | `reason` | waiting (blocked: told once) |
 | `switch` | interrupted | ready; the second time: held | `strikes` | waiting, then held |
 | `switch` | went back, failed | current + held versions | `held` | held, and told |
 | `switch` | installed | in proof, and `agent` when the set has libraries for it | `set`, `previous` | in proof |
 | `agent` | a safe moment | step `agent`, and this program is replaced | `step` | installing |
+| `agent` | an OTA changed the libraries, or the files of the set are gone | current, looks again now | `agent` | current |
+| step `agent` | blocked: no space | `agent`, asks again in an hour | `reason` | told once |
 | step `agent` | installed; or anything else | `agent` ends; the libraries are held when it failed | `held` | told when it failed |
-| in proof | 48 h of health (24 h for a severe set) | current | `proofs` | current |
-| in proof | 10 min of fault, or `Go back` | `go_back` | `go_back` | waiting |
+| in proof | 48 h of health (24 h for a severe set), counted when the agent has its libraries too | current | `proofs` | current |
+| in proof | 10 min of fault with no gap, or `Go back` | `go_back` | `go_back` | waiting |
+| `go_back` of a fault | it works again, or nobody can say (somebody stopped the container) | in proof | `go_back` | in proof |
 | `go_back` | nobody talks to her | step `back` | `step` | installing |
 | step `back` | installed | the previous set, `agent` with its old libraries; the versions are held | `held` | held |
-| step `back` | the previous image does not work either | the previous image stays, and the set is ready again | `strikes` | told |
+| step `back` | the previous image does not work either | the previous image stays, and the set is ready again; the second time also stopped | `cleared` | told; then it waits for `Resume` |
+| step `back` | interrupted two times | in proof; only the owner can ask for it again | `previous` | told |
 
 An agent that starts finds the step: the installer gives the outcome (`system_result`), or, when the agent stopped
 before the installer began or after it ended, the container that runs says what happened.
@@ -70,8 +76,10 @@ IMAGE = "image"                     # base and Debian packages: `apt-get upgrade
 _BASE = re.compile(r"(?m)^ARG BASE=(\S+)$")
 _NEW = {
     "sha": "", "release": "", "tag": "", "set": None, "ready": None,
-    "previous": None,               # {"tag", "set"} of what the installed set replaced; a tag None: the same image
+    "previous": None,               # {"tag", "set"} of what the installed set replaced; a tag None: the same image.
+                                    # "tried": the way back to it was cut two times
     "step": None, "go_back": None, "agent": None, "strikes": 0, "tries": None, "done": None, "base": None,
+    "cleared": {},                  # {set: ways back that did not help, so the fault was not of the set}
     "next_look": 0, "changed_at": 0, "seen_at": 0, "fault_since": None, "waiting_since": None, "reason": None,
     "pressed": False, "broken": False, "error": None, "looks_failed": 0, "blocked_told": None, "stuck_told": None,
     "severe_told": [], "retry_at": 0, "health": None,
@@ -121,19 +129,27 @@ class ServerPart:
             s, ready = self._s, self._s["ready"]
             if s["step"] or s["go_back"] or s["agent"] or not full and self._clock() < s["next_look"]:
                 return
-        if ready and self._why_not(ready) not in OWNER:
-            return                      # it goes in at the next safe moment: a newer one would only start the wait again
+        if ready and self._why_not(ready) not in ("no_alpha", "auto_off"):
+            return                      # stopped: until the owner says so. Else it goes in soon: a newer one would wait again
         if self._ota_busy(None) or self._ota_waits() or self.installer.pending():
             return
         running = self.installer.container()
         if running is None or running["status"] != "running":
             return
+        with self.store.lock:
+            tries = self._s["tries"]
+        self._build.stop.clear()
         self._building.set()
         try:
             os.makedirs(self.store.files, exist_ok=True)
             self._build.tidy(self._kept())
             self._search(running)
             self._looked(None)
+        except sb.Stopped:
+            self._build.stop.clear()        # what it made can go away now
+            with self.store.lock:
+                self._s.update(tries=tries, next_look=0)
+                self.store.save()
         except Exception as err:  # noqa: BLE001 - whatever it was, the next try is hours away and not a minute
             self._looked(str(err) if isinstance(err, pk.AptError) else type(err).__name__)
         finally:
@@ -214,7 +230,8 @@ class ServerPart:
             base_name = _BASE.search(recipe := f.read())
         if not base_name or "ARG SYSTEM_SET" not in recipe:
             raise pk.AptError("release: its image cannot be made again")
-        with open(os.path.join(tree, "agents", "server", "requirements.lock"), "rb") as f:
+        agent_tree = self.installer.release_tree(os.path.join(self._work, "agent"), "server-agent")
+        with open(os.path.join(agent_tree, "agents", "server", "requirements.lock"), "rb") as f:
             agent_lock = (self.installer.installed_lock() or f.read()).decode()
         with open(os.path.join(tree, "voice_gateway", "requirements-ota.txt"), encoding="utf-8") as f:
             extras = {"gateway": sb.extras_of(f.read()), "agent": {}}
@@ -258,9 +275,17 @@ class ServerPart:
         if system:
             changes = self._debian_changes(image, base_name[1] if new_base else "", base, debian) + changes
         tag, failed = f"{running['release']}-s{number}" if new_image else None, ""
+        # Only one part is held, so that the others get a set of their own at the next look; the Debian packages last
+        blamed = next(w for w in ("gateway", IMAGE, "agent") if any(c["where"] == w for c in changes))
         try:
             if tries["n"] > TRIES:
                 raise sb.SetFailed(f"no answer after {TRIES} tries")
+            if wheels["agent"]:
+                try:
+                    self._build.test_agent(self._work, agent_tree, sb.lock_of(chosen["agent"].wheels))
+                except sb.SetFailed:
+                    blamed = "agent"
+                    raise
             if new_image:
                 self._build.build(f"friday:{tag}", tree, base=f"{base_name[1]}@{base['digest']}", number=number,
                                   release=running["release"], sha=running["sha"],
@@ -280,7 +305,7 @@ class ServerPart:
             os.makedirs(folder)
             for name, text in (("agent.lock", sb.lock_of(chosen["agent"].wheels)), ("agent-before.lock", agent_lock)):
                 pk._write(os.path.join(folder, name), text)
-        self._close(record, key, mark, failed)
+        self._close(record, key, mark, failed, blamed)
 
     def _library(self, where: str, name: str, wheel: pypi.Wheel, installed: dict[str, str]) -> dict:
         old = installed.get(name, "")
@@ -312,7 +337,7 @@ class ServerPart:
         """What a new set depends on: it can change while the image is built."""
         return repr((self._s["sha"], self._s["tag"], sorted(self.store.data["held"].items()), self._s["go_back"]))
 
-    def _close(self, record: dict, key: str, mark: str, failed: str) -> None:
+    def _close(self, record: dict, key: str, mark: str, failed: str, blamed: str) -> None:
         number = record["number"]
         with self.store.lock:
             if self._mark() != mark:
@@ -322,7 +347,7 @@ class ServerPart:
             self._set_proof(number)
             self._s.update(done=key, tries=None)
             if failed:
-                self._fail(number, failed, (IMAGE, "gateway") if record["tag"] else ("agent",))
+                self._fail(number, failed, (blamed,))
             else:                       # a press was for the set that this one replaces
                 self._s.update(ready=number, strikes=0, waiting_since=None, pressed=False)
             self._event(number, "failed" if failed else "closed", "test" if failed else "", failed)
@@ -358,6 +383,11 @@ class ServerPart:
         saved = self.store.data["proofs"].get(number)
         return pr.Proof(**saved) if saved else None
 
+    def _paused(self) -> dict[str, str]:
+        """{set: the stopped set that pauses it}, as in a lane: a stop also holds what an OTA made again of it."""
+        return pr.paused({n: self._proof(n) or pr.Proof() for n in self.store.numbers()},
+                         lambda n: {_key(c) for c in self.store.record(n)["changes"]})
+
     def _set_proof(self, number: str, **changes) -> None:
         proofs = self.store.data["proofs"]
         proofs.setdefault(number, asdict(pr.Proof(severe=self.store.record(number)["severe"]))).update(changes)
@@ -372,6 +402,8 @@ class ServerPart:
 
     def watch(self) -> None:
         """Every minute, in a thread of its own: a change takes up to 20 minutes, and here is nothing else to hold up."""
+        if self._building.is_set() and self._ota_busy(None):
+            self._build.stop.set()          # it goes first, and the machine has no memory for both
         try:
             self._settle()
             self._observe()
@@ -425,16 +457,17 @@ class ServerPart:
             s.update(seen_at=now, health=health)
             proof = self._proof(s["set"])
             proves = bool(proof) and not proof.failed and not pr.complete(proof)
-            if health is not None:
-                s["fault_since"] = None if health else s["fault_since"] or now
-                s["broken"] = s["broken"] and not health
-                if proves:
-                    self.store.data["proofs"][s["set"]] = asdict(pr.tick(proof, health, now))
-            if health and (s["go_back"] or {}).get("why") == "fault":       # it works again, before the way back began
-                s["go_back"] = None
-            if proves and s["fault_since"] is not None and now - s["fault_since"] >= FAULT_S \
-                    and self._can_go_back() and s["previous"]["tag"]:
-                s["go_back"] = {"why": "fault", "strikes": 0}
+            if health is not None and proves and not s["agent"]:        # the proof is of all that the set changes
+                self.store.data["proofs"][s["set"]] = asdict(pr.tick(proof, health, now))
+            if health is False:
+                s["fault_since"] = s["fault_since"] or now
+                if proves and now - s["fault_since"] >= FAULT_S and self._can_go_back() and s["previous"]["tag"] \
+                        and not s["previous"].get("tried"):
+                    s["go_back"] = {"why": "fault", "strikes": 0}
+            else:       # it works, or nobody can say (the owner stopped it): nothing goes back because of a guess
+                s["fault_since"], s["broken"] = None, s["broken"] and not health
+                if (s["go_back"] or {}).get("why") == "fault":
+                    s["go_back"] = None
             self.store.save()
 
     # ---- a safe moment
@@ -447,7 +480,8 @@ class ServerPart:
         """Why this set does not go in now. The installer adds the idle time and the conversations."""
         with self.store.lock:
             record, proof, s = self.store.record(number), self._proof(number), dict(self._s)
-        if proof.stopped:
+            stopped, current = number in self._paused(), self._proof(s["set"])
+        if stopped:
             return "stopped"
         if not proof.promoted and not self._alpha():
             return "no_alpha"
@@ -455,6 +489,9 @@ class ServerPart:
             return "auto_off"
         if not s["pressed"] and not record["severe"] and self._clock() - s["changed_at"] < DAY_S:
             return "daily_limit"
+        if not record["tag"] and (s["previous"] or {}).get("tag") and current and not current.failed \
+                and not pr.complete(current):
+            return "proof"              # it would take the place of the image that the way back needs
         if self._ota_waits() or self._ota_busy(None):
             return "ota"
         if self._satellites():
@@ -512,19 +549,33 @@ class ServerPart:
         """This program ends in the middle of it; _settle() of the next one reads what became of it."""
         if self._satellites() or self._ota_busy(None):
             return
+        number, texts = agent["number"], {}
         try:
-            with open(os.path.join(self.store.set_dir(agent["number"]), agent["file"]), encoding="utf-8") as f:
-                lock = f.read()
-        except OSError:             # the folder of the files is not in the backup: the next look makes the set again
+            for name in ("agent.lock", "agent-before.lock"):
+                with open(os.path.join(self.store.set_dir(number), name), encoding="utf-8") as f:
+                    texts[name] = f.read()
+        except OSError:             # the folder of the files is not in the backup
+            pass
+        hashes = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
+        lock, wanted = texts.get(agent["file"]), hashes.get(agent["file"])
+        has = self.installer.agent_lock()       # "": it left no copy, which says nothing
+        if lock is None or has and has not in hashes.values():
+            # An OTA can bring only a new agent: the libraries of the set are then older than its own
             with self.store.lock:
-                self._s.update(agent=None, done=None)
+                self._s.update(agent=None, done=None, next_look=0)
+                if agent["file"] == "agent.lock" and not self.store.record(number)["tag"]:
+                    self._leave(number)
                 self.store.save()
             return
-        step = self._begin({"what": "agent", "number": agent["number"], "tag": None,
-                            "lock": hashlib.sha256(lock.encode()).hexdigest()})
-        out = self.installer.renew_agent(lock, agent["number"])
+        step = self._begin({"what": "agent", "number": number, "tag": None, "lock": wanted})
+        out = {"result": "installed"} if has == wanted else self.installer.renew_agent(lock, number)
         if out["result"] != "handed_off":
             self._finish(step, out)
+
+    def _leave(self, number: str) -> None:
+        """Nothing of this set came: what was there before it is what is there now."""
+        if self._s["set"] == number:
+            self._s.update(set=(self._s["previous"] or {}).get("set"), previous=None)
 
     # ---- the end of a step
 
@@ -589,17 +640,25 @@ class ServerPart:
             s["go_back"]["strikes"] += 1
             return
         s.update(go_back=None, changed_at=self._clock())
+        if cut:             # the previous image is still there, and nobody tried it: `Go back` stays for the owner
+            previous["tried"] = True
+            self._event(number, "failed", stage, error, trigger=why)
+            self._tell(nt.format_system_stays(number, "o servidor", error))
+            return
         helped = result == "installed"
         if not helped and stage in ("health", "switch") and result == "failed":
             # the previous image is there now, and it does not work either: the set is not guilty
-            s.update(previous=None, tag=step["tag"], set=previous["set"], broken=True, strikes=s["strikes"] + 1)
+            cleared = s["cleared"].get(number, 0) + 1
+            s.update(previous=None, tag=step["tag"], set=previous["set"], broken=True, cleared={number: cleared})
             self._set_proof(number, last_ok_at=None)
-            if why == "owner" or s["strikes"] >= STRIKES:
+            if why == "owner":
                 self._fail(number, why)
-            else:
-                s.update(ready=number, waiting_since=None)
+            else:                       # no to and fro for ever: from the second time on the owner says when
+                s.update(ready=number, waiting_since=None, done=None)      # one that was ready is made again later
+                if cleared >= STRIKES:
+                    self._set_proof(number, stopped=True)
             self._event(number, "went_back", stage, error, trigger=why)
-            self._tell(nt.format_system_server_fault_stays(number), urgent=True)
+            self._tell(nt.format_system_server_fault_stays(number, why == "fault" and cleared >= STRIKES), urgent=True)
         elif not helped:                # the installer kept, or put back, what was there
             broken = stage == "rollback"
             s.update(previous=None, broken=broken)
@@ -631,7 +690,7 @@ class ServerPart:
             self._hold(number, error, ("agent",))
             if not self.store.record(number)["tag"]:        # the libraries of the agent were all that it had
                 self._fail(number, error, ())
-                s.update(set=(s["previous"] or {}).get("set"), previous=None)
+                self._leave(number)
         self._tell(nt.format_system_server_failed(number, f"agente do servidor: {error}"))
 
     # ---- what the owner is told
@@ -689,7 +748,7 @@ class ServerPart:
         proof = self._proof(number)
         if proof is None or number != self._s["ready"]:
             return "failed" if proof and proof.failed else "unknown_set"
-        return "stopped" if proof.stopped else None
+        return "stopped" if number in self._paused() else None
 
     def action(self, name: str, number: str | None = None) -> dict:
         """The buttons of the page, with the answers of SystemOta.action(), and `install` for the `System` entity."""
@@ -755,13 +814,15 @@ class ServerPart:
         state, channel = self.overall(), "alpha" if self._alpha() else "stable"
         with self.store.lock:
             s, proof = self._s, self._proof(self._s["set"])
+            stop = self._paused().get(s["ready"])
             reason = s["go_back"]["why"] if s["go_back"] else "installing" if s["step"] else s["reason"] if s["ready"] \
                 else None
             return {"sat_id": ID, "name": ID, "room": None, "channel": channel,
                     "set": s["set"], "state": state,
                     "proof": {"done_s": int(proof.healthy_s), "total_s": PROOF_SEVERE_S if proof.severe else PROOF_S}
                     if state == "in_proof" else None,
-                    "held": sorted({key.partition(" ")[2] or "Debian" for key in self.store.data["held"]}),
+                    "held": sorted({key.partition(" ")[2] or "Debian" for key in self.store.data["held"]}
+                                   | ({stop} if stop else set())),
                     "can_go_back": self._can_go_back(), "health": {True: "ok", False: "not answering", None: ""}[s["health"]],
                     "reason": reason, "last_seen": s["seen_at"], "away": False,
                     "blocked": s["error"]["text"] if s["error"] else None}
@@ -769,16 +830,16 @@ class ServerPart:
     def sets(self) -> list[dict]:
         alpha = self._alpha()
         with self.store.lock:
-            held, out = self.store.data["held"], []
+            held, paused, out = self.store.data["held"], self._paused(), []
             for number in reversed(self.store.numbers()[-SETS_SHOWN:]):
                 record, proof = self.store.record(number), self._proof(number) or pr.Proof()
                 kept = {_key(c): held[_key(c)] for c in record["changes"] if held.get(_key(c), {}).get("set") == number}
                 out.append({
                     "number": number, "closed_at": record["closed_at"], "severe": record["severe"],
-                    "state": "failed" if proof.failed else "stopped" if proof.stopped else "stable"
+                    "state": "failed" if proof.failed else "stopped" if number in paused else "stable"
                     if pr.complete(proof) else "in_proof" if proof.started_at else "waiting",
                     "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
-                    "stopped_by": number if proof.stopped else None,
+                    "stopped_by": paused.get(number),
                     "can_promote": not alpha and not proof.promoted and self._no_promote(number) is None,
                     "held": [{"name": key.partition(" ")[2] or "Debian", "since": h["since"], "reason": h["reason"],
                               "version": "" if key == IMAGE else h["version"]} for key, h in sorted(kept.items())]})
