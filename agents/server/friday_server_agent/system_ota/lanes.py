@@ -16,8 +16,9 @@ import threading
 import time
 
 from friday_agent_core import third_party
-from friday_agent_core.system_ota import PARTS, number_key, parse_report, parse_status
+from friday_agent_core.system_ota import DAY_S, PARTS, number_key, parse_report, parse_status
 
+from ..ota import notify as nt
 from .orchestrator import SystemOta
 from .rules import HEALTHY, VOICE_OFF
 from .store import EVENTS_SHOWN
@@ -91,8 +92,10 @@ class Lanes:
                     d = lane._device(s["sat_id"])
                     if not s["installing"]:      # a lane reads the others before they hear this status
                         d["installing"] = False
-                        if s["health"] != VOICE_OFF:
-                            d["sick"] = s["health"] != HEALTHY
+                        if s["health"] == HEALTHY:
+                            d["sick"] = None
+                        elif s["health"] != VOICE_OFF:
+                            d["sick"] = d["sick"] or {"since": lane._clock(), "told": False}
                     devices[part] = dict(d)
                 else:
                     self._safe(part, lane.absent, s["sat_id"])
@@ -150,7 +153,10 @@ class Lanes:
         if part not in self.lanes:      # an error would keep it on the satellite for ever, with all the later reports
             LOG.warning("System OTA: a report of the part %s, which did not start here", part)
             return {"ok": True}
-        return self.lanes[part].report(data)
+        try:
+            return self.lanes[part].report(data)
+        except ValueError as err:       # the report is good (parse_report): not a 400, the satellite sends it again
+            raise RuntimeError(f"{part} is damaged") from err
 
     def put_packages(self, sat_id: str, raw: bytes, part: str = MAIN) -> None:
         if part not in self.lanes:
@@ -202,9 +208,38 @@ class Lanes:
         told = self._off + (self.watched.notices() if self.watched else [])
         behind = [{**line, "part": part} for part, lane in self.lanes.items()
                   for line in getattr(lane.box, "blocked", list)()]
+        with self._lock:
+            told += self._held_by_fault()
         return {"targets": targets, "audit": audit, "notices": joined("notices") + told, "behind": behind,
                 "sets": sorted(joined("sets"), key=lambda s: number_key(s["number"]), reverse=True),
                 "history": sorted(joined("history"), key=lambda e: e["at"], reverse=True)[:EVENTS_SHOWN]}
+
+    def _held_by_fault(self) -> list[dict]:
+        """A notice for each part with sets that wait for more than a day, because an alpha had a fault and nobody knows
+        that it has passed. Not when a part is broken there: the owner was told."""
+        out, now = [], self.lanes[MAIN]._clock()
+        for sat_id in sorted({s for lane in self.lanes.values() for s in lane._seen()}) if len(self.lanes) > 1 else []:
+            there = {p: d for p, lane in self.lanes.items() if (d := lane._seen().get(sat_id))}
+            if any(d["broken"] or d["channel"] != "alpha" for d in there.values()):
+                continue
+            for part, d in there.items():
+                if d["sick"] and now - d["sick"]["since"] >= DAY_S and (
+                        held := self._safe(part, self.lanes[part].unproven_there, sat_id)):
+                    out.append({"kind": "held_by_fault", "sat_id": sat_id, "detail": ", ".join(held),
+                                "since": d["sick"]["since"], "part": part})
+        return out
+
+    def _tell_held(self) -> None:
+        """One message for each fault, whatever the number of parts."""
+        with self._lock:
+            for sat_id in {n["sat_id"] for n in self._held_by_fault()}:
+                sick = [d["sick"] for lane in self.lanes.values()
+                        if (d := lane.store.data["devices"].get(sat_id)) and d["sick"]]
+                if not any(s["told"] for s in sick):
+                    main = self.lanes[MAIN]
+                    main._tell(nt.format_system_held_by_fault(main._name(sat_id)))
+                    for s in sick:
+                        s["told"] = True
 
     # ---- the cycles
 
@@ -236,6 +271,7 @@ class Lanes:
             LOG.warning("System OTA: watched releases failed: %s", type(err).__name__)
 
     def watch(self) -> None:
+        self._safe(MAIN, self._tell_held)       # first: watch() of a lane saves this and sends the message
         self._each(lambda lane: lane.watch())
 
     @property

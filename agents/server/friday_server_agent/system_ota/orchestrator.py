@@ -136,7 +136,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         with self.store.lock:
             d = self.store.data["devices"].get(sat_id)
             if d and d["last_seen"]:
-                d.update(last_seen=0, installing=False, offer_open=False, go_back=None, silence=None, sick=False,
+                d.update(last_seen=0, installing=False, offer_open=False, go_back=None, silence=None, sick=None,
                          broken=None)
                 self.store.save()
 

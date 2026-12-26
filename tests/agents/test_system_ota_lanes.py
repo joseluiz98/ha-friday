@@ -612,6 +612,77 @@ def test_a_set_that_only_the_healthy_alpha_has_goes_on_with_its_proof(house):
     assert healthy_s(house, "packages", number) > hours(4)
 
 
+@pytest.mark.parametrize("promoted", [False, True])
+def test_a_sick_alpha_does_not_hold_a_set_for_a_change_that_is_proven(house, promoted):
+    """A set also has the older changes that stable lacks. An alpha that has only those does not have the set."""
+    (old,) = both_alphas(house, "packages")
+    if promoted:
+        assert house.ota.action("promote", old) == {"ok": True}
+    house.at(hours(5 if promoted else 49))
+    alpha, other = house.sats["alpha"], house.sats["other"]
+    alpha.health = "no network"                      # for another reason: it has nothing without a proof
+    alpha.status()
+    house.apt.upstream["libthing1"], house.flaws.severe = "2.0", {"libthing1"}
+    assert house.ota.look()
+    number = house.store.numbers()[-1]
+    assert {c["name"] for c in house.store.record(number)["changes"]} == {"tool", "libthing1"}
+    offer = other.status()
+    assert offer["set"] == number
+    other.apply(offer)
+    assert number in lives(house, hours(25), lambda: True)
+    assert alpha.set == old and house.device("alpha", "packages")["sick"]
+
+
+def notices(house, kind="held_by_fault"):
+    return [n for n in house.ota.view()["notices"] if n["kind"] == kind]
+
+
+@pytest.mark.parametrize("gone", ["voice off", "no power"])
+def test_a_hold_that_nobody_ends_is_told_after_a_day(house, gone):
+    """One fault, and then nobody can know if it has passed."""
+    numbers = both_alphas(house, "packages", "python")
+    alpha = house.sats["alpha"]
+    house.at(hours(4))                               # Telegram speaks at the end of each wait below
+    alpha.health, since = "no network", house.now
+    alpha.status()
+    alpha.health = "voice_off"
+    if gone == "no power":
+        del house.sats["alpha"]
+    polled = list(house.sats.values())
+    house.pass_time(hours(23), *polled)
+    assert notices(house) == [] and house.sent == []
+    house.pass_time(hours(2), *polled)
+    assert notices(house) == [{"kind": "held_by_fault", "sat_id": "sat-alpha", "detail": number, "since": since,
+                               "part": part} for part, number in zip(PARTS, numbers)]
+    assert len(house.sent) == 1 and "oficina" in house.sent[0]
+    house.start()                                    # the server starts again: it was told already
+    house.pass_time(hours(26), *polled)
+    assert len(house.sent) == 1 and len(notices(house)) == 2
+    alpha.health = "ok"
+    alpha.status()
+    assert notices(house) == []
+    alpha.health = "no network"                      # another fault is another case
+    alpha.status()
+    house.pass_time(hours(25), *polled[-2:])
+    assert len(notices(house)) == 2 and len(house.sent) == 2
+
+
+def test_a_hold_of_a_broken_part_is_told_once_only(house):
+    both_alphas(house, "packages", "python")
+    house.at(hours(28))
+    bad = house.release("python")
+    house.sats["alpha"].status()
+    house.sats["alpha"].tell("failed", bad, "python", "no wake words")
+    lives(house, hours(30), lambda: True)
+    assert notices(house) == [] and len(house.sent) == 1 and house.ota.overall() == "error"
+
+
+def test_a_sick_alpha_that_holds_nothing_is_no_notice(house):
+    house.sats["alpha"].health = "no network"
+    house.pass_time(hours(30), *house.sats.values())
+    assert notices(house) == [] and house.sent == []
+
+
 def test_an_alpha_that_never_comes_back_does_not_hold_the_sets_for_ever(house):
     number, _ = both_alphas(house, "packages", "python")
     house.fault("alpha", at=hours(30))
@@ -791,6 +862,26 @@ def test_a_report_of_a_part_that_did_not_start_does_not_stay_on_the_satellite(ho
               "stage": "", "error": None}
     assert only.report(report) == {"ok": True}
     assert only.status(house.sats["alpha"].message())["send"] == []
+
+
+@pytest.mark.parametrize("damage", [OSError("record"), ValueError("record")])
+def test_a_report_that_a_damaged_part_cannot_take_is_no_wrong_report(house, monkeypatch, damage):
+    """ValueError says that the report is wrong (400). This one must come again, and be taken then."""
+    alpha, number = house.sats["alpha"], house.release("python")
+    alpha.change(alpha.status())
+
+    def report(data):
+        raise damage
+    monkeypatch.setattr(house.lanes["python"], "report", report)
+    with pytest.raises(Exception) as err:
+        alpha.tell("installed", number, "python")
+    assert not isinstance(err.value, ValueError)
+    monkeypatch.undo()
+    alpha.reports -= 1
+    assert alpha.tell("installed", number, "python") == {"ok": True}
+    assert house.device("alpha", "python")["can_back"]
+    with pytest.raises(ValueError):
+        house.ota.report({"sat_id": "sat-alpha"})
 
 
 def test_a_look_that_one_part_skipped_is_asked_again(house):

@@ -36,7 +36,7 @@ _CANNOT = ("blocked", "plan_failed", "auto_off")   # the last answer to a satell
 _NEW_DEVICE = {
     "channel": "stable", "set": None, "previous": None, "can_back": False, "board": None, "model": None,
     "said": HEALTHY,          # the health as the satellite says it; `health` is what this part hears (lanes.py)
-    "sick": False,            # with more than one part: its last health, voice off apart, was a fault (lanes.py)
+    "sick": None,             # {since, told}: its last health, voice off apart, was a fault (lanes.py)
     "health": HEALTHY, "installing": False, "last_seen": 0, "sha": None, "snapshot_sha": None, "unbound": False,
     "stale": False, "has_repack": True, "audit": None, "history": [], "installed_count": 0, "installed_at": 0,
     "held_sets": [], "offered": None, "earlier": [], "no_change": None, "go_back": None, "fault_since": None,
@@ -124,11 +124,19 @@ class SystemOtaRules:
             return False
         return any(self._lacks(sat_id, c["name"], c["new"]) for c in self.store.record(number)["changes"])
 
-    def _has(self, sat_id: str, d: dict, number: str) -> bool:
-        """This satellite runs something of the set, or a newer version of it."""
-        installed = self._installed(sat_id) or {}
-        return d["set"] == number or any(c["name"] in installed and not self.box.newer(c["new"], installed[c["name"]])
-                                         for c in self.store.record(number)["changes"])
+    def unproven_there(self, sat_id: str) -> list[str]:
+        """The sets without a proof that this satellite runs, whole or in part (also as a newer version). A set has the
+        older changes that another satellite lacks: a version of a set with a proof does not count."""
+        proofs, installed = self._proofs(), self._installed(sat_id) or {}
+        good = {v for n, p in proofs.items() if pr.proven(p) and not p.failed for v in self._versions_of(n)}
+
+        def runs(name: str, version: str) -> bool:
+            has = installed.get(name)
+            return has is not None and not self.box.newer(version, has) and not good & {(name, version), (name, has)}
+
+        mine = self._device(sat_id)["set"]
+        return [n for n, p in proofs.items() if not p.failed and not pr.proven(p)
+                and (n == mine or any(runs(*v) for v in self._versions_of(n)))]
 
     # ---- the sets
 
@@ -377,7 +385,8 @@ class SystemOtaRules:
         if d["channel"] != "alpha":
             return
         now = self._clock()
-        faults = [(s, a) for s, a in self._seen().items() if a["channel"] == "alpha" and self._others(s)["fault"]]
+        held = {n for s, a in self._seen().items() if a["channel"] == "alpha" and self._others(s)["fault"]
+                for n in self.unproven_there(s)}
         testers = [(s, a) for s, a in self.store.data["devices"].items()
                    if a["channel"] == "alpha" and a["health"] == HEALTHY and not a["installing"]
                    and now - a["last_seen"] <= PROOF_GAP_S]
@@ -385,7 +394,7 @@ class SystemOtaRules:
             if proof.failed or pr.proven(proof):
                 continue
             ok = any(a["set"] == n or a["snapshot_sha"] and not a["stale"] and not self._changes_here(s, n)
-                     for s, a in testers) and not any(self._has(s, a, n) for s, a in faults)
+                     for s, a in testers) and n not in held
             if ok or proof.last_ok_at is not None:
                 self._set_proof(n, **asdict(pr.tick(proof, ok, now)))
 

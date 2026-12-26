@@ -55,6 +55,7 @@ class Http:
         self.statuses, self.uploads, self.reports, self.downloads = [], [], [], []
         self.libraries = []  # the lists of the Python part
         self.parts = ("packages", "python")  # that the server knows; a server of stage 1 has only the first
+        self.damaged: tuple = ()  # parts that raise in the server
         self.refused_uploads = 0
         self.down, self.fail_status, self.download_error = False, None, None
 
@@ -72,6 +73,8 @@ class Http:
         parse_report(body)
         if body["part"] not in self.parts:
             raise ota.Failure("report", "http 400")
+        if body["part"] in self.damaged:
+            raise ota.Failure("report", "http 500")
         self.reports.append(body)
         return {"ok": True}
 
@@ -1822,6 +1825,45 @@ async def test_a_report_that_an_old_server_refuses_holds_no_other_back(tmp_path)
     w.http.parts = ("packages", "python")  # the new server is back
     await w.c.step()
     assert [r["id"] for r in w.http.reports] == ["b" * 32, "a" * 32] and not w.c.data["unsent"]
+
+
+@pytest.mark.parametrize("part, other", [("packages", "python"), ("python", "packages")])
+async def test_a_part_that_is_damaged_in_the_server_holds_only_its_own_reports(tmp_path, monkeypatch, part, other):
+    w = World(tmp_path, none_offer())
+    base = {"sat_id": SAT, "set": SET, "stage": "", "error": ""}
+    queued = [{**base, "id": "a" * 32, "part": part, "result": "installed"},
+              {**base, "id": "b" * 32, "part": other, "result": "installed"},
+              {**base, "id": "c" * 32, "part": part, "result": "went_back"},
+              {**base, "id": "d" * 32, "part": other, "result": "went_back"}]
+    (tmp_path / "state.json").write_text(json.dumps({"unsent": queued}))
+    w.c, w.http.damaged = w.client(), (part,)
+    tried, post = [], w.http.post_json
+
+    async def post_json(url, body, *args):
+        tried.append(body.get("id"))
+        return await post(url, body, *args)
+    monkeypatch.setattr(w.http, "post_json", post_json)
+    await w.c.step()
+    assert [r["id"][0] for r in w.http.reports] == ["b", "d"] and "c" * 32 not in tried  # the older one goes first
+    assert w.c.data["unsent"] == [queued[0], queued[2]]
+    assert w.http.statuses  # the status goes too: the other part gets its updates
+    w.http.damaged = ()
+    await w.c.step()
+    assert [r["id"][0] for r in w.http.reports] == ["b", "d", "a", "c"] and not w.c.data["unsent"]
+
+
+async def test_a_server_that_is_busy_gets_one_report_at_a_time(tmp_path, monkeypatch):
+    w = World(tmp_path, none_offer())
+    queued = [{"sat_id": SAT, "set": SET, "stage": "", "error": "", "id": c * 32, "part": part, "result": "installed"}
+              for c, part in (("a", "python"), ("b", "packages"))]
+    w.c.data["unsent"], tried = list(queued), []
+
+    async def busy(url, body, *args):
+        tried.append(body)
+        raise ota.Failure("report", "http 503")
+    monkeypatch.setattr(w.http, "post_json", busy)
+    await w.c._flush()
+    assert tried == queued[:1] and w.c.data["unsent"] == queued
 
 
 @pytest.mark.parametrize("part,factor", [("packages", 2), ("python", 6)])

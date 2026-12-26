@@ -92,6 +92,12 @@ def format_system_held(items: str, reason: str) -> str:
     return f"F.R.I.D.A.Y.: {items} está retido há 14 dias nas atualizações do sistema. Motivo: {reason}."
 
 
+def format_system_held_by_fault(room: str) -> str:
+    return (f"F.R.I.D.A.Y.: {room} teve um problema há mais de 24 horas e ainda não mostrou que voltou ao normal. "
+            "As atualizações do sistema em teste nesse satélite esperam por isso. Deixe o satélite ligado e com a voz "
+            "ligada.")
+
+
 def format_system_gave_up(items: str, room: str | None = None) -> str:
     where = f" em {room}" if room else ""
     return f"F.R.I.D.A.Y.: depois de 6 tentativas, {items} ficou retido{where} nas atualizações do sistema."

@@ -440,11 +440,18 @@ class TwoPartHouse:
                 if p == "packages" or sat.python}
 
     def has(self, sat):
-        """The sets that this satellite runs, whole or in part: {(part, set)}."""
+        """The sets that this satellite runs, whole or in part: {(part, set)}. What a proven set brought is good."""
         there = {"packages": (sat.installed, sat.set), **({"python": (sat.libs, sat.python_set)} if sat.python else {})}
-        return {(part, n) for part, (runs, mine) in there.items() for n in self.h.lanes[part].store.numbers()
-                if n == mine or any(float(runs.get(c["name"], 0)) >= float(c["new"])
-                                    for c in self.h.lanes[part].store.record(n)["changes"])}
+        out = set()
+        for part, (runs, mine) in there.items():
+            proofs, changes = self.h.lanes[part]._proofs(), {}
+            for n in proofs:
+                changes[n] = {(c["name"], float(c["new"])) for c in self.h.lanes[part].store.record(n)["changes"]}
+            good = {v for n, p in proofs.items() if pr.proven(p) and not p.failed for v in changes[n]}
+            doubtful = {name: float(v) for name, v in runs.items() if (name, float(v)) not in good}
+            out |= {(part, n) for n in proofs if n == mine or any(
+                doubtful.get(name, 0) >= v for name, v in changes[n] - good)}
+        return out
 
     def check_fault(self, sat, before):
         """From the start of a fault to its verdict: one part has it, and no unproven set of this alpha gets proof."""
@@ -490,6 +497,7 @@ class TwoPartHouse:
         busy = [p for p, d in devices.items() if d and (d["installing"] or d["offer_open"] or d["go_back"])]
         assert len(busy) <= 1, f"two parts at the same time: {busy}"
         assert sat.python or offer["part"] == "packages" and not offer["send"]
+        assert "plan_failed" not in [d["reason"] for d in devices.values() if d], "the files of its set are gone"
         if sat in self.runs:
             assert offer["action"] == "none", "an offer in the middle of an installation"
         if offer["action"] != "install":
