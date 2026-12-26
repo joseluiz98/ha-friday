@@ -48,7 +48,8 @@ Before 1.0.0 (now), the leftmost non-zero number takes the major's role, like Ca
 | `0.x.PATCH` | everything else: new capabilities and fixes |
 
 1.0.0 is a milestone, not a date: it ships after the owner's final test of the integration against its three
-anti-goals (plan 2026-10-29, Task 20 Step 4). From then on the 1.0.0+ table applies strictly.
+anti-goals (plan 2026-10-29, Task 20 Step 4). The test is in [final-test-1.0.0.md](final-test-1.0.0.md). The names to change
+before it are in [names-before-1.0.0.md](evolution/names-before-1.0.0.md). From then on the 1.0.0+ table applies strictly.
 
 ## Tags and channels
 

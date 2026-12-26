@@ -152,6 +152,10 @@ class SystemOtaRules:
             proofs[number] = asdict(pr.Proof(severe=self.store.record(number)["severe"]))
         proofs[number].update(changes)
 
+    def _has_files(self, number: str) -> bool:
+        """An old set lost them in _clean(), and `files` is not in the backup."""
+        return os.path.isdir(self.store.set_dir(number))
+
     def _names_of(self, number: str) -> set[str]:
         return {c["name"] for c in self.store.record(number)["changes"]}
 
@@ -177,8 +181,8 @@ class SystemOtaRules:
             n for n, p in proofs.items() if not p.promoted and bad & self._versions_of(n)}
 
     def _target(self, sat_id: str, d: dict, numbers: list[str]) -> str | None:
-        """The set this satellite should move to: above the one it has, allowed on its channel, and with a change for
-        it."""
+        """The set this satellite should move to: above the one it has, allowed on its channel, with its files, and with
+        a change for it."""
         proofs = self._proofs()
         held = set(d["held_sets"]) | (self._barred(proofs) if d["channel"] == "stable"
                                       else set(self.store.data["held_sets"]))
@@ -186,7 +190,8 @@ class SystemOtaRules:
         mine = {name for name, note in self._cannot_repack().items() if note["sat"] == sat_id}
         if mine and any(not proofs[n].failed and not mine & self._names_of(n) for n in ahead):
             ahead = [n for n in ahead if not mine & self._names_of(n)]     # it would refuse the others again
-        while (n := pr.target_for(d["channel"], ahead, proofs, held)) and not self._changes_here(sat_id, n):
+        while (n := pr.target_for(d["channel"], ahead, proofs, held)) and not (
+                self._changes_here(sat_id, n) and self._has_files(n)):
             ahead = ahead[:ahead.index(n)]
         return n
 
@@ -348,7 +353,7 @@ class SystemOtaRules:
         if proofs[number].failed:
             keys = {f"{name} {version}" for name, version in self._versions_of(number)}
             doubters = [d for d in self.store.data["devices"].values() if keys & set(d["doubts"])]
-            if not doubters or number in self._judging() or not os.path.isdir(self.store.set_dir(number)) \
+            if not doubters or number in self._judging() or not self._has_files(number) \
                     or not all(self._gone(d) for d in doubters):
                 return "failed"
         return "stopped" if number in paused else None

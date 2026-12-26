@@ -12,6 +12,7 @@ from tests.agents.test_system_ota_lanes import LIBS, House as TwoParts
 from tests.agents.test_system_ota_orchestrator import BASE, HOUR, STEP, World
 
 SEEDS = 200
+LOST_FILES = (523, 1104, 1138)      # here a satellite was sent to a set whose files were gone
 EVENTS = 45
 PACKAGES = {**BASE, "libthing2": "1.0", "other": "1.0", "only-there": "1.0", "only-alpha": "1.0"}
 PASS = HOUR // 2
@@ -62,6 +63,7 @@ class House:
         return {c["name"] for c in self.w.store.record(number)["changes"]}
 
     def check_offer(self, sat, offer):
+        assert offer["reason"] != "plan_failed", "the files of its set are gone"
         number, held = offer["set"], self.w.store.data["held"]
         for item in offer["install"] if offer["kind"] == "set" else []:
             assert item["name"] not in held or float(item["version"]) > float(held[item["name"]]["version"]), \
@@ -357,23 +359,38 @@ class House:
         return left + [name for name, note in data["cannot_repack"].items() if not note["over"]]
 
 
-@pytest.mark.parametrize("part", range(10))
-def test_random_orders_of_events_keep_the_promises(tmp_path, monkeypatch, part):
-    monkeypatch.setattr(pr, "PROOF_S", 2 * HOUR)            # the days of a proof, in fewer steps
+def one_part(tmp, seed):
+    """One sequence. Gives the house at its end."""
+    house = House(tmp, seed)
+    try:
+        for _ in range(EVENTS):
+            house.step()
+        if seed % 5 == 0:
+            house.settle()
+    except Exception as err:
+        raise AssertionError(f"seed {seed}, after {house.log}") from err
+    return house
+
+
+@pytest.fixture
+def short_proofs(monkeypatch):
+    """The days of a proof, in fewer steps."""
+    monkeypatch.setattr(pr, "PROOF_S", 2 * HOUR)
     monkeypatch.setattr(pr, "PROOF_SEVERE_S", HOUR)
     monkeypatch.setattr(suspects, "PASS_S", PASS)
+
+
+@pytest.mark.parametrize("part", range(10))
+def test_random_orders_of_events_keep_the_promises(tmp_path, short_proofs, part):
     reached = 0
     for seed in range(part * SEEDS // 10, (part + 1) * SEEDS // 10):
-        house = House(tmp_path / str(seed), seed)
-        try:
-            for _ in range(EVENTS):
-                house.step()
-            if seed % 5 == 0:
-                house.settle()
-        except Exception as err:
-            raise AssertionError(f"seed {seed}, after {house.log}") from err
-        reached += any(s.set for s in house.sats[2:])
+        reached += any(s.set for s in one_part(tmp_path / str(seed), seed).sats[2:])
     assert reached > 2              # sets do reach the stable satellite: the promises are not kept by standing still
+
+
+@pytest.mark.parametrize("seed", LOST_FILES)
+def test_the_orders_that_lost_the_files_of_a_set(tmp_path, short_proofs, seed):
+    one_part(tmp_path, seed)
 
 
 # ---- two parts
@@ -673,10 +690,7 @@ def two_parts(tmp, seed):
 
 
 @pytest.mark.parametrize("group", range(6))
-def test_random_orders_over_two_parts_keep_the_promises(tmp_path, monkeypatch, group):
-    monkeypatch.setattr(pr, "PROOF_S", 2 * HOUR)
-    monkeypatch.setattr(pr, "PROOF_SEVERE_S", HOUR)
-    monkeypatch.setattr(suspects, "PASS_S", PASS)
+def test_random_orders_over_two_parts_keep_the_promises(tmp_path, short_proofs, group):
     reached = {part: 0 for part in PARTS}
     for seed in range(group * 15, (group + 1) * 15):
         stable = two_parts(tmp_path / str(seed), seed).sats[2]
