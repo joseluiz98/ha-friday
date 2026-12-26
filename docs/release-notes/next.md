@@ -19,11 +19,11 @@ This release starts an announcement for the house at the same instant on all fre
 - **The voice gateway listens on a new port, 8937.** Only the satellites of the house use it. (#118)
 - **The chime of an announcement in sync comes from the gateway.** The chime setting of a satellite has no effect on it. That setting still applies when the satellite plays its own copy. (#118)
 - **The server container runs on Debian 13 with Python 3.13.** She acts the same. ffmpeg, OpenSSH and Chromium are newer. This is a heavy release: the container is built again. (#115)
-- **The start of a conversation on the MK2 uses the microphone channel that hears you.** Before, the start of a request said right after "Friday" was often lost. With music on the satellite, the complete conversation uses that channel. (#PR)
-- **The wake word on a second satellite ends the conversation left open on the first one.** From then on, the first one takes no new request, and it ends without a sound. Her speech, a tool or a request to the brain ends first. If two persons speak to two satellites at the same time, the second "Friday" ends the first conversation. (#PR)
-- **`Wake word tolerant to music` is now on by default on the MK2.** With music on the satellite, "Friday" with a high score opens the conversation without the voice verifier. A value that you set by hand stays. (#PR)
-- **On the MK1, a call with a low score that the voice verifier accepts now wakes her with music too.** The rule that it had with music stays. (#PR)
-- **She plays music with one tool only.** The voice no longer sees `media_player__search_media` and `media_player__play_media` when the house has the script `music_play`. Taught routines keep them. (#PR)
+- **The start of a conversation on the MK2 uses the microphone channel that hears you.** Before, the start of a request said right after "Friday" was often lost. With music on the satellite, the complete conversation uses that channel. (#124)
+- **The wake word on a second satellite ends the conversation left open on the first one.** From then on, the first one takes no new request, and it ends without a sound. Her speech, a tool or a request to the brain ends first. If two persons speak to two satellites at the same time, the second "Friday" ends the first conversation. (#124)
+- **`Wake word tolerant to music` is now on by default on the MK2.** With music on the satellite, "Friday" with a high score opens the conversation without the voice verifier. A value that you set by hand stays. (#124)
+- **On the MK1, a call with a low score that the voice verifier accepts now wakes her with music too.** The rule that it had with music stays. (#124)
+- **She plays music with one tool only.** The voice no longer sees `media_player__search_media` and `media_player__play_media` when the house has the script `music_play`. Taught routines keep them. (#124)
 - **"Friday" with no request keeps the protection of your first request.** A request that you open with the word or the button is never ignored as the voice of another person. (#119)
 - **An answer that comes late waits for you.** If you speak when it arrives, she waits until you stop, 8 s at most. (#119)
 - **A short pause restarts the 15 s limit of continuous speech.** The settings page already said so. In exchange, a TV with pauses can keep a conversation open for more time. (#119)
@@ -68,10 +68,10 @@ This release starts an announcement for the house at the same instant on all fre
 ## Fixes
 
 - **An announcement that had ended could play again.** If the gateway sent the same announcement again after its end or after a cut, the satellite played it a second time. Now each satellite remembers the last 20 announcements and does not repeat them. A code review found this on 24/12. Nobody reported it in the house. (#118)
-- **A request said right after "Friday" lost its start on the MK2.** The conversation channel is silent while the board moves its beams, up to 1.2 s after the word. Measured on 433 wake words: 9.8% of the speech in that time was lost, 21% with a beam lock and 32% with music. The other channel lost 0.1%. (#PR)
-- **"Friday" was refused with music on the MK2.** The voice verifier gives a low score to a real call with music. In 2.4 h of recorded sound with music, the new rule wakes her for 7 more calls and loses none. (#PR)
-- **She said "done" over a wrong song.** The play tool of Home Assistant answers "success" for any song. The script `music_play` tells what plays. (#PR)
-- **Two satellites could stay in conversation with the same person.** The one left behind answered the room, and sometimes did the request again. (#PR)
+- **A request said right after "Friday" lost its start on the MK2.** The conversation channel is silent while the board moves its beams, up to 1.2 s after the word. Measured on 433 wake words: 9.8% of the speech in that time was lost, 21% with a beam lock and 32% with music. The other channel lost 0.1%. (#124)
+- **"Friday" was refused with music on the MK2.** The voice verifier gives a low score to a real call with music. In 2.4 h of recorded sound with music, the new rule wakes her for 7 more calls and loses none. (#124)
+- **She said "done" over a wrong song.** The play tool of Home Assistant answers "success" for any song. The script `music_play` tells what plays. (#124)
+- **Two satellites could stay in conversation with the same person.** The one left behind answered the room, and sometimes did the request again. (#124)
 - **A cut of her answer over music closed the conversation.** Now the conversation stays open for the new request. A cut in a pause no longer leaves it without a time limit. (#119)
 - **Sound from before the end of a conversation could close the next one after 4 s.** (#119)
 - **A gap of 1.5 s in a reminder ended it.** (#119)
@@ -89,7 +89,7 @@ This release starts an announcement for the house at the same instant on all fre
   - A second Sendspin player, only for announcements, starts with the program. The music player does not change. (#118)
   - Corrections in the cut of an answer, the reminders, the noise level, the calibration and the voice learning. (#119)
   - No wake word is scored while the update light is on, and the error light has a second cause. (#120)
-  - It selects the microphone channel of the conversation for each frame, and writes the journal line `conversation_channel`. The wake word rule with music has two ways to pass. (#PR)
+  - It selects the microphone channel of the conversation for each frame, and writes the journal line `conversation_channel`. The wake word rule with music has two ways to pass. (#124)
 - **Satellite agent:**
   - The update helper finishes a way back that a power cut stopped, and comes back only from a complete safety copy. (#117)
   - It downloads a set of System OTA, waits for a safe moment, installs it and reports the health. The OTA and System OTA never install at the same time. (#120)
@@ -98,7 +98,7 @@ This release starts an announcement for the house at the same instant on all fre
   - A new announcement server sends one stream to all ready satellites. (#118)
   - The gateway runs on Python 3.13. (#115)
   - Corrections in the first request, the late answers, the closing volume and the choice of satellite. (#119)
-  - It ends the conversation left open on another satellite, and declares one tool to play music. (#PR)
+  - It ends the conversation left open on another satellite, and declares one tool to play music. (#124)
 - **Server agent:**
   - A change of the vault file list now installs the gateway again in an update. (#118)
   - Corrections in the learned voices and in the notices. A manual install request no longer holds an old package. (#119)
@@ -152,9 +152,9 @@ This release starts an announcement for the house at the same instant on all fre
 
 ## House side
 
-- tool media_player__search_media: no taught routine uses it. (#PR)
-- tool media_player__play_media: no taught routine uses it. (#PR)
-- The script `music_play` of the house answers `artist_matches` since 26/12. It is a house package, not in this release. (#PR)
+- tool media_player__search_media: no taught routine uses it. (#124)
+- tool media_player__play_media: no taught routine uses it. (#124)
+- The script `music_play` of the house answers `artist_matches` since 26/12. It is a house package, not in this release. (#124)
 
 Both satellites were read on 24/12: update state `installed`, none stuck. (#117)
 
@@ -202,6 +202,6 @@ After promotion (stable satellites only):
 - feat(announcements): house announcements play in sync on all satellites (#118)
 - fix: the defects that the desk checks found in the satellite, the voice gateway and the server agent (#119)
 - feat: System OTA, the satellites update their operating system packages (#120)
-- fix: requests lost right after the wake word and with music, two satellites in one conversation, and a wrong song told as done (#PR)
+- fix: requests lost right after the wake word and with music, two satellites in one conversation, and a wrong song told as done (#124)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.1...vX.Y.Z
