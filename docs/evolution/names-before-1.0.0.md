@@ -1,6 +1,7 @@
 # Names and removals before 1.0.0
 
 **Status:** decided (owner, 26/12/2026). Not in the code yet. Planned for `0.6.0`.
+Plan: `docs/superpowers/plans/2026-12-26-english-names.md`.
 
 The rule of the owner (26/12): **names are always in English.** The project moves to it step by step.
 The breaking release before 1.0.0 is the moment to do it for all public names.
@@ -20,17 +21,18 @@ It comes after v0.5.2 and after the pull requests that are open in the same file
 | # | Today | Change | Reason |
 |---|---|---|---|
 | N1 | Setting `wakeword_<name>_sensitivity` (`friday.set_setting`) | `wakeword_<name>_threshold` | The name says the opposite. A higher value makes the satellite **less** easy to wake. The screen already says "threshold". |
-| N2 | Answers of `friday.announce`: `vou_tocar`, `na_fila`, `calado`, `expirado`, `reenviando`, `sem_suporte`, `sem_satelite`, `erro` | `playing`, `queued`, `do_not_disturb`, `expired`, `retrying`, `not_supported`, `unknown_satellite`, `error` | An automation can read these answers. The change is at the source: satellite, gateway, Home Assistant and the brain skill that reads them. |
+| N2 | Answers of `friday.announce`: `vou_tocar`, `na_fila`, `calado`, `expirado`, `reenviando`, `sem_suporte`, `sem_satelite`, `erro` | `playing`, `queued`, `do_not_disturb`, `expired`, `retrying`, `not_supported`, `unknown_satellite`, `error` | An automation can read these answers. The satellite and the gateway change too. No brain skill reads them. |
 | N3 | Switch `beam_lock` on the page of the MK2 | Remove the entity. Keep the setting in "Advanced". | With two-beam listening on (the default), it has no effect. MK2, 17/12 to 24/12: none of the 174 conversations used it. |
 | N4 | Number `xvf_sys_delay` on the page of the MK2 | Remove the entity. Keep the setting in "Advanced". | It is an engineering value. A wrong value makes the echo cancellation worse. |
 | N5 | Sensor `memory_views_mode` on the server | Remove | It showed the arm of a test that ended on 11/11. The value is always `on`. |
-| N6 | Setting `volume_sons` on the satellites | Remove, with a migration that deletes the key | The program never used it. |
+| N6 | Setting `volume_sons` on the satellites | Remove. The key leaves the file at the next write. | The program never used it. |
 
-For N2, the gateway accepts the old answers too, until no satellite runs a release before `0.6.0`.
+For N2, the gateway asks for the English answers with a header, and it also understands the old ones. Thus each side works with an older one.
 
 ## 2. Settings of the satellite (`config.json`)
 
-The Portuguese names change. A numbered migration does it, so the owner has no step. Names that are in English already stay.
+The Portuguese names change in the file and in the local port. The program does it when it reads and writes the file, so the owner has no step.
+Names that are in English already stay. The code of the program keeps its own names for now (§4).
 The table is the proposal for the plan. The plan can correct a word, not the rule.
 
 | Today | New name |
@@ -41,11 +43,11 @@ The table is the proposal for the plan. The plan can correct a word, not the rul
 | `limiar_voz_palavra`, `janela_voz_palavra` | `wake_voice_threshold`, `wake_voice_window` |
 | `verificador`, `limiar_verificador` | `verifier`, `verifier_threshold` |
 | `modo_friday`, `palavras_extras` | `friday_mode`, `extra_wake_words` |
-| `nome`, `arquivo`, `limiar`, `limiar_manual`, `modo` (in each extra word) | `name`, `file`, `threshold`, `threshold_manual`, `mode` |
+| `nome`, `arquivo`, `limiar`, `limiar_manual`, `modo`, `paciencia`, `verificador` (in each extra word) | `name`, `file`, `threshold`, `threshold_manual`, `mode`, `patience`, `verifier` |
 | Values `ativa`, `sombra`, `desligada` | `active`, `shadow`, `off` |
 | `volume_alertas` | `alarm_volume` |
 | `nao_perturbe`, `mudo` | `do_not_disturb`, `mute` |
-| `sons`, `sons_turno` | `sounds`, `turn_sounds` |
+| `sons` (with the names of the sounds in it), `sons_turno` | `sounds`, `turn_sounds` |
 | `comodo` | `room` |
 | `gravar_ativacoes`, `gravar_ambiente_ate`, `gravar_ambiente_janela` | `record_activations`, `record_ambient_until`, `record_ambient_window` |
 | `pre_gravacao_s` | `pre_roll_s` |
@@ -56,10 +58,11 @@ Conditions:
 
 1. **A rollback must not lose a setting.** The update keeps no copy of `config.json`, so an older program would find no name that it knows.
    It would then use the defaults for the threshold, mute, do not disturb and the room.
-   Thus the migration adds the new names and keeps the old ones. A later release deletes the old ones.
+   Thus the file holds the two names. If they are different, the old one wins, because only an older program can cause that.
+   A later release deletes the old names.
 2. **An older image must still pair.** The satellite of an old image runs the old program with the current agent until its first update.
-   The agent reads the two names. `tests/contract/` has the test.
-3. **After 1.0.0**, a setting that a numbered migration renames is not a breaking change. `scripts/public_surface.py` must know this rule.
+   The local port accepts and shows the two names, so the agent needs no change.
+3. **After 1.0.0**, a setting that keeps its old name valid is not a removal, so it is not a breaking change. `scripts/public_surface.py` must know this rule.
 
 ## 3. Voice tools
 
@@ -82,8 +85,8 @@ The name of a tool is part of what the model reads. A new name can change which 
 1. A measurement compares today's names with the new names, with the same requests. It costs money, so it needs the owner's OK with a price first.
 2. Pass: the new names are not worse in the correct tool, the correct values and the silent answers.
 3. If one tool fails, only that tool keeps its name until a better one passes. It does not stop 1.0.0.
-4. Two of the names (`criar_timer`, `volume_do_satelite`) are in the stored taught routines. The release changes them there too.
-5. The gateway also accepts the old names in a stored routine.
+4. A taught routine keeps working. The gateway translates its steps when it reads them. The file keeps the old names, so a server rollback can run it too.
+5. The brain can teach a routine with an old name. The gateway accepts it.
 
 ## 4. Stay as they are
 
@@ -95,7 +98,7 @@ The name of a tool is part of what the model reads. A new name can change which 
 | Event `friday_change` | The logbook uses it to say who made a change. |
 | Service `set_alpha_promotion` and switch `ota_alpha_promotion_allowed` | The service can select a tag. The switch cannot. |
 | The pairing by hand of the MK1 (the local password) | It stays in all `1.x` versions (owner, 26/12). To remove it, the owner must pair that satellite again. |
-| Names inside the code (variables, modules, log lines) | They are not public. They change step by step, with the work on each file. |
+| Names inside the code (variables, modules, log lines), and the messages between our own parts | They are not public. They change step by step, with the work on each file. |
 
 ## 5. Names on the screen
 

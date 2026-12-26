@@ -174,7 +174,7 @@ class TestEscolher(unittest.TestCase):
 
 class TestEscolherLimiar(unittest.TestCase):
     """Task 11b (dono, 15/12): a VM aplica a regra (o menor limiar com até 0,03 disparo sem a palavra por hora, com o
-    freio dos 90% das chamadas); a Pi usa a proposta, exceto com o limiar do dono."""
+    freio dos 95% das chamadas); a Pi usa a proposta, exceto com o limiar do dono ou mudança dentro do ruído da medida."""
 
     def sala(self, **p):
         return {"ok": True, "hours": 300, "proposal": {"threshold": 0.3, "rate": 0.02, "reason": "ceiling", **p}}
@@ -182,6 +182,38 @@ class TestEscolherLimiar(unittest.TestCase):
     def test_uses_the_room_proposal(self):
         self.assertEqual(vf.escolher_limiar(self.sala(), 0.42), (0.3, None))
         self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.2, reason="brake", braked=True), 0.55), (0.2, None))
+
+    def test_a_move_inside_the_noise_keeps_the_value(self):
+        """26/12: the data split between 0.4 and 0.5, so neither is a reason to move away from the value in use."""
+        sup = {"0.4": 0.42, "0.5": 0.58}
+        for anterior, proposto in ((0.42, 0.4), (0.42, 0.5), (0.5, 0.4), (0.4, 0.5)):
+            self.assertEqual(vf.escolher_limiar(self.sala(threshold=proposto, support=sup), anterior),
+                             (anterior, vf.MOTIVO_RUIDO), (anterior, proposto))
+
+    def test_a_clear_move_is_applied(self):
+        sup = {"0.35": 0.04, "0.5": 0.96}
+        self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.5, support=sup), 0.42), (0.5, None))
+        # the shares of one side add up, and 0.9 is enough (floats: 0.6 + 0.3)
+        sup = {"0.25": 0.6, "0.3": 0.3, "0.5": 0.1}
+        self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.25, support=sup), 0.5), (0.25, None))
+
+    def test_a_threshold_equal_to_the_value_in_use_counts_for_no_side(self):
+        sup = {"0.4": 0.2, "0.5": 0.8}
+        self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.5, support=sup), 0.4), (0.4, vf.MOTIVO_RUIDO))
+
+    def test_a_bad_start_moves_even_when_the_support_is_split_below_it(self):
+        sup = {"0.4": 0.42, "0.5": 0.58}
+        self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.5, support=sup), 0.7), (0.5, None))
+
+    def test_without_a_usable_support_or_previous_value_as_before(self):
+        for sup in (None, {}, [], "x", {"x": 0.5}, {"0.4": "0.5"}, {"0.4": True}, {"0.4": 1.5}, {"0.4": -0.1},
+                    {"0.4": float("nan")}):
+            self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.3, support=sup), 0.42), (0.3, None), sup)
+        self.assertEqual(vf.escolher_limiar(self.sala(support={"0.5": 1.0}), None), (0.3, None))
+
+    def test_manual_wins_over_the_support(self):
+        sala = self.sala(threshold=0.5, support={"0.5": 1.0})
+        self.assertEqual(vf.escolher_limiar(sala, 0.2, manual=True), (0.2, "manual"))
 
     def test_no_measure_keeps_current(self):
         for sala in (None, {"ok": False}, {"ok": True}, {"ok": True, "proposal": "x"}):
@@ -209,6 +241,14 @@ class TestDecidir(unittest.TestCase):
     def tabela(self, nova):
         return {(0.2, lp): {"nova": list(nova), "falsas": [0, 5]} for lp in vf.LIMIARES_PALAVRA + (0.42,)} | {
             ("base", lp): {"falsas": [5, 5]} for lp in vf.LIMIARES_PALAVRA}
+
+    def test_learning_keeps_the_value_when_the_move_is_inside_the_noise(self):
+        sala = {"ok": True, "proposal": {"threshold": 0.3, "rate": 0.0, "support": {"0.3": 0.6, "0.5": 0.4}}}
+        r = vf.decidir(self.tabela((9, 10)), {}, sala, 0.42, False)
+        self.assertTrue(r["aprovado"])  # the criteria are checked at the value that stays
+        self.assertEqual((r["limiar_palavra"], r["limiar_motivo"], r["taxa"]), (0.42, vf.MOTIVO_RUIDO, None))
+        av, _ = vf.avisos_do_limiar(r, "Friday", 0.42, False, None, False)
+        self.assertEqual(av, [])
 
     def test_decide_with_rates(self):
         r = vf.decidir(self.tabela((9, 10)), {}, {"ok": True, "proposal": {"threshold": 0.3, "rate": 0.0}}, 0.42, False)

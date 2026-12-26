@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: v0.5.2 (branches `docs/doa-word-window`, `fix/desk-check-findings` and `feat/system-ota-packages`). Last change: 24/12/2026.
+Status: after v0.5.2. The certainty rule of §2 is in branch `fix/wake-threshold-evidence`. It is not in a release. Last change: 26/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
@@ -90,9 +90,25 @@ The process is active in v0.5.0 (owner, 15/12).
      The brake is 95% since 16/12 (owner). It was 90% on 15/12.
    - If the target is above the brake, stop at the brake and send one notice.
      The notice says: the TV fires are above the target, and a higher threshold would lose calls.
+   - **Support** (26/12). The VM also measures how firmly the data support the choice.
+     It draws the days of audio again, with replacement, 1000 times, as many days as there are.
+     It applies the same rule to each draw. The seed is fixed, so the same data give the same result.
+     The proposal has `support`: the share of the draws that picks each threshold.
+     A draw with no call, or with no threshold, does not count.
+     Limit: if all the calls come from one or two days, the support is high with little evidence.
 7. **Done.** The Pi applies the threshold of the last result each morning at 06:15, and at a voice learning.
    The Pi always writes the threshold with 2 decimals, the step of the field in Home Assistant (owner, 16/12).
    The new value works at once. At a voice learning, the approval criteria are checked at that threshold.
+   - **Certainty of 90%** (26/12). To change the value in use, the data must point clearly to one side of it.
+     The Pi adds the support of all thresholds on the side of the proposal (above, or below, the value in use).
+     Below **0.90**, it keeps the value. The journal says that the difference is inside the noise of the measure.
+     Then there is no "threshold changed" notice. This applies to the morning step and to a voice learning.
+     Reason: the rule decides hard on a noisy estimate. One satellite, to 26/12: the brake passed or failed by one call
+     (329 calls woken, 328 needed). The threshold went 0.42, 0.40, 0.50 on consecutive mornings.
+     With the days drawn again, 0.40 won 42% of the draws and 0.50 won 58%.
+     Not used: a wait of 3 nights. Consecutive nights share 29 of their 30 days of data, so the wait adds little evidence.
+   - A move far from a bad value still passes. Example: from 0.7, a support split between 0.4 and 0.5 is all below 0.7.
+   - With no `support` (an older VM or scoring script), or no value in use, the Pi applies the proposal.
    - The morning step runs from 06:15 to 09:30. It looks at each word that it has not settled today.
      If a conversation or a voice learning is open, it waits and tries again every 30 min until 09:30.
      It checks again just before it applies a value.
@@ -100,8 +116,9 @@ The process is active in v0.5.0 (owner, 15/12).
    - The VM has no verifier for the word: the Pi sends the installed one. The day closes only if the upload works.
    - The result is of another verifier: the Pi sends the installed one again. The next night measures it.
    - The result is of the installed verifier: the Pi applies the value and sends the notice "threshold changed".
-   - "Same value" or a reason about the room (for example, too little ambient): the day closes only if the VM measured
-     the result tonight. An older result is tried again in 30 min, so a night pass that ends after 06:15 still applies the same morning.
+   - Three results change nothing: "same value", a move inside the noise, and a reason about the room
+     (for example, too little ambient). Then the day closes only if the VM measured the result tonight.
+     An older result is tried again in 30 min, so a night pass that ends after 06:15 still applies the same morning.
    - The morning step has no new voice. Its safety is the night brake (step 6).
 
 Result of a voice learning:
@@ -134,7 +151,8 @@ Conditions:
   - `wake_threshold_not_judged`: once for a word with no validated cut.
   - No notice when the value does not change (owner, 15/12).
 - **Decision log:** each night, each satellite and word writes one line (process `wake_threshold`, 4.4).
-  The line has the proposed value, the rate, the calls, the calls woken and the reason. "Applied" stays false on the VM:
+  The line has the proposed value, the rate, the calls, the calls woken, the support of each threshold and the reason.
+  "Applied" stays false on the VM:
   the VM does not apply the value. The Pi applies it in the morning, and its notice tells the owner.
 
 Measured (VM, 15/12):

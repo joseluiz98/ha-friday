@@ -175,7 +175,7 @@ def texto(kind: str, data: dict) -> str:
         vezes = (f" ({_num(rate)} vez por hora)" if isinstance(rate, (int, float)) and not isinstance(rate, bool)
                  else "")
         return (f"{s} ainda acorda com a TV mais do que o combinado na palavra {word}{vezes}; subir mais o limiar "
-                f"faria perder chamadas, então ele fica em {_num(th)}.")
+                f"faria perder chamadas: o mais alto que o som da sala permite é {_num(th)}.")
     if kind == "wake_threshold_not_judged":
         word = data.get("word") or "de ativação"
         return (f"{s} não ajusta sozinho o limiar da palavra {word}: ainda não sei reconhecer essa palavra no som "

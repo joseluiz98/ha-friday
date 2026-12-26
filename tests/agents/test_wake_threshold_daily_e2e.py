@@ -120,6 +120,25 @@ def fake_runner(seen, tv_tops=(0.22, 0.26, 0.28)):
     return runner
 
 
+def split_runner(sat, meta, model, verifier):
+    """20 days where the brake passes by one call (95 of 100 woken at 0.5) and one TV fire a day up to 0.4: the rule
+    picks 0.5, but the days resampled pick 0.4 almost as often (26/12)."""
+    fires, scores, by_day = [], {}, {}
+
+    def event(file, t, top, score):
+        scores[vm_wr.key(file, t)] = {"friday": score}
+        fires.extend({"L": lp, "f": file, "t": t} for lp in vm_wr.THRESHOLDS if lp <= top)
+
+    for d in range(1, 21):
+        by_day[f"202612{d:02d}"] = 2.0
+        for i in range(5):
+            event(f"ambiente_202612{d:02d}_150000.wav", 100.0 * i + 10, 0.4 if (d > 15 and i == 4) else 0.5, -5.0)
+        event(f"ambiente_202612{d:02d}_200000.wav", 10.0, 0.4, -20.0)
+    out = vm_wr.rates(fires, scores, ["friday"], 40.0, vm_wr.THRESHOLDS, hours_by_day=by_day)
+    out.update(ok=True, judged=120, seconds=0)
+    return out
+
+
 class World(tsl.Base):
     """The Pi program (hardware faked) + its loopback app + the satellite agent + the VM routes, all in one loop."""
 
@@ -367,6 +386,23 @@ class TestOneLearningToTheNextMorning(World):
         self.assertEqual([(d["palavra"], d["acao"], d["motivo"]) for d in decisions if d["palavra"] == "sexta_feira"],
                          [("sexta_feira", "nada", "a palavra ainda não tem juiz validado no som da sala")])
         self.assertEqual(self.s.cfg["palavras_extras"][0]["limiar"], 0.4)
+
+    async def test_a_move_inside_the_noise_keeps_the_value_and_closes_the_day(self):
+        tmp, _ = self.install_verifier()
+        await self.hop2_upload(tmp)
+        self.install(tmp)
+        self.s.cfg["limiar_palavra"] = 0.42
+        fs.cfgmod.gravar(fs.CFG, self.s.cfg)
+        self.hop3_night(split_runner)
+        saved = vm_wr.result_of(SAT, "friday", str(self.results))["proposal"]
+        self.assertEqual((saved["threshold"], sorted(saved["support"])), (0.5, ["0.4", "0.5"]))
+        self.assertLess(saved["support"]["0.5"], 0.9)
+        decisions, journal = await self.hop4_morning()
+        self.assertEqual([(d["acao"], d["motivo"]) for d in decisions], [("nada", fs.vfmod.MOTIVO_RUIDO)])
+        self.assertEqual([j["motivo"] for j in journal], [fs.vfmod.MOTIVO_RUIDO])
+        self.assertEqual(json.loads(Path(fs.CFG).read_text())["limiar_palavra"], 0.42)
+        self.assertEqual(self.avisos, [])
+        self.assertEqual(json.loads(Path(fs.LIMIAR_DIARIO_ESTADO).read_text()), {"friday": "2026-12-20"})
 
     async def test_a_result_of_the_night_before_does_not_close_the_day(self):
         """Controller ruling 19/12: the VM may finish tonight's measure after 06:15. Until then it holds last night's:
