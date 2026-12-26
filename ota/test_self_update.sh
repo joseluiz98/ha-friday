@@ -8,7 +8,7 @@ printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
 for v in new old; do
   printf '#!/bin/sh\necho "$FRIDAY_VERSION_LINE" > %s/installed\n' "$T" > "$T/$v/agents/server/install.sh"
 done
-export PATH="$T/bin:$PATH" FRIDAY_SELF_STABLE=1
+export PATH="$T/bin:$PATH" FRIDAY_SELF_STABLE=1 FRIDAY_AGENT_DIR="$T/agent"
 
 # 1) the agent never answers -> the old tree goes back, result rolled_back/health
 FRIDAY_SELF_URL=http://127.0.0.1:9/x bash "$HERE/self_update.sh" "$T/new" "v0.3.0 b" "$T/old" "v0.2.0 a" "$T/r.json" 1 \
@@ -43,4 +43,27 @@ FRIDAY_SELF_URL=http://127.0.0.1:9/x bash "$HERE/self_update.sh" "$T/new" "v0.3.
   && { echo "FAIL: exit 0 on an unhealthy agent"; exit 1; } || true
 grep -q '"result": "rolled_back"' "$T/r.json" || { echo "FAIL: $(cat "$T/r.json")"; exit 1; }
 [ "$(cat "$T/libraries")" = "old libraries" ] || { echo "FAIL: old libraries not back"; exit 1; }
+
+# 4) the libraries of before come back from a copy, so the way back asks nothing of the network; the copy is not kept
+agent() { rm -rf "$T/agent"; mkdir -p "$T/agent/venv/lib"; echo "old library" > "$T/agent/venv/lib/x"; }
+printf '#!/bin/sh\necho "new library" > %s/agent/venv/lib/x; echo more > %s/agent/venv/lib/y\nexit ${PIP_FAILS:-0}\n' "$T" "$T" \
+  > "$T/new/agents/server/install.sh"
+printf '#!/bin/sh\ncp -r %s/agent/venv/lib %s/found\n' "$T" "$T" > "$T/old/agents/server/install.sh"
+for fails in 0 1; do
+  agent; rm -rf "$T/found"
+  PIP_FAILS=$fails FRIDAY_SELF_URL=http://127.0.0.1:9/x bash "$HERE/self_update.sh" "$T/new" "v0.3.0 b" "$T/old" "v0.3.0 b" \
+    "$T/r.json" 1 && { echo "FAIL: exit 0 on a failed renewal"; exit 1; } || true
+  [ "$(cat "$T/found/"*)" = "old library" ] || { echo "FAIL: the old tree found $(cat "$T/found/"*)"; exit 1; }
+  [ "$(ls "$T/agent")" = venv ] || { echo "FAIL: left behind: $(ls "$T/agent")"; exit 1; }
+done
+# 5) the good path: with or without space for the copy the new libraries stay, and nothing is left behind
+for free in 99999999 1000; do
+  agent
+  printf '#!/bin/sh\necho head; echo "disk 1 1 %s 1%% /"\n' "$free" > "$T/bin/df"; chmod +x "$T/bin/df"
+  FRIDAY_SELF_URL=http://127.0.0.1:$PORT/v1/ota/offer bash "$HERE/self_update.sh" "$T/new" "v0.3.0 b" "$T/old" "v0.3.0 b" \
+    "$T/r.json" 10
+  grep -q '"result": "installed"' "$T/r.json" || { echo "FAIL: $(cat "$T/r.json")"; exit 1; }
+  [ "$(cat "$T/agent/venv/lib/x")" = "new library" ] && [ "$(ls "$T/agent")" = venv ] \
+    || { echo "FAIL: the new libraries are not alone: $(ls "$T/agent")"; exit 1; }
+done
 echo "self_update: ok"

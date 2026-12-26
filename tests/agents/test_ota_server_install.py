@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -552,14 +553,16 @@ class PowerCut(BaseException):
     """Not an Exception: nothing in the installer may catch it, as nothing survives a power cut."""
 
 
+def cut(*a, **kw):
+    raise PowerCut
+
+
 @pytest.mark.parametrize("step", ["snapshot", "switch", "health", "end", "rolling_back"])
 def test_a_power_cut_in_each_step_of_the_switch(tmp_path, step):
+    """Also a restart of the agent: when the new image runs and is healthy, nobody undoes it."""
     w = system_world(tmp_path)
     if step == "rolling_back":
         w.broken = {f"friday:{SET}"}
-
-    def cut(*a, **kw):
-        raise PowerCut
 
     inst = w.inst
     original = inst._compose_up
@@ -580,10 +583,31 @@ def test_a_power_cut_in_each_step_of_the_switch(tmp_path, step):
     rebooted(w, json.loads(Path(w.store.path).read_text()))
     w.snaps.__dict__.pop("create", None)
     assert w.inst.recover() is None
-    got = w.inst.system_result()
-    assert got["result"] == "rolled_back" and got["stage"] == ("health" if step == "rolling_back" else "interrupted")
-    assert w.image == "friday:v0.1.0" and "run" not in w.store.data["server_ota"]
+    got, good = w.inst.system_result(), step in ("health", "end")
+    assert (got["result"], got["stage"], got["number"]) == (("installed", "", "3") if good else (
+        "rolled_back", "health" if step == "rolling_back" else "interrupted", "3"))
+    assert w.image == (f"friday:{SET}" if good else "friday:v0.1.0") and "run" not in w.store.data["server_ota"]
     assert "rollback" not in [c[0] for c in w.snaps.calls]
+    assert len(ups(w)) == {"snapshot": 0, "switch": 1, "rolling_back": 2}.get(step, 1)       # no restart for nothing
+
+
+@pytest.mark.parametrize("trouble", ["it does not work", "it stops the machine"])
+def test_after_a_cut_the_new_image_gets_one_more_look(tmp_path, trouble):
+    w = system_world(tmp_path)
+    w.inst.healthy = cut
+    with pytest.raises(PowerCut):
+        w.inst.switch_image(SET, "3")
+    rebooted(w, json.loads(Path(w.store.path).read_text()))
+    if trouble == "it stops the machine":
+        with pytest.raises(PowerCut):
+            w.inst.recover()
+        rebooted(w, json.loads(Path(w.store.path).read_text()))
+        w.inst._live = threading.Lock()
+    else:
+        w.broken = {f"friday:{SET}"}
+    del w.inst.healthy
+    assert w.inst.recover() is None
+    assert w.image == "friday:v0.1.0" and w.inst.system_result()["stage"] == "interrupted"
 
 
 def test_recover_recreates_the_previous_container_so_that_its_health_is_new(tmp_path):
@@ -995,6 +1019,26 @@ def test_the_tree_of_the_release_that_runs(tmp_path):
     w.inst.release_tree(str(tmp_path / "gateway"), "voice-gateway")
     w.inst.release_tree(str(tmp_path / "image"))
     assert asked == [NEW, OLD]
+
+
+def test_the_recipe_that_an_old_release_borrows_stays_the_newest_one(tmp_path):
+    """The System OTA reads the tree of a release that can be older than the last OTA."""
+    w = World(tmp_path)
+    saved = Path(w.paths["root"], "components.sh")
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text("the newest recipe\n")
+    w.inst.release_tree(str(tmp_path / "tree"))
+    w.inst.renew_agent(LOCK, "3")
+    assert saved.read_text() == "the newest recipe\n"
+    assert (tmp_path / "tree" / "ota" / "components.sh").read_text() != "the newest recipe\n"
+
+
+def test_a_renewal_with_no_space_for_the_way_back_does_not_start(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    monkeypatch.setattr(si.shutil, "disk_usage", lambda path: type("U", (), {"free": si.AGENT_FREE - 1}))
+    out = w.inst.renew_agent(LOCK, "3")
+    assert (out["result"], out["stage"]) == ("blocked", "disk") and not w.inst.pending()
+    assert not [c for c in w.cmds if c[0] == "systemd-run"]
 
 
 def test_a_live_run_keeps_its_snapshot(tmp_path):
@@ -1457,6 +1501,10 @@ def test_an_ota_that_waits_for_the_server_goes_before_a_system_set(tmp_path):
     w = _orch(tmp_path, [rel("v0.3.0")], results=[{"result": "deferred", "stage": "heavy_idle"}] * 9)
     w.orch.poll()
     assert w.orch.server_waits()
+    known = dict(w.orch._manifests)
+    w.orch._manifests = dict.fromkeys(known)        # it cannot be installed: it would stop the System OTA for ever
+    assert not w.orch.server_waits()
+    w.orch._manifests = known
     w.orch.set_auto(False)
     assert not w.orch.server_waits()          # nobody asked for it: it would stop the System OTA for ever
     w.orch.install_server()

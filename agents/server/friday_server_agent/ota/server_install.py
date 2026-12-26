@@ -56,6 +56,7 @@ SHA = re.compile(r"\b[0-9a-f]{40}\b")
 SERVER_COMPONENTS = tuple(c for c in COMPONENT_ORDER if c not in ("satellite", "integration"))
 RUN_TIMEOUT_S = 1800  # an install script (pip, docker build) gets this long
 ROLLBACK_MARK = "friday-ota rolling_back"
+AGENT_FREE = 2 * 1024 ** 3  # new libraries for the agent, and the copy of the old ones that its way back needs
 
 DEFAULT_PATHS = {
     "root": "/srv/friday/ota",
@@ -287,10 +288,11 @@ class ServerInstaller:
         sha = version_line_sha(line)
         if not sha:
             raise OSError(f"the release of {comp} is unknown")
-        return self._tree(line.split()[0], sha, dest)
+        return self._tree(line.split()[0], sha, dest, newest=False)
 
-    def _tree(self, tag: str, sha: str, dest: str) -> str:
-        """Extracts the release's server archive (the retained package, else the VM clone) into `dest`."""
+    def _tree(self, tag: str, sha: str, dest: str, newest: bool = True) -> str:
+        """Extracts the release's server archive (the retained package, else the VM clone) into `dest`. Its recipe is
+        kept as the `newest` one, unless this is only a look at a release that is already installed."""
         pkg = os.path.join(self.paths["root"], "packages", tag, "archive.tar")
         if os.path.exists(pkg):
             with open(pkg, "rb") as f:
@@ -307,8 +309,9 @@ class ServerInstaller:
         recipe = os.path.join(dest, "ota", "components.sh")
         saved = os.path.join(self.paths["root"], "components.sh")
         if os.path.exists(recipe):
-            os.makedirs(self.paths["root"], exist_ok=True)
-            shutil.copyfile(recipe, saved)  # a pre-OTA release (rollback) has no recipe: it borrows the latest one
+            if newest:  # a pre-OTA release (rollback) has no recipe: it borrows this one
+                os.makedirs(self.paths["root"], exist_ok=True)
+                shutil.copyfile(recipe, saved)
         elif os.path.exists(saved):
             os.makedirs(os.path.dirname(recipe), exist_ok=True)
             shutil.copyfile(saved, recipe)
@@ -631,6 +634,9 @@ class ServerInstaller:
                     stage = "unknown"  # this may be the disk a VM rollback restored: not proof of a mere cut
             if desc.startswith(ROLLBACK_MARK):
                 stage, _, error = desc[len(ROLLBACK_MARK):].strip().partition(": ")
+        if system and run.get("since") and not run.get("why") and self._still_good(run):
+            self._end_system_run(self._system_outcome(run, {"result": "installed", "stage": "", "error": ""}))
+            return None
         if system:  # the snapshot stays usable: after a VM rollback the run is back to not switched
             stage, error = run.get("why") or (stage, error)
             out = self._rollback_system(run, StepFailed(stage, error))
@@ -639,6 +645,15 @@ class ServerInstaller:
             return None
         out = self._rollback({**run, "snapshot": None}, run.get("component", ""), StepFailed(stage, error))
         return {**out, "tag": run["tag"], "heavy": bool(run.get("heavy"))}
+
+    def _still_good(self, run: dict) -> bool:
+        """The agent stopped while a new image proved its health (a restart of the agent is enough): one that runs and is
+        healthy stays. Asked one time, because an image that stops the machine would be asked for ever."""
+        if self._image() != f"friday:{run['tag']}":
+            return False
+        since = run.pop("since")
+        self._save_run(run)
+        return self.healthy("container", "", "", since)
 
     # ---------------------------------------------------------------- the run
     def apply(self, tag: str, sha: str, manifest, manual: bool = False) -> dict:
@@ -835,9 +850,9 @@ class ServerInstaller:
             self._end_system_run()
             return out("deferred", "busy")
         try:
-            run.update(stage="switch", switched=True)
-            self._save_run(run)
             since = self._clock()
+            run.update(stage="switch", switched=True, since=since)
+            self._save_run(run)
             self._compose_up(tag)
             if not self.healthy("container", "", "", since):
                 raise StepFailed("health", f"container not healthy in {CONTAINER_HEALTH_TIMEOUT_S}s")
@@ -895,7 +910,7 @@ class ServerInstaller:
     def renew_agent(self, lock_text: str, number: str) -> dict:
         """Reinstalls the agent's own release with `lock_text` as its libraries (set `number`); an agent that does not
         answer gets back the lock it had (the release's when it left no copy). Returns {"result":
-        handed_off|deferred|failed, ...}. Never raises."""
+        handed_off|deferred|blocked|failed, ...}. Never raises."""
         if not self._live.acquire(blocking=False):
             return {"result": "deferred", "stage": "busy_run", "error": ""}
         try:
@@ -905,12 +920,14 @@ class ServerInstaller:
             sha = version_line_sha(line)
             if not sha:
                 return {"result": "failed", "stage": "prepare", "error": "agent version unknown"}
+            if shutil.disk_usage(self.paths["version:server-agent"]).free < AGENT_FREE:
+                return {"result": "blocked", "stage": "disk", "error": "less than 2 GB free on the VM"}
             tag = line.split()[0]
             installed = self.installed_lock()
             new_dir, old_dir, _ = self._self_paths()
             for d in (new_dir, old_dir):
                 shutil.rmtree(d, ignore_errors=True)
-                self._tree(tag, sha, d)
+                self._tree(tag, sha, d, newest=False)
             lock = os.path.join("agents", "server", "requirements.lock")
             with open(os.path.join(new_dir, lock), "w", encoding="utf-8") as f:
                 f.write(lock_text)
