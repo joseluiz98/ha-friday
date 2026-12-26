@@ -23,9 +23,9 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.m
 
 1. When the wake word is built, the program runs one fixed input through both engines. It compares the numbers that openWakeWord reads.
 2. If the largest difference is 0.001 or less, both models run in LiteRT for the streaming shapes. Other shapes keep onnx.
-3. If the check fails, or a LiteRT call fails later, the program keeps onnx from then on. It prints one line.
+3. If the check fails, or a LiteRT call fails later, the program keeps onnx for this model. It prints one line. The next build of the wake word runs the check again, so LiteRT can come back.
 
-- The wake decision does not change. The scores differ by 0.001 at most, and the thresholds stay the same.
+- The wake decision does not change. The check compares the numbers of the two feature models on one fixed input, and they must differ by 0.001 at most. The thresholds stay the same. On real clips from the MK1, the largest score difference was 0.000009.
 - The program starts without `ai-edge-litert`. A missing library keeps the onnx path, with one line.
 
 Measured on the MK1, 26/12/2026, one satellite, with no conversation open. One 80 ms frame, measured alone:
@@ -57,7 +57,7 @@ Logs:
 | `{"wake_engine": "onnx"}` | The onnx path runs. Printed each time the wake word is built. |
 | `{"wake_engine": "onnx", "motivo": "..."}` | Why the LiteRT path stayed off, or went back to onnx. |
 
-The voice learning writes a failure line to stderr. It does not write the `wake_engine` line on stdout.
+The voice learning writes its failure line to stderr, which the satellite program shows only when the learning fails. It does not write the `wake_engine` line on stdout.
 
 ## 2. Open items
 

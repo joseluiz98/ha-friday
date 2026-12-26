@@ -20,4 +20,4 @@ None.
 
 The gate runs on an alpha satellite for 48 h before the promotion.
 
-- [ ] **The feature models run in LiteRT.** Pass: the satellite log has `{"wake_engine": "litert"}` after each start, no `overrun` line in the same log, and the wake word answers as before in the same rooms.
+- [ ] **The feature models run in LiteRT.** Pass: the satellite log has `{"wake_engine": "litert"}` after each start, no line `{"wake_engine": "onnx"}` in the 48 h, no `overrun` line in the same log, and the wake word answers as before in the same rooms. A satellite with a listening beam has two listening processes: both must print `litert`.

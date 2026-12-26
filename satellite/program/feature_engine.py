@@ -76,8 +76,8 @@ def attach(model, warn, load=None):
     pre = getattr(model, "preprocessor", None)
     if pre is None:
         return "onnx"
-    antigo_mel, antigo_emb = pre.melspec_model_predict, pre.embedding_model_predict
     try:
+        antigo_mel, antigo_emb = pre.melspec_model_predict, pre.embedding_model_predict
         load = load or _litert
         mel = _listed(load("melspectrogram.tflite", MEL_SHAPE))
         emb = _squeezed(load("embedding_model.tflite", EMBEDDING_SHAPE))

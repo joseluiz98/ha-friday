@@ -1,4 +1,5 @@
 """cd satellite/program && python3 -m unittest test_feature_engine -v"""
+import types
 import unittest
 from unittest import mock
 
@@ -86,6 +87,11 @@ class TestAttach(Base):
     def test_a_model_without_preprocessor_stays_onnx(self):
         self.assertEqual(fe.attach(object(), self.warn, load=erro_ao_carregar), "onnx")
         self.assertEqual(self.avisos, [])
+
+    def test_a_preprocessor_without_the_functions_stays_onnx(self):
+        m = types.SimpleNamespace(preprocessor=object())  # a later openWakeWord without these two functions
+        self.assertEqual(fe.attach(m, self.warn, load=erro_ao_carregar), "onnx")
+        self.assertEqual(len(self.avisos), 1)
 
     def test_missing_library_stays_onnx(self):
         m = Modelo()
