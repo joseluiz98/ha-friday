@@ -61,6 +61,7 @@ Other defects found:
 - Code, comments, commits and docs in English. Commits end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
 - Read `docs/review-checklist.md` first. Each PR writes its notes in `docs/release-notes/next.md` and updates its page in `docs/how-it-works/` (skill `writing-friday-how-it-works`).
 - On a Pi: one heavy job at a time, with the wrapper written in the header of `pi_inference_bench.py`, never with a conversation open. No load test on the MK2 without the owner's OK.
+- Every model stays at one thread (`num_threads=1`). No test on a Pi keeps more than one core busy besides the voice program: a test with up to 4 threads reset the MK1 on 26/12.
 - The HAOS host has no numpy. Tests marked "numpy" are skipped there. Run them on the MK1 from a copy in `/tmp` with `/opt/friday/current/venv/bin/python -m unittest -q <module>` in the same wrapper, and remove the copy.
 - `gpu_mem`, HDMI, `config.txt`, `usb_watch.py`, `ota.py` and `_escuta_tique` belong to the plan `2026-12-26-moonlight-with-voice.md`. Do not touch them here.
 - Stage 2 of the System OTA also edits `requirements.lock` and `third_party.json`. Rebase on it if it merges first.
@@ -245,6 +246,8 @@ Task 1 → 2 → 3 → 4 → 5. Task 1 alone gives most of the CPU and can ship 
 | Both channels in one process | The audio of each channel is different, so the models run twice anyway. After Task 3 the memory gain is small, and today a failure of the beam does not reach the voice. |
 | Streaming version of the embedding model (90% of its input repeats) | The largest gain that remains, but it is a new model graph. Look again only if Task 1 is not sufficient. |
 | Cheaper resampling on the XVF3800 (10% of a core) | It changes the audio that the wake word hears. |
+| Models with 2 to 4 threads | More threads make one frame faster, not cheaper, and one frame already uses about 50 of its 80 ms (about 35 after Task 1). On 26/12 a test that went from 1 to 4 threads reset the MK1 about 37 s after its start, before it gave a number: no log of a shutdown, of undervoltage or of a lack of memory. The probable cause is the power supply under a load peak (not proved). |
+| Speech detector in parallel with the word model | At most 8 ms less per frame, for one more busy core at the same instant. Same risk as above, and nothing waits for those 8 ms. |
 | CPU affinity, `performance` governor, real-time priority | No `overrun` and the clock is already at the maximum. |
 | Less memory for the GPU on a satellite without a screen (60 MB) | After Task 3 there is no lack of memory, and it needs a change of the boot settings. |
 | Memory cgroup on | Needs a change of the kernel command line and uses memory. Task 4 gives the protection. |
