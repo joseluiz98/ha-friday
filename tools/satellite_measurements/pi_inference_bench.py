@@ -102,7 +102,7 @@ def cost():
 
 def memory():
     def step(name):
-        kb = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/self/smaps_rollup") if ":" in l}
+        kb = {l.split(":")[0]: int(l.split()[1]) for l in open("/proc/self/smaps_rollup") if l.endswith("kB\n")}
         print(f"{name:40s} {kb['Private_Dirty'] / 1024:6.0f} MB", flush=True)
     step("python")
     import numpy as np

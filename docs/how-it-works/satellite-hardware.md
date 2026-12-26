@@ -45,6 +45,7 @@ These are bench measurements on one satellite. They are not from real use.
 
 Limits:
 
+- LiteRT adds 13 MB of private memory to each listening process (MK1: 122 MB before, 135 MB after). The onnx models stay loaded as the fallback.
 - Not measured on the MK2, which runs two listening processes.
 - Not measured during a conversation. The CPU use per thread in a conversation is not known.
 - The image has the library only after it is built with this change.
