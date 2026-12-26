@@ -155,8 +155,8 @@ Limits:
 
 - The level changes when the bridge ends: channel 0 is about 20 dB louder. This is not new: the first 0.7 s always came from channel 1.
 - Not measured: how the voice model hears a complete conversation on channel 1.
-- VoiceAnchor now gets channel 1 in these situations. MK2, 07/12 to 26/12, last 3 s of the clips of 362 wake words, both channels:
-  the owner's voices pass 84% of the time on each channel. With music (13 clips) it is 100% on channel 1 and 85% on channel 0.
+- VoiceAnchor now gets channel 1 in these situations. It accepts as many wake word clips on each channel: 84%.
+  With music it accepts 100% on channel 1 and 85% on channel 0 (13 clips). MK2, 07/12 to 26/12, 362 clips.
   The score of a TV voice on channel 1 is not measured.
 - Music that starts from another satellite or a TV does not count.
 

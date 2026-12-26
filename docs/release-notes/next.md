@@ -144,7 +144,7 @@ This release starts an announcement for the house at the same instant on all fre
 - After a way back over a new `ca-certificates`, two old root certificates stay off. The version of the package is the old one.
 - One time a day, the satellite reads its package list for about 1 second. A phrase in that second can miss its voice score.
 
-- **Microphone channel:** how the voice model hears a complete conversation on the channel used with music is not measured. The voice check accepts the owner the same on both channels, but a TV voice on the new channel is not measured.
+- **Microphone channel:** how the voice model hears a complete conversation on the channel used with music is not measured. The voice check accepts as many wake words on both channels, but a TV voice on the new channel is not measured.
 - A satellite that you left for another one shows its listening light for 2 s or more, and does not take requests in that time.
 - The nightly measure of the wake word threshold does not count false wakes that skip the voice verifier with music.
 - Two persons who talk to two satellites at the same time: the second "Friday" ends the conversation of the first person.
