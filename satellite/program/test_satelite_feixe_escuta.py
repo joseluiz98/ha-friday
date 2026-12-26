@@ -16,7 +16,7 @@ class Worker:
 
     def __init__(self, cfg=None, ganho_db=0.0, *a, **k):
         self.vivo_ = True
-        self.parado, self.reiniciado, self.enviados = 0, 0, []
+        self.parado, self.reiniciado, self.enviados, self.cfgs = 0, 0, [], []
         self.resultados_ = []
         Worker.instancias.append(self)
 
@@ -27,6 +27,7 @@ class Worker:
         return out
     def atraso_s(self): return 0.0
     def pronto(self): return True
+    def atualizar_cfg(self, cfg): self.cfgs.append(cfg); return True
     def reiniciar(self): self.reiniciado += 1; return True
     def parar(self): self.parado += 1
     def cpu_pct(self): return 0.0
@@ -83,6 +84,47 @@ class Base2(Base):
         self.s.cfg["listen_beam"] = True
         self.s._ultimo_aprender = time.monotonic()
         self.s.emissor.eventos.clear()
+
+
+class TestNewVerifierReachesTheListeningBeam(Base2):
+    """A verifier file can change with the same config (a second voice learning, a verifier from the server): the
+    capture thread sees it by the file's modification time, and the second listening process must hear of it too."""
+
+    def setUp(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.pkl = os.path.join(folder, "verifier.pkl")
+        with open(self.pkl, "wb") as f:
+            f.write(b"one")
+
+    def learned_again(self):
+        os.utime(self.pkl, ns=(os.stat(self.pkl).st_mtime_ns + 10**9,) * 2)
+
+    def start(self):
+        self.s.cfg["verificador"] = self.pkl
+        return fs.palavra_modelo.chave(self.s.cfg)
+
+    async def test_the_worker_gets_the_config_once(self):
+        key = self.start()
+        self.s.ouvinte = Worker()
+        self.assertEqual(self.s._model_key(key), key)
+        self.assertEqual(self.s.ouvinte.cfgs, [])
+        self.learned_again()
+        new = self.s._model_key(key)
+        self.assertNotEqual(new, key)
+        self.assertEqual(self.s._model_key(new), new)
+        self.assertEqual(self.s.ouvinte.cfgs, [self.s.cfg])
+
+    async def test_no_worker(self):
+        key = self.start()
+        self.s.ouvinte = None
+        self.learned_again()
+        self.assertNotEqual(self.s._model_key(key), key)
+
+    async def test_the_capture_thread_asks_before_it_builds_its_own_model(self):
+        body = inspect.getsource(fs.Satelite.captura)
+        loop = body[body.index("while True:"):]
+        self.assertLess(loop.index("self._model_key(chave_modelo)"), loop.index("palavra_modelo.criar("))
 
 
 class TestRodada1(Base2):

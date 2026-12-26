@@ -1882,6 +1882,16 @@ class Satelite:
         if self.ouvinte is not None and mudancas:  # palavra nova: o worker recarrega o modelo se a chave mudou
             self.ouvinte.atualizar_cfg(novo)
 
+    def _model_key(self, known):
+        """The key of the wake word model for this config. When it is not `known` (a new threshold, or a new verifier
+        file at the same path), the listening beam worker gets the config too: a change of the file alone does not pass
+        through `_escuta_config`."""
+        key = palavra_modelo.chave(self.cfg)
+        ov = self.ouvinte  # read once: the loop thread can set it to None
+        if key != known and ov is not None:
+            ov.atualizar_cfg(self.cfg)  # never blocks; the same key twice rebuilds nothing
+        return key
+
     def _emitir_avisos(self, eventos):
         for ev in eventos:
             if self.cfg.get("comodo"):  # o aviso leva o cômodo só quando o programa já o conhece
@@ -2529,8 +2539,9 @@ class Satelite:
             limiar_voz_q = music_wake.voice_threshold(self.cfg, com_musica)
             dp.limiar, dp.limiar_voz = self.cfg["limiar_palavra"], limiar_voz_q
             dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())
-            if palavra_modelo.chave(self.cfg) != chave_modelo:  # D13: cadastro aprovado ou PUT /config
-                chave_modelo = palavra_modelo.chave(self.cfg)
+            chave_nova = self._model_key(chave_modelo)
+            if chave_nova != chave_modelo:  # D13: cadastro aprovado ou PUT /config
+                chave_modelo = chave_nova
                 palavra, com_verificador = palavra_modelo.criar(Model, self.cfg, aviso)
                 self._modelo_palavra, dets_extras = palavra, self._detectores_extras(palavra)
                 espiao, ep_verif = palavra_modelo.espiar(palavra), EpisodioVerificador()
