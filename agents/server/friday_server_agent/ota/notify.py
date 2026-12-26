@@ -108,6 +108,37 @@ def format_system_new_debian(codename: str) -> str:
             "um cartão novo.")
 
 
+def format_system_server_failed(number: str, error: str) -> str:
+    return (f"F.R.I.D.A.Y.: a atualização do sistema {number} do servidor falhou ({error}) e voltou atrás. "
+            "O servidor continua funcionando como antes.")
+
+
+def format_system_server_broken(number: str, error: str) -> str:
+    return (f"F.R.I.D.A.Y.: a atualização do sistema {number} do servidor falhou e a volta também ({error}). "
+            "O servidor pode estar fora do ar.")
+
+
+def format_system_server_fault_stays(number: str) -> str:
+    """The previous image does not work either, so the fault is not of the set."""
+    return (f"F.R.I.D.A.Y.: o servidor não está funcionando. Voltar atrás da atualização do sistema {number} não "
+            "resolveu: a causa é outra.")
+
+
+SYSTEM_SERVER_WAITS = {     # why the server did not change; any other text is an error, and is shown as it is
+    "heavy_idle": "não houve 30 minutos sem uso",
+    "busy": "sempre havia uma conversa ou um trabalho dela em andamento",
+    "ota": "há uma atualização da F.R.I.D.A.Y. na frente",
+    "satellite": "sempre havia um satélite em atualização",
+    "reminder": "sempre havia um lembrete para a hora seguinte",
+    "held": "as versões novas falharam e estão retidas",
+}
+
+
+def format_system_server_stuck(days: int, why: str) -> str:
+    return (f"F.R.I.D.A.Y.: há {days} dias as atualizações do sistema não chegam ao servidor. "
+            f"Motivo: {SYSTEM_SERVER_WAITS.get(why, why)}.")
+
+
 class Notifier:
     def __init__(self, chat: str, run=subprocess.run, clock=time.time, tz=None):
         if not chat or not chat.strip():

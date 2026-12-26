@@ -151,11 +151,12 @@ def _wheel(package: dict, target: Target, built: set[str], until: float) -> Whee
 
 def resolve(floor: dict[str, str], fixed: set[str], target: Target, now: float, *, cache: str,
             cutoffs: dict[str, float] | None = None, without: set[str] = frozenset(),
-            run=pk.run_limited) -> dict[str, Wheel]:
+            extras: dict[str, set[str]] | None = None, run=pk.run_limited) -> dict[str, Wheel]:
     """The newest versions at least a week old that hold together, never below `floor` and exactly `floor` for the
     names in `fixed`, with what they require. `cutoffs` gives a name a later last upload time of its own. Such a name is
     always exact: a range would also let in every other version that came out before that time. `without`: installed,
-    and not to be had from PyPI; nothing asks for it. `cache`: where uv keeps what it read (else in the home of root).
+    and not to be had from PyPI; nothing asks for it. `extras`: those that our own requirements ask for, because they
+    have limits of their own and an installed list does not say them. `cache`: where uv keeps what it read (else in the home of root).
     Raises Unsolvable, or ResolveError when there is no answer."""
     rules, cutoffs = exceptions(), cutoffs or {}
     built = _built(target) & floor.keys()
@@ -163,7 +164,8 @@ def resolve(floor: dict[str, str], fixed: set[str], target: Target, now: float, 
     with tempfile.TemporaryDirectory() as tmp:
         wanted, overrides, out = f"{tmp}/in.txt", f"{tmp}/overrides.txt", f"{tmp}/pylock.set.toml"
         with open(wanted, "w", encoding="utf-8") as f:
-            f.write("".join(f"{n}{'==' if n in exact else '>='}{v}\n" for n, v in floor.items()))
+            asked = {n: f"[{','.join(sorted(more))}]" for n, more in (extras or {}).items()}
+            f.write("".join(f"{n}{asked.get(n, '')}{'==' if n in exact else '>='}{v}\n" for n, v in floor.items()))
         with open(overrides, "w", encoding="utf-8") as f:
             f.write("".join(line + "\n" for line in (*(item["requirement"] for item in rules["overrides"]),
                                                      *(f"{n} ; sys_platform == 'never'" for n in sorted(without)))))
@@ -204,7 +206,7 @@ class Choice(NamedTuple):
 
 
 def choose(installed: dict[str, str], stay: set[str], index: Index, flaws: PythonFlaws, target: Target, now: float, *,
-           cache: str, run=pk.run_limited) -> Choice:
+           cache: str, extras: dict[str, set[str]] | None = None, run=pk.run_limited) -> Choice:
     """The versions that this machine can have. The installed ones are the floor, and those in `stay` do not move.
 
     An installed version that uv would not choose today (too young, yanked, taken away) can only be kept with an exact
@@ -227,7 +229,7 @@ def choose(installed: dict[str, str], stay: set[str], index: Index, flaws: Pytho
         given = {n: a for n, a in lines.items() if a}
         return resolve({n: a.version for n, a in given.items()}, {n for n, a in given.items() if a.exact}, target, now,
                        cutoffs={n: a.until for n, a in given.items() if a.until}, without=lines.keys() - given.keys(),
-                       cache=cache, run=run)
+                       extras=extras, cache=cache, run=run)
 
     def add(lines: dict, got: dict, more: dict[str, Ask]) -> tuple[dict, dict]:
         for name, wish in more.items():
