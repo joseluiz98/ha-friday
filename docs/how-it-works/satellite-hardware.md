@@ -2,9 +2,9 @@
 
 This page tells how the satellite program uses the processor of the Raspberry Pi 3, and what each change does.
 
-Status: code on branch `perf/satellite-pcm-numpy` (on top of `feat/litert-feature-models`), not released. Last change: 26/12/2026.
+Status: code on branches `perf/satellite-pcm-numpy` (on top of `feat/litert-feature-models`) and `perf/satellite-cheap-checks`, not released. Last change: 26/12/2026.
 Hardware scope: the MK1 (Jabra) was measured. The MK2 (XMOS XVF3800) was not measured with this change.
-Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`.
+Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/netwatch_quick.py`, `satellite/program/netwatch.py`, `satellite/program/friday-netwatch.service`.
 Spec: none. The plan below holds the design.
 Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.md` (Findings section).
 
@@ -16,6 +16,8 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.m
 | LiteRT | The runtime of Google for `.tflite` models. The satellite uses the Python package `ai-edge-litert`. |
 | onnx path | The first way: onnxruntime runs the same two models as `.onnx` files. It is the fallback. |
 | Wake engine | The engine that runs the feature models: `litert` or `onnx`. |
+| Quick check | `netwatch_quick.py`, started by the timer each minute. With all well, it runs one `nmcli`, one route read and one ping. |
+| Full check | `netwatch.py`: three pings and the recovery ladder. The quick check starts it when something is not at rest. |
 
 ## 1. Feature models in LiteRT
 
@@ -70,6 +72,23 @@ Limits:
 
 - Proved on the MK1: 1147 chunks at 5 gains gave 0 different results in gain, level and noise floor, against the previous branch. The 139 tests of the four files pass there with numpy, none skipped.
 
-## 3. Open items
+## 3. Network check every minute
+
+**Done.** The timer starts the quick check each minute. The quick check starts the full check only when something is not at rest.
+
+1. The quick check reads the state file of the network recovery. A state that is not at rest starts the full check at once.
+2. The quick check runs three tests, the cheapest first: NetworkManager says `connected`; the default route has a gateway; one ping to the gateway answers.
+3. If all three pass, the quick check prints nothing and stops. It does not write the state file.
+4. Any doubt starts the full check: a missing or unreadable state file, a failing command, a timeout, or an unreadable boot id.
+
+- Why nothing is written: a healthy full check writes only `last_check`. Nothing reads it while `failing_since` is null.
+- The full check is unchanged: three pings, the recovery ladder and its JSON result line.
+
+Limits:
+
+- Measured before this change, MK2, 26/12/2026: the check used 1.0 to 1.15 s of CPU each time (1.8% of the CPU). The cost with the quick check is not measured yet.
+
+## 4. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
+2. **Quick check: CPU not measured.** The plan asks for at most 0.5 s of CPU on the MK1 (`systemd-run` with `CPUAccounting`). Not run yet (branch `perf/satellite-cheap-checks`).

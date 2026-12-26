@@ -8,6 +8,8 @@ The satellites with a Raspberry Pi 3 use less processor time for the wake word.
 
 - **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. The gain and the level of the audio also run in numpy on the Pi, with the same bytes. (feature models, branch `feat/litert-feature-models`)
 
+- **The satellite checks the network each minute with less processor time.** A quick check runs one `nmcli`, one route read and one ping. The full check (three pings and the recovery) runs only when the network is not at rest. The outcome for the owner does not change. (branch `perf/satellite-cheap-checks`)
+
 ## House side
 
 None.

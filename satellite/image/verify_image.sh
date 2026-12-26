@@ -25,7 +25,7 @@ if $SUDO test -L "$MNT/opt/friday/current"; then  # versioned layout (OTA, plan 
 else
   PROG=/home/jose/satelite; PY=/home/jose/oww/bin/python; AGENT=/opt/friday-satellite-agent
 fi
-for f in $PROG/friday_satelite.py $PROG/firstboot.py $PROG/netwatch.py $PROG/net_recovery.py $PROG/ring.py \
+for f in $PROG/friday_satelite.py $PROG/firstboot.py $PROG/netwatch.py $PROG/netwatch_quick.py $PROG/net_recovery.py $PROG/ring.py \
          $PROG/vendor/xvf_host.py $PROG/vendor/silero_vad_v6.2.onnx /home/jose/satelite/sons/onboarding /home/jose/modelos/friday.onnx \
          $PY /home/jose/satelite-sync/sync_recordings.sh $AGENT/friday_satellite_agent/__main__.py \
          $AGENT/friday_agent_core/server.py /usr/local/sbin/friday-agent-apply \

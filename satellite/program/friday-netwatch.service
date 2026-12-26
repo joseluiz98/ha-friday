@@ -6,4 +6,8 @@ Type=oneshot
 User=jose
 StateDirectory=friday-netwatch
 WorkingDirectory=/opt/friday/current/program
-ExecStart=/opt/friday/current/venv/bin/python -u /opt/friday/current/program/netwatch.py
+# the quick check runs every minute; netwatch.py (the full one) is exec'd only when something is not at rest.
+# notice: systemd's start/stop lines (info) leave the journal; the line of a real check (stdout, notice) stays.
+ExecStart=/opt/friday/current/venv/bin/python -S -E -u /opt/friday/current/program/netwatch_quick.py
+SyslogLevel=notice
+LogLevelMax=notice
