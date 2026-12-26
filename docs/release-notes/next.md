@@ -1,6 +1,6 @@
 <!-- DRAFT opened 24/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #115 to #120 and #PR. The older PRs after v0.5.1 are not here: take the
+     This draft covers #115 to #120 and #123. The older PRs after v0.5.1 are not here: take the
      section "Text for the next release notes" of each one. Then write the title, the intro and the summary again.
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: announcements in sync, and satellites that update their own system (draft)
@@ -15,7 +15,7 @@ This release starts an announcement for the house at the same instant on all fre
 
 ## Behaviour changes
 
-- **She changes the wake word threshold only when the room data clearly point one way.** A move that is inside the noise of the nightly measure keeps the value, with no notice. (#PR)
+- **She changes the wake word threshold only when the room data clearly point one way.** A move that is inside the noise of the nightly measure keeps the value, with no notice. (#123)
 - **Announcements for the house play in sync.** Two or more free satellites start together. A satellite that is busy plays its own copy later, when it is free, within 5 minutes of the request. A satellite in do not disturb stays silent, as before. There is no switch for the old way. (#118)
 - **The voice gateway listens on a new port, 8937.** Only the satellites of the house use it. (#118)
 - **The chime of an announcement in sync comes from the gateway.** The chime setting of a satellite has no effect on it. That setting still applies when the satellite plays its own copy. (#118)
@@ -80,7 +80,7 @@ This release starts an announcement for the house at the same instant on all fre
 - **Satellite program:**
   - A second Sendspin player, only for announcements, starts with the program. The music player does not change. (#118)
   - Corrections in the cut of an answer, the reminders, the noise level, the calibration and the voice learning. (#119)
-  - The wake word threshold changes only when the room data clearly point one way. (#PR)
+  - The wake word threshold changes only when the room data clearly point one way. (#123)
   - No wake word is scored while the update light is on, and the error light has a second cause. (#120)
 - **Satellite agent:**
   - The update helper finishes a way back that a power cut stopped, and comes back only from a complete safety copy. (#117)
@@ -93,7 +93,7 @@ This release starts an announcement for the house at the same instant on all fre
 - **Server agent:**
   - A change of the vault file list now installs the gateway again in an update. (#118)
   - Corrections in the learned voices and in the notices. A manual install request no longer holds an old package. (#119)
-  - The nightly wake word measure says how firmly the data support the threshold that it proposes. (#PR)
+  - The nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
   - It closes the sets of System OTA, follows the proof, looks for the guilty package and sends the notices. (#120)
 - **Integration:** the page, the `System` entity and the sensor of System OTA (#120), and the label page in two languages (#116).
 - **Image:** the server image moves to Debian 13, and it gets the library of the announcement server (five new packages, 8 MiB). (#115, #118) The check of the satellite image looks for the announcement player. (#118) The package list of the satellite image comes from the inventory, and a new image has System OTA from the first boot. (#120)
@@ -108,7 +108,7 @@ This release starts an announcement for the house at the same instant on all fre
 ## Known limits
 
 - A satellite that was busy plays alone later, not in step with the others.
-- The certainty rule of the wake word threshold was tested with invented room data. No morning in the house ran it yet. (#PR)
+- The certainty rule of the wake word threshold was tested with invented room data. No morning in the house ran it yet. (#123)
 - After a cut, a satellite takes no part in the common sound for 5 s. After its own copy, for about 1 s.
 - For 3 to 7 s after a restart of the gateway, each satellite plays its own copy.
 - A message for one room can pass ahead of a house announcement that waits.
@@ -181,6 +181,6 @@ After promotion (stable satellites only):
 - feat(announcements): house announcements play in sync on all satellites (#118)
 - fix: the defects that the desk checks found in the satellite, the voice gateway and the server agent (#119)
 - feat: System OTA, the satellites update their operating system packages (#120)
-- fix(wake-word): change the threshold only when the room data clearly point one way (#PR)
+- fix(wake-word): change the threshold only when the room data clearly point one way (#123)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.1...vX.Y.Z
