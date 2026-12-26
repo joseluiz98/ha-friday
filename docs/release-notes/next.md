@@ -23,3 +23,4 @@ None.
 The gate runs on an alpha satellite for 48 h before the promotion.
 
 - [ ] **The feature models run in LiteRT.** Pass: the satellite log has `{"wake_engine": "litert"}` after each start, no line `{"wake_engine": "onnx"}` in the 48 h, no `overrun` line in the same log, and the wake word answers as before in the same rooms. A satellite with a listening beam has two listening processes: both must print `litert`.
+- [ ] **The network check is quiet when the network is well, and it reacts when the network fails.** Pass: with a healthy network, the journal of `friday-netwatch` has no line in 10 minutes. With the router's Wi-Fi off for 3 minutes, the journal has the JSON line of the complete check, the ring turns red, and it goes back to normal by itself when the Wi-Fi returns.

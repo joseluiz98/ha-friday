@@ -239,13 +239,14 @@ def _wifi_signal(run, read, dev: str, wireless: bool) -> int | None:
     return None
 
 
-def _network(run, read, *, wireless: bool) -> tuple[str | None, dict]:
-    """The network keys of one reading, and the monitored device (None when there is no connection)."""
+def _network(run, read, *, wireless: bool) -> tuple[str | None, dict, bool]:
+    """The network keys of one reading, the monitored device (None when there is no connection), and whether the
+    reading is complete: an absent key would keep its old value in Home Assistant, so an incomplete one is not kept."""
     out: dict = {}
     devices = parse_devices(run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"]))
     found = main_interface(devices)
     if found is None:
-        return None, out
+        return None, out, False
     dev, kind = found
     wlan = next((d for d, t, st in devices if t == "wifi" and st == "connected"), None)
     if wlan is not None:  # the doorbell's fallback when the cable does not answer (spec 2026-10-12 D9)
@@ -264,7 +265,10 @@ def _network(run, read, *, wireless: bool) -> tuple[str | None, dict]:
                     return p[1]
         _attempt(out, "wifi_ssid", ssid)
         _attempt(out, "wifi_signal", lambda: _wifi_signal(run, read, dev, wireless))
-    return dev, out
+    connecting = any(t in ("ethernet", "wifi") and st.startswith("connecting") for _, t, st in devices)
+    complete = ("ip_address" in out and "mac_address" in out and (wlan is None or "wifi_ip_address" in out)
+                and (kind != "wifi" or "wifi_ssid" in out) and not connecting)
+    return dev, out, complete
 
 
 def _local_addresses(fib: str) -> tuple[str, ...]:
@@ -294,12 +298,20 @@ class NetworkFacts:
     def __init__(self, ttl_s: float = NET_TTL_S, clock=time.monotonic) -> None:
         self._ttl, self._clock = ttl_s, clock
         self._key, self._dev, self._net, self._at = None, None, {}, 0.0
+        self._gen = 0  # forget() bumps it: a reading that started before it is returned but not kept
+
+    def forget(self) -> None:
+        """The Wi-Fi change ended: the next sample reads again, even when the route and the addresses are the same."""
+        self._gen += 1
+        self._key = None
 
     def get(self, run, read) -> dict:
         key, now = _network_key(read), self._clock()
         if self._dev is None or key is None or key != self._key or now - self._at >= self._ttl:
-            dev, net = _network(run, read, wireless=False)
-            self._key, self._dev, self._net, self._at = key, dev, net, now
+            gen = self._gen
+            dev, net, complete = _network(run, read, wireless=False)
+            keep = complete and key is not None and gen == self._gen
+            self._key, self._dev, self._net, self._at = (key if keep else None), dev, net, now
         if self._dev is None:
             return {}  # no connection is not kept: the next sample reads again
         out = dict(self._net)

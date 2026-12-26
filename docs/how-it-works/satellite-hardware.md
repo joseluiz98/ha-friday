@@ -85,9 +85,15 @@ Limits:
 - Why nothing is written: a healthy full check writes only `last_check`. Nothing reads it while `failing_since` is null.
 - The full check is unchanged: three pings, the recovery ladder and its JSON result line.
 
+Measured on the MK1, 4 runs each, 26/12/2026: the full check used 0.76 s of processor time per check and 2.8 s in total. The quick check used 0.32 s and 0.3 s.
+
+Before this change, the full check ran every minute on the MK2. It used 1.0 to 1.15 s of CPU per check (1.8% of the CPU, scan of 26/12/2026).
+
+Logs, measured on the Pi: a quiet run leaves no line in the journal. A full check keeps its JSON line.
+
 Limits:
 
-- Measured before this change, MK2, 26/12/2026: the check used 1.0 to 1.15 s of CPU each time (1.8% of the CPU). The cost with the quick check is not measured yet.
+- The MK2 was not measured with the quick check.
 
 ## 4. Network sensors read again only on change
 
@@ -99,13 +105,15 @@ Limits:
 4. If the route table or the addresses changed, or the cache is old, or no connection was found, the agent runs the `nmcli` calls again.
 
 - A new DHCP address in the same subnet shows at the next sample. Only the local addresses change in that case.
+- A reading with a missing key, or with a second device still connecting, is returned but not kept. The next sample reads again, so a missing value never keeps an old one.
+- A Wi-Fi change ends with a reset of the cache. The next sample reads again, even when the address and the route are the same.
 
 Limits:
 
 - A change that shows neither in the route table nor in the local addresses reaches Home Assistant within 5 minutes.
-- Not measured: the number of `nmcli` calls per day and the CPU saved.
+- The `nmcli` saving of this cache is not measured.
 
 ## 5. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
-2. **Quick check and network sensors: CPU and `nmcli` calls not measured.** The plan asks for at most 0.5 s of CPU on the MK1 (`systemd-run` with `CPUAccounting`). Not run yet (branch `perf/satellite-cheap-checks`).
+2. **`nmcli` saving of the network sensors: not measured.** The quick check CPU is measured (section 3). Branch `perf/satellite-cheap-checks`.

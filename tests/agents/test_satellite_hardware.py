@@ -1,6 +1,7 @@
 """Hardware/network readings, mute and turn-sounds mapping of the satellite agent."""
 
 import json
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -294,14 +295,22 @@ NET_KEYS = {"network_interface", "ip_address", "mac_address", "wifi_ip_address",
 
 
 class CountingRun:
-    """fake_run that counts the nmcli calls; `devices` and `ip` can change between samples."""
+    """fake_run that counts the nmcli calls; `devices` and `ip` can change between samples. `fail_on` makes the
+    next call whose text contains it time out (once); `hook` runs once, before the first nmcli call."""
 
     def __init__(self, devices, ip="192.0.2.15/24\n"):
         self.devices, self.ip, self.nmcli = devices, ip, 0
+        self.fail_on, self.hook = None, None
 
     def __call__(self, argv):
         if argv[0] == "nmcli":
+            if self.hook is not None:
+                hook, self.hook = self.hook, None
+                hook()
             self.nmcli += 1
+        if self.fail_on is not None and self.fail_on in " ".join(argv):
+            self.fail_on = None
+            raise subprocess.TimeoutExpired(argv, 5)
         if "IP4.ADDRESS" in argv:
             return self.ip
         return fake_run(self.devices)(argv)
@@ -399,3 +408,61 @@ def test_get_gives_the_same_keys_as_sample():
                      statvfs=lambda: ST)
     net = hw.NetworkFacts().get(fake_run("wlan0:wifi:connected\n"), files.__getitem__)
     assert net == {k: v for k, v in full.items() if k in NET_KEYS}
+
+
+def test_a_reading_missing_its_ip_address_is_returned_but_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("eth0:ethernet:connected\nwlan0:wifi:connected\n"), \
+        hw.NetworkFacts(clock=lambda: 0.0)
+    run.fail_on = "show eth0"  # the one call for ip_address times out
+    first = sample_net(files, run, facts)
+    assert "ip_address" not in first and first["network_interface"] == "ethernet"
+    after_first = run.nmcli
+    second = sample_net(files, run, facts)  # the old value is not merged: the next sample reads again
+    assert run.nmcli > after_first and second["ip_address"] == "192.0.2.15"
+
+
+def test_a_reading_missing_its_wifi_ssid_is_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    run.fail_on = "ACTIVE,SSID"
+    first = sample_net(files, run, facts)
+    assert "wifi_ssid" not in first
+    after_first = run.nmcli
+    assert sample_net(files, run, facts)["wifi_ssid"] == "ExampleNet"
+    assert run.nmcli > after_first
+
+
+def test_a_reading_missing_its_wifi_ip_address_is_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    run.fail_on = "show wlan0"  # the first call for wlan0 is the wifi_ip_address
+    first = sample_net(files, run, facts)
+    assert "wifi_ip_address" not in first
+    after_first = run.nmcli
+    sample_net(files, run, facts)
+    assert run.nmcli > after_first
+
+
+def test_a_second_device_still_connecting_is_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("eth0:ethernet:connected\nwlan0:wifi:connecting\n"), \
+        hw.NetworkFacts(clock=lambda: 0.0)
+    sample_net(files, run, facts)
+    after_first = run.nmcli
+    sample_net(files, run, facts)
+    assert run.nmcli > after_first
+
+
+def test_forget_makes_the_next_sample_read_again():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    first = sample_net(files, run, facts)
+    after_first = run.nmcli
+    facts.forget()  # a Wi-Fi change can keep the address and the route: the key alone would not notice
+    second = sample_net(files, run, facts)
+    assert run.nmcli > after_first and second == first
+
+
+def test_a_forget_during_a_reading_is_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    run.hook = facts.forget  # the change ends while the reading that started before it is still running
+    sample_net(files, run, facts)
+    after_first = run.nmcli
+    sample_net(files, run, facts)
+    assert run.nmcli > after_first

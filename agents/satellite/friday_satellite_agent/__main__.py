@@ -397,10 +397,13 @@ async def main() -> None:
         return {"ok": True}
 
     changer = wifi.Changer()
+    network = hw.NetworkFacts()  # one for the whole run: the nmcli reading is kept between samples
     wifi_tasks: set = set()
 
     async def wifi_report(status: str, message: str | None = None) -> None:
         memo["state"]["wifi_change"] = status
+        if status in ("ok", "rolled_back"):  # the network changed, maybe under the same address and route
+            network.forget()
         await core.push_state({"wifi_change": status}, "agent")
         if message:
             await core.push_log(message, {})
@@ -519,7 +522,6 @@ async def main() -> None:
     async def hardware_loop() -> None:
         cpu_usage = CpuUsage()  # one for the whole run: CPU Usage is the difference between two samples
         undervoltage = hw.UndervoltageCounter()
-        network = hw.NetworkFacts()  # one for the whole run: the nmcli reading is kept between samples
         while True:
             try:
                 changes = await hw.sample_async(with_network=wifi.nmcli_available(), cpu=cpu_usage,
