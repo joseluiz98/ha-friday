@@ -1,5 +1,5 @@
-"""A pytest plugin inside the test container (`-p env_report`): what each test said, in the file $FRIDAY_REPORT. The text
-that pytest prints also has the log of the tests, so it cannot be read as an answer."""
+"""A pytest plugin inside the test container (`-p env_report`): what each test said, in the file $FRIDAY_REPORT. The
+text that pytest prints also has the log of the tests, so it cannot be read as an answer."""
 import json
 import os
 

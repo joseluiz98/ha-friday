@@ -284,8 +284,8 @@ class Checker:
                 return []
             before = self._fails(release, suite, old, ids if found == [CRASHED] else found, today=True)
             if before:
-                LOG.info("System OTA python: %d tests of %s do not pass with the libraries of today either, so they say "
-                         "nothing", len(before), suite)
+                LOG.info("System OTA python: %d tests of %s do not pass with the libraries of today either, so they "
+                         "say nothing", len(before), suite)
             return sorted(set(found) - set(before))
 
         def probe(libs: dict) -> str | None:
@@ -337,8 +337,8 @@ class Checker:
                 if not everything:
                     return None
             env, out = self._env(libs, today), tempfile.mkdtemp(prefix="report-", dir=self._job)
-            got = self._docker(["--network", "none", "-v", f"{tree}:/src:ro", "-v", f"{env}:/env:ro", "-v", f"{out}:/out",
-                                "-v", f"{REPORT_SCRIPT}:/code/env_report.py:ro", "-w", where,
+            got = self._docker(["--network", "none", "-v", f"{tree}:/src:ro", "-v", f"{env}:/env:ro",
+                                "-v", f"{out}:/out", "-v", f"{REPORT_SCRIPT}:/code/env_report.py:ro", "-w", where,
                                 "-e", "PYTHONPATH=/env:/code", "-e", "FRIDAY_REPORT=/out/report.json",
                                 "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE,
                                 "python", "-m", "pytest", "-q", "-p", "env_report", "-p", "no:cacheprovider",
