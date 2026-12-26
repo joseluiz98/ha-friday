@@ -766,15 +766,18 @@ def test_go_back_while_an_image_is_built_wins(house, shop):
     house.cycle()
     shop.publish("httpfast", "1.1")
     house.now += DAY_S
-    build = house._build
+    inside = house._inside
 
-    def pressed(cmd):
-        build(cmd)
-        house.part.action("go_back")
-        house.part.watch()
+    def pressed(cmd):           # in the last test, so that nothing else can stop the new set
+        out = inside(cmd)
+        if "unittest" in cmd:
+            assert house.part.action("go_back") == {"ok": True}
+            house.part.watch()
+        return out
 
-    house._build = pressed
+    house._inside = pressed
     assert house.look() is None and house.tag == "v0.9.0"
+    assert house.part._s["error"]["text"] == "the server changed during the build"
     assert len(house.store.numbers()) == 1         # what was built has the versions that went back
 
 
