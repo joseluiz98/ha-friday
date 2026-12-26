@@ -7,6 +7,8 @@ Wants=network-online.target
 # 17/11: só com uma placa de áudio suportada; a checagem também aponta o /etc/asound.conf da placa
 ExecCondition=+/usr/local/sbin/friday-audio-select --check
 User=jose
+# sem memória, o kernel mata os filhos (feixe de escuta, aprendizado) antes da voz (-500 é o último a morrer)
+OOMScoreAdjust=-500
 WorkingDirectory=/opt/friday/current/program
 ExecStart=/opt/friday/current/venv/bin/python -u /opt/friday/current/program/friday_satelite.py
 Restart=always

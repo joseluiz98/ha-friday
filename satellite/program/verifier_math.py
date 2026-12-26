@@ -15,6 +15,8 @@ import subprocess
 import sys
 import time
 
+import process_priority
+
 PREFIXO = ".verifier-"       # cópia convertida: .verifier-<16 hex>.npz, uma por conteúdo de .pkl
 TEMPO_CONVERSAO_S = 120
 _LIMITE_EXPOENTE = 700.0     # exp() de valor grande dá aviso de overflow; a probabilidade já é 0 ou 1 aqui
@@ -159,6 +161,7 @@ def _temporario(pasta):
 def main(argv) -> None:
     """Linha de comando: `convert IN.pkl OUT.npz` (usada por `convert`) e `prepare IN.pkl PASTA` (usada pelo agente)."""
     if len(argv) == 4 and argv[1] == "convert":
+        process_priority.yield_memory()  # filho da voz (herdou -500): sem isto a conversão morreria depois da voz
         with open(argv[2], "rb") as f:
             save(pickle.load(f), argv[3])
     elif len(argv) == 4 and argv[1] == "prepare":

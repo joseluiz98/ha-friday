@@ -2,7 +2,7 @@
 
 This page tells how the satellite program uses the processor of the Raspberry Pi 3, and what each change does.
 
-Status: code on branch `perf/satellite-light-verifier`, not released. Last change: 26/12/2026.
+Status: code on branches `perf/satellite-light-verifier` and `fix/satellite-memory-priority`, not released. Last change: 26/12/2026.
 Hardware scope: the MK1 (Jabra) was measured. The MK2 (XMOS XVF3800) was not measured with this change.
 Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/verifier_math.py`, `satellite/program/oww_light.py`.
 Spec: none. The plan below holds the design.
@@ -101,6 +101,23 @@ Limits:
 - The stub covers only the listening processes. The voice learning still imports scikit-learn.
 - Measured on the MK1 only. The MK2 has two listening processes and was not measured.
 
-## 4. Open items
+## 4. Memory priority
+
+**Done in the code.** When memory runs out, the kernel stops the upload or the listening beam first. It stops the voice last.
+
+1. The voice program starts with `OOMScoreAdjust=-500`. The kernel stops it last.
+2. The satellite agent starts with 200. The upload of the recordings starts with 800, so the kernel stops it first.
+3. The listening worker sets its own value to 300 and its nice value to +5.
+4. The voice learning and the verifier `convert` command set 300 too. They start from the voice, which would give them -500.
+
+- Child processes of the voice keep -500: `arecord`, `aplay`, the mixer and the status checks. The voice needs them.
+- The music player (Sendspin), which the announcements start, also keeps -500. It was not changed.
+
+Limits:
+
+- No real lack of memory was provoked on a satellite. The order comes from the units and the code. The kernel's choice was not tested on a Pi.
+- The upload unit no longer has `MemoryMax=150M`. That limit had no effect with this kernel.
+
+## 5. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
