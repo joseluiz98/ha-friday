@@ -1,0 +1,54 @@
+"""Which microphone channel of the XVF3800 goes to the voice during a conversation (26/12/2026).
+
+Channel 0 (conference: echo suppression, AGC) is the conversation audio since 18/11. Channel 1 (ASR: no suppressor, no
+AGC) feeds the wake word, the VAD and the recordings. Measured on 433 wake words of the MK2 (07/12 to 26/12), both
+channels recorded: of the speech right after the word, channel 0 was silent in 9.8% of the frames (21% when the beam
+locked, 32% with music on the satellite), channel 1 in 0.1%. Two causes:
+  - the board is told to move its beams when the conversation opens, and channel 0 comes back up to 1.2 s after the word;
+  - with music the suppressor of channel 0 takes the voice of the person for echo.
+So channel 1 carries the start of each conversation, and all of it while music plays on the satellite. While she speaks
+channel 0 always goes: it is the only one without the rest of her own voice.
+
+Pure logic, no clock and no I/O. The asyncio loop writes, the capture thread reads and picks."""
+
+BRIDGE_S = 1.0   # from the beam command, which goes out 0.3 s or more after the word
+FRAME_S = 0.08
+
+
+class ConversationChannel:
+    def __init__(self):
+        self._open, self._bridge_until, self._music = False, 0.0, False
+        self._asr = self._conference = 0
+
+    def opened(self, now: float) -> None:
+        self._music, self._asr, self._conference = False, 0, 0
+        self._bridge_until, self._open = now + BRIDGE_S, True
+
+    def beams_moved(self, now: float) -> None:
+        """The board got new beams in an open conversation (the word cut her, or the caller moved)."""
+        if self._open:
+            self._bridge_until = now + BRIDGE_S
+
+    def music(self, playing: bool) -> None:
+        if self._open:
+            self._music = bool(playing)
+
+    def pick(self, asr, conference, now: float, she_speaks: bool = False):
+        """The frame to send. `conference` is None on a board (or a capture) with one channel."""
+        if not conference:
+            return asr
+        if not she_speaks and (self._music or now < self._bridge_until):
+            self._asr += 1
+            return asr
+        self._conference += 1
+        return conference
+
+    def closed(self):
+        """The journal record of the conversation, or None when there is nothing to tell."""
+        self._open = False
+        if not (self._asr or self._conference):
+            return None
+        record = {"asr_s": round(self._asr * FRAME_S, 2), "conference_s": round(self._conference * FRAME_S, 2),
+                  "music": self._music}
+        self._asr = self._conference = 0
+        return record

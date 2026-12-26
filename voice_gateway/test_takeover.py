@@ -229,6 +229,22 @@ class GuardedToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(await guarded("HassTurnOff", {})), {"result": to.NOT_RUN})
         self.assertEqual(ran, ["HassTurnOn"])
 
+    async def test_running_counts_the_tools_at_work_also_when_they_fail(self):
+        session, seen = to.Session("voz-x"), []
+
+        async def handler(params):
+            seen.append(session.running)
+            raise RuntimeError("x")
+
+        async def call(name, args):
+            seen.append(session.running)
+            return "ok"
+
+        with self.assertRaises(RuntimeError):
+            await session.tool(handler)(self.Params())
+        await session.mcp_call(call)("HassTurnOn", {})
+        self.assertEqual((seen, session.running), ([1, 1], 0))
+
     async def test_a_tool_that_already_ran_is_logged(self):
         from loguru import logger
         lines = []

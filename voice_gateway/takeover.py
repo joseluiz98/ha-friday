@@ -75,12 +75,13 @@ if importlib.util.find_spec("pipecat") is not None:
             self.name = name
             self.superseded = False
             self._tool_ran = False
+            self.running = 0  # tools of this conversation still at work
 
         def supersede(self) -> None:
             if self.superseded:
                 return
             self.superseded = True
-            logger.info(f"takeover [{self.name}]: another satellite took this activation over")
+            logger.info(f"takeover [{self.name}]: another satellite has the conversation")
             if self._tool_ran:  # left alone: it is not undone
                 logger.info(f"takeover [{self.name}]: tool already ran")
 
@@ -92,7 +93,11 @@ if importlib.util.find_spec("pipecat") is not None:
                     await params.result_callback(NOT_RUN, properties=FunctionCallResultProperties(run_llm=False))
                     return
                 self._tool_ran = True
-                await handler(params)
+                self.running += 1
+                try:
+                    await handler(params)
+                finally:
+                    self.running -= 1
             return guarded
 
         def mcp_call(self, call_tool_text):
@@ -101,7 +106,11 @@ if importlib.util.find_spec("pipecat") is not None:
                 if self.superseded:
                     return NOT_RUN_TEXT
                 self._tool_ran = True
-                return await call_tool_text(function_name, arguments)
+                self.running += 1
+                try:
+                    return await call_tool_text(function_name, arguments)
+                finally:
+                    self.running -= 1
             return guarded
 
     class _DropSuperseded(FrameProcessor):

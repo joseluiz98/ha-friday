@@ -448,7 +448,8 @@ class TestMusicTolerantWake(Base):
         fonte = inspect.getsource(fs.Satelite.captura)
         self.assertLess(fonte.index("desvio.set(palavra, com_musica)"), fonte.index("pred = notas_simples(palavra.predict(x))"))
         self.assertIn("dp.limiar, dp.limiar_voz = self.cfg[\"limiar_palavra\"], limiar_voz_q", fonte)
-        self.assertIn("det.limiar, det.limiar_voz = e[\"limiar\"], limiar_voz_q", fonte)
+        self.assertIn("det.limiar, det.limiar_voz = e[\"limiar\"], voz_da(nome_e)", fonte)
+        self.assertLess(fonte.index("desvio.judge(palavra, pred,"), fonte.index("dp.limiar_voz = voz_da(\"friday\")"))
         self.assertIn("desvio.forget()", fonte)
         self.assertNotIn("registro_palavra.linha(", fonte.split("while True:", 1)[1])
         self.assertNotIn("payload_ativacao(", fonte.split("while True:", 1)[1])
@@ -622,7 +623,7 @@ class TestComandos(Base):
         src = open(fs.__file__).read()
         corpo = src.split("    def captura(self):", 1)[1].split("\n    def ", 1)[0]
         self.assertIn("pcm, conversa, descartou = leitor.get()", corpo)
-        self.assertIn("saida = conversa or pcm", corpo)
+        self.assertIn("saida = self.canal.pick(pcm, conversa, time.monotonic(), ela_falando)", corpo)
         loop = corpo.split("leitor = LeitorFila(", 1)[1]
         self.assertNotIn('getattr(cap, "conversa"', loop)
         ini = corpo.index("if descartou and limita_reset.deve_zerar(time.monotonic()):")

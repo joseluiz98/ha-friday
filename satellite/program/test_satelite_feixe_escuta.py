@@ -600,6 +600,43 @@ class TestTravaNaConversa(Base2):
         self.assertEqual(self.roteios, [178.0])
 
 
+class TestConversationChannelWiring(Base2):
+    """26/12: the opening of a conversation and music use channel 1 (conversation_channel.py)."""
+    async def _abre(self, tocando, placa="xvf3800"):
+        if placa == "xvf3800":
+            self.ligar_escuta()
+
+        async def musica():
+            return tocando
+        self.s._musica_agora = musica
+        self.s._agir("conectar", {"wake_word": "friday"})
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    async def test_the_opening_bridges_and_then_channel_0(self):
+        await self._abre(False)
+        agora = time.monotonic()
+        self.assertEqual(self.s.canal.pick(b"1", b"0", agora), b"1")
+        self.assertEqual(self.s.canal.pick(b"1", b"0", agora + 5), b"0")
+
+    async def test_music_at_the_opening_keeps_channel_1(self):
+        await self._abre(True)
+        self.assertEqual(self.s.canal.pick(b"1", b"0", time.monotonic() + 5), b"1")
+
+    async def test_the_close_writes_one_journal_line_and_ends_the_choice(self):
+        await self._abre(True)
+        self.s.canal.pick(b"1", b"0", time.monotonic())
+        with mock.patch("builtins.print") as saida:
+            self.s._agir("desconectar", None)
+        linhas = [c.args[0] for c in saida.call_args_list if "conversation_channel" in str(c.args[0])]
+        self.assertEqual(linhas, ['{"conversation_channel": {"asr_s": 0.08, "conference_s": 0.0, "music": true}}'])
+
+    async def test_the_jabra_asks_nothing_and_sends_its_only_channel(self):
+        await self._abre(True, placa="jabra")
+        self.assertEqual(self.s.canal.pick(b"1", None, time.monotonic()), b"1")
+        self.assertIsNone(self.s.canal.closed())
+
+
 class TestCapturaFiacao(Base2):
     def fonte(self):
         return inspect.getsource(fs.Satelite.captura)
