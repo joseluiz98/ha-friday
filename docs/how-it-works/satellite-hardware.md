@@ -117,6 +117,7 @@ Limits:
 
 - No real lack of memory was provoked on a satellite. The order comes from the units and the code. The kernel's choice was not tested on a Pi.
 - The upload unit no longer has `MemoryMax=150M`. That limit had no effect with this kernel.
+- If the kernel stops a conversion for lack of memory, the voice process loads scikit-learn itself until it starts again.
 
 ## 5. Open items
 

@@ -6,9 +6,13 @@ PATH = "/proc/self/oom_score_adj"
 
 
 def yield_memory(score: int = 300) -> None:
-    """Põe este processo atrás da voz: sobe o oom_score_adj para `score`. Sem /proc (ou sem permissão) não muda nada."""
+    """Põe este processo atrás da voz: sobe o oom_score_adj para `score`, e só sobe (baixar exige privilégio; um valor
+    já mais alto fica como está). Sem /proc, ou sem leitura do valor, não muda nada."""
     try:
-        with open(PATH, "w") as f:
-            f.write(str(score))
-    except OSError:
+        with open(PATH) as f:
+            atual = int(f.read())
+        if atual < score:
+            with open(PATH, "w") as f:
+                f.write(str(score))
+    except (OSError, ValueError):
         pass

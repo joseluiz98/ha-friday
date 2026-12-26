@@ -279,12 +279,16 @@ class TestPrioridadeDoWorker(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "precisa de /proc")
     def test_the_worker_has_lower_priority(self):
+        # o pai pode estar em -500 (a voz), 0 (teste) ou 500 (runner de CI); o worker nunca fica abaixo do pai nem
+        # abaixo de 300. A nice do filho clampa em 19, então o teste espera min(19, pai + 5) (teste rodando com nice 19)
+        pai_oom = int(open("/proc/self/oom_score_adj").read())
+        pai_nice = os.getpriority(os.PRIO_PROCESS, 0)
         self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_falsa, vad=_VadFalso())
         self.assertTrue(_esperar_pronto(self.o))  # o worker põe a prioridade antes de carregar o modelo
         pid = self.o._p.pid
         with open(f"/proc/{pid}/oom_score_adj") as f:
-            self.assertEqual(int(f.read()), 300)
-        self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), os.getpriority(os.PRIO_PROCESS, 0) + 5)
+            self.assertEqual(int(f.read()), max(pai_oom, 300))
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), min(19, pai_nice + 5))
 
 
 class TestSemScikitLearn(unittest.TestCase):

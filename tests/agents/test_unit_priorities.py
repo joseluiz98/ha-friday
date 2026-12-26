@@ -34,6 +34,11 @@ def test_oom_line_has_a_comment_above_it(rel, valor):
     assert linhas[i - 1].startswith("#"), f"{rel}: sem comentário com o motivo acima de OOMScoreAdjust"
 
 
+def test_voice_unit_survives_a_killed_child():
+    # com o cgroup de memória ligado, o padrão do systemd para a unit inteira quando o kernel mata um filho
+    assert _service("satellite/program/friday-satelite.service").get("OOMPolicy") == "continue"
+
+
 def test_upload_unit_has_no_memory_max():
     # MemoryMax=150M não tinha efeito neste kernel e dizia algo falso
     assert "MemoryMax" not in _service("satellite/sync/friday-sync-recordings.service")
