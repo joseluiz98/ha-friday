@@ -1,4 +1,4 @@
-"""cd /homeassistant/tools/satelite/programa && python3 -m unittest test_feature_engine -v"""
+"""cd satellite/program && python3 -m unittest test_feature_engine -v"""
 import unittest
 from unittest import mock
 
@@ -15,13 +15,15 @@ class Arr:
 
 
 class Original:
-    """The onnx function of openWakeWord: records the shapes it gets and answers one number."""
-    def __init__(self, valor):
-        self.valor, self.chamadas = valor, []
+    """The onnx function of openWakeWord: records the shapes it gets and answers one number. The mel function
+    answers a list with one array, as openWakeWord 0.6.0 does (`run(None, ...)`); the embedding answers an array."""
+    def __init__(self, valor, lista=False):
+        self.valor, self.chamadas, self.lista = valor, [], lista
 
     def __call__(self, x):
         self.chamadas.append(x.shape)
-        return Arr((1,), self.valor)
+        saida = Arr((1,), self.valor)
+        return [saida] if self.lista else saida
 
 
 class Runner:
@@ -38,7 +40,7 @@ class Runner:
 
 class Preprocessor:
     def __init__(self, valor):
-        self.melspec_model_predict = Original(valor)
+        self.melspec_model_predict = Original(valor, lista=True)
         self.embedding_model_predict = Original(valor)
 
 
@@ -57,6 +59,12 @@ def carregador(delta=0.0, falha=None):
     return load, runners
 
 
+def diferenca_falsa(a, b):
+    """Reads what openWakeWord reads (the first item of a list), as the real _difference does with numpy."""
+    a, b = (a[0] if isinstance(a, list) else a), (b[0] if isinstance(b, list) else b)
+    return abs(a.valor - b.valor)
+
+
 def erro_ao_carregar(nome, shape):
     raise ImportError("ai_edge_litert")
 
@@ -64,7 +72,7 @@ def erro_ao_carregar(nome, shape):
 class Base(unittest.TestCase):
     def setUp(self):
         for alvo, novo in (("_fixed_inputs", lambda: (Arr(fe.MEL_SHAPE), Arr(fe.EMBEDDING_SHAPE))),
-                           ("_difference", lambda a, b: abs(a.valor - b.valor))):
+                           ("_difference", diferenca_falsa)):
             p = mock.patch.object(fe, alvo, side_effect=novo)
             p.start()
             self.addCleanup(p.stop)
@@ -122,6 +130,15 @@ class TestAttach(Base):
         self.assertEqual(antigo_mel.chamadas, [fe.MEL_SHAPE])  # only the check used the onnx function
         self.assertEqual(antigo_emb.chamadas, [fe.EMBEDDING_SHAPE])
 
+    def test_mel_routed_function_keeps_the_list_of_onnx(self):
+        m = Modelo()
+        load, runners = carregador()
+        fe.attach(m, self.warn, load=load)
+        saida = m.preprocessor.melspec_model_predict(Arr(fe.MEL_SHAPE))
+        self.assertIsInstance(saida, list)
+        self.assertEqual(saida[0].shape, fe.MEL_SHAPE)  # the item is the runner's output
+        self.assertEqual(saida[0].valor, 0.5)
+
     def test_other_shapes_use_onnx(self):
         m = Modelo()
         antigo_mel, antigo_emb = m.preprocessor.melspec_model_predict, m.preprocessor.embedding_model_predict
@@ -141,8 +158,8 @@ class TestAttach(Base):
         fe.attach(m, self.warn, load=load)
         m.preprocessor.melspec_model_predict(Arr(fe.MEL_SHAPE))
         resultado = m.preprocessor.melspec_model_predict(Arr(fe.MEL_SHAPE))  # the 3rd call raises
-        self.assertIsInstance(resultado, Arr)
-        self.assertEqual(resultado.valor, 0.5)  # the original answer, for this call
+        self.assertIsInstance(resultado, list)
+        self.assertEqual(resultado[0].valor, 0.5)  # the original answer, for this call
         self.assertEqual(len(originais[0].chamadas), 2)  # the check, and the call that failed
         self.assertIs(m.preprocessor.melspec_model_predict, originais[0])
         self.assertIs(m.preprocessor.embedding_model_predict, originais[1])
@@ -168,6 +185,14 @@ class TestNumeros(unittest.TestCase):
         self.assertEqual(emb.shape, fe.EMBEDDING_SHAPE)
         self.assertEqual(str(mel.dtype), "float32")
         self.assertEqual(str(emb.dtype), "float32")
+
+    def test_extra_axes_of_size_1_do_not_count(self):
+        import numpy as np
+        self.assertEqual(fe._difference(np.zeros((1, 1, 8, 32)), np.zeros((1, 8, 32))), 0.0)
+
+    def test_first_item_of_a_list_is_compared(self):
+        import numpy as np
+        self.assertEqual(fe._difference([np.zeros((1, 1, 4))], np.ones((1, 4))), 1.0)
 
     def test_difference_is_the_largest_absolute_gap(self):
         import numpy as np

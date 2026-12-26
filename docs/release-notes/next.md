@@ -11,3 +11,13 @@ The satellites with a Raspberry Pi 3 use less processor time for the wake word.
 ## House side
 
 None.
+
+## Known limits
+
+- The MK2 has two listening processes. It was not measured with this change.
+
+## Promotion gate (stable)
+
+The gate runs on an alpha satellite for 48 h before the promotion.
+
+- [ ] **The feature models run in LiteRT.** Pass: the satellite log has `{"wake_engine": "litert"}` after each start, no `overrun` line in the same log, and the wake word answers as before in the same rooms.

@@ -21,7 +21,7 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.m
 
 **Done.** The satellite runs the two feature models in LiteRT when a check passes. Otherwise it keeps the onnx path.
 
-1. When the wake word is built, the program runs one fixed input through both engines.
+1. When the wake word is built, the program runs one fixed input through both engines. It compares the numbers that openWakeWord reads.
 2. If the largest difference is 0.001 or less, both models run in LiteRT for the streaming shapes. Other shapes keep onnx.
 3. If the check fails, or a LiteRT call fails later, the program keeps onnx from then on. It prints one line.
 
@@ -60,4 +60,3 @@ The voice learning writes a failure line to stderr. It does not write the `wake_
 ## 2. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
-2. **Proof on the MK1 with the installed wheel is not done.** It checks the score difference and the time again, from a copy of the wheel, before the release.

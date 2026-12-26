@@ -68,5 +68,5 @@ repository: the image build fetches them (pinned in `voice_gateway/requirements.
   onnxruntime path.
 - Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Installed with `--no-deps` (see
   `satellite/program/requirements.lock`).
-- The two `.tflite` files are the ones shipped in the `openwakeword` package (`resources/models`); no model file is
-  committed here.
+- The two `.tflite` files are downloaded by openWakeWord (`download_models()`, run by the satellite image build), not
+  shipped inside its package. No model file is committed here.

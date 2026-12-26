@@ -20,7 +20,9 @@ def _fixed_inputs():
 
 
 def _difference(a, b):
+    """Largest absolute gap between what openWakeWord reads: the first item of a list, squeezed on both sides."""
     import numpy as np
+    a, b = np.squeeze(a[0] if isinstance(a, list) else a), np.squeeze(b[0] if isinstance(b, list) else b)
     if a.shape != b.shape:
         return float("inf")
     return float(np.max(np.abs(a - b)))
@@ -49,6 +51,11 @@ def _squeezed(run):
     return lambda x: run(x).squeeze()
 
 
+def _listed(run):
+    # openWakeWord's mel function answers a list with one array (`run(None, ...)[0]` is what it reads)
+    return lambda x: [run(x)]
+
+
 def _route(shape, run, antigo, falhou):
     """The streaming shape goes to run. Any other shape, or a failure of run, goes to the onnx function. A failure
     calls falhou once, and the call that failed still gets the onnx answer."""
@@ -72,7 +79,7 @@ def attach(model, warn, load=None):
     antigo_mel, antigo_emb = pre.melspec_model_predict, pre.embedding_model_predict
     try:
         load = load or _litert
-        mel = load("melspectrogram.tflite", MEL_SHAPE)
+        mel = _listed(load("melspectrogram.tflite", MEL_SHAPE))
         emb = _squeezed(load("embedding_model.tflite", EMBEDDING_SHAPE))
         entrada_mel, entrada_emb = _fixed_inputs()
         # `not (x <= limit)` also refuses NaN
