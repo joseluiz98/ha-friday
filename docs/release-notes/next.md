@@ -1,6 +1,6 @@
 <!-- DRAFT opened 24/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #115 to #120. The older PRs after v0.5.1 are not here: take the
+     This draft covers #115 to #120 and #PR. The older PRs after v0.5.1 are not here: take the
      section "Text for the next release notes" of each one. Then write the title, the intro and the summary again.
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: announcements in sync, and satellites that update their own system (draft)
@@ -15,6 +15,7 @@ This release starts an announcement for the house at the same instant on all fre
 
 ## Behaviour changes
 
+- **She changes the wake word threshold only when the room data clearly point one way.** A move that is inside the noise of the nightly measure keeps the value, with no notice. (#PR)
 - **Announcements for the house play in sync.** Two or more free satellites start together. A satellite that is busy plays its own copy later, when it is free, within 5 minutes of the request. A satellite in do not disturb stays silent, as before. There is no switch for the old way. (#118)
 - **The voice gateway listens on a new port, 8937.** Only the satellites of the house use it. (#118)
 - **The chime of an announcement in sync comes from the gateway.** The chime setting of a satellite has no effect on it. That setting still applies when the satellite plays its own copy. (#118)
@@ -79,6 +80,7 @@ This release starts an announcement for the house at the same instant on all fre
 - **Satellite program:**
   - A second Sendspin player, only for announcements, starts with the program. The music player does not change. (#118)
   - Corrections in the cut of an answer, the reminders, the noise level, the calibration and the voice learning. (#119)
+  - The wake word threshold changes only when the room data clearly point one way. (#PR)
   - No wake word is scored while the update light is on, and the error light has a second cause. (#120)
 - **Satellite agent:**
   - The update helper finishes a way back that a power cut stopped, and comes back only from a complete safety copy. (#117)
@@ -91,6 +93,7 @@ This release starts an announcement for the house at the same instant on all fre
 - **Server agent:**
   - A change of the vault file list now installs the gateway again in an update. (#118)
   - Corrections in the learned voices and in the notices. A manual install request no longer holds an old package. (#119)
+  - The nightly wake word measure says how firmly the data support the threshold that it proposes. (#PR)
   - It closes the sets of System OTA, follows the proof, looks for the guilty package and sends the notices. (#120)
 - **Integration:** the page, the `System` entity and the sensor of System OTA (#120), and the label page in two languages (#116).
 - **Image:** the server image moves to Debian 13, and it gets the library of the announcement server (five new packages, 8 MiB). (#115, #118) The check of the satellite image looks for the announcement player. (#118) The package list of the satellite image comes from the inventory, and a new image has System OTA from the first boot. (#120)
@@ -160,6 +163,7 @@ None. Both satellites were read on 24/12: update state `installed`, none stuck. 
 - [ ] **A power cut in a System OTA.** Unplug the satellite one time while `apt` runs. Pass: it comes back alone, the page shows that it went back, and she answers.
 - [ ] **The red light.** Look at it with the program stopped, on both boards, and with the Jabra muted. Pass: the light is on, and the mute stays.
 - [ ] **The look of the server.** Press `Check for updates`, with a conversation at the same time. Pass: the unit stays inside its CPU and memory limits, and no answer is late.
+- [ ] **The wake word threshold holds.** Read the morning of an alpha satellite after the first night with the new server. Pass: the line `wake_threshold` of the VM decision log has a number in `support`, and the Pi applies a new value only when the support of that side is 0.9 or more (else its journal says that the difference is inside the noise).
 - [ ] **7 days** with conversation, music, timers and reminders. Pass: no restart outside a safe moment, the wake word rate stays in its normal range, and an OTA and a set that come together install one after the other.
 - [ ] **An announcement and a System OTA.** Send a house announcement while a set installs on one satellite. Pass: the other satellite plays it, and the set installs.
 - [ ] **The two pages.** Open them with the profile in Portuguese, then in English, and save one label. Pass: no text of the other language stays, and the clip leaves the list.
@@ -176,5 +180,6 @@ After promotion (stable satellites only):
 - feat(announcements): house announcements play in sync on all satellites (#118)
 - fix: the defects that the desk checks found in the satellite, the voice gateway and the server agent (#119)
 - feat: System OTA, the satellites update their operating system packages (#120)
+- fix(wake-word): change the threshold only when the room data clearly point one way (#PR)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.1...vX.Y.Z
