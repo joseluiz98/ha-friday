@@ -285,6 +285,23 @@ async def test_reset_level_2_wipes_personal_data_only(env):
     await p._exit_task
 
 
+async def test_reset_level_2_wipes_every_verifier_with_the_default_paths(env):
+    """Tarefa 3: o reset apaga o verificador de TODAS as palavras e as cópias sem scikit-learn, nos caminhos padrão
+    (o teste acima troca os caminhos e não veria isto)."""
+    models = env / "models"
+    names = ["friday_verificador.pkl", "sexta_feira_verificador.pkl", ".verificador-friday-x.pkl",
+             ".verifier-0123456789abcdef.npz"]
+    for n in names + ["friday.onnx", "sexta_feira.onnx"]:
+        (models / n).write_bytes(b"x")
+    (env / "gravacoes" / "ativacoes").mkdir(parents=True)
+    (env / "gravacoes" / "ativacoes" / "1.wav").write_bytes(b"x")
+    p, *_ = make(env)
+    assert (await p.factory_reset(2))["data"] == {"forgot_home": True}
+    assert sorted(os.listdir(models)) == ["friday.onnx", "sexta_feira.onnx"]
+    assert os.listdir(env / "gravacoes") == []
+    await p._exit_task
+
+
 async def test_reset_level_1_goes_back_to_the_original_network(env):
     p, program, exits, _ = make(env)
     log = with_run(p, LISTING)

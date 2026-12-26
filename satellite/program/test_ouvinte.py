@@ -7,9 +7,12 @@ import queue
 import sys
 import threading
 import time
+import types
 import unittest
+from unittest import mock
 
 import ouvinte
+import oww_light
 
 
 class _ModeloFalso:
@@ -261,6 +264,37 @@ class TestOuvinteProcesso(unittest.TestCase):
         self.assertIsInstance(self.o.rss_mb(), float)
         if sys.platform.startswith("linux"):
             self.assertGreater(self.o.rss_mb(), 0.0)
+
+
+class TestSemScikitLearn(unittest.TestCase):
+    """Tarefa 3: o processo que escuta põe o substituto do verificador ANTES de importar o openwakeword."""
+    def test_correr_instala_o_substituto_antes_do_openwakeword(self):
+        ordem = []
+        modelo = types.ModuleType("openwakeword.model")
+        vad = types.ModuleType("openwakeword.vad")
+
+        class Model:
+            def __init__(self, **kw):
+                ordem.append("modelo")
+                self.custom_verifier_models = {}
+
+            def predict(self, x):
+                return {}
+
+        class VAD:
+            def predict(self, x, frame_size):
+                return 0.0
+        modelo.Model, vad.VAD = Model, VAD
+        entrada, saida = queue.Queue(), queue.Queue()
+        entrada.put(("fim",))
+        with mock.patch.dict(sys.modules, {"openwakeword.model": modelo, "openwakeword.vad": vad}), \
+                mock.patch.object(oww_light, "install", side_effect=lambda: ordem.append("install")), \
+                mock.patch.object(ouvinte.oww_patch, "aplicar", side_effect=lambda **kw: ordem.append("patch")):
+            ouvinte.correr(entrada, saida, {}, 0.0)
+        # aplicar() já importa o pacote openwakeword: o install vem antes dele, e o modelo é construído por último
+        self.assertEqual(ordem[0], "install")
+        self.assertEqual(ordem[-1], "modelo")
+        self.assertEqual(saida.get(), ("pronto",))
 
 
 if __name__ == "__main__":

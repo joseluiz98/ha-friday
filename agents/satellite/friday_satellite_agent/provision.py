@@ -216,7 +216,10 @@ class Provisioner:
         self._armed_until: float | None = None
         self._wipe_paths = wipe_paths if wipe_paths is not None else [
             os.path.join(self.voices_dir, "*"),
-            os.path.join(self.models_dir, VERIFIER),
+            # every word's verifier (a word that came from the voice of a person), and the copies that load them
+            os.path.join(self.models_dir, "*_verificador.pkl"),
+            os.path.join(self.models_dir, ".verificador-*.pkl"),
+            os.path.join(self.models_dir, ".verifier-*.npz"),
             os.path.join(os.path.dirname(self.voices_dir), "gravacoes", "*")]
         self._pending_facts: dict | None = None
         self._exit_task: asyncio.Task | None = None

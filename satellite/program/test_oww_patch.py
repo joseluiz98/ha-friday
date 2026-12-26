@@ -34,6 +34,13 @@ def classe_upstream():
             self.chamadas.append(list(x))
             return np.full((8, 32), float(sum(x)))
 
+        def _get_embeddings(self, x, window_size=76, step_size=8, **kwargs):  # upstream: um lote só
+            spec = self._get_melspectrogram(x, **kwargs)
+            windows = [spec[i:i + window_size] for i in range(0, spec.shape[0], step_size)
+                       if len(spec[i:i + window_size]) == window_size]
+            batch = np.expand_dims(np.array(windows), axis=-1).astype(np.float32)
+            return self.embedding_model_predict(batch)
+
         def _streaming_melspectrogram(self, n_samples):
             if len(self.raw_data_buffer) < 400:
                 raise ValueError("The number of input frames must be at least 400 samples @ 16khz (25 ms)!")
@@ -166,6 +173,15 @@ def features_class():
     return FakeAudioFeatures
 
 
+def aplicar_sem_trocar_embeddings(cls, avisar=print):
+    """Aplica os patches e devolve o `_get_embeddings` do fake: estes testes contam as chamadas dele. O patch de
+    embeddings tem os seus próprios testes (TestEmbeddings)."""
+    guardado = cls._get_embeddings
+    r = oww_patch.aplicar(cls, "0.6.0", avisar=avisar)
+    cls._get_embeddings = guardado
+    return r
+
+
 def locked_class(*names):
     """A class that refuses to have `names` replaced."""
 
@@ -186,7 +202,7 @@ class TestReset(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def apply(self, cls):
-        self.assertTrue(oww_patch.aplicar(cls, "0.6.0", avisar=lambda t: self.fail(t)))
+        self.assertTrue(aplicar_sem_trocar_embeddings(cls, avisar=lambda t: self.fail(t)))
         return cls
 
     def test_reset_never_recomputes_what_init_computed(self):
@@ -252,7 +268,7 @@ class TestReset(unittest.TestCase):
         cls = locked_class("reset")
         original_reset = cls.reset
         warnings = []
-        self.assertFalse(oww_patch.aplicar(cls, "0.6.0", avisar=warnings.append))
+        self.assertFalse(aplicar_sem_trocar_embeddings(cls, avisar=warnings.append))
         self.assertIs(cls._streaming_melspectrogram, oww_patch._streaming_melspectrogram_cauda)
         self.assertIs(cls.reset, original_reset)
         self.assertEqual(len(warnings), 1)
@@ -262,7 +278,7 @@ class TestReset(unittest.TestCase):
     def test_melspectrogram_failure_does_not_block_the_reset_patch(self):
         cls = locked_class("_streaming_melspectrogram")
         warnings = []
-        self.assertFalse(oww_patch.aplicar(cls, "0.6.0", avisar=warnings.append))
+        self.assertFalse(aplicar_sem_trocar_embeddings(cls, avisar=warnings.append))
         self.assertEqual(len(warnings), 1)
         self.assertIn("_streaming_melspectrogram", warnings[0])
         self.assertNotIn("reset", warnings[0])
@@ -273,7 +289,7 @@ class TestReset(unittest.TestCase):
     def test_init_that_cannot_be_wrapped_still_leaves_a_lazy_reset(self):
         cls = locked_class("__init__")
         warnings = []
-        self.assertFalse(oww_patch.aplicar(cls, "0.6.0", avisar=warnings.append))
+        self.assertFalse(aplicar_sem_trocar_embeddings(cls, avisar=warnings.append))
         self.assertEqual(len(warnings), 1)
         self.assertIn("__init__", warnings[0])
         features = cls()
@@ -286,6 +302,56 @@ class TestReset(unittest.TestCase):
         before = (cls.__init__, cls.reset)
         self.assertFalse(oww_patch.aplicar(cls, "0.6.1", avisar=lambda t: None))
         self.assertEqual((cls.__init__, cls.reset), before)
+
+
+def classe_embeddings_upstream():
+    """AudioFeatures de openwakeword 0.6.0 com um modelo falso: a saída de cada janela depende só dela, e o squeeze
+    é o do upstream (uma janela sai (96,), várias (n, 96))."""
+    class Falso:
+        def __init__(self):
+            self.chamadas = []
+
+        def _get_melspectrogram(self, x, **kwargs):
+            return np.arange(400 * 32, dtype=np.float32).reshape(400, 32) / 1000.0  # 4 s = 400 quadros
+
+        def embedding_model_predict(self, batch):
+            self.chamadas.append(batch.shape)
+            media = batch.reshape(len(batch), -1).mean(axis=1)
+            return np.repeat(media[:, None], 96, axis=1).squeeze()
+
+        def _get_embeddings(self, x, window_size=76, step_size=8, **kwargs):
+            spec = self._get_melspectrogram(x, **kwargs)
+            windows = [spec[i:i + window_size] for i in range(0, spec.shape[0], step_size)
+                       if len(spec[i:i + window_size]) == window_size]
+            batch = np.expand_dims(np.array(windows), axis=-1).astype(np.float32)
+            return self.embedding_model_predict(batch)
+    return Falso
+
+
+@unittest.skipUnless(HAS_NUMPY, "sem numpy (o Pi e a VM têm)")
+class TestEmbeddings(unittest.TestCase):
+    """Tarefa 3: 41 janelas de 4 s vão ao modelo uma de cada vez (o lote fazia o onnxruntime guardar ~26 MB)."""
+    def test_embeddings_one_window_at_a_time(self):
+        C = classe_embeddings_upstream()
+        dict(oww_patch.PATCHES)["_get_embeddings"](C)  # o patch, como aplicar() o põe na tabela
+        c = C()
+        c.chamadas.clear()
+        resultado = c._get_embeddings(np.zeros(64000, dtype=np.int16))
+        self.assertEqual(c.chamadas, [(1, 76, 32, 1)] * 41)
+        self.assertEqual(resultado.shape, (41, 96))
+
+    def test_same_result_as_the_batch(self):
+        upstream, patched = classe_embeddings_upstream(), classe_embeddings_upstream()
+        dict(oww_patch.PATCHES)["_get_embeddings"](patched)
+        x = np.zeros(64000, dtype=np.int16)
+        np.testing.assert_array_equal(patched()._get_embeddings(x), upstream()._get_embeddings(x))
+
+    def test_one_window_keeps_the_upstream_shape(self):
+        C = classe_embeddings_upstream()
+        dict(oww_patch.PATCHES)["_get_embeddings"](C)
+        c = C()
+        c._get_melspectrogram = lambda x, **kw: np.zeros((76, 32), dtype=np.float32)
+        self.assertEqual(c._get_embeddings(np.zeros(1280, dtype=np.int16)).shape, (96,))
 
 
 if __name__ == "__main__":

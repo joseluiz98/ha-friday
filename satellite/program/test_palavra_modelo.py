@@ -5,14 +5,13 @@ import palavra_modelo as pm
 
 
 class Fabrica:
-    def __init__(self, falha_com_verificador=False):
-        self.chamadas, self.falha = [], falha_com_verificador
+    """Fábrica falsa: o construtor não recebe mais `custom_verifier_models` (o criar põe o dicionário depois)."""
+    def __init__(self):
+        self.chamadas = []
 
     def __call__(self, **kw):
         self.chamadas.append(kw)
-        if self.falha and "custom_verifier_models" in kw:
-            raise ValueError("pickle quebrado")
-        return ("modelo", tuple(sorted(kw)))
+        return ModeloFalso({})
 
 
 class Verificador:
@@ -56,29 +55,57 @@ class TestChave(unittest.TestCase):
 class TestCriar(unittest.TestCase):
     def test_sem_verificador_e_o_detector_de_hoje(self):
         f = Fabrica()
-        _, com = pm.criar(f, {"verificador": None, "limiar_verificador": 0.3}, avisar=lambda t: None)
+        m, com = pm.criar(f, {"verificador": None, "limiar_verificador": 0.3}, avisar=lambda t: None)
         self.assertFalse(com)
         self.assertNotIn("custom_verifier_models", f.chamadas[0])
+        self.assertEqual(m.custom_verifier_models, {})
 
-    def test_com_verificador(self):
+    def test_com_verificador_entra_depois_de_construir(self):
+        """O construtor do openWakeWord não recebe o verificador: ele é carregado aqui e posto no modelo pronto."""
         with tempfile.NamedTemporaryFile(suffix=".pkl") as v:
             f = Fabrica()
-            _, com = pm.criar(f, {"verificador": v.name, "limiar_verificador": 0.2}, avisar=lambda t: None)
+            m, com = pm.criar(f, {"verificador": v.name, "limiar_verificador": 0.2}, avisar=lambda t: None,
+                              carregar=lambda c: ("pkl", c))
             self.assertTrue(com)
-            self.assertEqual(f.chamadas[0]["custom_verifier_models"], {"friday": v.name})
+            self.assertNotIn("custom_verifier_models", f.chamadas[0])
             self.assertEqual(f.chamadas[0]["custom_verifier_threshold"], 0.2)
+            self.assertEqual(m.custom_verifier_models, {"friday": ("pkl", v.name)})
+
+    def test_modelo_recebe_um_dicionario_novo(self):
+        """openWakeWord usa um só dicionário como padrão de todos os modelos: o da Friday não pode ir nele."""
+        padrao = {}
+
+        class FabricaPadrao:
+            def __call__(self, **kw):
+                m = type("M", (), {})()
+                m.custom_verifier_models = padrao
+                return m
+        with tempfile.NamedTemporaryFile(suffix=".pkl") as v:
+            m, _ = pm.criar(FabricaPadrao(), {"verificador": v.name}, avisar=lambda t: None,
+                            carregar=lambda c: ("pkl", c))
+        self.assertIsNot(m.custom_verifier_models, padrao)
+        self.assertEqual(padrao, {})
 
     def test_verificador_inexistente_cai_no_detector_de_hoje(self):
-        avisos, f = [], Fabrica()
-        _, com = pm.criar(f, {"verificador": "/nao/existe.pkl", "limiar_verificador": 0.3}, avisar=avisos.append)
+        avisos, f, carregados = [], Fabrica(), []
+        m, com = pm.criar(f, {"verificador": "/nao/existe.pkl", "limiar_verificador": 0.3}, avisar=avisos.append,
+                          carregar=carregados.append)
         self.assertFalse(com); self.assertEqual(len(avisos), 1)
-        self.assertNotIn("custom_verifier_models", f.chamadas[-1])
+        self.assertIn("FileNotFoundError", avisos[0])
+        self.assertEqual(carregados, [])
+        self.assertEqual(m.custom_verifier_models, {})
 
-    def test_verificador_corrompido_cai_no_detector_de_hoje(self):
+    def test_verificador_que_nao_carrega_cai_no_detector_de_hoje(self):
         with tempfile.NamedTemporaryFile(suffix=".pkl") as v:
-            avisos, f = [], Fabrica(falha_com_verificador=True)
-            _, com = pm.criar(f, {"verificador": v.name, "limiar_verificador": 0.3}, avisar=avisos.append)
-            self.assertFalse(com); self.assertIn("pickle quebrado", avisos[0])
+            avisos = []
+
+            def carregar(c):
+                raise ValueError("pickle quebrado")
+            m, com = pm.criar(Fabrica(), {"verificador": v.name, "limiar_verificador": 0.3},
+                              avisar=avisos.append, carregar=carregar)
+            self.assertFalse(com)
+            self.assertEqual(avisos, [json.dumps({"verificador_falhou": "ValueError: pickle quebrado"})])
+            self.assertEqual(m.custom_verifier_models, {})
 
     def test_chave_muda_com_as_duas_configs(self):
         self.assertNotEqual(pm.chave({"verificador": "a", "limiar_verificador": 0.3}),
@@ -161,19 +188,16 @@ class TestPalavrasExtras(unittest.TestCase):
 
 
 class FabricaVerif:
-    """Fábrica com o mesmo comportamento do openWakeWord 0.6: guarda os verificadores do construtor em
-    `custom_verifier_models` e RECUSA mais de um (a conferência fica dentro do laço que carrega os modelos)."""
-    def __init__(self, recusa=None):
-        self.chamadas, self.recusa = [], recusa
+    """Fábrica com o construtor do openWakeWord 0.6 (sem verificador no construtor, que a conferência recusava com
+    mais de um); o dicionário de verificadores começa vazio, como no openWakeWord."""
+    def __init__(self):
+        self.chamadas = []
 
     def __call__(self, **kw):
         self.chamadas.append(kw)
-        v = kw.get("custom_verifier_models") or {}
-        if len(v) > 1:
-            raise ValueError("Custom verifier models were provided, but some were not matched with a base model!")
         m = type("M", (), {})()
         m.models = {os.path.splitext(os.path.basename(p))[0]: object() for p in kw["wakeword_models"]}
-        m.custom_verifier_models = {k: ("pkl", p) for k, p in v.items()}
+        m.custom_verifier_models = {}
         return m
 
 
@@ -198,7 +222,7 @@ class TestVerificadorDaExtra(unittest.TestCase):
             f = FabricaVerif()
             m, com = pm.criar(f, cfg, avisar=lambda t: None, carregar=_carregar)
             self.assertTrue(com)
-            self.assertEqual(f.chamadas[-1]["custom_verifier_models"], {"friday": vf_})
+            self.assertNotIn("custom_verifier_models", f.chamadas[-1])
             self.assertEqual(m.custom_verifier_models, {"friday": ("pkl", vf_), "sexta_feira": ("pkl", vs)})
 
     def test_so_o_da_extra(self):
@@ -278,3 +302,17 @@ class TestMotorDoCriar(unittest.TestCase):
             pm.criar(Fabrica(), {"verificador": None}, avisar=avisos.append)
         attach.assert_not_called()
         self.assertEqual(avisos, [])
+
+
+class TestCarregarPkl(unittest.TestCase):
+    """Tarefa 3: a cópia sem scikit-learn falha -> o pickle de hoje, com um aviso pelo mesmo canal dos outros."""
+    def test_a_copia_que_falha_cai_no_pickle_com_um_aviso(self):
+        import pickle
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "friday_verificador.pkl")
+            with open(p, "wb") as f:
+                pickle.dump(("pelo_pickle",), f)
+            avisos = []
+            with mock.patch.object(pm.verifier_math, "load", side_effect=ValueError("cópia estragada")):
+                self.assertEqual(pm._carregar_pkl(p, avisos.append), ("pelo_pickle",))
+        self.assertEqual(avisos, [json.dumps({"verificador_sem_copia": "friday_verificador.pkl: ValueError: cópia estragada"})])

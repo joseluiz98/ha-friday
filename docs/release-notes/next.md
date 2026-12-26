@@ -7,6 +7,8 @@ The satellites with a Raspberry Pi 3 use less processor time for the wake word.
 ## Behaviour changes
 
 - **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. The gain and the level of the audio also run in numpy on the Pi, with the same bytes. (feature models, branch `feat/litert-feature-models`)
+- **The listening processes do not load scikit-learn.** The wake word verifier runs from a copy with its weights, read with numpy. The first start after the update converts each verifier once, about 10 s each. The wake decision does not change. Expected: about 90 MB less private memory in each listening process; not measured yet. (branch `perf/satellite-light-verifier`)
+- **A factory reset deletes the verifiers of all words.** Before, it left the verifiers of the extra words on the card. The reset now deletes every `*_verificador.pkl` in the models folder and their copies.
 
 ## House side
 

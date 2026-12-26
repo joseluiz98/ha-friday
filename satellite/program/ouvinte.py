@@ -13,6 +13,7 @@ import os
 import queue
 import time
 
+import oww_light
 import oww_patch
 import palavra_modelo
 import pcm_math
@@ -81,10 +82,13 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
     """Corpo do processo. `fabrica` é o Model do openWakeWord e `vad` o VAD (padrão: os da biblioteca). Um erro de
     construção (ou de inferência) sai uma vez como ("erro", texto) e encerra o processo."""
     try:
+        # o substituto do verificador vai antes de qualquer import do openwakeword (oww_patch também o importa)
         if fabrica is None:
+            oww_light.install()
             oww_patch.aplicar(avisar=_avisar)
             from openwakeword.model import Model as fabrica
         if vad is None:
+            oww_light.install()
             from openwakeword.vad import VAD
             vad = VAD()
         modelo, _ = palavra_modelo.criar(fabrica, cfg, _avisar)
