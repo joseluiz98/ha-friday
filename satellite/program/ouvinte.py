@@ -14,6 +14,7 @@ import time
 
 import oww_patch
 import palavra_modelo
+import pcm_math
 
 FILA_MAX = 25          # 25 quadros de 80 ms = 2 s de atraso no máximo
 QUADRO_S = 0.08
@@ -26,8 +27,7 @@ def aplicar_ganho(pcm: bytes, ganho_db: float) -> bytes:
     """Ganho em dB sobre amostras int16, com corte nos limites. Sem ganho (0 dB) devolve o mesmo áudio."""
     if ganho_db == 0:
         return bytes(pcm)
-    fator = 10.0 ** (ganho_db / 20.0)
-    return array.array("h", (max(-32768, min(32767, int(v * fator))) for v in array.array("h", pcm))).tobytes()
+    return pcm_math.gain(pcm, ganho_db)
 
 
 def _amostras(pcm: bytes):

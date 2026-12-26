@@ -2,9 +2,9 @@
 
 This page tells how the satellite program uses the processor of the Raspberry Pi 3, and what each change does.
 
-Status: code on branch `feat/litert-feature-models`, not released. Last change: 26/12/2026.
+Status: code on branch `perf/satellite-pcm-numpy` (on top of `feat/litert-feature-models`), not released. Last change: 26/12/2026.
 Hardware scope: the MK1 (Jabra) was measured. The MK2 (XMOS XVF3800) was not measured with this change.
-Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`).
+Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`.
 Spec: none. The plan below holds the design.
 Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.md` (Findings section).
 
@@ -60,6 +60,17 @@ Logs:
 
 The voice learning writes its failure line to stderr, which the satellite program shows only when the learning fails. It does not write the `wake_engine` line on stdout.
 
-## 2. Open items
+## 2. Gain and level in numpy
+
+**Done.** The satellite does three audio sums with numpy, not sample by sample. They are the gain of the listening beam, the gain of the end-of-speech detector and the noise floor of the room. The results are the same bytes. Without numpy, the test hosts run the same arithmetic in Python.
+
+Measured on one satellite, one 80 ms frame, alone: the gain of the listening beam went from 2.8 ms to 0.12 ms. The noise floor went from 0.92 ms to 0.05 ms.
+
+Limits:
+
+- The numpy path was not run on a Pi with this change yet. The check that it gives the same bytes is on the Pi, not on the test hosts.
+
+## 3. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
+2. **Numpy path not proved on a Pi.** The controller runs the equality check on a Pi before the PR. The result goes into section 2.

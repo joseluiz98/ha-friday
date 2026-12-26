@@ -6,7 +6,7 @@ The satellites with a Raspberry Pi 3 use less processor time for the wake word.
 
 ## Behaviour changes
 
-- **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. (feature models, branch `feat/litert-feature-models`)
+- **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. (feature models, branch `feat/litert-feature-models`) The gain and the level of the audio also run in numpy on the Pi; the results are the same bytes.
 
 ## House side
 
