@@ -7,6 +7,7 @@ import os
 import socket
 import stat
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -217,6 +218,28 @@ class AnnounceStreamTest(unittest.IsolatedAsyncioTestCase):
     async def test_player_with_a_known_token_is_paired_and_mapped(self):
         [a] = await self.join(A)
         self.assertEqual(self.stream.connected(), {A})
+        self.assertEqual(self.state_json("players.json"), {a.id: A})
+
+    async def test_a_player_is_connected_only_after_its_map_is_on_disk(self):
+        write, writing, release = announce_stream._write_private, threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def slow_write(path, data):
+            if path.endswith("players.json"):
+                writing.set()
+                release.wait(10)
+            write(path, data)
+
+        self.patch("_write_private", slow_write)
+        a = self.player(A)
+        await a.connect(self.port)
+        await until(writing.is_set)
+        client = self.stream._server.get_client(a.id)
+        # ready to play in all but the map, so only the map can hold it back
+        await until(lambda: client.available and not client.awaits_role_state("player") and client.active_roles)
+        self.assertEqual(self.stream.connected(), set())
+        release.set()
+        await until(lambda: self.stream.connected() == {A})
         self.assertEqual(self.state_json("players.json"), {a.id: A})
 
     async def test_a_failed_attempt_does_not_stop_the_next_one(self):
