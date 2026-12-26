@@ -329,9 +329,10 @@ class AnnounceStream:
             for old in replaced:
                 del self._players[old]
                 await self._store.remove_record(old)
-            self._players[client_id] = sid
+            players = {**self._players, client_id: sid}
             await asyncio.to_thread(_write_private, os.path.join(self._state_dir, "players.json"),
-                                    json.dumps(self._players).encode())
+                                    json.dumps(players).encode())
+            self._players = players  # last: a player in the map counts as connected, so the file must hold it by then
 
     # playback
 
