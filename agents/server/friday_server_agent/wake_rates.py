@@ -11,8 +11,8 @@ spoken forms over −1.5 s/+0.5 s, no prompt). A fire whose score reaches the wo
 fires per hour and the calls woken per threshold, `choose` gives the threshold the satellite applies in the morning
 and at a voice learning (owner rule, 15/12).
 The proposal also says how firmly the data support the choice (`support`: the rule run again on resampled days);
-the satellite keeps its value while a move is not clear. Each night writes one line to the decision log (`voice_decisions`, process `wake_threshold`) and the brake or
-"not judged" notice once. Scores are cached per satellite (only new fires are judged) and follow the 30-day audio
+the satellite keeps its value while a move is not clear. Each night writes one line to the decision log
+(`voice_decisions`, process `wake_threshold`) and the brake or "not judged" notice once. Scores are cached per satellite (only new fires are judged) and follow the 30-day audio
 retention. Both containers run with no network, read-only, nice 15 inside, low CPU shares.
 """
 from __future__ import annotations
@@ -115,12 +115,17 @@ def _day(f: str) -> str:
     return m.group(1) if m else ""
 
 
+def _once(ths) -> list[float]:
+    return list({f"{float(lp):g}": float(lp) for lp in ths}.values())
+
+
 def rates(fires: list[dict], scores: dict, words: list[str], hours: float, thresholds=THRESHOLDS,
           hours_by_day: dict | None = None) -> dict:
     """No-word fires per hour and calls woken, per threshold. The calls are the fire moments (any threshold) that the
     judge marks; a call is woken at a threshold when that threshold fires within MERGE_S of it. With `hours_by_day`
     (from the scoring script) the result also has `by_day`: the same counts per day of audio, a call on the day of its
     event's file and a no-word fire on the day of its own file."""
+    thresholds = _once(thresholds)  # a repeated one would count twice in `by_day`
     evs = events(fires)
     calls = [e for e in evs if is_call(scores.get(key(*e)), words)]
     out = {"hours": round(float(hours), 1), "rates": {}, "fires": {}, "no_word": {}, "woken": {}, "calls": len(calls)}
@@ -296,7 +301,7 @@ def run_job(sat: str, meta: dict, model: bytes, verifier: bytes) -> dict:
     job = tempfile.mkdtemp(prefix=f"{sat}-", dir=WORK)
     t0 = time.monotonic()
     try:
-        ths = list(THRESHOLDS) + ([float(meta["previous"])] if isinstance(meta.get("previous"), (int, float)) else [])
+        ths = _once(list(THRESHOLDS) + ([meta["previous"]] if isinstance(meta.get("previous"), (int, float)) else []))
         with open(os.path.join(job, "model.onnx"), "wb") as f:
             f.write(model)
         with open(os.path.join(job, "verifier.pkl"), "wb") as f:
@@ -416,13 +421,13 @@ def _notices(outbox, sat: str, word: str, out: dict, results: str, device: str |
 def _log(sat: str, meta: dict, out: dict) -> None:
     from . import voice_decisions
     p = out.get("proposal") or {}
-    shares, th = p.get("support"), p.get("threshold")
+    shares = p.get("support")
     try:
         voice_decisions.record(
             "wake_threshold", sat, meta.get("previous"), p.get("threshold"),
             {"word": meta.get("word"), "hours": out.get("hours"), "rate": p.get("rate"), "calls": p.get("calls"),
              "woken": p.get("woken"), "braked": bool(p.get("braked")), "judged": out.get("judged"),
-             "support": shares.get(f"{th:g}", 0.0) if shares else None},
+             "support": " ".join(f"{k}:{v}" for k, v in shares.items()) if shares else None},
             False, f"{p.get('reason')}; the satellite applies it in the morning if the support is enough")
     except (OSError, ValueError) as err:
         LOG.warning("wake rates: decision not logged (%s)", type(err).__name__)

@@ -95,6 +95,7 @@ The process is active in v0.5.0 (owner, 15/12).
      It applies the same rule to each draw. The seed is fixed, so the same data give the same result.
      The proposal has `support`: the share of the draws that picks each threshold.
      A draw with no call, or with no threshold, does not count.
+     Limit: if all the calls come from one or two days, the support is high with little evidence.
 7. **Done.** The Pi applies the threshold of the last result each morning at 06:15, and at a voice learning.
    The Pi always writes the threshold with 2 decimals, the step of the field in Home Assistant (owner, 16/12).
    The new value works at once. At a voice learning, the approval criteria are checked at that threshold.
@@ -105,7 +106,7 @@ The process is active in v0.5.0 (owner, 15/12).
      Reason: the rule decides hard on a noisy estimate. One satellite, to 26/12: the brake passed or failed by one call
      (329 calls woken, 328 needed). The threshold went 0.42, 0.40, 0.50 on consecutive mornings.
      With the days drawn again, 0.40 won 42% of the draws and 0.50 won 58%.
-     Rejected (owner, 26/12): a wait of 3 nights. Consecutive nights share 29 of their 30 days of data.
+     Not used: a wait of 3 nights. Consecutive nights share 29 of their 30 days of data, so the wait adds little evidence.
    - A move far from a bad value still passes. Example: from 0.7, a support split between 0.4 and 0.5 is all below 0.7.
    - With no `support` (an older VM or scoring script), or no value in use, the Pi applies the proposal.
    - The morning step runs from 06:15 to 09:30. It looks at each word that it has not settled today.
@@ -150,7 +151,7 @@ Conditions:
   - `wake_threshold_not_judged`: once for a word with no validated cut.
   - No notice when the value does not change (owner, 15/12).
 - **Decision log:** each night, each satellite and word writes one line (process `wake_threshold`, 4.4).
-  The line has the proposed value, the rate, the calls, the calls woken, the support of the proposed value and the reason.
+  The line has the proposed value, the rate, the calls, the calls woken, the support of each threshold and the reason.
   "Applied" stays false on the VM:
   the VM does not apply the value. The Pi applies it in the morning, and its notice tells the owner.
 

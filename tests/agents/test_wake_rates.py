@@ -324,6 +324,30 @@ def test_per_day_counts_add_up_to_the_totals():
         assert sum(d["no_word"].get(k, 0) for d in days) == r["no_word"][k]
 
 
+def test_a_repeated_threshold_does_not_count_twice_per_day():
+    """`run_job` adds the threshold in use to the list; on 26/12 it was already one of THRESHOLDS on a real satellite."""
+    fires, scores, by_day = _room(BORDERLINE)
+    twice = wr.rates(fires, scores, ["friday"], sum(by_day.values()), list(wr.THRESHOLDS) + [0.5], hours_by_day=by_day)
+    assert twice == _measure(BORDERLINE)
+    assert wr.choose(twice, "friday")["support"]["0.4"] > 0.1  # the borderline stays a borderline
+
+
+def test_the_threshold_in_use_goes_once_to_the_scoring_script(tmp_path, monkeypatch):
+    for name in ("WORK", "STATE", "INCOMING"):
+        monkeypatch.setattr(wr, name, str(tmp_path / name))
+    (tmp_path / "INCOMING" / "sat-aaaaaa" / "gravacoes" / "ambiente").mkdir(parents=True)
+    asked = []
+
+    def fake_run(cmd, job, timeout):
+        asked.append(json.loads(Path(job, "meta.json").read_text())["thresholds"])
+        Path(job, "fires.json").write_text(json.dumps({"hours": 40.0, "fires": []}))
+
+    monkeypatch.setattr(wr, "_run", fake_run)
+    for previous in (0.5, 0.42):
+        wr.run_job("sat-aaaaaa", {"word": "friday", "previous": previous}, b"m", b"v")
+    assert asked == [list(wr.THRESHOLDS), list(wr.THRESHOLDS) + [0.42]]
+
+
 def test_a_fire_merged_across_midnight_is_counted_once_on_its_own_day():
     a, b = "ambiente_20261204_235958.wav", "ambiente_20261205_000001.wav"
     fires = [{"L": 0.3, "f": a, "t": 0.0}, {"L": 0.3, "f": b, "t": 0.0}, {"L": 0.4, "f": b, "t": 0.0}]
@@ -363,7 +387,7 @@ def test_no_support_without_hours_by_day_or_without_a_threshold():
     assert "support" not in wr.choose(dict(r, calls=0), "friday")  # no_calls
 
 
-def test_the_decision_log_has_the_support_of_the_proposed_threshold(tmp_path):
+def test_the_decision_log_has_the_support_of_every_threshold(tmp_path):
     q, res = str(tmp_path / "q"), str(tmp_path / "r")
     wr.queue_job("sat-aaaaaa", {"word": "friday", "words": ["friday"]}, b"m", b"v", 100.0, q, res)
     outs = iter([_measure(BORDERLINE), dict(GOOD)])
@@ -371,12 +395,9 @@ def test_the_decision_log_has_the_support_of_the_proposed_threshold(tmp_path):
         wr.run_queued(lambda *a: dict(next(outs), ok=True), queue=q, results=res,
                       now=lambda: 1797150000.0 + day * 86400)
     first, second = [json.loads(x) for x in (tmp_path / "decisions" / "decisions.ndjson").read_text().splitlines()]
-    assert first["measures"]["support"] == _measure_support(first["new"])
+    shares = wr.choose(_measure(BORDERLINE), "friday")["support"]
+    assert first["measures"]["support"] == " ".join(f"{k}:{v}" for k, v in shares.items()) and len(shares) > 1
     assert second["measures"]["support"] is None
-
-
-def _measure_support(threshold):
-    return wr.choose(_measure(BORDERLINE), "friday")["support"][f"{threshold:g}"]
 
 
 def test_the_job_takes_the_days_from_the_scoring_script(tmp_path, monkeypatch):
