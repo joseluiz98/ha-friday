@@ -4,7 +4,7 @@ This page tells how the satellite program uses the processor of the Raspberry Pi
 
 Status: code on branches `perf/satellite-pcm-numpy` (on top of `feat/litert-feature-models`) and `perf/satellite-cheap-checks`, not released. Last change: 26/12/2026.
 Hardware scope: the MK1 (Jabra) was measured. The MK2 (XMOS XVF3800) was not measured with this change.
-Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/netwatch_quick.py`, `satellite/program/netwatch.py`, `satellite/program/friday-netwatch.service`.
+Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/netwatch_quick.py`, `satellite/program/netwatch.py`, `satellite/program/friday-netwatch.service`, `agents/satellite/friday_satellite_agent/hardware.py` (`NetworkFacts`).
 Spec: none. The plan below holds the design.
 Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.md` (Findings section).
 
@@ -18,6 +18,7 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.m
 | Wake engine | The engine that runs the feature models: `litert` or `onnx`. |
 | Quick check | `netwatch_quick.py`, started by the timer each minute. With all well, it runs one `nmcli`, one route read and one ping. |
 | Full check | `netwatch.py`: three pings and the recovery ladder. The quick check starts it when something is not at rest. |
+| Network facts | The network sensors of the satellite in Home Assistant: IP address, MAC address, Wi-Fi network and Wi-Fi signal. |
 
 ## 1. Feature models in LiteRT
 
@@ -88,7 +89,23 @@ Limits:
 
 - Measured before this change, MK2, 26/12/2026: the check used 1.0 to 1.15 s of CPU each time (1.8% of the CPU). The cost with the quick check is not measured yet.
 
-## 4. Open items
+## 4. Network sensors read again only on change
+
+**Done.** The agent reads the network sensors again only when they can have changed, and at least every 5 minutes.
+
+1. The agent reads the route table and the local addresses of the Pi. It reads them each time it samples, every 30 s.
+2. If both match the last reading and it is under 5 minutes old, the agent keeps the IP address, MAC address and Wi-Fi network.
+3. The Wi-Fi signal is read each time. If the signal file has no usable level, the last `nmcli` level stands in.
+4. If the route table or the addresses changed, or the cache is old, or no connection was found, the agent runs the `nmcli` calls again.
+
+- A new DHCP address in the same subnet shows at the next sample. Only the local addresses change in that case.
+
+Limits:
+
+- A change that shows neither in the route table nor in the local addresses reaches Home Assistant within 5 minutes.
+- Not measured: the number of `nmcli` calls per day and the CPU saved.
+
+## 5. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
-2. **Quick check: CPU not measured.** The plan asks for at most 0.5 s of CPU on the MK1 (`systemd-run` with `CPUAccounting`). Not run yet (branch `perf/satellite-cheap-checks`).
+2. **Quick check and network sensors: CPU and `nmcli` calls not measured.** The plan asks for at most 0.5 s of CPU on the MK1 (`systemd-run` with `CPUAccounting`). Not run yet (branch `perf/satellite-cheap-checks`).
