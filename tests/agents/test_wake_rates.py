@@ -281,3 +281,113 @@ def test_notice_names_the_room_else_the_owners_name_else_the_id(tmp_path, monkey
     assert wr._device("sat-aaaaaa", {"device": "Sala de teste"}) == "Sala de teste"
     assert wr._device("sat-aaaaaa", {}) == "Teste 1"  # an old Pi, no room
     assert wr._device("sat-bbbbbb", {"device": "  "}) == "sat-bbbbbb"
+
+
+# -- how firmly the data support the choice (26/12): the days, resampled -----------------------------------------
+def _day_name(d, hour=15):
+    return f"ambiente_202612{d:02d}_{hour:02d}0000.wav"
+
+
+def _room(days):
+    """`days`: one (calls, calls woken at 0.5, no-word fires that stop at 0.4) per day. A woken call fires at every
+    threshold up to 0.5, a missed one only up to 0.4; a TV fire reaches 0.4 and not 0.5."""
+    fires, scores = [], {}
+
+    def event(f, t, top, score):
+        scores[wr.key(f, t)] = {"friday": score}
+        fires.extend({"L": lp, "f": f, "t": t} for lp in wr.THRESHOLDS if lp <= top)
+
+    for d, (calls, woken, tv) in enumerate(days, 1):
+        for i in range(calls):
+            event(_day_name(d), 100.0 * i + 10, 0.5 if i < woken else 0.4, -2.0)
+        for i in range(tv):
+            event(_day_name(d, 20), 100.0 * i + 10, 0.4, -12.0)
+    return fires, scores, {f"202612{d:02d}": 4.0 for d in range(1, len(days) + 1)}
+
+
+def _measure(days):
+    fires, scores, by_day = _room(days)
+    return wr.rates(fires, scores, ["friday"], sum(by_day.values()), hours_by_day=by_day)
+
+
+# 20 days, 100 calls: 0.5 wakes exactly the 95 that the brake needs, and only 0.5 is under the ceiling
+BORDERLINE = [(5, 5, 1)] * 15 + [(5, 4, 1)] * 5
+
+
+def test_per_day_counts_add_up_to_the_totals():
+    r = _measure(BORDERLINE)
+    days = r["by_day"].values()
+    assert len(r["by_day"]) == 20 and sum(d["hours"] for d in days) == r["hours"]
+    assert sum(d["calls"] for d in days) == r["calls"] == 100
+    for k in ("0.3", "0.4", "0.5"):
+        assert sum(d["woken"].get(k, 0) for d in days) == r["woken"][k]
+        assert sum(d["no_word"].get(k, 0) for d in days) == r["no_word"][k]
+
+
+def test_a_fire_merged_across_midnight_is_counted_once_on_its_own_day():
+    a, b = "ambiente_20261204_235958.wav", "ambiente_20261205_000001.wav"
+    fires = [{"L": 0.3, "f": a, "t": 0.0}, {"L": 0.3, "f": b, "t": 0.0}, {"L": 0.4, "f": b, "t": 0.0}]
+    r = wr.rates(fires, {wr.key(a, 0.0): CALL}, ["friday"], 40.0, (0.3, 0.4),
+                 hours_by_day={"20261204": 20.0, "20261205": 20.0})
+    assert r["calls"] == 1 and r["by_day"]["20261204"]["calls"] == 1 and r["by_day"]["20261205"]["calls"] == 0
+    assert r["by_day"]["20261204"]["woken"] == {"0.3": 1, "0.4": 1}  # the call belongs to the day of its event
+
+
+def test_support_splits_when_the_brake_passes_by_one_call():
+    r = _measure(BORDERLINE)
+    p = wr.choose(r, "friday")
+    assert (p["threshold"], p["braked"], p["woken"]) == (0.5, False, 95)
+    sup = p["support"]
+    assert set(sup) == {"0.4", "0.5"} and abs(sum(sup.values()) - 1) <= 0.002
+    assert 0.3 < sup["0.4"] < 0.7 and 0.3 < sup["0.5"] < 0.7
+    assert wr.choose(_measure(BORDERLINE), "friday")["support"] == sup  # same data, same answer
+
+
+def test_support_of_a_clear_case_goes_to_one_threshold():
+    p = wr.choose(_measure([(5, 5, 1)] * 20), "friday")
+    assert p["threshold"] == 0.5 and p["support"] == {"0.5": 1.0}
+
+
+def test_support_leaves_out_resamples_with_no_calls():
+    p = wr.choose(_measure([(10, 10, 0)] + [(0, 0, 0)] * 9), "friday")
+    assert p["support"] == {"0.2": 1.0}  # about a third of the resamples have no call at all
+
+
+def test_no_support_without_hours_by_day_or_without_a_threshold():
+    fires, scores, by_day = _room(BORDERLINE)
+    old = wr.rates(fires, scores, ["friday"], 80.0)  # an older scoring script
+    assert "by_day" not in old and "support" not in wr.choose(old, "friday")
+    r = _measure(BORDERLINE)
+    assert "support" not in wr.choose(r, "sexta_feira")  # not_judged
+    assert "support" not in wr.choose(dict(r, hours=33.0), "friday")  # room_audio
+    assert "support" not in wr.choose(dict(r, calls=0), "friday")  # no_calls
+
+
+def test_the_decision_log_has_the_support_of_the_proposed_threshold(tmp_path):
+    q, res = str(tmp_path / "q"), str(tmp_path / "r")
+    wr.queue_job("sat-aaaaaa", {"word": "friday", "words": ["friday"]}, b"m", b"v", 100.0, q, res)
+    outs = iter([_measure(BORDERLINE), dict(GOOD)])
+    for day in range(2):
+        wr.run_queued(lambda *a: dict(next(outs), ok=True), queue=q, results=res,
+                      now=lambda: 1797150000.0 + day * 86400)
+    first, second = [json.loads(x) for x in (tmp_path / "decisions" / "decisions.ndjson").read_text().splitlines()]
+    assert first["measures"]["support"] == _measure_support(first["new"])
+    assert second["measures"]["support"] is None
+
+
+def _measure_support(threshold):
+    return wr.choose(_measure(BORDERLINE), "friday")["support"][f"{threshold:g}"]
+
+
+def test_the_job_takes_the_days_from_the_scoring_script(tmp_path, monkeypatch):
+    monkeypatch.setattr(wr, "WORK", str(tmp_path / "work"))
+    monkeypatch.setattr(wr, "STATE", str(tmp_path / "state"))
+    monkeypatch.setattr(wr, "INCOMING", str(tmp_path / "in"))
+    (tmp_path / "in" / "sat-aaaaaa" / "gravacoes" / "ambiente").mkdir(parents=True)
+
+    def fake_run(cmd, job, timeout):
+        Path(job, "fires.json").write_text(json.dumps({"hours": 40.0, "fires": [], "hours_by_day": {"20261204": 40.0}}))
+
+    monkeypatch.setattr(wr, "_run", fake_run)
+    out = wr.run_job("sat-aaaaaa", {"word": "friday"}, b"m", b"v")
+    assert out["by_day"] == {"20261204": {"hours": 40.0, "calls": 0, "woken": {}, "no_word": {}}}

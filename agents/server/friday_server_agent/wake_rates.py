@@ -9,18 +9,21 @@ extractor ran once per day) at the fixed verifier entry 0.2 for each word thresh
 fire moment with the local Whisper medium (`judge_fires.py`: the sum of the forced log-probabilities of the word's
 spoken forms over −1.5 s/+0.5 s, no prompt). A fire whose score reaches the word's CUT is a call. From the no-word
 fires per hour and the calls woken per threshold, `choose` gives the threshold the satellite applies in the morning
-and at a voice learning (owner rule, 15/12);
-each night writes one line to the decision log (`voice_decisions`, process `wake_threshold`) and the brake or
+and at a voice learning (owner rule, 15/12).
+The proposal also says how firmly the data support the choice (`support`: the rule run again on resampled days);
+the satellite keeps its value while a move is not clear. Each night writes one line to the decision log (`voice_decisions`, process `wake_threshold`) and the brake or
 "not judged" notice once. Scores are cached per satellite (only new fires are judged) and follow the 30-day audio
 retention. Both containers run with no network, read-only, nice 15 inside, low CPU shares.
 """
 from __future__ import annotations
 
 import asyncio
+import collections
 import hashlib
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -58,6 +61,8 @@ ASR_TIMEOUT_S = 3 * 3600    # medium ~9 s per fire; what is left goes on the nex
 CUTS = {"friday": -8.41}
 CEILING_PER_H = 0.03        # no-word fires per hour (owner, 15/12)
 MIN_RECALL = 0.95           # brake: highest threshold that still wakes 95% of the night's calls (owner 16/12; was 90%)
+SUPPORT_RESAMPLES = 1000
+SUPPORT_SEED = 26122026     # fixed: the same data always give the same support
 SPOKEN_NAME = {"friday": "Friday", "sexta_feira": "Sexta-feira"}
 
 
@@ -105,13 +110,29 @@ def _merged(fires: list[dict], lp: float) -> list[tuple[str, float]]:
     return out
 
 
-def rates(fires: list[dict], scores: dict, words: list[str], hours: float, thresholds=THRESHOLDS) -> dict:
+def _day(f: str) -> str:
+    m = re.search(r"(\d{8})_", f)
+    return m.group(1) if m else ""
+
+
+def rates(fires: list[dict], scores: dict, words: list[str], hours: float, thresholds=THRESHOLDS,
+          hours_by_day: dict | None = None) -> dict:
     """No-word fires per hour and calls woken, per threshold. The calls are the fire moments (any threshold) that the
-    judge marks; a call is woken at a threshold when that threshold fires within MERGE_S of it."""
+    judge marks; a call is woken at a threshold when that threshold fires within MERGE_S of it. With `hours_by_day`
+    (from the scoring script) the result also has `by_day`: the same counts per day of audio, a call on the day of its
+    event's file and a no-word fire on the day of its own file."""
     evs = events(fires)
     calls = [e for e in evs if is_call(scores.get(key(*e)), words)]
     out = {"hours": round(float(hours), 1), "rates": {}, "fires": {}, "no_word": {}, "woken": {}, "calls": len(calls)}
+    by_day = None
+    if isinstance(hours_by_day, dict) and hours_by_day:
+        by_day = collections.defaultdict(lambda: {"hours": 0.0, "calls": 0, "woken": {}, "no_word": {}})
+        for d, h in hours_by_day.items():
+            by_day[d]["hours"] = float(h)
+        for e in calls:
+            by_day[_day(e[0])]["calls"] += 1
     for lp in thresholds:
+        k = f"{lp:g}"
         merged = _merged(fires, lp)
         no_word, hit = 0, set()
         for f, t in merged:
@@ -120,10 +141,16 @@ def rates(fires: list[dict], scores: dict, words: list[str], hours: float, thres
                 hit.add(e)
             else:
                 no_word += 1
-        k = f"{lp:g}"
+                if by_day is not None:
+                    by_day[_day(f)]["no_word"][k] = by_day[_day(f)]["no_word"].get(k, 0) + 1
+        if by_day is not None:
+            for e in hit:
+                by_day[_day(e[0])]["woken"][k] = by_day[_day(e[0])]["woken"].get(k, 0) + 1
         out["fires"][k], out["no_word"][k] = len(merged), no_word
         out["woken"][k] = len(hit)
         out["rates"][k] = round(no_word / hours, 4) if hours > 0 else None
+    if by_day is not None:
+        out["by_day"] = dict(by_day)
     return out
 
 
@@ -137,11 +164,46 @@ def _at(d: dict, lp: float):
     return None
 
 
+def _select(rate_by: dict, woken_by: dict, calls: int, ths: list[float]) -> tuple[float, bool] | None:
+    """The ceiling and brake selection, for the night's counts and for each resample: (threshold, braked), or None
+    when no threshold wakes MIN_RECALL of the calls. `ths` in ascending order."""
+    ok = [lp for lp in ths if (_at(woken_by, lp) or 0) >= MIN_RECALL * calls]
+    if not ok:
+        return None
+    brake = max(ok)
+    target = next((lp for lp in ths if isinstance(_at(rate_by, lp), (int, float))
+                   and _at(rate_by, lp) <= CEILING_PER_H), None)
+    braked = target is None or target > brake
+    return (brake if braked else target), braked
+
+
+def support(by_day: dict, ths: list[float]) -> dict | None:
+    """Share of the resamples of the days (with replacement, as many days as there are) in which the rule picks each
+    threshold. A resample with no call, no hour or no threshold does not count. None when none counts."""
+    days = [by_day[d] for d in sorted(by_day)]
+    keys = [f"{lp:g}" for lp in ths]
+    rng = random.Random(SUPPORT_SEED)
+    wins: collections.Counter = collections.Counter()
+    for _ in range(SUPPORT_RESAMPLES):
+        pick = rng.choices(days, k=len(days))
+        calls, hours = sum(d["calls"] for d in pick), sum(d["hours"] for d in pick)
+        if not calls or hours <= 0:
+            continue
+        woken = {k: sum(d["woken"].get(k, 0) for d in pick) for k in keys}
+        per_h = {k: round(sum(d["no_word"].get(k, 0) for d in pick) / hours, 4) for k in keys}
+        chosen = _select(per_h, woken, calls, ths)
+        if chosen is not None:
+            wins[chosen[0]] += 1
+    total = sum(wins.values())
+    return {f"{lp:g}": round(n / total, 3) for lp, n in sorted(wins.items())} if total else None
+
+
 def choose(r: dict, word: str, thresholds=THRESHOLDS) -> dict:
     """Owner rule (15/12): start from the lowest threshold and rise only while the no-word fires per hour are above
     CEILING_PER_H, only as far as needed; never above the brake, the highest threshold that still wakes MIN_RECALL
     of the calls the judge found (owner 16/12: 95%). Target above the brake: stop at the brake (`braked`). Returns
-    {"threshold", "reason", "rate", "woken", "calls", "braked"}; threshold None = keep the value in use."""
+    {"threshold", "reason", "rate", "woken", "calls", "braked"}; threshold None = keep the value in use. With the
+    per-day counts in `r` and a threshold chosen, also "support" (see `support`)."""
     out = {"threshold": None, "rate": None, "woken": None, "calls": r.get("calls"), "braked": False}
     if word not in CUTS:
         return dict(out, reason="not_judged")
@@ -151,16 +213,14 @@ def choose(r: dict, word: str, thresholds=THRESHOLDS) -> dict:
     if calls == 0:
         return dict(out, reason="no_calls")  # the brake cannot be measured: nothing moves
     ths = sorted(thresholds)
-    ok = [lp for lp in ths if (_at(r.get("woken"), lp) or 0) >= MIN_RECALL * calls]
-    if not ok:
+    chosen = _select(r.get("rates"), r.get("woken"), calls, ths)
+    if chosen is None:
         return dict(out, reason="no_calls")
-    brake = max(ok)
-    target = next((lp for lp in ths if isinstance(_at(r.get("rates"), lp), (int, float))
-                   and _at(r["rates"], lp) <= CEILING_PER_H), None)
-    braked = target is None or target > brake
-    lp = brake if braked else target
-    return dict(out, threshold=lp, rate=_at(r.get("rates"), lp), woken=_at(r.get("woken"), lp), braked=braked,
-                reason="brake" if braked else "ceiling")
+    lp, braked = chosen
+    out = dict(out, threshold=lp, rate=_at(r.get("rates"), lp), woken=_at(r.get("woken"), lp), braked=braked,
+               reason="brake" if braked else "ceiling")
+    shares = support(r["by_day"], ths) if r.get("by_day") else None
+    return dict(out, support=shares) if shares else out
 
 
 def _name(job: str) -> str:
@@ -262,7 +322,7 @@ def run_job(sat: str, meta: dict, model: bytes, verifier: bytes) -> dict:
             missing = [1 for f, t in events(fires) if key(f, t) not in cache]
             if missing:
                 raise RuntimeError(f"{len(missing)} fires not judged")
-        out = rates(fires, cache, list(meta.get("words") or [meta["word"]]), hours, ths)
+        out = rates(fires, cache, list(meta.get("words") or [meta["word"]]), hours, ths, scored.get("hours_by_day"))
         out.update(ok=True, judged=len(need), seconds=round(time.monotonic() - t0))
         return out
     finally:
@@ -356,12 +416,14 @@ def _notices(outbox, sat: str, word: str, out: dict, results: str, device: str |
 def _log(sat: str, meta: dict, out: dict) -> None:
     from . import voice_decisions
     p = out.get("proposal") or {}
+    shares, th = p.get("support"), p.get("threshold")
     try:
         voice_decisions.record(
             "wake_threshold", sat, meta.get("previous"), p.get("threshold"),
             {"word": meta.get("word"), "hours": out.get("hours"), "rate": p.get("rate"), "calls": p.get("calls"),
-             "woken": p.get("woken"), "braked": bool(p.get("braked")), "judged": out.get("judged")},
-            False, f"{p.get('reason')}; the satellite applies it in the morning")
+             "woken": p.get("woken"), "braked": bool(p.get("braked")), "judged": out.get("judged"),
+             "support": shares.get(f"{th:g}", 0.0) if shares else None},
+            False, f"{p.get('reason')}; the satellite applies it in the morning if the support is enough")
     except (OSError, ValueError) as err:
         LOG.warning("wake rates: decision not logged (%s)", type(err).__name__)
 
