@@ -17,7 +17,7 @@ This release lets the System OTA keep the libraries of the satellites and the so
 - **With `Automatic updates` on, the libraries of the satellites and the software of the server change by themselves.** An alpha satellite must exist, or you press `Promote`. To stop it, turn the switch off. (#N)
 - **A satellite installs at most 2 sets in 24 hours, system packages and libraries together.** A severe set does not wait. (#N)
 - **A press of `Install` is for the set that was offered then.** A newer set needs a new press. (#N)
-- **After a release, the server waits 24 hours before it changes itself again.** A severe fix does not wait. (#N)
+- **After a release that changes the voice container, the server waits 24 hours before a normal change.** A severe fix and `Install` do not wait. (#N)
 - **A satellite checks its network after a set of system packages.** With no link, or with an interface missing, it goes back. With our router off and other Wi-Fi networks in range, the set stays. (#N)
 - **A change of the network programs now restarts the satellite (reboot).** (#N)
 - **The server image takes only fixed versions.** Before, each build took the newest `pip` and `setuptools` of that moment, and `summarize` came with libraries of no fixed version. A build now also upgrades the Debian packages of the base image. She acts the same. (#N)
@@ -57,6 +57,7 @@ This release lets the System OTA keep the libraries of the satellites and the so
 - With our router off and no other Wi-Fi in range, a good set goes back.
 - While the server tests Python libraries, no new set of system packages closes, for hours.
 - A set with a proof that hurts an alpha satellite with other hardware has no way back by itself, and sends no message.
+- A change of the server can cut an answer on Telegram or a scheduled job of the brain. Only a voice conversation, and a request of the voice to the brain, hold it.
 - A severe fix that is only for the server agent waits up to 48 hours while an image is in proof.
 - A set with only server agent libraries has no automatic way back on a fault.
 - A power cut right after the change of the libraries on a satellite can remove the previous way back.

@@ -137,7 +137,8 @@ Limit for each day:
 
 The `Install` button of the `System` entity installs now, also with automatic updates off and above the daily limit.
 It never starts in the middle of a conversation.
-A press is only for the set that was offered at that moment. A newer set needs a new press.
+A press is only for the set that was offered at that moment, on a satellite and on the server.
+When another set takes its place before it could go in, press again.
 If the first installation adds only the tool for the way back, the set comes after it without a second press.
 
 While it installs, a satellite opens no conversation, for 45 minutes at most. This applies to the OTA too
@@ -252,7 +253,7 @@ The version rules of §3 apply to the two library lists: the 7 days, the fixes a
 - A satellite is in alpha, or you pressed `Promote`.
 - The `Automatic updates` switch is on, or you pressed `Install` on the server entity.
 - No new image went in during the last 24 hours. A severe set does not wait for this.
-- A release of ours counts as a new image, because two new images in one night cannot be told apart.
+- A release of ours that changes the voice container counts as a new image. Two images in one night cannot be told apart.
 - No OTA installs or waits, no satellite installs, and no reminder is due in the next hour.
 - For a new image: it had 30 minutes with no conversation, and Proxmox can make a snapshot of the VM.
 
@@ -261,6 +262,7 @@ The version rules of §3 apply to the two library lists: the 7 days, the fixes a
 **The change.** The server agent makes a snapshot, starts the new image and checks its health.
 If the check fails, the previous image starts again. If that also fails, the snapshot of the VM is restored.
 Then the server agent changes its own libraries, and goes back to the old ones if it cannot run.
+These libraries are part of the same set. They go in also when you turned off automatic updates after the image.
 
 **Proof.** The server is its own tester: 48 hours of healthy time, or 24 hours for a severe set.
 The time counts only when the agent has its libraries too. Healthy means that the brain answers and the voice program runs.
@@ -276,7 +278,8 @@ Limits:
 
 - A severe fix that is only for the server agent waits up to 48 hours while an image is in proof.
 - A set with only agent libraries has no automatic way back on a fault. `Go back` works.
-- When you turn off automatic updates after an image went in, the agent still gets its libraries.
+- A change of the server can cut an answer on Telegram or a scheduled job of the brain.
+  Only a voice conversation, and a request of the voice to the brain, hold the change.
 
 ## 8. What you can do
 
