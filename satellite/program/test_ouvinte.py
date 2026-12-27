@@ -3,13 +3,17 @@
 Os testes rodam sem numpy/openwakeword: os modelos e o VAD são falsos e vêm deste módulo (o processo `spawn` precisa
 importá-los pelo nome, por isso são funções e classes de topo, não lambdas)."""
 import array
+import os
 import queue
 import sys
 import threading
 import time
+import types
 import unittest
+from unittest import mock
 
 import ouvinte
+import oww_light
 
 
 class _ModeloFalso:
@@ -261,6 +265,102 @@ class TestOuvinteProcesso(unittest.TestCase):
         self.assertIsInstance(self.o.rss_mb(), float)
         if sys.platform.startswith("linux"):
             self.assertGreater(self.o.rss_mb(), 0.0)
+
+
+class TestSemScikitLearn(unittest.TestCase):
+    """Tarefa 3: o processo que escuta põe o substituto do verificador ANTES de importar o openwakeword."""
+    def test_correr_instala_o_substituto_antes_do_openwakeword(self):
+        ordem = []
+        modelo = types.ModuleType("openwakeword.model")
+        vad = types.ModuleType("openwakeword.vad")
+
+        class Model:
+            def __init__(self, **kw):
+                ordem.append("modelo")
+                self.custom_verifier_models = {}
+
+            def predict(self, x):
+                return {}
+
+        class VAD:
+            def predict(self, x, frame_size):
+                return 0.0
+        modelo.Model, vad.VAD = Model, VAD
+        entrada, saida = queue.Queue(), queue.Queue()
+        entrada.put(("fim",))
+        with mock.patch.dict(sys.modules, {"openwakeword.model": modelo, "openwakeword.vad": vad}), \
+                mock.patch.object(oww_light, "install", side_effect=lambda: ordem.append("install")), \
+                mock.patch.object(ouvinte.oww_patch, "aplicar", side_effect=lambda **kw: ordem.append("patch")):
+            ouvinte.correr(entrada, saida, {}, 0.0)
+        # aplicar() já importa o pacote openwakeword: o install vem antes dele, e o modelo é construído por último
+        self.assertEqual(ordem[0], "install")
+        self.assertEqual(ordem[-1], "modelo")
+        self.assertEqual(saida.get(), ("pronto",))
+
+
+class _FabricaQueMudaOArquivo:
+    """Fábrica falsa: na primeira construção o verificador do `cfg` muda no disco (como um aprendizado que termina
+    durante a carga). Cada construção fica registrada."""
+    def __init__(self, arquivo):
+        self.arquivo, self.construcoes = arquivo, 0
+
+    def __call__(self, **kw):
+        self.construcoes += 1
+        if self.construcoes == 1:
+            import os
+            with open(self.arquivo, "wb") as f:
+                f.write(b"v2")
+            os.utime(self.arquivo, ns=(os.stat(self.arquivo).st_mtime_ns + 10**9,) * 2)
+        m = type("M", (), {})()
+        m.models = {"friday": object()}
+        m.custom_verifier_models = {}
+        return m
+
+
+class _VadFalso2:
+    def predict(self, x, frame_size):
+        return 0.0
+
+    def reset(self):
+        pass
+
+
+class TestChaveAntesDoCriar(unittest.TestCase):
+    """Correção da Tarefa 3: a chave é lida ANTES de cada construção, como no friday_satelite. Uma troca do
+    .pkl durante a construção aparece na próxima mensagem `cfg`, e não se perde."""
+    def test_a_pkl_que_muda_durante_a_construcao_reconstroi_na_proxima_cfg(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pkl = os.path.join(d, "friday_verificador.pkl")
+            with open(pkl, "wb") as f:
+                f.write(b"v1")
+            cfg = {"verificador": pkl, "limiar_verificador": 0.3}
+            fab = _FabricaQueMudaOArquivo(pkl)
+            entrada, saida = queue.Queue(), queue.Queue()
+            entrada.put(("cfg", cfg))
+            entrada.put(("fim",))
+            t = threading.Thread(target=ouvinte.correr, args=(entrada, saida, cfg, 0.0, fab, _VadFalso2()), daemon=True)
+            t.start()
+            t.join(timeout=20)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(fab.construcoes, 2)  # a da partida e a da cfg, que vê o arquivo novo
+
+
+class TestCarregarPklOrdem(unittest.TestCase):
+    def test_restore_roda_antes_do_pickle(self):
+        import pickle, tempfile
+        from unittest import mock
+        import palavra_modelo as pm
+        ordem = []
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "x.pkl")
+            with open(p, "wb") as f:
+                pickle.dump(("pelo_pickle",), f)
+            with mock.patch.object(pm.verifier_math, "load", side_effect=ValueError("x")), \
+                    mock.patch.object(pm.oww_light, "restore", side_effect=lambda: ordem.append("restore")), \
+                    mock.patch.object(pm.pickle, "load", side_effect=lambda f: ordem.append("pickle") or ("ok",)):
+                pm._carregar_pkl(p, lambda t: None)
+        self.assertEqual(ordem, ["restore", "pickle"])
 
 
 if __name__ == "__main__":

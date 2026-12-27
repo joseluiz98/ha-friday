@@ -2,9 +2,9 @@
 
 This page tells how the satellite program uses the processor of the Raspberry Pi 3, and what each change does.
 
-Status: code on branch `perf/satellite-pcm-numpy` (on top of `feat/litert-feature-models`), not released. Last change: 26/12/2026.
+Status: code on branch `perf/satellite-light-verifier`, not released. Last change: 26/12/2026.
 Hardware scope: the MK1 (Jabra) was measured. The MK2 (XMOS XVF3800) was not measured with this change.
-Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`.
+Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/verifier_math.py`, `satellite/program/oww_light.py`.
 Spec: none. The plan below holds the design.
 Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.md` (Findings section).
 
@@ -16,6 +16,8 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.m
 | LiteRT | The runtime of Google for `.tflite` models. The satellite uses the Python package `ai-edge-litert`. |
 | onnx path | The first way: onnxruntime runs the same two models as `.onnx` files. It is the fallback. |
 | Wake engine | The engine that runs the feature models: `litert` or `onnx`. |
+| Verifier copy | The `.npz` file next to a verifier `.pkl`, with its four weight arrays. Named `.verifier-<hash>.npz`. The listening process reads it instead of the `.pkl`. |
+| Stub module | An empty replacement of `openwakeword.custom_verifier_model`, so the listening process does not import scikit-learn (`oww_light.py`). |
 
 ## 1. Feature models in LiteRT
 
@@ -70,6 +72,35 @@ Limits:
 
 - Proved on the MK1: 1147 chunks at 5 gains gave 0 different results in gain, level and noise floor, against the previous branch. The 139 tests of the four files pass there with numpy, none skipped.
 
-## 3. Open items
+## 3. The verifier without scikit-learn
+
+**Done in the code.** The listening processes do not import scikit-learn. The verifier of each word is one logistic regression. The satellite reads its weights from a copy and computes the score with numpy.
+
+1. The voice learning saves a copy of the final model in the models folder, next to its `.pkl`. The copy has the first 16 hex digits of the SHA-256 of the `.pkl` in its name.
+2. When the server sends a verifier, the agent makes the copy before the `.pkl` is in place. A failure is one warning. The copy is then made later, as in step 3.
+3. At start, the satellite reads the copy of each verifier. If there is no copy, or it does not read, the satellite converts the `.pkl` once. The conversion runs in its own process with `nice`, with a limit of 120 s.
+4. If the conversion or the read fails, the satellite uses the `.pkl` with scikit-learn, as before. It prints `{"verificador_sem_copia": ...}`.
+5. After each read, the satellite deletes the copies that have no `.pkl` in their folder. A hidden `.verificador-*.pkl` (a learning in progress) keeps its copy. It also deletes temporary copies older than one hour.
+
+- The copy is made only from a pipeline of the voice learning: flatten, scaler, logistic regression, classes 0 and 1. Another pipeline is refused.
+- The stub module replaces the openwakeword module before openwakeword loads. The listening processes never call the functions of the voice learning.
+- A factory reset (level 2) deletes the verifier of every word. It also deletes their backup copies and temporary copies, and the copies that load them.
+- The feature embeddings run one window at a time. The results are the same. The batch of 41 windows of 4 s kept about 26 MB in the onnx arena.
+
+Measured on one MK1 satellite, 26/12/2026, with copies of both installed verifiers. Bench, not real use:
+
+- Private memory of one listening process, LiteRT included: 124 MB before, 54 MB after. That is 70 MB less.
+- Processor time of one start: 10.7 s before, 3.9 s after.
+- The first start converts both verifiers. It takes about 20 s more. Later starts build in 1.8 s.
+- Score difference between the pipeline and the copy: 0.0. Checked on 360 real frames of each verifier and on 4000 random inputs.
+
+Limits:
+
+- A verifier with no copy (after a failed conversion) is converted when the wake word is built. Without listening, that takes about 10 s.
+- The first start after the update takes about 10 s more for each verifier.
+- The stub covers only the listening processes. The voice learning still imports scikit-learn.
+- Measured on the MK1 only. The MK2 has two listening processes and was not measured.
+
+## 4. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
