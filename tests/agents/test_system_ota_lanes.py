@@ -937,6 +937,23 @@ def test_the_page_tells_that_a_set_is_tested(house):
     assert house.ota.view()["testing"] == []
 
 
+def test_the_page_tells_where_the_scores_were_not_compared(house):
+    """One name for each satellite, whatever the number of words, and none for one where all were compared."""
+    house.installs("alpha", "packages", at=0)
+
+    def check(record, set_dir, snaps):
+        record["scores"] = [{"sat_id": "sat-b", "word": "one", "not_compared": "few clips"},
+                            {"sat_id": "sat-b", "word": "two", "not_compared": "no wake word model on the VM"},
+                            {"sat_id": "sat-a", "not_compared": "few clips"},
+                            {"sat_id": "sat-c", "word": "one", "worst": 0.001, "changed": 0}]
+        return {}
+    house.lanes["python"].box.check = check
+    number = house.release("python")
+    found = {s["number"]: s["not_compared"] for s in house.ota.view()["sets"]}
+    assert found.pop(number) == ["sat-a", "sat-b"]
+    assert set(map(tuple, found.values())) == {()}        # the packages have no scores
+
+
 def test_an_older_set_is_offered_while_a_new_one_is_tested(house):
     older, seen = house.release("python"), []
     house.lanes["python"].box.check = lambda record, set_dir, snaps: seen.append(house.sats["alpha"].status()) or {}

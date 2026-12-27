@@ -214,6 +214,16 @@ async def test_the_server_has_a_system_entity_too(hass):
     await _stop(hass, entry, agent)
 
 
+async def test_a_server_without_the_key_has_no_system_entity(hass):
+    """A server of stage 1 (v0.5.3) sends only the entity of its software."""
+    agent = FakeAgent(_hello({"ota": _state()}))
+    agent.hello["device"] = {"id": "srv1", "kind": "server", "name": "Server"}
+    agent, entry = await _setup(hass, None, agent=agent)
+    assert [e for e in hass.states.async_entity_ids("update") if "system" in e] == []
+    assert len(hass.states.async_entity_ids("update")) == 1
+    await _stop(hass, entry, agent)
+
+
 async def test_system_install_names_the_system_key(hass):
     got = []
 

@@ -2,18 +2,33 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  TEXTS, actionMessage, actionsOfSet, askText, blockedText, dateText, errorText, eventText, faultText, healthText, heldPackageText, noticeText,
-  placeOf, proofCells, proofText, reasonText, resultText, satelliteText, setStateText, splitChanges, stateOf, stateText, stoppedBy, verdict,
+  TEXTS, actionMessage, actionsOfSet, askText, behindText, blockedText, changeText, changesSummary, dateText, errorText, eventText, faultText, healthText,
+  heldPackageText, notComparedText, noticeText, noticesOf, partText, placeOf, proofCells, proofText, reasonText, resultText, satelliteText,
+  setStateText, splitChanges, splitSets, stateOf, stateText, stillOffered, stoppedBy, testingText, verdict,
 } from "../../custom_components/friday/frontend/system-ota-format.js";
 import { translator } from "../../custom_components/friday/frontend/i18n.js";
-import { HOUR, NOW, change, doubted, event, failedAlone, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import {
+  HOUR, NOW, change, doubted, event, failedAlone, house, inProof, noAlpha, notice, proofOf, second, server, set, stopped, target, view, withParts,
+} from "./system-ota-data.mjs";
 
 const PT = translator(TEXTS, "pt-BR");
 const EN = translator(TEXTS, "en");
 const BOTH = [["pt-BR", PT], ["en", EN]];
 const SERVER = new URL("../../agents/server/friday_server_agent/system_ota/", import.meta.url);
-const source = ["view", "orchestrator", "rules", "look"].map((n) => readFileSync(new URL(`${n}.py`, SERVER), "utf8")).join("\n");
-const keys = (pattern) => [...new Set([...source.matchAll(pattern)].map((m) => m[1]))];
+const file = (name) => readFileSync(new URL(name, SERVER), "utf8");
+const source = ["view", "orchestrator", "rules", "look"].map((n) => file(`${n}.py`)).join("\n");
+const found = (text, pattern) => [...new Set([...text.matchAll(pattern)].map((m) => m[1]))];
+const keys = (pattern) => found(source, pattern);
+// The code of one function, without its docstring: the keys are looked for only where they are given out.
+function body(text, name) {
+  const at = text.indexOf(`def ${name}(`);
+  assert.ok(at >= 0, name);
+  return text.slice(at, text.slice(at + 4).search(/\n {0,4}(def |class |# ----|@)/) + at + 4).replace(/"""[\s\S]*?"""/g, "");
+}
+const LANES = file("lanes.py"), PART_OF_SERVER = file("server_part.py"), PYTHON_BOX = file("python_box.py"), PYTHON_TESTS = file("python_tests.py");
+const INSTALLER = file("../ota/server_install.py"), PROXMOX = file("../ota/proxmox.py");
+const NOTICE_KINDS = [...new Set([...keys(/add\("(\w+)"/g), ...found(LANES + file("watched.py"), /"kind": "(\w+)"/g),
+  ...found(body(PART_OF_SERVER, "notices").match(/kind = .*/)[0], /(?<!== )"(\w+)"/g).filter((k) => k !== "error")])];
 
 // A text for a person: not empty, no key, no hole that was not filled.
 function readable(text, key, vars = "") {
@@ -35,7 +50,7 @@ test("test_no_raw_key_reaches_the_page: what the server code can say has its own
   const setStates = ["failed", "stopped", "held", "stable", "in_proof", "waiting"];
   const reasons = [...keys(/_nothing\(d, "(\w+)"/g), "plan_failed", "reminder", "owner", "fault"];
   const results = [...keys(/result="(\w+)"/g), "installed", "went_back", "failed", "refused", "promote", "stop", "resume", "go_back"];
-  const notices = keys(/add\("(\w+)"/g);
+  const notices = NOTICE_KINDS;
   const refusals = keys(/"ok": False, "error": "(\w+)"/g);
   assert.ok(states.length === 6 && reasons.length > 12 && notices.length >= 7 && results.length > 10 && refusals.length >= 3);
   for (const [, t] of BOTH) {
@@ -205,7 +220,7 @@ test("dates follow the language; a missing one is empty", () => {
 // true = something waits for the person, false = nothing does, null = the page cannot tell, so it claims neither
 
 const STATES = ["error", "no_alpha", "held", "waiting", "in_proof", "current"];
-const QUIET = [null, "", "blocked", "plan_failed", "installing", "send_packages", "ota", "refused", "daily_limit", "changed", "reminder", "owner", "fault"];
+const QUIET = [null, "", "blocked", "plan_failed", "installing", "send_packages", "ota", "refused", "daily_limit", "changed", "reminder", "owner", "fault", "busy"];
 const SAME = (v) => Object.fromEntries(STATES.map((s) => [s, v]));
 const ASKS = { error: true, no_alpha: true, current: false };           // these three do not look at the reason
 const WAITS = {
@@ -218,7 +233,7 @@ const WAITS = {
 };
 const NOTICES = {
   none: false, source_error: false, new_debian: false, first_of_model: false, held_14_days: false,
-  no_safe_moment: true, refused: true, search_stuck: true, brand_new: null,
+  no_safe_moment: true, refused: true, search_stuck: true, brand_new: null, new_version: false, part_off: true, held_by_fault: true,
 };
 const QUIET_TONE = { held: "held", waiting: "proof", in_proof: "proof", current: "ok" };
 const either = (a, b) => (a === true || b === true ? true : a === null || b === null ? null : false);
@@ -256,7 +271,7 @@ test("the table: state x reason x notice x away -> tone and whether something wa
 
 test("the reasons and notices of the table are the ones of the server", () => {
   for (const r of keys(/_nothing\(d, "(\w+)"/g)) assert.ok(r in WAITS, r);
-  for (const k of keys(/add\("(\w+)"/g)) assert.ok(k in NOTICES, k);
+  for (const k of NOTICE_KINDS) assert.ok(k in NOTICES, k);
 });
 
 test("a promise of 30 minutes only for a satellite that has it", () => {
@@ -505,4 +520,249 @@ test("a package that cannot be copied is told in the language of the person", ()
   assert.match(faultText("cannot repack libdemo1", EN), /copy of libdemo1/);
   assert.match(noticeText(notice("refused", { detail: "cannot repack libdemo1" }), view(), PT).detail, /cópia/);
   assert.match(faultText("cannot repack a b", PT), /Mensagem do sistema/);     // not a package name
+});
+
+// ---- the parts and the server (stage 2): what their code can say
+
+const texts = (v, t, language) => {
+  const top = verdict(v, t, language);
+  return [top, ...top.more].flatMap((m) => [m.title, m.body]).concat(v.targets.flatMap((one) => {
+    const row = satelliteText(one, v, t, language);
+    return [row.word, ...row.lines.map((l) => l.text), ...row.parts.flatMap((p) => [p.word, ...p.lines.map((l) => l.text)])];
+  })).join(" ");
+};
+
+test("every reason of the server has its own text in both languages", () => {
+  const change = ["switch_image", "_switch_image", "renew_agent"].map((n) => body(INSTALLER, n)).join("\n");
+  const reasons = [...new Set([
+    ...found(body(PART_OF_SERVER, "_why_not"), /return "(\w+)"/g),
+    ...found(body(PART_OF_SERVER, "target"), /else "(\w+)" if s\["step"\]/g),
+    ...found(PART_OF_SERVER, /go_back(?:"\] = |=)\{"why": "(\w+)"/g),
+    ...found(body(INSTALLER, "_not_now"), /return "(\w+)"/g),
+    ...found(change, /"deferred"(?:, "stage":|,) "(\w+)"(?!:)/g),
+    ...found(change, /"blocked", "preflight", "([\w ]+)"/g),
+    ...found(change, /"blocked", "stage": "(\w+)"/g),
+    ...found(body(INSTALLER, "_snapshot"), /StepFailed\("(\w+)"/g),
+    ...found(PROXMOX, /Readiness\(False, "(\w+)"/g),
+  ])];
+  // the table of the server target (docs/protocol.md)
+  for (const r of ["heavy_idle", "busy", "busy_run", "pending_run", "unread_result", "self_update", "ota", "satellite", "reminder", "daily_limit", "proof", "auto_off",
+    "no_alpha", "stopped", "installing", "owner", "fault", "disk", "snapshot", "snapshot_unsupported", "missing_privileges", "container not healthy"]) assert.ok(reasons.includes(r), r);
+  for (const [language, t] of BOTH) for (const r of reasons) {
+    const text = reasonText(r, t, "server");
+    readable(text, r);
+    assert.notEqual(text, t("reason.other"), r);
+    assert.doesNotMatch(text, /this satellite|deste satélite/, r);
+    const n = noticeText({ kind: "no_safe_moment", sat_id: "server", detail: r, since: NOW }, view(), t, language);
+    assert.ok(n.text.endsWith(text), r);
+    // Install passes the idle time and the limit of the day, and nothing else
+    if (/snapshot|disk|privileges|healthy/.test(r)) assert.doesNotMatch(n.what, /Install|Instalar/, r);
+  }
+  assert.notEqual(reasonText("daily_limit", PT, "server"), reasonText("daily_limit", PT));
+  assert.match(reasonText("daily_limit", EN, "server"), /24 hours/);
+  assert.match(reasonText("daily_limit", PT, "server"), /24 horas/);
+});
+
+test("every notice has a text in both languages, for a satellite, for the server and for no target", () => {
+  for (const k of ["part_off", "held_by_fault", "new_version", "held_14_days", "source_error", "no_safe_moment"]) assert.ok(NOTICE_KINDS.includes(k), k);
+  for (const [language, t] of BOTH) for (const kind of NOTICE_KINDS) for (const sat_id of ["sat-aaaaaa", "server", null]) {
+    const n = noticeText({ kind, sat_id, detail: "2027.01.06, 2027.01.07", since: NOW, part: "python" }, view(), t, language);
+    readable(`${n.text} ${n.what}`, `${kind} ${sat_id}`);
+    assert.notEqual(n.text, t("notice.other"), kind);
+  }
+});
+
+test("a fault that holds sets: which satellite, since when, which sets, and that a person must look", () => {
+  for (const [language, t] of BOTH) {
+    const n = noticeText(house().notices[0], house(), t, language);
+    for (const part of ["Varanda", "2027.01.07", dateText(NOW - 30 * HOUR, language)]) assert.ok(n.text.includes(part), part);
+    assert.equal(n.needsYou, true);
+    assert.equal(n.since, "");       // the sentence has it
+  }
+});
+
+test("every reason why a library stays has a text with its name in both languages", () => {
+  const code = body(PYTHON_BOX, "candidates") + body(PYTHON_BOX, "_behind") + body(PART_OF_SERVER, "_behind");
+  const reasons = found(code, /f?"([^"\n]* [^"\n]*)"/g).filter((r) => !r.includes(", ") && r !== "the resolver").map((r) => r.replace(/\{blocked\([^}]*\}/, "blocked by lib-by").replace(/\{fix\}/, "9.8.7").replace(/\{[^}]*\}/, "lib-by"));
+  assert.deepEqual([...new Set(reasons)].sort(), ["blocked by lib-by", "fix 9.8.7 blocked by lib-by", "its file cannot be sent", "no answer about its flaws", "not on PyPI"]);
+  for (const [, t] of BOTH) for (const reason of [...reasons, "blocked by the resolver", "fix 9.8.7 blocked by the resolver"]) {
+    const text = behindText({ name: "lib-name", reason }, t);
+    readable(text, reason);
+    assert.notEqual(text, t("behind.other", { name: "lib-name" }), reason);
+    assert.ok(text.includes("lib-name") && !/resolver/.test(text), text);
+    if (/lib-by/.test(reason)) assert.ok(text.includes("lib-by"), text);
+    if (/^fix/.test(reason)) assert.ok(text.includes("9.8.7"), text);
+  }
+  readable(behindText({ name: "lib-name", reason: "brand new" }, PT), "other");
+});
+
+test("every refusal, part and place of a change has a text in both languages", () => {
+  const refusals = [...new Set([...found(LANES, /"error": "(\w+)"/g), ...found(body(PART_OF_SERVER, "action"), /error = "(\w+)"/g),
+    ...found(body(PART_OF_SERVER, "_no_promote"), /"(failed|unknown_set|stopped)"/g)])];
+  assert.ok(refusals.length >= 7 && refusals.includes("unknown_part"), refusals.join());
+  const parts = readFileSync(new URL("../../common/friday_agent_core/system_ota.py", new URL("../", SERVER)), "utf8").match(/^PARTS = \(([^)]*)\)/m)[1].match(/\w+/g);
+  const where = found(PART_OF_SERVER, /"where": "(\w+)"|IMAGE = "(\w+)"/g).concat("image", "gateway", "agent").filter(Boolean);
+  for (const [, t] of BOTH) {
+    for (const e of refusals) for (const sat_id of ["server", "sat-aaaaaa"]) {
+      const text = resultText({ ok: false, error: e }, { action: "go_back", set: "2027.01.06", sat_id }, view(), t);
+      readable(text, e);
+      assert.notEqual(text, t("refusal.other"), e);
+      if (sat_id === "server") assert.doesNotMatch(text, /satellite|satélite/, e);
+    }
+    for (const p of [...parts, "server"]) assert.notEqual(partText(p, t), t("part.other"), p);
+    readable(partText("brand_new", t), "part");
+    for (const w of where) assert.ok(!changeText(change("x", { where: w }), t).version.includes(t("where.other")), w);
+  }
+});
+
+test("what the tests on the server refuse was on no satellite", () => {
+  const reasons = [...found(body(PYTHON_TESTS, "_program") + body(PYTHON_TESTS, "_scores") + body(PYTHON_TESTS, "_hold"), /return (?:"|\(f")([a-z][a-z ]+)/g),
+    ...found(file("server_build.py"), /SetFailed\(f"([\w ]+): /g).map((r) => `${r}: audio`), "no answer after 3 tries"];
+  assert.ok(reasons.length >= 7, reasons.join());
+  for (const [language, t] of BOTH) for (const reason of reasons) for (const part of ["python", "server"]) {
+    const text = heldPackageText({ name: "lib-one", version: "2.0", since: NOW, reason: reason === "wake word score" ? "wake word score: worst 0.050, changed 1" : reason }, t, language, part);
+    readable(text, reason);
+    assert.match(text, /did not pass the tests|não passou nos testes/, reason);
+  }
+  for (const reason of ["owner", "fault", "container not healthy in 120s"]) {
+    const text = heldPackageText({ name: "Debian", version: "", since: NOW, reason }, EN, "en", "server");
+    assert.doesNotMatch(text, /satellite|Debian/);
+    assert.match(text, /^Group of system packages is held since/);
+  }
+});
+
+// ---- parts of a satellite
+
+const both = (packages, python, over = {}, worst = 0) => withParts(target({ away: false, last_seen: NOW, ...over }), { packages, python }, worst);
+
+test("a satellite with two parts: one entry for each, with its own state and its own way back", () => {
+  const v = house();
+  const row = satelliteText(v.targets[1], v, PT, "pt-BR");
+  assert.equal(row.word, "");                       // the parts say it
+  assert.deepEqual(row.parts.map((p) => [p.part, p.set, p.can_go_back, p.word]),
+    [["packages", "2027.01.02", true, "Vai mudar"], ["python", null, false, "Espera a prova, 20 de 48 h"]]);
+  assert.match(row.parts[0].lines[0].text, /amanhã/);
+  assert.deepEqual(row.parts[1].lines, []);
+  // one part, or none (a server of stage 1), is the row of before
+  assert.deepEqual(satelliteText(target(), v, PT).parts, []);
+});
+
+test("what is of the whole satellite is told one time", () => {
+  const sick = both({ state: "waiting", reason: "unhealthy" }, { state: "waiting", reason: "unhealthy" }, { health: "no network" });
+  const v = verdict(view({ targets: [sick] }), PT);
+  assert.deepEqual([v.title, v.more.length, v.tone], ["Oficina não está funcionando bem", 0, "you"]);
+  const row = satelliteText(sick, view(), PT);
+  assert.deepEqual([row.word, row.lines.length, row.parts.flatMap((p) => p.lines).length], ["Com problema", 1, 0]);
+  const gone = both({ state: "waiting", reason: null }, { state: "current" }, { away: true });
+  assert.equal(verdict(view({ targets: [gone] }), PT, "pt-BR").more.length, 0);
+  assert.deepEqual(satelliteText(gone, view(), PT).parts.map((p) => p.word), ["", ""]);
+  const off = both({ state: "waiting", reason: "auto_off" }, { state: "waiting", reason: "auto_off" });
+  assert.match(verdict(view({ targets: [off, server({ state: "waiting", reason: "auto_off" })] }), PT).body, /\(Oficina, Servidor\)/);
+  // both parts of one satellite have the same notice
+  const twice = ["packages", "python"].map((part) => notice("first_of_model", { detail: "Pi 9", part }));
+  assert.equal(noticesOf(view({ notices: twice }), PT).length, 1);
+  assert.match(verdict(view({ notices: ["packages", "python"].map((part) => notice("no_safe_moment", { part })) }), PT).body, /Um aviso abaixo/);
+});
+
+test("a part that installs or goes back explains the bad health of the satellite to the other part", () => {
+  for (const reason of ["installing", "fault"]) {
+    const one = both({ state: "current" }, { state: "waiting", reason }, { health: "program not answering" }, 1);
+    assert.equal(verdict(view({ targets: [one] }), PT).waits, false, reason);
+    assert.notEqual(satelliteText(one, view(), PT).tone, "you", reason);
+  }
+  const broken = both({ state: "error", reason: "unhealthy" }, { state: "waiting", reason: "unhealthy" }, { health: "program not answering" });
+  assert.deepEqual([verdict(view({ targets: [broken] }), PT).tone, verdict(view({ targets: [broken] }), PT).more.length], ["error", 0]);
+});
+
+test("a part that waits for another part does not take the title", () => {
+  const one = both({ state: "waiting", reason: "installing" }, { state: "waiting", reason: "busy" });
+  const v = verdict(view({ targets: [one] }), PT);
+  assert.match(v.title, /sendo instalada/);
+  assert.doesNotMatch(v.body, /Outra atualização/);
+  assert.match(satelliteText(one, view(), PT).parts[1].lines[0].text, /Outra atualização deste satélite vai primeiro/);
+});
+
+test("one proof for each part, and the server has its own words", () => {
+  const v = verdict({ ...house(), targets: [house().targets[0], server({ state: "in_proof", set: "2027.01.07.1", proof: proofOf(9, 24) })], notices: [] }, PT, "pt-BR");
+  assert.equal(v.title, "2 atualizações estão em prova");
+  assert.deepEqual(v.proofs.map((p) => [p.label, proofText(p.proof, PT)]), [["Bibliotecas Python, Oficina", "20 de 48 h"], ["Servidor", "9 de 24 h"]]);
+  const alone = verdict(view({ targets: [target(), server({ state: "in_proof", proof: proofOf(9) })] }), PT);
+  assert.match(alone.body, /^O servidor já usa/);
+  assert.doesNotMatch(alone.body, /satélites/);
+  assert.deepEqual(verdict(inProof(), PT).proofs.map((p) => p.label), [""]);
+  // another part waits: the title is about it, and the two proofs keep their rails and names
+  const waits = verdict(house(), PT);
+  assert.equal(waits.title, "Uma atualização está esperando");
+  assert.deepEqual(waits.proofs.map((p) => p.label), ["Bibliotecas Python, Oficina", "Servidor"]);
+});
+
+test("without an alpha each part has its own Promote", () => {
+  const v = verdict(view({
+    targets: [withParts(second({ away: false }), { packages: { state: "no_alpha", set: "2027.01.02" }, python: { state: "no_alpha", set: null } }), server({ state: "no_alpha", reason: "no_alpha" })],
+    sets: [set({ number: "2027.01.08", part: "server", state: "waiting", can_promote: true }), set({ number: "2027.01.07", part: "python", state: "waiting", can_promote: true }),
+      set({ part: "packages", state: "waiting", can_promote: true }), set({ number: "2027.01.02", part: "packages" })],
+  }), PT);
+  assert.deepEqual([v, ...v.more].map((m) => m.action.set), ["2027.01.06", "2027.01.07", "2027.01.08"]);
+  assert.deepEqual([v, ...v.more].map((m) => m.title.split(":")[0]), ["Pacotes do sistema", "Bibliotecas Python", "Servidor"]);
+});
+
+test("a set of one part says nothing about a satellite that waits in another part", () => {
+  const sets = [set({ number: "2027.01.07", part: "python", state: "failed", can_promote: true }), set({ part: "packages" })];
+  const v = verdict(view({ targets: [withParts(second({ away: false }), { packages: { state: "held", set: "2027.01.02" }, python: { state: "current" } })], sets }), PT);
+  assert.equal(v.title, PT("verdict.held"));
+});
+
+test("the server is never called a satellite, in any state", () => {
+  for (const [language, t] of BOTH) for (const over of [{ state: "error", health: "not answering" }, { state: "error", health: "ok" }, { state: "current", health: "not answering" },
+    { state: "waiting", reason: "owner" }, { state: "waiting", reason: "fault" }, { state: "waiting", reason: null }, { state: "waiting", reason: "installing", health: "not answering" },
+    { state: "held", held: ["Debian"] }, { state: "in_proof", proof: proofOf(3) }, { state: "current", blocked: "disk: less than 10 GB free on the VM" }]) {
+    const v = view({ targets: [{ ...server(over), ...(over.health ? { health: over.health } : {}) }], sets: [set({ part: "server" })], notices: [] });
+    const text = texts(v, t, language);
+    readable(text, JSON.stringify(over));
+    assert.doesNotMatch(text, /satellite|satélite|Debian|unknown|conhece/i, JSON.stringify(over));
+  }
+  const failedLook = satelliteText(server({ state: "waiting", reason: "ota", blocked: "disk: less than 10 GB free on the VM" }), view(), PT);
+  assert.match(failedLook.lines[0].text, /última busca .* Pouco espaço livre/);
+  assert.match(failedLook.lines[1].text, /vai primeiro/);
+});
+
+test("the questions and answers about the server speak of the server", () => {
+  const v = house();
+  for (const [, t] of BOTH) for (const ask of [{ action: "go_back", set: "2027.01.07.1", sat_id: "server" }, { action: "promote", set: "2027.01.07.1" }, { action: "stop", set: "2027.01.07.1" }]) {
+    readable(askText(ask, v, t), ask.action);
+    assert.match(askText(ask, v, t), /server|servidor/);
+    readable(resultText({ ok: true }, ask, v, t), ask.action);
+  }
+  assert.doesNotMatch(askText({ action: "go_back", set: "2027.01.07.1", sat_id: "server" }, v, PT), /satélite/);
+  assert.match(askText({ action: "go_back", set: "2027.01.07", sat_id: "sat-aaaaaa" }, v, PT), /satélites/);
+  assert.equal(stillOffered({ action: "go_back", set: "2027.01.07", sat_id: "sat-aaaaaa" }, v), true);
+  assert.equal(stillOffered({ action: "go_back", set: "2027.01.06", sat_id: "sat-aaaaaa" }, v), false);     // the packages have no way back there
+  assert.deepEqual(actionsOfSet(set({ part: "server", state: "in_proof", can_promote: false })), []);
+  assert.deepEqual(actionsOfSet(set({ part: "server", state: "waiting", can_promote: false })), ["stop"]);
+  assert.equal(eventText(event({ sat_id: "server", part: "server", set: "2027.01.05", result: "failed", stage: "test" }), v, EN), "Set 2027.01.05 did not pass the tests, and did not go to the server");
+  assert.equal(eventText(event({ sat_id: "server", part: "server" }), v, PT), "O servidor instalou o conjunto 2027.01.06");
+});
+
+test("the test of a set, and the scores that it did not compare", () => {
+  const v = house();
+  assert.match(testingText(v.testing[0], EN, "en"), /tests the libraries of set 2027\.01\.08 since Jan 08, .*hours/);
+  readable(testingText({ set: "2027.01.08" }, PT), "no time");
+  const one = verdict({ ...view(), testing: v.testing }, PT);
+  assert.deepEqual([one.title, one.waits, one.tone], ["Bibliotecas novas estão em teste", false, "proof"]);
+  assert.match(notComparedText(v.sets[1], v, PT), /Varanda/);
+  assert.equal(notComparedText(v.sets[0], v, PT), "");
+  assert.equal(notComparedText({ not_compared: [] }, v, PT), "");
+  assert.equal(notComparedText({ not_compared: ["sat-gone"] }, v, PT), "");
+});
+
+test("sets: the newest of each part, what they change in the words of the part", () => {
+  const { newest, older } = splitSets(house());
+  assert.deepEqual(newest.map((s) => s.number), ["2027.01.07.1", "2027.01.07"]);         // the packages have nothing left to do
+  assert.deepEqual(older.map((s) => s.number), ["2027.01.06", "2027.01.05", "2027.01.02"]);
+  assert.deepEqual(splitSets(view()).newest.length, 1);
+  assert.equal(changesSummary(newest[1], PT), "Muda 2 bibliotecas, 1 com correção de segurança.");
+  assert.equal(changesSummary(newest[0], EN), "It changes 4 items, 1 with a security fix.");
+  const base = changeText(newest[0].changes[0], PT);
+  assert.deepEqual([base.name, /novo/.test(base.version), /1a2b3c4d5e6f/.test(base.version)], ["Base do sistema", false, true]);
+  assert.equal(changeText(newest[0].changes[2], PT).version, "4.1 → 4.2, voz");
 });

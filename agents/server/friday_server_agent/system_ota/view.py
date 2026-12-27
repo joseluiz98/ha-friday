@@ -156,6 +156,8 @@ class SystemOtaView:
                     "number": n, "closed_at": record["closed_at"], "state": state, "severe": record["severe"],
                     "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
                     "stopped_by": paused.get(n), "can_promote": self._no_promote(n, proofs, paused) is None,
+                    # the satellites where the test could not compare each activation word with today's
+                    "not_compared": sorted({w["sat_id"] for w in record.get("scores", []) if "not_compared" in w}),
                     "held": [{"name": name, **{k: held[name][k] for k in ("version", "since", "reason")}}
                              for name in sorted(self._names_of(n) & set(held)
                                                 | (alone if n == numbers[-1] else set()))]})

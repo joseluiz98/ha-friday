@@ -2,7 +2,7 @@
 // the page's own click listener and only reaches a button that is printed and not disabled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NOW, change, doubted, event, failedAlone, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import { NOW, change, doubted, event, failedAlone, house, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
 
 let Page;
 globalThis.HTMLElement = class {
@@ -365,3 +365,39 @@ for (const language of ["en", "pt-BR"]) {
     });
   }
 }
+
+for (const language of ["en", "pt-BR"]) {
+  test(`a house with all parts: nothing is missing, and each way back is of its part (${language})`, async () => {
+    const p = await page(house(), { language });
+    assert.ok(!/undefined|\[object|NaN|null/.test(p.html()));
+    assert.doesNotMatch(p.text(), /\w+_\w+/);                      // no raw key
+    assert.equal(p.html().match(/class="part"/g).length, 4);        // two satellites, two parts
+    const part = language === "en" ? "Python libraries" : "Bibliotecas Python";
+    assert.ok(p.html().match(/<section>[\s\S]*?<\/section>/g).filter((s) => s.includes(part)).length >= 3);    // rows, sets, history
+    assert.deepEqual(p.buttons("ask").filter((b) => b.includes("go_back")).map((b) => /data-set="([^"]+)" data-sat="([^"]+)"/.exec(b).slice(1)),
+      [["2027.01.07", "sat-aaaaaa"], ["2027.01.02", "sat-bbbbbb"], ["2027.01.07.1", "server"]]);
+    p.press("ask", p.buttons("ask").findIndex((b) => b.includes('data-set="2027.01.07" data-sat')));
+    assert.equal(p.html().match(/class="ask"/g).length, 1);         // the question opens in the place of its own button
+    p.press("run");
+    await settle();
+    assert.deepEqual(p.box.sent, [{ type: "friday/system_ota/action", action: "go_back", set: "2027.01.07", sat_id: "sat-aaaaaa" }]);
+  });
+}
+
+test("two proofs have two rails, each with its name", async () => {
+  const v = house();
+  v.targets.splice(1, 1);
+  const { html, text } = await page({ ...v, notices: [] });
+  assert.equal(html().match(/class="rail"/g).length, 2);
+  assert.match(text(), /Bibliotecas Python, Oficina 20 de 48 h/);
+  assert.match(text(), /Servidor 9 de 24 h/);
+});
+
+test("new data keep the place on the page", async () => {
+  const p = await page(house());
+  p.el.scrollTop = 900;
+  p.box.data = { ...house(), testing: [] };
+  await p.el._load();
+  assert.doesNotMatch(p.text(), /testa as bibliotecas do conjunto/);
+  assert.equal(p.el.scrollTop, 900);
+});
