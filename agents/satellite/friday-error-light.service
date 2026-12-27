@@ -1,0 +1,6 @@
+[Unit]
+Description=F.R.I.D.A.Y. red light after a failed System OTA, while the satellite program does not answer
+
+# started by friday-system-apply only; it ends by itself
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/friday-error-light

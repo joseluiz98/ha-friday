@@ -165,6 +165,22 @@ def test_voice_pending_once_and_rearmed_on_growth(env):
     assert [k for k, _ in _group(16)["notices"]] == ["voice_pending"]   # armed again by the growth
 
 
+def test_two_pending_voices_of_one_satellite_are_two_subjects(env, tmp_path):
+    from friday_agent_core.notices import Outbox
+    for c in ("c1", "c2"):
+        _collect(c, _day(0), [A, A])
+    for c in ("d1", "d2"):
+        _collect(c, _day(0), [B, B])
+    _group(0)
+    notices = _group(7)["notices"]
+    assert [k for k, _ in notices] == ["voice_pending"] * 2
+    o = Outbox(str(tmp_path / "o.json"), clock=lambda: 1_000_000.0)
+    for kind, data in notices:
+        o.add(kind, data)
+    [n] = o.due()
+    assert n["subjects"] == 2
+
+
 def test_learned_profile_survives_enroll_pass(env, tmp_path):
     _feed_voice(A, convs=3, days=2)
     _group(2)
@@ -327,3 +343,38 @@ def test_notice_texts_portuguese():
     for kind in ("voice_learned", "voice_merged", "voice_pending"):
         t = texto(kind, {})
         assert not any(w in t.lower() for w in ("satélite", "modelo", "servidor"))
+
+
+def test_forget_drops_the_windows_of_the_voice(env):
+    _feed_voice(A, convs=3, days=2)
+    _feed_voice(B, convs=2, days=1, start=1)              # another voice, still not enough to be learned
+    _group(2)
+    assert lv.forget(SAT, "voz_1", THR)
+    assert [r["vector"] for r in lv.collected(SAT)] == [B] * 4
+    res = _group(3)
+    assert res["notices"] == [] and lv.profiles(SAT) == {}
+
+
+def test_forget_of_an_unknown_voice_touches_nothing(env):
+    _feed_voice(A, convs=3, days=2)
+    assert not lv.forget(SAT, "voz_9", THR)
+    assert len(lv.collected(SAT)) == 6
+
+
+def test_merge_takes_a_voice_at_035_when_the_gate_threshold_is_higher(env):
+    _feed_voice(A, convs=3, days=2)
+    _group(2)
+    person = _u(0.37, 0.929, 0, 0)                        # cos 0.37 to the learned voice, under 0.30 + 0.10
+    assert lv.merge_on_enrolment(SAT, "ana", person, 0.30) == ["voz_1"]
+    assert lv.profiles(SAT) == {} and lv.collected(SAT) == []
+
+
+def test_no_pending_notice_for_a_voice_already_learned(env):
+    _feed_voice(A, convs=3, days=2)
+    _group(2)
+    for c in range(2):
+        _collect("late%d" % c, _day(20), [A, A])
+    lv.touch(SAT, "voz_1", now=_now(25))                   # still heard: the profile stays
+    res = _group(32)                                       # the first windows expired: 4 left, "almost"
+    assert res["measures"]["pending"] == 0 and list(lv.profiles(SAT)) == ["voz_1"]
+    assert _group(39)["notices"] == []

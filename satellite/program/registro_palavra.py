@@ -20,7 +20,7 @@ def linha(tipo, nota, voz, arquivo=None, agora=None, whisper_ratio_db=None, pala
         d["whisper_ratio_db"] = round(float(whisper_ratio_db), 1)
     if palavra is not None:  # spec 2026-10-24: só as palavras extras; a Friday segue sem o campo
         d["palavra"] = palavra
-    if music_relaxed:  # 27/11 (music_wake.py): decidida com verificadores de lado e porta de voz relaxada
+    if music_relaxed:  # 27/11 (music_wake.py): decidida pela regra com música
         d["music_relaxed"] = True
     if extra:  # Tarefa 12: campos do feixe de escuta (beam, picos, direção livre, id da ativação), só quando há
         d.update(extra)

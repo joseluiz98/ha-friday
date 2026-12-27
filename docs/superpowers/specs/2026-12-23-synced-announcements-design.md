@@ -95,11 +95,12 @@ The public answer of `friday.announce` does not change: `pronto` is reported as 
 | The player comes back while the announcement still plays | The gateway does not put it back in that group |
 | The stream does not start within 4 s of `pronto` | The program kills its player and keeps it down until its own copy ends, then plays that copy with its own chime |
 | The stream stops before its end | The satellite goes back to rest. It does not repeat |
-| Two announcements in a row | The gateway sends the second one after the first ends, so both are in sync. The service answers `na_fila` at once. The 5 minutes count from the request |
+| Two announcements in a row | The gateway sends the second one 1 s after the first ends (the satellite is still in the announcement until its player's end hook), so both are in sync. The service answers `na_fila` at once. The 5 minutes count from the request |
 | A satellite answers late (after the start) | Its 4 s run out and it plays its own copy |
 | A satellite with an older program | It ignores the header and plays at once |
 
-A satellite plays from the stream **or** from its file, never from both: it kills the player before it opens the file.
+A satellite plays from the stream **or** from its file, never from both: it kills the player before it opens the file
+and keeps it down for the length of chime plus speech plus 1 s.
 
 A satellite knows the start and the end from the player's documented hooks (`--hook-start`, `--hook-stop`), not from its
 log text. A limit of the length of chime plus speech plus 5 s ends the state if the end never arrives.
@@ -175,6 +176,9 @@ Promotion gate, with sound:
 - For 5 s after a cut, that satellite takes no part in a stream. With two satellites, an announcement in those 5 s plays from the files.
 - Music goes down up to about 2 s before the chime if one satellite answers slowly.
 - The last 0.3 s in the sound card can still play after a cut, as today.
+- For 3 to 7 s after a gateway restart there is no stream.
+- A message for one room does not wait for the queue of the house.
+- A very long new text can use most of the 18 s, and then a slow satellite starts alone.
 
 ## 12. Left to the builder
 

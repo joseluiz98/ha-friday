@@ -359,7 +359,8 @@ def _texto_cadastro_voz(corpo, sat: dict) -> str:
     nome = nome.strip()
     if not isinstance(corpo.get("aprovado"), bool):
         raise ValueError("aprovado inválido")
-    onde = f"no {sat.get('comodo')}" if sat.get("comodo") else "em casa"
+    # sem preposição: o artigo do cômodo não se sabe ("no sala")
+    onde = f"({sat.get('comodo')})" if sat.get("comodo") else "em casa"
     num = lambda n, k: n.get(k) if isinstance(n.get(k), str) and len(n.get(k)) <= 12 else None
 
     def detalhe(n):
@@ -386,13 +387,36 @@ def _texto_cadastro_voz(corpo, sat: dict) -> str:
     no = [i for i in itens if not i["aprovado"]]
     if not no:
         return (f"Aprendizagem de voz {onde}: a voz de {nome} foi aprendida para "
-                + " e ".join(f"{i['palavra']}{detalhe(i.get('numeros'))}" for i in ok) + ".")
+                + " e ".join(f"{i['palavra']}{detalhe(i.get('numeros'))}" for i in ok) + "." + _quem_falta(ok))
     falhas = "; ".join(f"{i['palavra']} ({motivo_de(i.get('motivo'))})" for i in no)
     if not ok:
         return f"Aprendizagem de voz {onde}: a voz de {nome} não foi aprendida: {falhas}. Tudo continua como antes."
     return (f"Aprendizagem de voz {onde}: a voz de {nome} foi aprendida para "
             + " e ".join(f"{i['palavra']}{detalhe(i.get('numeros'))}" for i in ok)
-            + f"; não para {falhas}. O que já funcionava continua como antes.")
+            + f"; não para {falhas}. O que já funcionava continua como antes." + _quem_falta(ok))
+
+
+def _e(nomes) -> str:
+    return nomes[0] if len(nomes) == 1 else ", ".join(nomes[:-1]) + " e " + nomes[-1]
+
+
+def _quem_falta(aprovadas) -> str:
+    """Quem usa uma palavra aprovada sem ter ensinado a voz nela pode deixar de ser ouvido: o resultado diz quem. Na
+    primeira vez da palavra, sem nomes a citar, avisa de quem nunca ensinou voz nenhuma."""
+    por_nomes, sem_nomes = {}, []
+    for i in aprovadas:
+        sem = i.get("sem") if isinstance(i.get("sem"), list) else []
+        nomes = tuple(n for n in sem[:6] if isinstance(n, str) and 1 <= len(n) <= 20)
+        if nomes:
+            por_nomes.setdefault(nomes, []).append(i["palavra"])
+        elif i.get("primeira") is True:
+            sem_nomes.append(i["palavra"])
+    frases = [f" Atenção: com {_e(p)} posso deixar de ouvir {_e(n)}; falta eu aprender a voz com "
+              + ("essa palavra." if len(p) == 1 else "essas palavras.")
+              for n, p in por_nomes.items()]
+    if sem_nomes:
+        frases.append(f" Quem mais usa {_e(sem_nomes)} precisa me pedir para aprender a voz também.")
+    return "".join(frases)
 
 
 def texto_aviso(corpo, sat: dict) -> str:

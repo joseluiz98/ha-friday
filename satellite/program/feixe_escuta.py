@@ -6,7 +6,7 @@ conversa, `saude` com a saúde do worker do XVF e `quer_ligado` antes de apontar
 Eventos para o morador (dicts com "aviso"), devolvidos por `aprendeu` e `saude`:
 - listen_beam_learned: só a primeira direção de todas. `announced_deg` guarda a última anunciada; o programa a
   persiste e a devolve no construtor.
-- listen_beam_moved: mais de 20 graus em relação ao theta anterior ou, sem ele, à direção anunciada.
+- listen_beam_moved: mais de 20 graus em relação à última direção anunciada.
 - listen_beam_guard (state "off", reason, retry_at, pauses): só na terceira pausa dentro de uma hora; depois, uma
   hora sem outro. Não há aviso de volta.
 
@@ -59,21 +59,19 @@ class FeixeEscuta:
 
     def aprendeu(self, resultado: dict, agora: float) -> list:
         """Recebe o resultado de escuta.aprender. listen_beam_learned só quando nada foi anunciado ainda
-        (`announced_deg`). Depois, mudança de mais de 20 graus: listen_beam_moved, medida contra o theta anterior ou,
-        sem ele (reinício, direção perdida), contra o anunciado. Sem direção (None): theta volta a None e o anunciado
-        fica."""
+        (`announced_deg`). Depois, mais de 20 graus do anunciado: listen_beam_moved. Sem direção (None): theta volta a
+        None e o anunciado fica."""
         novo = resultado.get("theta_deg")
         if novo is None:
             self.theta_deg = None
             return []
         eventos = []
-        referencia = self.theta_deg if self.theta_deg is not None else self.announced_deg
         if self.announced_deg is None:
             self.announced_deg = novo
             eventos.append({"aviso": "listen_beam_learned", "deg": novo, "t": agora})
-        elif escuta.moveu(referencia, novo):
+        elif escuta.moveu(self.announced_deg, novo):  # against what the owner knows, so a slow drift adds up
+            eventos.append({"aviso": "listen_beam_moved", "from_deg": self.announced_deg, "to_deg": novo, "t": agora})
             self.announced_deg = novo
-            eventos.append({"aviso": "listen_beam_moved", "from_deg": referencia, "to_deg": novo, "t": agora})
         self.theta_deg = novo
         return eventos
 
@@ -148,6 +146,7 @@ class FeixeEscuta:
         if self.retentar_em is not None:
             if agora < self.retentar_em:
                 self.ligado = False
+                self.motivo_desligado = self._pause_reason  # a conversation in the pause wrote its own
                 return False
             self.retentar_em = None
             self._journal.append({"listen_beam_resume": self._pause_reason})

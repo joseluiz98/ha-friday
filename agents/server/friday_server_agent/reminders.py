@@ -7,12 +7,14 @@ each satellite. A reminder is never edited from here.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
 import time
 from datetime import datetime, timezone
 
+LOG = logging.getLogger("friday_server_agent")
 DB = os.environ.get("FRIDAY_OPENCLAW_DB", "/srv/friday/home/.openclaw/state/openclaw.sqlite")
 MAX_ITEMS = 10
 DESCRIPTOR = {"key": "reminders", "platform": "sensor", "name": "Reminders", "hidden": True, "available": True}
@@ -44,6 +46,22 @@ def pending(rows, now_ms: int) -> list[dict]:
         out.append({"at": datetime.fromtimestamp(nxt / 1000, timezone.utc).isoformat(),
                     "name": job.get("name") or job.get("displayName")})
     return sorted(out, key=lambda r: r["at"])[:MAX_ITEMS]
+
+
+def next_at(db: str = DB) -> float | None:
+    """Time of the next reminder of the house, or None: there is none, or the database cannot be read."""
+    now_ms = int(time.time() * 1000)
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = con.execute("select job_json, state_json from cron_jobs").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as err:
+        LOG.warning("next reminder unknown: %s", type(err).__name__)
+        return None
+    items = pending(rows, now_ms)
+    return datetime.fromisoformat(items[0]["at"]).timestamp() if items else None
 
 
 def _message_text(message: str) -> str:

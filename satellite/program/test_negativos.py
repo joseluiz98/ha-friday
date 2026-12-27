@@ -90,7 +90,10 @@ class TestVeredito(Base):
         r = self.escolher()
         self.assertEqual(r["origem"], "nenhuma")
         motivo = ng.veredito(r)
-        self.assertIn("faltam negativos", motivo)
+        self.assertIn("pouco som", motivo)
+        self.assertLessEqual(len(motivo), 200)
+        for interno in ("satélite", "servidor", "modelo", "verificador", "negativos", "trein"):
+            self.assertNotIn(interno, motivo.lower())
         self.assertIn("tente de novo", motivo)
 
     def test_exatamente_no_minimo_aprova(self):

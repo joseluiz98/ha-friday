@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: after v0.5.1. The new code of §3.2 is in branch `docs/doa-word-window`. It is not in a release. Last change: 22/12/2026.
+Status: after v0.5.2. The certainty rule of §2 is in branch `fix/wake-threshold-evidence`. It is not in a release. Last change: 26/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
@@ -25,7 +25,7 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 | Guided enrolment | The voice learning program. The person speaks when the satellite tells them to. |
 | AutoVoice Learning | All automatic learning of voices: profile growth and learned voices (owner name, 15/12). |
 | Learned voice | A profile that the system makes from an unknown voice, with no guided enrolment. |
-| Quiet room | The room report of the turn shows a floor of −50 dBFS or lower, and no music. A turn with no report is not quiet. The off-beam energy is not used yet (§7, item 1). During a beam lock the floor has its own rule ([direction §2.1](direction-of-arrival.md#21-room-floor-during-a-lock)). |
+| Quiet room | The room report of the turn shows a floor of −50 dBFS or lower, and no music. A turn with no report is not quiet. The off-beam energy is not used yet (§8, item 1). During a beam lock the floor has its own rule ([direction §2.1](direction-of-arrival.md#21-room-floor-during-a-lock)). |
 | Conversation anchor | Old name: conversation reference (owner, 16/12). The code says `reference`. The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. It does not make the caller (§3.2). |
 | Caller | The enrolled person that the first turn of the conversation identified (§3.2). The satellite releases the beam for this person only. |
 | Identity | The person behind one or more enrolments. Two enrolments of one person are one identity (§3.2). |
@@ -45,8 +45,13 @@ Other rules:
 
 - **Grace: 3.0 s** (owner, 15/12). After the wake word, the system waits 3.0 s for the request to start.
   - Speech counts only from the wake word end + 0.3 s. Two speech frames (160 ms) start the request.
-  - If no request starts in 3.0 s, the turn ends as an empty wake.
+  - If no request starts in 3.0 s, the turn ends as an empty wake. An empty wake does not count as the first request.
+    This is also true when the Pi reaches its silence limit just before the 3.0 s.
   - During the grace, the Pi silence limit is 3.0 s. After the request starts, it is 2.0 s again.
+  - The grace also applies when the Pi hears no speech at the moment of the connection. The Pi sends only the start of the turn.
+    The speech detector does not always take the word alone as speech.
+    Before 26/12, the Pi also sent the stop, and the turn ended with the word alone.
+    MK2, 18/12 to 26/12: this occurred in 12 of 215 conversations. In 6 of them she gave no answer.
   - Reason: a person can pause 2.4 s after "Friday" (dialogue 104). 5 s was rejected as premature (owner, 15/12).
 - **Green button (MK1 only; the MK2 has no buttons):** while the caller speaks, the VM ends the turn at once (`green`). The conversation stays open.
 - **Fallback:** if the VM does not answer the turn protocol in 1.0 s after the connection, the Pi ends turns by itself.
@@ -54,6 +59,9 @@ Other rules:
   While it waits, it holds a pause up to 2.0 s, so a breath after "Friday" does not end the turn.
 - **Switch:** write `off` in `/srv/friday/state/turn-model-mode` on the VM to stop the model. The VM reads it at the start of each conversation.
   With `off`, the turn ends after 0.8 s of pause. A missing file counts as `on`.
+- **Cut answer:** the wake word or the green button cuts her answer and keeps the conversation open, also while music plays.
+- **Reminder:** the conversation of a reminder closes when she completes it. Without that mark, it closes after 8 s of silence.
+- **Answer of the brain:** it waits while a person speaks. It waits 8 s at most, because TV talk can keep a turn open.
 - The messages between the Pi and the VM are in [protocol.md, Turn protocol](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages).
 
 Results (replay): "Friday" + pause in one turn 31/36 (before: 1/36). Dialogues split 5/40, p90 end delay 1.41 s.
@@ -86,9 +94,25 @@ The process is active in v0.5.0 (owner, 15/12).
      The brake is 95% since 16/12 (owner). It was 90% on 15/12.
    - If the target is above the brake, stop at the brake and send one notice.
      The notice says: the TV fires are above the target, and a higher threshold would lose calls.
+   - **Support** (26/12). The VM also measures how firmly the data support the choice.
+     It draws the days of audio again, with replacement, 1000 times, as many days as there are.
+     It applies the same rule to each draw. The seed is fixed, so the same data give the same result.
+     The proposal has `support`: the share of the draws that picks each threshold.
+     A draw with no call, or with no threshold, does not count.
+     Limit: if all the calls come from one or two days, the support is high with little evidence.
 7. **Done.** The Pi applies the threshold of the last result each morning at 06:15, and at a voice learning.
    The Pi always writes the threshold with 2 decimals, the step of the field in Home Assistant (owner, 16/12).
    The new value works at once. At a voice learning, the approval criteria are checked at that threshold.
+   - **Certainty of 90%** (26/12). To change the value in use, the data must point clearly to one side of it.
+     The Pi adds the support of all thresholds on the side of the proposal (above, or below, the value in use).
+     Below **0.90**, it keeps the value. The journal says that the difference is inside the noise of the measure.
+     Then there is no "threshold changed" notice. This applies to the morning step and to a voice learning.
+     Reason: the rule decides hard on a noisy estimate. One satellite, to 26/12: the brake passed or failed by one call
+     (329 calls woken, 328 needed). The threshold went 0.42, 0.40, 0.50 on consecutive mornings.
+     With the days drawn again, 0.40 won 42% of the draws and 0.50 won 58%.
+     Not used: a wait of 3 nights. Consecutive nights share 29 of their 30 days of data, so the wait adds little evidence.
+   - A move far from a bad value still passes. Example: from 0.7, a support split between 0.4 and 0.5 is all below 0.7.
+   - With no `support` (an older VM or scoring script), or no value in use, the Pi applies the proposal.
    - The morning step runs from 06:15 to 09:30. It looks at each word that it has not settled today.
      If a conversation or a voice learning is open, it waits and tries again every 30 min until 09:30.
      It checks again just before it applies a value.
@@ -96,9 +120,20 @@ The process is active in v0.5.0 (owner, 15/12).
    - The VM has no verifier for the word: the Pi sends the installed one. The day closes only if the upload works.
    - The result is of another verifier: the Pi sends the installed one again. The next night measures it.
    - The result is of the installed verifier: the Pi applies the value and sends the notice "threshold changed".
-   - "Same value" or a reason about the room (for example, too little ambient): the day closes only if the VM measured
-     the result tonight. An older result is tried again in 30 min, so a night pass that ends after 06:15 still applies the same morning.
+   - Three results change nothing: "same value", a move inside the noise, and a reason about the room
+     (for example, too little ambient). Then the day closes only if the VM measured the result tonight.
+     An older result is tried again in 30 min, so a night pass that ends after 06:15 still applies the same morning.
    - The morning step has no new voice. Its safety is the night brake (step 6).
+
+Result of a voice learning:
+
+- The test of a word uses the patience of that word, as the detector does.
+- The spoken result gives a short reason. The journal of the satellite keeps the detail.
+- If the Pi cannot save the result, all files go back: verifier, recordings, enrolment and settings.
+- The result names each enrolled person who did not teach an approved word. F.R.I.D.A.Y. can stop hearing that person on that word.
+- For the first verifier of a word, if there is no name to give, the result says that other users must teach their voice too.
+- A restart during a voice learning deletes the recording. If the result was being saved, the previous files come back.
+  After the start, the person receives the "not learned" result.
 
 Conditions:
 
@@ -120,7 +155,8 @@ Conditions:
   - `wake_threshold_not_judged`: once for a word with no validated cut.
   - No notice when the value does not change (owner, 15/12).
 - **Decision log:** each night, each satellite and word writes one line (process `wake_threshold`, 4.4).
-  The line has the proposed value, the rate, the calls, the calls woken and the reason. "Applied" stays false on the VM:
+  The line has the proposed value, the rate, the calls, the calls woken, the support of each threshold and the reason.
+  "Applied" stays false on the VM:
   the VM does not apply the value. The Pi applies it in the morning, and its notice tells the owner.
 
 Measured (VM, 15/12):
@@ -164,6 +200,18 @@ How it treats the end of a turn:
 4. The new turn then waits for that score, for 1 s at most. The new audio stays in order and is not lost.
 5. VoiceAnchor sends or drops the stopped turn by its score. Then it opens the new turn.
 
+Which turns it does not drop:
+
+- The first request of the conversation, with or without a known voice.
+- The first part of a turn that the wake word or the green button opened. This includes a request that cuts her answer.
+
+How it treats the audio of a follow-up:
+
+- It drops the audio when 6 s have no accepted window.
+- If the score of a later window arrives first, it removes nothing from the start.
+
+Each failure of VoiceAnchor and each recovery makes a notice. The server agent sends one notice of each type per hour at most.
+
 Reason: before this rule, a new turn made the stopped turn fail open at once. TV speech could go to the assistant.
 MK2, 18/12 to 20/12: 6 turns failed open this way. In the 4 turns checked, the score came 25 to 87 ms later.
 
@@ -195,10 +243,12 @@ MK2, 18/12 to 20/12: 6 turns failed open this way. In the 4 turns checked, the s
 
 Without it, the gate drops a follow-up turn that matches no profile.
 
+In this section and in §3.2, "first turn" is the first turn that is not an empty wake.
+
 1. The gateway keeps the vector of each window that the gate scored in the first turn of the conversation.
 2. At each follow-up window, the gateway makes the anchor. It is the mean of these vectors, with length 1.
 3. The gateway makes the anchor only if all of these conditions are true:
-   - the first turn has at least one scored window (this means at least 1.5 s of speech);
+   - the first turn has at least one scored window (this means at least 1.5 s of audio);
    - the Pi has stopped the first turn;
    - the first turn is in a quiet room (Names);
    - the first turn was not cut and restarted by a new turn id.
@@ -280,6 +330,7 @@ Limit: a TV voice can pass as the caller. A release also needs the direction rul
   It does not make the window smaller. A window nearer to the enrolment can still teach the profile.
 - Only people with guided enrolment grow. A learned voice does not grow (4.2).
 - After the ECAPA migration, growth starts at zero. Growth of the old rule is not used.
+- A new voice learning starts the growth again only for the person who recorded again.
 
 Why: the old rule (running mean) moved the profile to the room sound. Then the TV matched more.
 
@@ -317,11 +368,13 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
    The gate threshold of the enrolled profiles (0.25) and the conversation anchor (0.25) do not change.
    Reason (far-field test, 17/12): at 0.40 a learned voice accepts its own speaker 89–99 % (also with TV at 5 dB SNR).
    It accepts 11 % of other speakers and 1.6 % of TV windows. At 0.25: 83 % of other speakers and 26 % of TV windows.
-7. When a person does the guided enrolment, a matching learned voice (cosine ≥ gate threshold + 0.1) joins that person.
+7. When a person does the guided enrolment, a matching learned voice joins that person.
+   The limit is the gate threshold + 0.1, and 0.35 at most.
    The VM deletes the learned profile and the windows that match the person at 0.35 or more.
 8. A learned voice with no match for 30 days is deleted. Windows older than 30 days are deleted. The system keeps no audio.
 9. Command to list or delete: `python -m friday_server_agent.speaker_gate learned-voices list <sat>` and
    `... learned-voices forget <sat> voz_N`.
+   `forget` deletes the voice and its windows. New conversations can teach the voice again.
 
 **TV.** There is no TV guard other than the rules of step 1 and step 2 (owner, 17/12). Evidence (MK2, 21/11–15/12):
 
@@ -338,8 +391,8 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 |---|---|---|
 | `voice_learned` | A new learned voice ("Aprendi uma voz nova em Living Room (voz 2): 6 trechos em 3 conversas, de 12/12 a 14/12.") | Done (push and Telegram) |
 | `voice_merged` | A learned voice joins a person ("A voz que eu chamava de voz 2 é de Ana; juntei as duas.") | Done (push and Telegram) |
-| `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. One notice. It sends again only after the group grows. | Done (push and Telegram) |
-| `profiles_changed` | The set of enrolled people changes | Done (push and Telegram) |
+| `voice_pending` | A group has ≥ 4 of 6 windows or ≥ 2 of 3 conversations and does not grow for 7 days. A group that a learned voice already covers gives no notice. One notice. It sends again only after the group grows. | Done (push and Telegram) |
+| `profiles_changed` | The set of enrolled people of a satellite changes. The notice names the room. | Done (push and Telegram) |
 | `voice_process_stale` | A nightly voice process wrote no decision for 3 days (4.4) | Done (push and Telegram) |
 | `threshold_calibrated` / `calibration_refused` | A voice calibration set a new gate threshold / was refused (the notice names the satellite by its room; with no room, by the name the owner gave the device in Home Assistant; with neither, by its id) | Done (push and Telegram) |
 | `wake_threshold_changed` / `wake_threshold_no_room_audio` | Wake word threshold changed / less than 34 h of ambient (§2) | Done (push only: the satellite sends them to Home Assistant, not through the VM) |
@@ -354,7 +407,9 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
   the brain sends it.
 - Telegram is extra. If it fails, the agent writes one log line (no text, no token) and the push stays as it went.
   The notice is not sent again.
-- The same limits as the push apply: one notice of a kind per hour, with a count when the same kind came again.
+- The same limits as the push apply: one notice of a kind per hour.
+  The notice says one sentence for each subject: a satellite, a word, a voice or a process.
+  The same subject again adds to the count. A notice expires 7 days after its last occurrence.
 - Telegram goes out only while Home Assistant is connected, because it follows the push.
 - Naming order for a notice from the VM about a satellite:
   1. the room the satellite sent;
@@ -363,8 +418,9 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 
   The integration copies the name of item 2 into
   `satellites.json`, and the VM reads it from the bot's copy of the file. This applies to the calibration notices, the
-  wake word brake notices, the learned-voice notices and `voice_gate_fail_open`.
-- Notices that the satellites send on their own do not pass through the VM. They have push only. They name the room, or
+  wake word brake notices, the learned-voice notices, `profiles_changed` and `voice_gate_fail_open`.
+- Notices that the satellites send on their own do not pass through the VM. They have push only.
+  One of them is `calibration_refused` when a conversation cancels the recording of 60 s. They name the room, or
   "o satélite" when the satellite has no room.
 - `voice_learned`, `voice_merged` and `voice_pending` name the satellite with the same order (the room comes from the
   gateway with the turns).
@@ -407,7 +463,23 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 | Gateway line `turn [<session>] id=<n> source=<s> prob=<p\|-> call_ms=<ms\|-> silence_s=<x\|-> delay_ms=<ms\|->` | One line for each end of turn (§1). `source` is the reason. `delay_ms` = the silence that the Pi saw at the latest candidate, plus the time since it arrived. A value with no candidate is `-`. |
 | `/srv/friday/state/voice-decisions/decisions.ndjson` | The decision log (§4.4). |
 
-## 7. Open items
+## 7. No new conversation during an update
+
+**Done in the code.** While an update installs, a satellite opens no conversation. The update starts the program again.
+This rule applies to each update that shows the update light: the program update and the System OTA.
+
+- The rule applies to each wake word, and to the green button of the MK1.
+- The Pi scores no wake word. It records no activation, no missed word and no refused word.
+- The satellite sends no arbitration notice. Thus another satellite that hears the word can answer.
+- Timers, alarms and reminders still ring. The wake word does not stop them during this time. The button of the MK1 does.
+- The rule ends when the update light goes off, or when the program starts again.
+- At the end of a program update, the agent turns the light off, also during a timer, an alarm or an announcement.
+  A message that did not arrive is sent again.
+- **Time limit: 45 min** after the first start of the update light. Reason: a lost "off" message must not leave her deaf.
+  A repeated "on" message does not start the time again.
+- The program writes one line when the rule starts: `{"wake_words_off": "updating"}`.
+
+## 8. Open items
 
 1. **The TV level of the off-beam energy is not set** (`OFFBEAM_TV_DB` in `voice_gate.py`). The quiet room uses only the floor and the music flag.
    The room report has the off-beam energy only since v0.5.0, so no log has it yet. Task 13 must set the level from the first logs.

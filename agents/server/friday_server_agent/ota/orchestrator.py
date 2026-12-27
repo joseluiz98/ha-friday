@@ -207,8 +207,8 @@ class Orchestrator:
                     except ValueError:
                         continue
                     # satellite results only: the server's own install event is about archive.tar, not this package
-                    if (isinstance(e, dict) and e.get("tag") == tag
-                            and (e.get("event") in RESULTS or e.get("event") == "install_requested")
+                    # a request is not a download: it holds nothing (spec 2026-11-18 §2, no bypass)
+                    if (isinstance(e, dict) and e.get("tag") == tag and e.get("event") in RESULTS
                             and str(e.get("device") or "").startswith("sat-")):
                         return True
         except OSError:
@@ -538,7 +538,8 @@ class Orchestrator:
         if self._manifest(sha) is None:
             return  # a release older than the OTA cannot make an image that updates itself
         out = self.image_build(tag)
-        if out.get("ok") or out.get("error") not in ("busy", "server_busy"):
+        # server_older is a wait too: nothing was built, and the server's agent gets there
+        if out.get("ok") or out.get("error") not in ("busy", "server_busy", "server_older"):
             with self.store.lock:
                 self.store.data["server_ota"]["image_auto"] = tag
                 self.store.save()
@@ -924,6 +925,27 @@ class Orchestrator:
         with self.store.lock:
             self.store.data["auto_install"] = bool(enabled)
             self.store.save()
+
+    def busy(self, sat_id: str | None) -> bool:
+        """Asked by the System OTA, which waits for the OTA. With a satellite: an OTA is ready or installing for it,
+        or the server changes. A stopped OTA (held for the server, exhausted, waiting for a retry, automatic updates
+        off) is not busy, else it would stop the System OTA too. With None: the VM installs or builds an image."""
+        with self.store.lock:
+            changing = isinstance(self.store.data["server_ota"].get("run"), dict)
+        if sat_id is None:
+            return changing or (self.images is not None and self.images.building())
+        if changing:
+            return True
+        with self.store.lock:
+            d = self.store.data["devices"].get(sat_id)
+            if not d or d.get("waiting_server_since") is not None:
+                return False
+            tag = self.target(d.get("channel", "stable"))
+            if not tag or tag == d.get("installed") or not _newer(tag, d.get("installed")):
+                return False
+            if d.get("install_requested"):
+                return True
+            return self.store.auto_install and retry.may_try(self.store.attempts(sat_id), tag, self._clock())
 
     def server_entity(self) -> dict:
         """State of the server's `update` entity (integration `update` platform, plan Task 17)."""

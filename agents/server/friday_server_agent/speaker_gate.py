@@ -120,6 +120,7 @@ def _cos(a: list, b: list) -> float:
     return sum(x * y for x, y in zip(_norm(a), _norm(b)))
 
 
+SAME_RECORDING_COS = 0.9999  # an enrolment vector at this cosine or more of the stored one is the same recording
 SAME_PERSON_COS = 0.70   # two guided enrolments of one satellite at or over this are one person (owner, 22/12)
 
 
@@ -331,9 +332,13 @@ class SpeakerGate:
                 if not embs:
                     continue
                 vec = _mean(embs)
-                _write_json(os.path.join(dest, person + ".json"), {
+                path = os.path.join(dest, person + ".json")
+                # the enrolment is rewritten for everyone when one person records: growth belongs to the recording
+                old = _read_profile(path) or {}
+                same = _exact_cos(old.get("vector") or [], vec) >= SAME_RECORDING_COS
+                _write_json(path, {
                     "dim": len(vec), "vector": vec,
-                    "online": {"mean": None, "n": 0}, "source_mtime": mtime,
+                    "online": (same and old.get("online")) or {"mean": None, "n": 0}, "source_mtime": mtime,
                 })
                 out[person] = len(embs)
             present = set(out)
@@ -639,7 +644,9 @@ async def enroll_pass(gate: SpeakerGate, outbox: Outbox, sats: list, voices_root
                 _log_decision("enrolment", sat, len(before), len(people),
                               {"profiles": len(people), "windows": sum(people.values())}, "voices changed")
                 if set(people) != before:
-                    outbox.add("profiles_changed", {"people": sorted(people)})
+                    from . import learned_voices  # noqa: PLC0415
+
+                    outbox.add("profiles_changed", {"people": sorted(people), "device": learned_voices.device(sat)})
                 await asyncio.to_thread(_merge_learned, gate, outbox, sat)
             lines = await asyncio.to_thread(drift_lines, gate, sat, drift, today)
             for line in lines:
@@ -971,7 +978,7 @@ def main(argv: list[str] | None = None) -> int:
             for row in learned_voices.listing(args.sat):
                 print(json.dumps(row, ensure_ascii=False))
             return 0
-        if not args.name or not learned_voices.forget(args.sat, args.name):
+        if not args.name or not learned_voices.forget(args.sat, args.name, SpeakerGate().threshold(args.sat)):
             print("learned voice not found", file=sys.stderr)
             return 1
         print("forgot %s on %s" % (args.name, args.sat))

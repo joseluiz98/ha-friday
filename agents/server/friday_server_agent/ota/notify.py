@@ -65,6 +65,49 @@ def format_block_too_late(tag: str) -> str:
             "e agora é a stable.")
 
 
+def format_system_failed(number: str, room: str, error: str) -> str:
+    return (f"F.R.I.D.A.Y.: a atualização do sistema {number} em {room} falhou ({error}) e voltou atrás. "
+            "O satélite continua funcionando.")
+
+
+def format_system_no_answer(number: str, room: str) -> str:
+    return (f"F.R.I.D.A.Y.: {room} não respondeu depois da atualização do sistema {number}. "
+            "Pode ser preciso religar o satélite na tomada.")
+
+
+def format_system_broken(number: str, room: str) -> str:
+    return (f"F.R.I.D.A.Y.: {room} não consegue funcionar depois da atualização do sistema {number}, "
+            "e a volta também falhou.")
+
+
+def format_system_severe_no_alpha(number: str) -> str:
+    return (f"F.R.I.D.A.Y.: há uma correção grave no conjunto {number}, mas nenhum satélite está em alpha para "
+            "prová-la. Promova na página System OTA ou ponha um satélite em alpha.")
+
+
+SYSTEM_NO_WAY_BACK = "o satélite não consegue guardar uma cópia da versão atual para voltar atrás"
+
+
+def format_system_held(items: str, reason: str) -> str:
+    return f"F.R.I.D.A.Y.: {items} está retido há 14 dias nas atualizações do sistema. Motivo: {reason}."
+
+
+def format_system_gave_up(items: str, room: str | None = None) -> str:
+    where = f" em {room}" if room else ""
+    return f"F.R.I.D.A.Y.: depois de 6 tentativas, {items} ficou retido{where} nas atualizações do sistema."
+
+
+def format_system_stays(number: str, room: str, error: str) -> str:
+    """The owner asked for the way back, and the satellite could not start it."""
+    return (f"F.R.I.D.A.Y.: {room} não conseguiu voltar atrás da atualização do sistema {number} ({error}) e "
+            "continua com ela.")
+
+
+def format_system_new_debian(codename: str) -> str:
+    return (f"F.R.I.D.A.Y.: saiu um Debian novo ({codename}). Os satélites continuam no atual; a troca precisa de "
+            "um cartão novo.")
+
+
 class Notifier:
     def __init__(self, chat: str, run=subprocess.run, clock=time.time, tz=None):
         if not chat or not chat.strip():
@@ -74,8 +117,10 @@ class Notifier:
         self._clock = clock
         self._tz = tz
 
-    def queue(self, text: str, store_pushes: list[dict]) -> None:
-        store_pushes.append({"at": retry.push_at(self._clock(), self._tz), "text": text})
+    def queue(self, text: str, store_pushes: list[dict], urgent: bool = False) -> None:
+        """`urgent` ignores the quiet hours: the push is due now."""
+        now = self._clock()
+        store_pushes.append({"at": now if urgent else retry.push_at(now, self._tz), "text": text})
 
     def _send(self, text: str) -> bool:
         cmd = ["oc", "message", "send", "--channel", "telegram", "--target", self.chat, "-m", text]
@@ -100,7 +145,7 @@ class Notifier:
 class NullNotifier:
     """No FRIDAY_TELEGRAM_CHAT: pushes stay queued in the state (visible in HA) and are never sent."""
 
-    def queue(self, text: str, store_pushes: list[dict]) -> None:
+    def queue(self, text: str, store_pushes: list[dict], urgent: bool = False) -> None:
         store_pushes.append({"at": 0, "text": text})
 
     def flush(self, store_pushes: list[dict]) -> int:

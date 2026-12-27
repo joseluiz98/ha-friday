@@ -22,6 +22,7 @@ step() {
   fi
 }
 step "sweep (private list)" python3 scripts/sweep.py
+step "third-party inventory (every item declared)" python3 scripts/check_third_party.py
 step "how-it-works pages (STE, header, leads)" python3 -I scripts/check_how_it_works.py
 step "integration + agents + tools (VM, python:3.14)" bash scripts/test.sh
 step "satellite program" sh -c 'cd satellite/program && python3 -m unittest -q 2>&1 | tail -3 | grep -q "^OK"'

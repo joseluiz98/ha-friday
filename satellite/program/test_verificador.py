@@ -8,6 +8,23 @@ def clipe(cat, grupo, base, rotulo, nota=0.0, vad=0.9):
             "quadros": vf.quadros_positivos(base) if rotulo else list(range(len(base))), "nota": nota}
 
 
+class TestMotivoFalado(unittest.TestCase):
+    """Desk-check B6: the reason is read aloud: short, in plain words, nothing about the parts inside."""
+
+    def test_cada_criterio_tem_um_motivo_em_palavras_simples(self):
+        cats = {"nova": [1, 10], "falsas": [30, 31], "pessoa:ana": [0, 10], "verdadeiras": [1, 100],
+                "historico": [1, 60], "fala_livre": [9, 1]}
+        base = {"falsas": [31, 31], "verdadeiras": [100, 100], "historico": [50, 60], "fala_livre": [0, 1]}
+        textos = [t for _, t in vf.criterios(cats, {"ana": 9}, base)] + ["o limiar 0.42 não foi avaliado"]
+        self.assertEqual(len(textos), 7)
+        for t in textos:
+            m = vf.motivo_falado(t)
+            self.assertNotEqual(m, t)
+            self.assertLessEqual(len(m), 200)
+            for interno in ("satélite", "modelo", "verificador", "servidor", "cérebro", "limiar", "disparo", "trein"):
+                self.assertNotIn(interno, m.lower(), t)
+
+
 class TestDobras(unittest.TestCase):
     def test_mesmo_grupo_mesma_dobra_e_rodizio(self):
         self.assertEqual(vf.dobras(["b", "a", "c", "a", "d", "e", "f"], k=5),
@@ -34,6 +51,18 @@ class TestAceita(unittest.TestCase):
 
     def test_abaixo_do_limiar_base_vale_a_nota_base(self):
         self.assertFalse(vf.aceita([0.0, 0.35, 0.0], [0.9] * 3, [0.9] * 3, 0.4, 0.5, 0.6))
+
+    def test_paciencia_pede_quadros_seguidos(self):
+        vad = [0.9] * 4
+        um, dois = [0.0, 0.9, 0.0, 0.0], [0.0, 0.9, 0.9, 0.0]
+        self.assertFalse(vf.aceita(um, um, vad, 0.3, 0.5, 0.6, paciencia=2))
+        self.assertTrue(vf.aceita(dois, dois, vad, 0.3, 0.5, 0.6, paciencia=2))
+
+    def test_avaliar_usa_a_paciencia_com_e_sem_verificador(self):
+        c = clipe("nova", "g1", [0.0, 0.9, 0.0], 1, nota=0.9)
+        tabela = vf.avaliar([c], lambda lista: None, lambda m, c: [c["nota"]] * len(c["base"]), 0.6, paciencia=2)
+        self.assertEqual(tabela[("base", 0.5)]["nova"], [0, 1])
+        self.assertEqual(tabela[(vf.ENTRADA_VERIFICADOR, 0.5)]["nova"], [0, 1])
 
     def test_porta_de_voz(self):
         self.assertFalse(vf.aceita([0.0, 0.9, 0.0], [0.9] * 3, [0.1] * 3, 0.3, 0.5, 0.6))
@@ -145,7 +174,7 @@ class TestEscolher(unittest.TestCase):
 
 class TestEscolherLimiar(unittest.TestCase):
     """Task 11b (dono, 15/12): a VM aplica a regra (o menor limiar com até 0,03 disparo sem a palavra por hora, com o
-    freio dos 90% das chamadas); a Pi usa a proposta, exceto com o limiar do dono."""
+    freio dos 95% das chamadas); a Pi usa a proposta, exceto com o limiar do dono ou mudança dentro do ruído da medida."""
 
     def sala(self, **p):
         return {"ok": True, "hours": 300, "proposal": {"threshold": 0.3, "rate": 0.02, "reason": "ceiling", **p}}
@@ -153,6 +182,38 @@ class TestEscolherLimiar(unittest.TestCase):
     def test_uses_the_room_proposal(self):
         self.assertEqual(vf.escolher_limiar(self.sala(), 0.42), (0.3, None))
         self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.2, reason="brake", braked=True), 0.55), (0.2, None))
+
+    def test_a_move_inside_the_noise_keeps_the_value(self):
+        """26/12: the data split between 0.4 and 0.5, so neither is a reason to move away from the value in use."""
+        sup = {"0.4": 0.42, "0.5": 0.58}
+        for anterior, proposto in ((0.42, 0.4), (0.42, 0.5), (0.5, 0.4), (0.4, 0.5)):
+            self.assertEqual(vf.escolher_limiar(self.sala(threshold=proposto, support=sup), anterior),
+                             (anterior, vf.MOTIVO_RUIDO), (anterior, proposto))
+
+    def test_a_clear_move_is_applied(self):
+        sup = {"0.35": 0.04, "0.5": 0.96}
+        self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.5, support=sup), 0.42), (0.5, None))
+        # the shares of one side add up, and 0.9 is enough (floats: 0.6 + 0.3)
+        sup = {"0.25": 0.6, "0.3": 0.3, "0.5": 0.1}
+        self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.25, support=sup), 0.5), (0.25, None))
+
+    def test_a_threshold_equal_to_the_value_in_use_counts_for_no_side(self):
+        sup = {"0.4": 0.2, "0.5": 0.8}
+        self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.5, support=sup), 0.4), (0.4, vf.MOTIVO_RUIDO))
+
+    def test_a_bad_start_moves_even_when_the_support_is_split_below_it(self):
+        sup = {"0.4": 0.42, "0.5": 0.58}
+        self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.5, support=sup), 0.7), (0.5, None))
+
+    def test_without_a_usable_support_or_previous_value_as_before(self):
+        for sup in (None, {}, [], "x", {"x": 0.5}, {"0.4": "0.5"}, {"0.4": True}, {"0.4": 1.5}, {"0.4": -0.1},
+                    {"0.4": float("nan")}):
+            self.assertEqual(vf.escolher_limiar(self.sala(threshold=0.3, support=sup), 0.42), (0.3, None), sup)
+        self.assertEqual(vf.escolher_limiar(self.sala(support={"0.5": 1.0}), None), (0.3, None))
+
+    def test_manual_wins_over_the_support(self):
+        sala = self.sala(threshold=0.5, support={"0.5": 1.0})
+        self.assertEqual(vf.escolher_limiar(sala, 0.2, manual=True), (0.2, "manual"))
 
     def test_no_measure_keeps_current(self):
         for sala in (None, {"ok": False}, {"ok": True}, {"ok": True, "proposal": "x"}):
@@ -181,6 +242,14 @@ class TestDecidir(unittest.TestCase):
         return {(0.2, lp): {"nova": list(nova), "falsas": [0, 5]} for lp in vf.LIMIARES_PALAVRA + (0.42,)} | {
             ("base", lp): {"falsas": [5, 5]} for lp in vf.LIMIARES_PALAVRA}
 
+    def test_learning_keeps_the_value_when_the_move_is_inside_the_noise(self):
+        sala = {"ok": True, "proposal": {"threshold": 0.3, "rate": 0.0, "support": {"0.3": 0.6, "0.5": 0.4}}}
+        r = vf.decidir(self.tabela((9, 10)), {}, sala, 0.42, False)
+        self.assertTrue(r["aprovado"])  # the criteria are checked at the value that stays
+        self.assertEqual((r["limiar_palavra"], r["limiar_motivo"], r["taxa"]), (0.42, vf.MOTIVO_RUIDO, None))
+        av, _ = vf.avisos_do_limiar(r, "Friday", 0.42, False, None, False)
+        self.assertEqual(av, [])
+
     def test_decide_with_rates(self):
         r = vf.decidir(self.tabela((9, 10)), {}, {"ok": True, "proposal": {"threshold": 0.3, "rate": 0.0}}, 0.42, False)
         self.assertTrue(r["aprovado"]); self.assertEqual((r["limiar_verificador"], r["limiar_palavra"]), (0.2, 0.3))
@@ -188,7 +257,8 @@ class TestDecidir(unittest.TestCase):
 
     def test_refused_keeps_the_reason(self):
         r = vf.decidir(self.tabela((5, 10)), {}, None, 0.42, False)
-        self.assertFalse(r["aprovado"]); self.assertIn("pessoa nova", r["motivo"]); self.assertEqual(r["limiar_palavra"], 0.42)
+        self.assertFalse(r["aprovado"]); self.assertEqual(r["motivo"], "entendi poucas das tentativas")
+        self.assertIn("pessoa nova", " ".join(r["numeros"]["textos"])); self.assertEqual(r["limiar_palavra"], 0.42)
 
     def test_previous_missing_from_table_is_refused_not_crashed(self):
         r = vf.decidir(self.tabela((9, 10)), {}, None, 0.47, False)

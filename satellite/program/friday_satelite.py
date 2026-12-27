@@ -1,11 +1,14 @@
 """friday-satelite: liga Jabra, palavra, maestro e conexão (spec 2026-10-05). Serviço systemd na Pi.
 Registro: uma linha JSON por abertura no journald (sem áudio, nunca)."""
-import asyncio, collections, datetime, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request, wave
+import asyncio, collections, datetime, glob, json, math, os, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, wave
 import aiohttp
 import numpy as np
+import oww_light
+oww_light.install()  # antes do openwakeword: sem o scikit-learn do verificador no processo que escuta (Tarefa 3)
 from openwakeword.model import Model
 from openwakeword.vad import VAD
 import ambiente
+from announce_player import AnnouncePlayer
 import cadastro
 import end_vad
 import contexto as ctxmod
@@ -22,6 +25,7 @@ from hardware import AltoFalante, Anel, Captura, CapturaDupla, TeclasVolume
 from maestro import Ajustes, Maestro
 from taxa_captura import TaxaCaptura
 from turno_protocolo import PARA_APOS as PROTO_PARA_APOS, PARA_APOS_CARENCIA, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos
+import conversation_channel
 import music_wake
 import palavra_modelo
 import verificador as vfmod
@@ -74,8 +78,17 @@ TIMER_VOZ = os.environ.get("FRIDAY_TIMER_VOICE_DIR", "/home/jose/timer_voz")  # 
 # spec 2026-11-24: o aviso genérico de timer vem junto do programa (imagem e OTA), nunca depende do que o bot mandou
 TIMER_GENERICO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sons", "timer_generico.wav")
 ANUNCIOS = os.environ.get("FRIDAY_ANNOUNCE_DIR", "/home/jose/anuncios")  # spec 2026-11-20: <id>.wav, apagado depois
+# spec 2026-12-23: o player de anúncios do próprio programa e o servidor de anúncios do gateway
+PASTA_PLAYER_ANUNCIOS = "/home/jose/announce-player"
+BINARIO_PLAYER_ANUNCIOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "friday-announce-player")
+PORTA_STREAM_ANUNCIOS = 8937
+ANUNCIO_ESPERA_INICIO_S = 4.0  # sem o início até aqui, o satélite toca o próprio arquivo
+ANUNCIO_FOLGA_FIM_S = 5.0  # somado a campainha + fala: limite do fim do stream
+ANUNCIO_FOLGA_ARQUIVO_S = 1.0  # somado a campainha + fala: tempo do player parado sobre um arquivo
+ANUNCIO_CORTE_S = 5.0
 MODELO_VERIFICADOR = "/home/jose/modelos/friday_verificador.pkl"  # spec 2026-10-15 D13
 # D16: sem os WAVs das falas da aprendizagem, a Pi usa os sons de sempre
+ESPERAS_AVISO_INTERROMPIDO = (10, 30, 60, 120, 300, 600)  # s antes de cada tentativa de avisar o que se perdeu
 SONS_RESERVA = {"intro": "inicio", "mudar_lugar": "inicio", "fala_livre": "inicio", "fim": "fim", "cancelada": "erro"}
 
 
@@ -201,6 +214,8 @@ class Satelite:
         # 21/11: pausa depois da fala dela com o microfone fechado: o áudio é guardado na conexão (não vai ao Gemini). Não
         # reaproveita `microfone_aberto`: com ele a inferência da palavra é pulada, e a palavra tem de ser ouvida na pausa.
         self.guardando_pausa = False
+        self._word_turn = False  # 26/12: the turn went on after the word alone (`turn_running`); no request known in it yet
+        self.canal = conversation_channel.ConversationChannel()  # 26/12: canal do XVF que vai à voz, quadro a quadro
         self.conversa_sussurrada = False
         self.fala_em_andamento = False
         self.piso_conversa = 0.0  # piso de ruído do trecho da palavra (spec 2026-10-20), usado na conversa sussurrada
@@ -258,6 +273,11 @@ class Satelite:
         self._alarme = None  # tarefa que repete o som do alarme
         self._anuncio_tarefa = None  # spec 2026-11-20: tarefa que toca a campainha e a fala do anúncio da vez
         self._limpar_anuncios()  # sobras de antes do reinício: o maestro nasce sem anúncio pendente
+        self.player = AnnouncePlayer(BINARIO_PLAYER_ANUNCIOS, PASTA_PLAYER_ANUNCIOS, self._servidor_anuncios(),
+                                     f"{self.sid}-announce",
+                                     log=lambda line: print(line, flush=True))
+        self._anuncio_no_player = False  # o anúncio da vez espera o stream, ou sai dele
+        self._anuncio_sem_registro = None  # id do anúncio que ainda não disse no log como soou
         # spec 2026-10-15 §4.4: programa de aprendizagem de voz
         self.vozes = cadastro.Vozes()
         self._agendado = None  # {"nome", "id"} pedido na conversa
@@ -302,6 +322,7 @@ class Satelite:
         agora = time.time()
         return self._com_escuta(dict(self.maestro.publico(), volume=self.volume.posicao, volume_pct=self.volume.normal,
                     update_pendente=bool(self.anel.pendente),
+                    system_error=bool(self.anel.system_error),  # friday-error-light leaves the ring alone then
                     palavras=self._modos_palavras(),  # spec 2026-10-24: {nome: modo}, para o futuro sensor do HA
                     palavras_carregadas=sorted(self.palavras_carregadas()),  # saúde do OTA (spec 2026-11-10 §6.9)
                     captura_taxa=None if self.taxa_captura.atual() is None else round(self.taxa_captura.atual(), 3),
@@ -359,8 +380,14 @@ class Satelite:
         except Exception:
             return False
 
-    async def _marcar_musica(self):
-        self.evento("musica", await self._musica_agora())
+    async def _marcar_musica(self, ao_maestro=True):
+        """26/12: a resposta vale para o canal da conversa que perguntou (com música, o canal 1) e, com `ao_maestro`,
+        para a regra da continuação."""
+        conversa = self.canal.conversation
+        tocando = await self._musica_agora()
+        self.canal.music(tocando, conversa)
+        if ao_maestro:
+            self.evento("musica", tocando)
 
     async def laco_musica(self):
         """27/11 (music_wake.py): pergunta ao Sendspin a cada POLL_S se há música, só com a palavra tolerante ligada."""
@@ -499,7 +526,8 @@ class Satelite:
 
     def _alimentar_piso(self, pcm):
         """Thread de captura. Com o feixe travado o canal 1 fica uns 10 dB mais baixo: o piso precisa saber."""
-        self.room_floor.feed(pcm, locked=self.doa_trava is not None and self.doa_trava.travado)
+        t = self.doa_trava  # a release that failed left the board on the fixed beam: still a lock for the floor
+        self.room_floor.feed(pcm, locked=t is not None and (t.travado or t.soltura_pendente))
 
     def _whisper_threshold(self, floor):
         """08/12: a wake counts as a whisper only in a quiet room; otherwise the whisper rule is off for it."""
@@ -644,6 +672,7 @@ class Satelite:
         else:
             ok = False
         if ok:
+            self.canal.beams_moved(time.monotonic())
             self.anel.fixar_direcao(math.degrees(theta) % 360)
 
     def _fechar_fala(self):
@@ -666,13 +695,17 @@ class Satelite:
               flush=True)
         if r["result"] == "moved":
             self.doa_trava.soltar("caller_moved")
+            self.canal.beams_moved(time.monotonic())
             self.anel.fixar_direcao(None)
 
     def _doa_evento(self, nome):
         if self.doa_regra is None:
             return
         if nome == "fim_da_resposta":  # 21/11: a primeira resposta terminou (mic reabriu ou a palavra a cortou)
+            travado = self.doa_trava.travado
             self.doa_regra.resposta_acabou()
+            if travado and not self.doa_trava.travado:
+                self.canal.beams_moved(time.monotonic())
         elif nome == "parada":
             ouvido, desde = self.ouvido, self.doa_trava.travada_desde
             self.doa_regra.conversa_fechou()
@@ -709,6 +742,9 @@ class Satelite:
             self._fim_verde = valor == "green"  # the green button's end: no 1.5 s of silence behind it (spec parte 4)
             self._fechar_fala()  # 22/12: sem mensagem para ela, a fala fecha aqui
         estado_antes = self.maestro.estado
+        if nome in ("conectou", "turn_protocol"):
+            self.maestro.waiting_request = self.proto.oferecida and self.proto.em_carencia()
+        requested = self.proto.request_heard  # before the actions: the stop closes the turn
         acoes = self.maestro.evento(nome, time.monotonic(), valor)
         self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
         for tipo, arg in acoes:
@@ -716,6 +752,10 @@ class Satelite:
         self._stop_fallback = self._fim_verde = False
         if nome in ("fala_comecou", "conectou"):
             self._commit_historico_sem_turnos_pi()
+        if nome in ("fim_decidido", "fala_parou") and self._word_turn:
+            self._word_turn = False  # no `fala_comecou` in this turn: its end tells that a request came
+            if requested if nome == "fala_parou" else valor not in (None, "grace_empty"):
+                self._commit_historico()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
             agora = time.monotonic()
             em = self._instante_da_palavra(valor, agora)
@@ -724,6 +764,8 @@ class Satelite:
                 self._reapontar(theta, self.doa_livre.polls(agora))
         if nome == "ela_comecou" and self.cfg.get("no_follow_up_while_music", True):
             asyncio.ensure_future(self._marcar_musica())  # 04/11: assíncrono, fora do laço de captura
+        elif nome in ("ela_comecou", "ela_parou") and self.conexao and self.placa == "xvf3800":
+            asyncio.ensure_future(self._marcar_musica(ao_maestro=False))  # 26/12: a música pode ter começado na resposta
         if nome == "ela_parou":
             resumo = self.medidor_eco.resumo()
             if resumo:
@@ -758,6 +800,11 @@ class Satelite:
             await conexao.fechar()
         except Exception:
             pass  # conexão já descartada: nada a fazer
+
+    def _registrar_canal(self):
+        resumo = self.canal.closed()
+        if resumo:
+            print(json.dumps({"conversation_channel": resumo}), flush=True)
 
     def _som(self, nome):
         return f"{SONS}/{self.cfg['sons'][nome]}"
@@ -801,11 +848,17 @@ class Satelite:
             if self._calibracao is not None:  # Tarefa 13: uma conversa aborta a captura da calibração
                 self._calibracao = None
                 print(json.dumps({"calibracao": "cancelada", "motivo": "conversa"}), flush=True)
+                self._emitir_avisos([{"aviso": "calibration_refused", "reason": "conversation"}])
             arg = self._escuta_ao_conectar(arg)  # Tarefa 12: conversa aberta: o feixe de escuta sai do ar
             self._linha_modo(pi, motivo, desbloqueado)
+            if self.placa == "xvf3800":  # 26/12: depois das escritas dos feixes; o canal 0 leva até 1,2 s para voltar
+                agora = time.monotonic()
+                self.canal.opened(agora, self.reproducao.active(agora, 0.0))
+                asyncio.ensure_future(self._marcar_musica(ao_maestro=False))
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa
                 arg = dict(arg, claim_id=self._claim_id)
             self.proto.zerar()
+            self._word_turn = False
             if oferece:
                 self.proto.oferecer()
                 como = (self.maestro._abertura or {}).get("como_abriu")
@@ -854,6 +907,8 @@ class Satelite:
             self.alto.parar_ja()
             if self.conexao:
                 self.conexao.cortar_fala()
+        elif tipo == "turn_running":  # 26/12: no speech at the connection, the request is still to come: the detector holds the turn
+            self.fala_em_andamento = self._word_turn = True
         elif tipo == "cancelar_conversa":
             # Botão vermelho (spec 2026-11-04): para o som na hora, avisa o bot (cancela ferramentas e cérebro) e
             # fecha a conexão depois de 0,3 s, para a mensagem sair. O `desconectar` seguinte não encontra conexão.
@@ -867,8 +922,10 @@ class Satelite:
                 asyncio.ensure_future(self._fechar_depois(velha, 0.3))
                 self.emissor.emitir("conversa", {"estado": "fechada"})
             self.microfone_aberto = self.guardando_pausa = False
+            self._registrar_canal()
         elif tipo == "desconectar":
             self.microfone_aberto = self.guardando_pausa = False
+            self._registrar_canal()
             self.conversa_sussurrada = False
             self._turn_gain_db = None
             self.proto.zerar()
@@ -903,8 +960,22 @@ class Satelite:
                 self.volume.sair_alerta()
         elif tipo == "anuncio_tocar":  # spec 2026-11-20
             self._parar_tarefa_anuncio()
+            self._anuncio_sem_registro = arg
             self._anuncio_tarefa = asyncio.ensure_future(self._tocar_anuncio(arg))
+        elif tipo == "anuncio_esperar":  # spec 2026-12-23: o som vem do stream comum
+            self._parar_tarefa_anuncio()
+            try:
+                self.player.arm()  # antes de a resposta HTTP sair: o stream começa depois dela
+                self._anuncio_no_player, tocar = True, self._esperar_anuncio
+            except Exception as e:
+                print(json.dumps({"announce_player_error": f"arm: {type(e).__name__}: {e}"}), flush=True)
+                tocar = self._tocar_anuncio
+            self._anuncio_sem_registro = arg
+            self._anuncio_tarefa = asyncio.ensure_future(tocar(arg))
         elif tipo == "anuncio_parar":  # a palavra ativa ou o botão cortaram: nada mais sai do alto-falante
+            if self._anuncio_no_player:  # também antes de o stream começar: um atrasado não pode falar na conversa
+                self._calar_player(ANUNCIO_CORTE_S)
+            self._registrar_audio(arg, "cut")  # cortado antes de soar; quem já soou tem a sua linha
             self._parar_tarefa_anuncio()
             self.alto.parar_ja()
         elif tipo == "anuncio_apagar":
@@ -1015,18 +1086,78 @@ class Satelite:
         caminho = f"{SONS}/{self.cfg['sons'].get('anuncio', '')}"
         return caminho if os.path.isfile(caminho) else f"{SONS}/anuncio_a.wav"
 
+    def _servidor_anuncios(self):
+        """O servidor de anúncios do gateway, ou None: então o player fica desligado."""
+        try:
+            host = urllib.parse.urlsplit(self.cfg.get("endereco_friday") or "").hostname
+        except ValueError:
+            return None
+        if not host:
+            return None
+        return f"[{host}]:{PORTA_STREAM_ANUNCIOS}" if ":" in host else f"{host}:{PORTA_STREAM_ANUNCIOS}"
+
+    def _calar_player(self, hold_s):
+        try:
+            self.player.silence(hold_s)
+        except Exception as e:
+            print(json.dumps({"announce_player_error": f"silence: {type(e).__name__}: {e}"}), flush=True)
+
+    def _registrar_audio(self, anuncio_id, audio):
+        """Uma linha por anúncio: "stream", "file", "cut" (antes de soar) ou "error"."""
+        if self._anuncio_sem_registro != anuncio_id:
+            return
+        self._anuncio_sem_registro = None
+        print(json.dumps({"anuncio": anuncio_id, "audio": audio}), flush=True)
+
+    def _duracao_anuncio(self, anuncio_id):
+        caminhos = [self._som_anuncio(), self._arquivo_anuncio(anuncio_id)]
+        return caminhos, sum(self._duracao_wav(c) for c in caminhos)
+
     def _parar_tarefa_anuncio(self):
+        self._anuncio_no_player = False
         if self._anuncio_tarefa:
             self._anuncio_tarefa.cancel()
             self._anuncio_tarefa = None
+
+    async def _esperar_anuncio(self, anuncio_id):
+        """Spec 2026-12-23 §7.3: espera o stream; sem o início, toca o arquivo. Depois que o stream começou, nada se
+        repete, aconteça o que acontecer."""
+        tarefa, comecou, terminou = asyncio.current_task(), False, False
+        try:
+            _, duracao = self._duracao_anuncio(anuncio_id)
+            comecou = await self.player.wait_start(ANUNCIO_ESPERA_INICIO_S)
+            # Python 3.11: o wait_for pode engolir um cancelamento que chega junto com o resultado
+            if self._anuncio_tarefa is not tarefa:
+                return
+            if comecou:
+                self._registrar_audio(anuncio_id, "stream")
+                terminou = await self.player.wait_end(duracao + ANUNCIO_FOLGA_FIM_S)
+        except Exception as e:
+            print(json.dumps({"announce_player_error": f"{anuncio_id}: {type(e).__name__}: {e}"}), flush=True)
+        if self._anuncio_tarefa is not tarefa:
+            return
+        if comecou:
+            if not terminou:  # pode ainda estar soando, e em repouso a palavra ativa não o corta
+                self._calar_player(ANUNCIO_CORTE_S)
+            self._anuncio_acabou(anuncio_id)
+        else:
+            await self._tocar_anuncio(anuncio_id)
+
+    def _anuncio_acabou(self, anuncio_id):
+        if self._anuncio_tarefa is asyncio.current_task():
+            self._anuncio_tarefa, self._anuncio_no_player = None, False
+        self.evento("anuncio_fim", anuncio_id)
 
     async def _tocar_anuncio(self, anuncio_id):
         """Campainha + fala, uma depois da outra, e o fim vai ao maestro. Falha (arquivo ausente, WAV inválido) também
         termina: o maestro nunca fica preso em ANUNCIO. A música baixa sozinha: `should_duck` abaixa com o maestro
         fora de `parada` (e restaura 1 s depois do fim), então não há ducking próprio aqui."""
         try:
-            caminhos = [self._som_anuncio(), self._arquivo_anuncio(anuncio_id)]
-            duracao = sum(self._duracao_wav(c) for c in caminhos)
+            caminhos, duracao = self._duracao_anuncio(anuncio_id)
+            # nunca stream e arquivo juntos: o player fica parado enquanto o arquivo soa
+            self._calar_player(duracao + ANUNCIO_FOLGA_ARQUIVO_S)
+            self._anuncio_no_player = False
+            self._registrar_audio(anuncio_id, "file")
             for c in caminhos:
                 self.alto.tocar_wav(c)
             await asyncio.sleep(duracao)
@@ -1034,9 +1165,9 @@ class Satelite:
             raise
         except Exception as e:
             print(json.dumps({"anuncio_erro": anuncio_id, "erro": f"{type(e).__name__}: {e}"}), flush=True)
-        if self._anuncio_tarefa is asyncio.current_task():
-            self._anuncio_tarefa = None
-        self.evento("anuncio_fim", anuncio_id)
+            self._registrar_audio(anuncio_id, "error")
+            self._calar_player(ANUNCIO_CORTE_S)  # um stream atrasado não pode soar em repouso
+        self._anuncio_acabou(anuncio_id)
 
     def _tocar_frases(self, caminhos):
         for c in caminhos:
@@ -1047,7 +1178,7 @@ class Satelite:
 
     def _efeitos_provisionamento(self, efeitos, resposta):
         """Efeitos em tupla de `comandos.executar` (play_phrases, ring, wake_word_test, open_presentation, set_area,
-        server_down, anel_flash).
+        server_down, system_error, ring_redraw, anel_flash).
         Devolve a resposta, corrigida se o maestro recusou (ex.: mudo)."""
         for ef in efeitos:
             if not isinstance(ef, tuple):
@@ -1057,6 +1188,10 @@ class Satelite:
                 self._tocar_frases(arg)
             elif nome == "anel":
                 self.anel.show(arg)
+                antes = self.maestro.updating_block
+                self.maestro.updating(arg == "updating", time.monotonic())
+                if self.maestro.updating_block and not antes:
+                    print(json.dumps({"wake_words_off": "updating"}), flush=True)
             elif nome == "anel_previa":  # botão de prévia: um estado por vez, sem composição; None volta
                 self.anel.preview(arg)
             elif nome == "update_pendente":
@@ -1068,6 +1203,10 @@ class Satelite:
                 if arg != self._server_down_visto:
                     self._server_down_visto = arg
                     print(json.dumps({"server_down": arg}), flush=True)
+            elif nome == "ring_redraw":
+                self.anel.redraw()
+            elif nome == "system_error":
+                self.anel.set_system_error(arg)
             elif nome == "contagem":
                 self._contagem(*arg)
             elif nome == "timers_parar":
@@ -1127,7 +1266,7 @@ class Satelite:
             self.alto.tocar_wav(caminho)
             await asyncio.sleep(volta)
 
-    async def _avisar_bot(self, corpo):
+    async def _avisar_bot(self, corpo, prazo_s=15):
         """POST /satellite_alert (Telegram do dono; cadastro_voz também vira entrega falada). Sem o add-on, fica só
         no journal."""
         corpo = dict(corpo, satelite_id=self.sid)
@@ -1135,11 +1274,43 @@ class Satelite:
             async with aiohttp.ClientSession() as s:
                 async with s.post(f"{self.cfg['endereco_friday']}/satellite_alert", json=corpo, ssl=False,
                                   headers={"Authorization": f"Bearer {self.cfg['senha_porta_local']}"},
-                                  timeout=aiohttp.ClientTimeout(total=15)) as r:
+                                  timeout=aiohttp.ClientTimeout(total=prazo_s, sock_connect=10)) as r:
                     resultado = r.status
         except Exception as e:
             resultado = type(e).__name__
         print(json.dumps({"aviso_bot": corpo.get("tipo"), "resultado": resultado}), flush=True)
+        return resultado
+
+    def _limpar_aprendizagem_interrompida(self):
+        """Na partida: gravação ou treino que um reinício cortou. Devolve o nome de quem precisa ficar sabendo."""
+        cortadas = self.vozes.cortadas()  # o corte foi durante a gravação do resultado: volta tudo
+        copias = glob.glob(os.path.join(pw.MODELOS, "*.anterior"))
+        for copia in copias if cortadas else []:  # antes das fichas: a cópia delas é a marca de que falta voltar
+            os.replace(copia, copia.removesuffix(".anterior"))
+        nomes = self.vozes.limpar_novos(cortadas)  # Review Focus 4
+        for ident in cortadas:
+            self.vozes.voltar_copia(ident)
+        for orfao in glob.glob(os.path.join(pw.MODELOS, ".verificador-*.pkl")) + copias:  # do treino que não terminou
+            try:
+                os.remove(orfao)
+            except OSError:
+                pass
+        if nomes:
+            print(json.dumps({"aprendizagem": "pastas_novas_apagadas", "n": len(nomes)}), flush=True)
+        return nomes
+
+    async def _avisar_interrompidas(self, nomes, esperas=ESPERAS_AVISO_INTERROMPIDO):
+        """Logo depois da partida a rede ou o outro lado podem não estar de pé: tenta de novo, menos quando recusam."""
+        for nome in nomes:
+            corpo = {"tipo": "cadastro_voz", "nome": nome, "aprovado": False, "numeros": {},
+                     "motivo": "reiniciei antes de terminar de aprender; é só pedir de novo"}
+            for espera in esperas:
+                await asyncio.sleep(espera)
+                # the server answers only after it sent the message, slowly right after a power cut: giving up early and
+                # asking again would tell the person twice
+                resultado = await self._avisar_bot(corpo, prazo_s=180)
+                if isinstance(resultado, int) and resultado < 500:
+                    break
 
     async def _post_musica(self, query):
         """POST /satellite_media na VM (mesmo padrão do /satellite_alert): resposta {"ok": bool, "title"?}."""
@@ -1211,13 +1382,14 @@ class Satelite:
             self._agir(tipo, arg)
         return resposta
 
-    def anuncio(self, anuncio_id, idade_s=0):
+    def anuncio(self, anuncio_id, idade_s=0, sync=False):
         """POST /announce (spec 2026-11-20): o WAV já está em ANUNCIOS; o maestro decide tocar, enfileirar ou calar.
         `idade_s` = há quanto tempo o bot recebeu o pedido (os 5 min contam de lá)."""
+        repetido = self.maestro.anuncio_conhecido(anuncio_id)
         resposta, acoes = self.maestro.anuncio(anuncio_id, time.monotonic(), ocupado=self._claim_pendente,
-                                               idade_s=idade_s)
+                                               idade_s=idade_s, sync=sync and self.player.running)
         print(json.dumps({"anuncio": anuncio_id, "resposta": resposta, "estado": self.maestro.estado}), flush=True)
-        if resposta == "calado":  # não perturbe: o maestro não toca nem enfileira, então o arquivo não tem dono
+        if resposta == "calado" and not repetido:  # não perturbe: o maestro não toca nem enfileira, então o arquivo não tem dono
             acoes = [("registrar_anuncio", {"id": anuncio_id, "resultado": "calado"}),
                      ("anuncio_apagar", anuncio_id)]
         for tipo, arg in acoes:
@@ -1254,6 +1426,7 @@ class Satelite:
             dur = {k: self._duracao_wav(self._som_aprendizagem(k)) for k in falas}
             self._cad = {"nome": a["nome"], "id": a["id"], "pasta": pasta, "gravador": cadastro.Gravador(pasta),
                          "palavras": palavras_, "roteiro": cadastro.Roteiro(dur, time.monotonic(), palavras_)}
+            self.vozes.anotar_nome(pasta, a["nome"])
             print(json.dumps({"aprendizagem": "inicio", "id": a["id"]}), flush=True)
             self.emissor.emitir("conversa", {"estado": "aberta"})  # 05/11: para o HA, a gravação continua a conversa
         elif arg in ("cancelar", "interromper"):
@@ -1313,7 +1486,8 @@ class Satelite:
             anterior, manual = em_uso[palavra]
             medida = {"ok": False} if manual else self._agente("/v1/local/wake_rates/result", {"word": palavra})
             args = json.dumps({"ident": ident, "nome": nome, "pasta": pasta, "limiar_voz": self.cfg["limiar_voz_palavra"],
-                               "antes": antes, "palavra": palavra, "modelo": modelos.get(palavra), "anterior": anterior},
+                               "antes": antes, "palavra": palavra, "modelo": modelos.get(palavra), "anterior": anterior,
+                               "paciencia": pw.paciencia_de(self.cfg, palavra)},
                               ensure_ascii=False)
             try:
                 p = subprocess.run(["nice", "-n", "19", sys.executable, os.path.join(os.path.dirname(__file__),
@@ -1335,7 +1509,9 @@ class Satelite:
                 r["avisos"], avisado = vfmod.avisos_do_limiar(r, pw.nome_falado(palavra), anterior, manual, envio, avisado)
                 self._gravar_estado_limiar(palavra, avisado)
             except Exception as e:
-                r = {"aprovado": False, "motivo": f"erro no treino: {type(e).__name__}: {e}", "numeros": {}}
+                print(json.dumps({"aprendizagem": "erro_no_treino", "palavra": palavra,
+                                  "erro": f"{type(e).__name__}: {e}"}, ensure_ascii=False), flush=True)
+                r = {"aprovado": False, "motivo": "algo falhou enquanto eu aprendia; é só pedir de novo", "numeros": {}}
             r["palavra"] = palavra
             resultados.append(r)
         shutil.rmtree(negativos.BASELINE, ignore_errors=True)  # a linha de base só vale para este treino
@@ -1584,10 +1760,24 @@ class Satelite:
 
     def _fim_do_treino(self, ident, nome, pasta, resultados):
         aprovadas = {r["palavra"]: r for r in resultados if r.get("aprovado")}
+        # quem usa a casa sem ter ensinado a voz numa palavra aprovada (lido antes de a config mudar)
+        outros = [x for x in self.vozes.listar() if x["id"] != ident] if aprovadas else []
+        faltam = {p: {"sem": [x["nome"] for x in outros if p not in self.vozes.palavras_de(x["id"])],
+                      "primeira": not pw.verificador_em_uso(self.cfg, p)} for p in aprovadas}
+        trocados, copiado, novo = [], False, None  # o que desfazer se a gravação dos arquivos falhar no meio
         try:
             if aprovadas:
+                self.vozes.guardar_copia(ident)
+                copiado = True
                 for palavra, r in aprovadas.items():
-                    os.replace(r["modelo_tmp"], pw.verificador_de(palavra))
+                    destino = pw.verificador_de(palavra)
+                    anterior = destino + ".anterior" if os.path.exists(destino) else None
+                    if anterior:  # a second name, not a move: the word always has a verifier on the card
+                        if os.path.exists(anterior):
+                            os.remove(anterior)
+                        os.link(destino, anterior)
+                    trocados.append((destino, anterior))
+                    os.replace(r["modelo_tmp"], destino)
                 if len(aprovadas) < len(resultados):
                     self.vozes.copiar_reprovado(ident, pasta)  # a sessão segue para `aprovar`; a cópia é diagnóstico
                 por_palavra = {p: {"aceitas": (r.get("numeros") or {}).get("aceitas")} for p, r in aprovadas.items()}
@@ -1595,15 +1785,39 @@ class Satelite:
                                    if pw.PRINCIPAL in por_palavra else {}, datetime.datetime.now(), por_palavra)
                 novo = cfgmod.validar_mudancas(self.cfg, pw.mudancas_de_config(self.cfg, aprovadas))
                 cfgmod.gravar(CFG, novo)
-                self.ao_mudar_config(novo, origem="config")
             else:
                 self.vozes.guardar_reprovado(ident, pasta)  # 16/10: o último reprovado fica para diagnóstico
         except Exception as e:
-            motivo = f"erro ao guardar: {type(e).__name__}: {e}"
+            print(json.dumps({"aprendizagem": "erro_ao_guardar", "erro": f"{type(e).__name__}: {e}"},
+                             ensure_ascii=False), flush=True)
+            motivo = "não consegui guardar o que aprendi; é só pedir de novo"
+            try:
+                for destino, anterior in trocados:
+                    if anterior:
+                        os.replace(anterior, destino)
+                    elif os.path.exists(destino):
+                        os.remove(destino)
+                if copiado:
+                    self.vozes.voltar_copia(ident)
+                for r in aprovadas.values():
+                    if os.path.exists(r["modelo_tmp"]):
+                        os.remove(r["modelo_tmp"])
+            except OSError as e2:
+                print(json.dumps({"aprendizagem": "desfazer_falhou", "erro": str(e2)}), flush=True)
             resultados = [dict(r, aprovado=False, motivo=motivo) for r in resultados]
-            aprovadas = {}
+            aprovadas, novo = {}, None
             self.vozes.descartar(pasta)
+        else:
+            self.vozes.largar_copia(ident)  # primeiro: sem ela, uma partida não desfaz mais nada
+            for _, anterior in trocados:
+                if anterior:
+                    os.remove(anterior)
         self.vozes.ocupado = False
+        if novo is not None:  # já gravado: uma falha ao aplicar não desfaz o cadastro
+            try:
+                self.ao_mudar_config(novo, origem="config")
+            except Exception as e:  # noqa: BLE001 - o resultado é avisado do mesmo jeito
+                print(json.dumps({"aprendizagem": "aplicar_falhou", "erro": f"{type(e).__name__}: {e}"}), flush=True)
 
         def numeros(r):
             n = r.get("numeros") or {}
@@ -1625,7 +1839,8 @@ class Satelite:
             "motivo": recusada.get("motivo") if recusada else None,
             "numeros": numeros(next(iter(aprovadas.values()), resultados[0])),
             "palavras": [{"palavra": pw.nome_falado(r["palavra"]), "aprovado": bool(r.get("aprovado")),
-                          "motivo": r.get("motivo"), "numeros": numeros(r)} for r in resultados]}))
+                          "motivo": r.get("motivo"), "numeros": numeros(r),
+                          **(faltam.get(r["palavra"], {}) if r.get("aprovado") else {})} for r in resultados]}))
 
     def _buscar_baseline(self):
         """23/11: ambiente próprio abaixo de MIN_AMBIENTE_S → pede ao agente local os negativos dos outros satélites
@@ -1703,6 +1918,16 @@ class Satelite:
         self.feixe.configurar(bool(novo.get("listen_beam", True)))
         if self.ouvinte is not None and mudancas:  # palavra nova: o worker recarrega o modelo se a chave mudou
             self.ouvinte.atualizar_cfg(novo)
+
+    def _model_key(self, known):
+        """The key of the wake word model for this config. When it is not `known` (a new threshold, or a new verifier
+        file at the same path), the listening beam worker gets the config too: a change of the file alone does not pass
+        through `_escuta_config`."""
+        key = palavra_modelo.chave(self.cfg)
+        ov = self.ouvinte  # read once: the loop thread can set it to None
+        if key != known and ov is not None:
+            ov.atualizar_cfg(self.cfg)  # never blocks; the same key twice rebuilds nothing
+        return key
 
     def _emitir_avisos(self, eventos):
         for ev in eventos:
@@ -1831,7 +2056,7 @@ class Satelite:
         """Modo antigo (sem turnos da Pi nem sussurro): ninguém manda `speech_started` ao bot, então o primeiro início de
         fala da conversa aberta grava a direção aqui. A fala dela (ou o recado com o microfone fechado) não conta."""
         m = self.maestro
-        if m.pi_turns or m.whisper:  # esses modos gravam no `avisar_bot` speech_started
+        if m.pi_turns or m.whisper or m.som_herdado or self._word_turn:  # esses modos gravam em outro ponto
             return
         if (m.estado in ESTADOS_DE_CONVERSA and m._alguem_falando and not m._ela_falando and not m._recado
                 and not m._mic_fechado):
@@ -2001,7 +2226,10 @@ class Satelite:
         self._escuta_tique()  # Tarefa 12: saúde do worker, aprendizado diário, roteamento ocioso
         self._resumo_tique(time.monotonic())  # Tarefa 13: amostra por segundo, tempo ligado e virada da hora
         if self.doa_trava is not None and self.doa_trava.travado:  # 17/11: teto de 90 s da trava de feixe
+            travado = self.doa_trava.travado
             self.doa_trava.tique()
+            if travado and not self.doa_trava.travado:  # 26/12: o teto de 90 s também mexe nos feixes
+                self.canal.beams_moved(time.monotonic())
             if not self.doa_trava.travado:
                 self.anel.fixar_direcao(None)
         if not self._claim_pendente:  # no máximo 0,3 s: o tique não abre a fila de entregas por cima do aviso
@@ -2057,7 +2285,7 @@ class Satelite:
             df.para_apos = PARA_APOS_CARENCIA
         df.proposta_apos, df.proposta_cada = (PROPOSTA_APOS if modo == "ativo" else None), PROPOSTA_CADA
         decidiu = False
-        if modo != "off":
+        if self.proto.oferecida:  # also after the wait for the server: its answer can still come, and asks what was said
             self.proto.quadro(time.monotonic(), prob_fala >= df.limiar, *self._sala_agora(com_musica))
             if modo == "ativo" and self.proto.aplicar_decisao(df.falando):
                 self._pausa_fim = df.silencio_s  # 22/12: o silêncio que encerrou a fala, lido antes do reset
@@ -2072,6 +2300,9 @@ class Satelite:
         if fala == "fala_pausa":
             self.loop.call_soon_threadsafe(self._proposta, df.silencio_s)
             fala = None
+        # the protocol holds the detector's stop to 2.0 s: tell the maestro about the pause that would have ended it
+        if df.falando and df.silencio_s >= round(para_apos_de(self.cfg) * df.QUADRO_S, 2):
+            self.loop.call_soon_threadsafe(self.evento, "fala_pausa")
         if df.retomou:
             self.loop.call_soon_threadsafe(self._retomada)
         return fala, fala or ("fala_parou" if decidiu else None)
@@ -2342,14 +2573,15 @@ class Satelite:
                 self.contexto0.append(conversa)
             quadro = (None, False, 0.0, 0.0, False)  # inferência pulada: não entra no pico
             extras_pred = {}  # spec 2026-10-24: nota de cada palavra extra não desligada neste quadro
-            # 27/11: com música (Jabra), verificadores de lado e porta de voz mais baixa, para todas as palavras
+            # 27/11, 26/12: com música, a palavra com nota base alta dispensa o verificador e pede menos voz
             com_musica = music_wake.enabled(self.cfg, self.placa) and self.reproducao.active(
                 time.monotonic(), self.cfg.get("music_hold_s", music_wake.HOLD_DEFAULT_S))
             limiar_voz_q = music_wake.voice_threshold(self.cfg, com_musica)
             dp.limiar, dp.limiar_voz = self.cfg["limiar_palavra"], limiar_voz_q
             dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())
-            if palavra_modelo.chave(self.cfg) != chave_modelo:  # D13: cadastro aprovado ou PUT /config
-                chave_modelo = palavra_modelo.chave(self.cfg)
+            chave_nova = self._model_key(chave_modelo)
+            if chave_nova != chave_modelo:  # D13: cadastro aprovado ou PUT /config
+                chave_modelo = chave_nova
                 palavra, com_verificador = palavra_modelo.criar(Model, self.cfg, aviso)
                 self._modelo_palavra, dets_extras = palavra, self._detectores_extras(palavra)
                 espiao, ep_verif = palavra_modelo.espiar(palavra), EpisodioVerificador()
@@ -2391,7 +2623,8 @@ class Satelite:
             # 06/10: com o microfone aberto a palavra é ignorada; pular a inferência libera CPU para a voz dela
             # (a falta dela dava "underrun" e voz robótica). Ao voltar, zera o modelo para não pegar o salto.
             # Durante a aprendizagem a palavra também é ignorada.
-            if self.microfone_aberto or cad:
+            # While an update installs, no word is scored: nothing opens and nothing is recorded as missed or refused.
+            if self.microfone_aberto or cad or self.maestro.updating_block:
                 pulou = True
             else:
                 if pulou:
@@ -2401,6 +2634,12 @@ class Satelite:
                           flush=True)
                 palavra_modelo.ajustar(palavra, self.cfg)
                 pred = notas_simples(palavra.predict(x))
+                certas = ()
+                if desvio.active:  # 26/12: nota base alta passa sozinha; nas outras o verificador segue decidindo
+                    pred, certas = desvio.judge(palavra, pred, palavra_modelo.entrada_do_verificador(self.cfg),
+                                                {"friday": dp.limiar, **{e["nome"]: e["limiar"]
+                                                                         for e in self.cfg.get("palavras_extras", [])}},
+                                                music_wake.sure_score(self.placa))
                 lider_f, lider = "auto", {}
                 if usa_escuta:  # Tarefa 12: o feixe de escuta funde-se ao automático, palavra a palavra (regra única)
                     pred, voz_f, lider = fus.fundir(seq_q, pred, voz)
@@ -2409,6 +2648,9 @@ class Satelite:
                 if self.feixe is not None:  # Tarefa 13: notas cruas de cada feixe, por palavra (mesma regra para toda palavra)
                     self._registrar_notas(fus if usa_escuta else None, pred)
                 pont = float(pred["friday"])
+                # com música a porta de voz mais baixa vale só para a palavra certa (sem verificador vale como sempre)
+                voz_da = lambda w: limiar_voz_q if (w in certas or not desvio.active) else self.cfg["limiar_voz_palavra"]
+                dp.limiar_voz = voz_da("friday")
                 modo_f = self.cfg.get("modo_friday", "ativa")  # spec 2026-10-24: ativa | sombra | desligada
                 ja_evento, nomes_f = False, []  # nomes_f: gravações escolhidas neste quadro (spec 2026-11-03)
                 if modo_f == "desligada":
@@ -2521,7 +2763,7 @@ class Satelite:
                         continue
                     nota_e = float(pred.get(nome_e, 0.0))
                     extras_pred[nome_e] = nota_e
-                    det.limiar, det.limiar_voz = e["limiar"], limiar_voz_q
+                    det.limiar, det.limiar_voz = e["limiar"], voz_da(nome_e)
                     det.paciencia = e.get("paciencia", 1)
                     disp = det.alimentar(nota_e, max(vozes))
                     rej_e, nomes_e = rej_extras.setdefault(nome_e, RejeicaoEpisodio()), []
@@ -2640,10 +2882,12 @@ class Satelite:
                 # só zera o que está abaixo do limiar nesse intervalo; o medidor sempre vê o áudio cru.
                 ult = self.alto.ultimo_envio
                 ela_falando = ult is not None and time.monotonic() - ult < 0.3
-                saida = conversa or pcm  # 18/11: XVF = canal 0 deste quadro; Jabra = o canal único (pareado na fila)
+                # 18/11: XVF = canal 0 deste quadro; Jabra = o canal único (pareado na fila). 26/12: na abertura e com
+                # música o canal 0 some com a voz de quem fala: vai o canal 1 (conversation_channel.py)
                 if ela_falando:  # 21/11: o medidor roda também com o microfone fechado (nada vai ao Gemini então)
-                    self.medidor_eco.alimentar(saida)
+                    self.medidor_eco.alimentar(conversa or pcm)
                 if self.microfone_aberto or self.guardando_pausa:  # a pausa guarda o áudio na conexão
+                    saida = self.canal.pick(pcm, conversa, time.monotonic(), self.alto.ultima_voz)
                     self.loop.call_soon_threadsafe(self.conexao.enviar, portao_eco(saida, ela_falando, self.cfg.get("eco_portao_db")))
 
     def botao(self):
@@ -2676,9 +2920,7 @@ async def principal():
     except cfgmod.ConfiguracaoIncompleta as e:
         print(json.dumps({"erro_fatal": str(e)}, ensure_ascii=False), flush=True)
         raise SystemExit(2)
-    n = s.vozes.limpar_novos()  # Review Focus 4: gravação ou treino interrompidos por um reinício
-    if n:
-        print(json.dumps({"aprendizagem": "pastas_novas_apagadas", "n": n}), flush=True)
+    interrompidas = s._limpar_aprendizagem_interrompida()
     s.arranque_do_anel()
     s.volume.iniciar()  # M5: aplica o volume gravado (o último real, da voz ou do botão)
     s.evento("nao_perturbe_inicial", s.cfg["nao_perturbe"])  # arranque: aplica o estado, sem som de confirmação
@@ -2710,9 +2952,12 @@ async def principal():
     await porta_local.iniciar(CFG, s.estado_publico, s.ao_mudar_config, s.cfg["porta_local"], s.campainha,
                              palavras_fn=s.palavras_carregadas, comando_fn=s.comando_porta, musica_fn=s._musica_agora,
                              anuncio_fn=s.anuncio, anuncio_dir=ANUNCIOS,
-                             anuncio_tem_fn=s.maestro.tem_anuncio, timer_voz_dir=TIMER_VOZ,
-                             timer_ativo_fn=s.timer_ativo)
+                             anuncio_tem_fn=s.maestro.anuncio_conhecido, timer_voz_dir=TIMER_VOZ,
+                             timer_ativo_fn=s.timer_ativo, announce_token_fn=s.player.token)
     print(json.dumps({"iniciado": s.sid}), flush=True)
+    # só agora: o aviso também é falado aqui, e para isso a porta local precisa estar de pé
+    aviso_interrompidas = asyncio.ensure_future(s._avisar_interrompidas(interrompidas))  # noqa: F841 - guarda a tarefa
+    player_start = asyncio.ensure_future(s.player.start())  # numa tarefa: o programa nunca espera o player
     s.carregar_timers()
     s._limpar_timer_voz()
     while not morreu.is_set() and not parar.is_set():
@@ -2724,6 +2969,8 @@ async def principal():
     s.encerrar()  # primeiro: a música não espera pelo fechamento da disputa
     presenca.cancel()
     musica.cancel()
+    player_start.cancel()
+    await s.player.close()
     await s.disputa.fechar()
     sys.exit(0 if parar.is_set() and not morreu.is_set() else 2)
 

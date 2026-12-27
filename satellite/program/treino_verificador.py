@@ -8,9 +8,12 @@ from threadpoolctl import threadpool_limits
 from openwakeword.model import Model
 from openwakeword.vad import VAD
 from openwakeword.custom_verifier_model import train_verifier_model
+import feature_engine as fe
 import negativos as ng
 import palavras as pw
 import verificador as vf
+import verifier_math as vm
+import process_priority
 
 RAIZ = "/home/jose/vozes"
 MODELO_BASE = pw.MODELO_PRINCIPAL
@@ -23,6 +26,7 @@ def _baixa_prioridade():
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
     except OSError:
         pass
+    process_priority.yield_memory()  # herdou -500 da voz: sem isto, o aprendizado (memória pesada) seria protegido também
 
 
 class Extrator:
@@ -31,6 +35,8 @@ class Extrator:
     def __init__(self, modelo=MODELO_BASE, palavra=pw.PRINCIPAL):
         self.modelo, self.palavra = modelo, palavra
         self.m = Model(wakeword_models=[modelo], inference_framework="onnx")
+        # stdout of this program is parsed (friday_satelite.py), so the warning goes to stderr
+        fe.attach(self.m, lambda t: print(t, file=sys.stderr))
 
     def __call__(self, caminho):
         # 23/11: o cache vale por palavra: a nota de cada clipe vem do modelo base daquela palavra
@@ -151,7 +157,7 @@ def notas_de(modelo, c):
 
 
 def executar(ident, nome, pasta_nova, limiar_voz, antes, saida_dir="/home/jose/modelos", palavra=pw.PRINCIPAL,
-             modelo=None, anterior=None):
+             modelo=None, anterior=None, paciencia=1):
     """Treina o verificador de UMA palavra e devolve a tabela da validação cruzada (entrada fixa 0,2, cada limiar da
     faixa e o `anterior` em uso) com o modelo final num arquivo temporário. Quem escolhe o limiar (pelas taxas da sala,
     medidas na VM com este modelo) e aprova é o processo do satélite (`verificador.decidir`, Task 11b)."""
@@ -166,15 +172,20 @@ def executar(ident, nome, pasta_nova, limiar_voz, antes, saida_dir="/home/jose/m
     novas = [c["base"] for c in cl if c["cat"] == "nova"]
     mal = vf.ouviu_mal(novas)
     if mal > vf.OUVIU_MAL_MAX:
-        return {"aprovado": False, "numeros": {}, "palavra": palavra,
-                "motivo": f"o modelo base mal ouviu o {pw.nome_falado(palavra)} de {nome} (nota abaixo de 0,3 em {mal} de {len(novas)})",
+        return {"aprovado": False, "palavra": palavra,
+                "numeros": {"textos": [f"modelo base abaixo de 0,3 em {mal} de {len(novas)}"]},
+                "motivo": f"mal ouvi o {pw.nome_falado(palavra)} de {nome} em {mal} de {len(novas)} tentativas",
                 "negativos": resumo}
     lps = vf.LIMIARES_PALAVRA + ((float(anterior),) if isinstance(anterior, (int, float)) else ())
-    tabela = vf.avaliar(cl, treinar, notas_de, limiar_voz, limiares_palavra=lps)
+    tabela = vf.avaliar(cl, treinar, notas_de, limiar_voz, limiares_palavra=lps, paciencia=paciencia)
     final = treinar(cl)
     fd, tmp = tempfile.mkstemp(dir=saida_dir, prefix=f".verificador-{palavra}-", suffix=".pkl")
     with os.fdopen(fd, "wb") as f:
         pickle.dump(final, f)
+    try:  # a cópia sem scikit-learn: o processo que escuta a acha pronta e não converte (Tarefa 3)
+        vm.save(final, vm.converted_path(tmp))
+    except Exception as e:  # noqa: BLE001 - o aprendizado segue; o satélite converte na primeira carga
+        print(f"verificador: cópia não gravada ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
     return {"palavra": palavra, "tabela": vf.tabela_para_json(tabela), "modelo_tmp": tmp, "negativos": resumo}
 
 
@@ -197,7 +208,8 @@ def _avaliar_previo():
 def _executar_cli(args_json):
     a = json.loads(args_json)
     print(json.dumps(executar(a["ident"], a["nome"], a["pasta"], a["limiar_voz"], a["antes"],
-                              palavra=a.get("palavra", pw.PRINCIPAL), modelo=a.get("modelo"), anterior=a.get("anterior")),
+                              palavra=a.get("palavra", pw.PRINCIPAL), modelo=a.get("modelo"), anterior=a.get("anterior"),
+                              paciencia=a.get("paciencia", 1)),
                      ensure_ascii=False), flush=True)
 
 

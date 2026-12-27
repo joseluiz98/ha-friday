@@ -87,8 +87,17 @@ class TestFiacao(unittest.TestCase):
         t = bot_py()
         self.assertIn("[DeferredVolumeObserver(deferred_volume, apply_deferred_volume_later)] if eh_satelite", t)
         o = self.piece("class DeferredVolumeObserver", "\nclass ")
-        for part in ("data.first_push", "BotStartedSpeakingFrame", "voice_started()", "voice_stopped()"):
+        for part in ("data.first_push", "BotStartedSpeakingFrame", "voice_started()", "voice_stopped()",
+                     "InterruptionFrame", "self._apply(self._deferred.cut())"):
             self.assertIn(part, o)
+
+    def test_closing_volume_gives_way_to_a_hand_change(self):
+        run = self.piece("async def run_skill(params", "async def search_skills")
+        self.assertIn("started = time.monotonic()", run)
+        self.assertLess(run.index("started = time.monotonic()"), run.index("vs.execute_plan("))
+        self.assertIn("deferred_volume.add(dict(sm.args_volume(args), since=started))", run)
+        apply = self.piece("async def apply_deferred_volume(", "def apply_deferred_volume_later")
+        self.assertIn("vs.closing_command(args, time.monotonic())", apply)
 
     def test_deferred_volume_guarded_and_dropped_at_the_end(self):
         t = self.piece("async def apply_deferred_volume(", "def apply_deferred_volume_later")

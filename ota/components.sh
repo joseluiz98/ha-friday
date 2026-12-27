@@ -8,7 +8,7 @@ friday_component() {
   case "$1" in
     server-agent)  PATHS="agents scripts/vault.py vault";          CMD="bash agents/server/install.sh" ;;
     server)        PATHS="server voice_gateway/local_config.py";   CMD="bash server/install.sh" ;;
-    voice-gateway) PATHS="voice_gateway scripts/lib";              CMD="bash voice_gateway/install.sh" ;;
+    voice-gateway) PATHS="voice_gateway scripts/lib scripts/vault.py vault";              CMD="bash voice_gateway/install.sh" ;;
     brain-skills)  PATHS="brain";                                  CMD="bash brain/skills/install.sh" ;;
     wwt)           PATHS="tools/wakeword/training tools/wakeword/wwt"; CMD="bash tools/wakeword/wwt/install.sh" ;;
     container)     PATHS="server/image voice_gateway/requirements.lock"; CMD="bash server/image/install.sh" ;;

@@ -48,7 +48,8 @@ Before 1.0.0 (now), the leftmost non-zero number takes the major's role, like Ca
 | `0.x.PATCH` | everything else: new capabilities and fixes |
 
 1.0.0 is a milestone, not a date: it ships after the owner's final test of the integration against its three
-anti-goals (plan 2026-10-29, Task 20 Step 4). From then on the 1.0.0+ table applies strictly.
+anti-goals (plan 2026-10-29, Task 20 Step 4). The test is in [final-test-1.0.0.md](final-test-1.0.0.md). The names to change
+before it are in [names-before-1.0.0.md](evolution/names-before-1.0.0.md). From then on the 1.0.0+ table applies strictly.
 
 ## Tags and channels
 
@@ -97,10 +98,13 @@ possible later; the opposite is not (2026 is greater than any major this project
 ## Every PR and the next release
 
 Every merged PR is a candidate for the next release, but no PR is required to choose or bump the release version.
-The release owner:
+The notes of the next release are written as the changes arrive (owner, 24/12):
 
-- determines the next version from the accumulated changes and bumps `custom_components/friday/manifest.json`;
-- creates or updates `docs/release-notes/vX.Y.Z.md` for that release;
-- updates the manifest and release notes together when a change reveals a larger semver bump;
-- treats the release commit only as publication: removes draft comment and `(draft)` marks, checks `All changes`
-  against `gh pr list --state merged`, and tags.
+- **Each PR that changes the product adds its text to `docs/release-notes/next.md`**, in the sections above, with
+  `(#N)`. It does not choose a version: the title stays `X.Y.Z` and the draft comment stays. When the file does not
+  exist (the first PR after a release), the PR creates it. The description of the PR does not repeat this text. A PR
+  with nothing for the notes writes `No release note: <reason>` in its description.
+- **The last PR of the release gives the number.** It chooses the version from all the changes in the file, bumps
+  `custom_components/friday/manifest.json`, renames `next.md` to `vX.Y.Z.md`, replaces each `X.Y.Z`, removes the draft
+  comment and the `(draft)` mark, and checks `All changes` against `gh pr list --state merged`.
+- The tag comes after that PR, with the owner's OK.

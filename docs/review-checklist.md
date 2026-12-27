@@ -23,10 +23,10 @@ Run `scripts/what_she_knows.sh TERM...` with the subject in Portuguese and in En
 `voice_gateway/test_measured_texts.py` fails when a measured text changes. Restore the text, or measure the new one
 (a paid run needs the owner's OK), or get the owner's decision. Do not write only a new sha256.
 
-## 3. The description of the PR
+## 3. The description of the PR and the release notes
 
 `python3 scripts/pr_check.py --body FILE` checks the sections, the gate, the page status and the house data.
-It cannot check the meaning, so read these points:
+It also checks that `docs/release-notes/next.md` has the notes of the change (`docs/releasing.md`). It cannot check the meaning, so read these points:
 
 1. **Promotion gate.** Each item tells what to do and, after `Pass:`, where to look and what counts.
 2. **House side.** Only steps outside the release. Name each voice tool that disappears, also a tool that comes from
@@ -37,3 +37,4 @@ It cannot check the meaning, so read these points:
 
 1. A test uses the real module, not a copy of it. A copy stays green when the original changes.
 2. Names in test data are invented. Do not copy a name from the house.
+3. A new third-party item (package, library, binary, model, firmware) is in `agents/common/friday_agent_core/third_party.json` with its mode, test and way back.

@@ -143,7 +143,7 @@ async def test_state_files_are_private_and_the_token_is_never_logged(self): ... 
   - On `ClientConnectedEvent`, if the client id is not in the map, call `fetch_player`, decode each token with `aiosendspin.noise.decode_psk_token` (`.client_id`, `.pairing_psk`), and for the one with this client id run `server.initiate_pairing(client_id, PairingAttempt(method=PairMethod.PAIRING_PSK, pairing_psk=..., client_id=...))` with a 20 s limit. The roles arrive up to 1.5 s later. No match: log the satellite count only, try again at the next connection.
   - A client counts as connected when it is in the map, `is_connected`, and one of its `active_roles` has `role_id == "player@v1"`.
   - `play`: take the first client's group, remove members that were not chosen, add the chosen ones, `start_stream()`, then `prepare_audio` and `commit_audio` in 100 ms pieces. `start_delay_ms` is the first commit's timestamp minus `server.clock.now_us()` before it. `play` returns after the first commit. `stream/end` drops what is still buffered, so `done` waits for the last sample plus 0.7 s and then calls `group.stop()`.
-  - A client that disconnects leaves its group by itself (`DisconnectBehaviour.UNGROUP`) and comes back alone.
+  - A client whose link dies stays in its group, and gets the rest of the stream when it returns (the library never reads `disconnect_behaviour`). Remove it on the disconnect event, and check again when it connects during a playback.
 - [ ] **Step 4:** Run the tests. Expected: PASS, in less than 60 s.
 - [ ] **Step 5: Commit** `feat(gateway): announcement stream server with paired players`.
 
@@ -241,7 +241,8 @@ criar_app(..., announce_token_fn=None)     # last parameter of criar_app and ini
 ```python
 async def test_installs_the_binary_executable_and_replaces_a_changed_one(self): ...  # mode 0755 in folder
 async def test_no_binary_stays_off_without_error(self): ...                          # running False, token None
-async def test_arguments(self): ...   # -s server, --port 8948, -o voice, -n name, --state-dir, --control-socket, --fixed-volume, --buffer-ms 200, both hooks; no --allow-unpaired
+async def test_arguments(self): ...   # -s server, --port 8948, -o voice, -n name, --state-dir, --control-socket, --fixed-volume, --buffer-ms 200, both hooks; --config is a file in folder; no --allow-unpaired
+async def test_pair_token_uses_the_same_empty_config(self): ...
 async def test_start_and_end_events(self): ...
 async def test_wait_start_times_out(self): ...
 async def test_arm_forgets_events_of_the_stream_before(self): ...
@@ -252,7 +253,7 @@ async def test_close_leaves_no_process(self): ...
 async def test_token_is_never_logged(self): ...
 ```
 
-- [ ] **Step 2: Implement `announce_player.py`.** Start the child without a shell. Events come from the documented hooks: each hook runs `echo start` or `echo end` into a FIFO in `folder` that the program holds open for reading and writing. The child's output goes to `folder/player.log`, emptied at each start. The program's own service stops the child if the program dies (same cgroup). Run the tests. Expected: PASS.
+- [ ] **Step 2: Implement `announce_player.py`.** Start the child without a shell. `sendspin-cli` reads `/etc/sendspin-cli.conf` (the music player's file) unless `--config` names another file, and 1.0.1 refuses that file. So the child **and** `pair-token` get `--config` with an empty file in `folder`. The subcommand comes first: `<binary> pair-token --config <file> --control-socket <socket>`; the token is the `SP:...` word of its output. Events come from the documented hooks: each hook runs `echo start` or `echo end` into a FIFO in `folder` that the program holds open for reading and writing. The child's output goes to `folder/player.log`, emptied at each start. The program's own service stops the child if the program dies (same cgroup). Run the tests. Expected: PASS.
 - [ ] **Step 3: Write the failing tests of the maestro and the port.**
 
 ```python

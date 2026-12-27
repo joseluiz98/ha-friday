@@ -70,6 +70,11 @@ mkdir -p "$SG/calibration/sat-aaaaaa"; echo '{"vectors":[[1]]}' > "$SG/calibrati
 echo '{"model":"ecapa"}' > "$SG/model.json"; echo onnx > "$SG/ecapa_voxceleb.onnx"; echo '{}' > "$SG/notices.json"
 echo '{"vector":[2]}' > "$SB/enroll/sat-aaaaaa/ana.json"; echo '{"threshold":0.47}' > "$SB/thresholds/sat-aaaaaa.json"
 echo onnx > "$SB/campplus_16k.onnx"
+# System OTA (23/12): o estado, os registros dos conjuntos e as listas de pacotes entram; as sobras de escrita, não
+SO=$R/state/system-ota
+mkdir -p "$SO/sets" "$SO/snapshots"
+echo '{}' > "$SO/state.json"; echo '{}' > "$SO/events.ndjson"; echo '{}' > "$SO/sets/2027.01.06.1.json"
+echo gz > "$SO/snapshots/sat-aaaaaa.gz"; echo meio > "$SO/state.json.tmp"; echo meio > "$SO/snapshots/sat-aaaaaa.gz.tmp"
 for d in 20261001 20261002 20261003; do echo velho > "$B/friday-essentials-$d.tar.zst"; done
 
 # roda <ponto> [tipo]: o tipo padrão é o do / (no teste o "/" faz o papel do Samba montado)
@@ -113,7 +118,12 @@ done
 [ "$(sqlite3 "$XO/state/openclaw.sqlite" 'select count(*) from device_auth_tokens')" = 0 ] && ok "tabelas de segredo esvaziadas" \
   || erro "device_auth_tokens não foi esvaziada"
 [ -f "$X/state/skills/skills.json" ] && ok "registro de habilidades no backup" || erro "state/skills/skills.json ausente do backup"
-[ "$(find "$X/state" -type f ! -path '*/speaker-gate*' | wc -l)" -eq 3 ] && ok "de state/ só o registro de habilidades, o de decisões de voz, os rótulos e o portão de voz" || erro "state/ com mais que o registro: $(find "$X/state" -type f)"
+[ "$(find "$X/state" -type f ! -path '*/speaker-gate*' ! -path '*/system-ota/*' | wc -l)" -eq 3 ] && ok "de state/ só o registro de habilidades, o de decisões de voz, os rótulos e o portão de voz" || erro "state/ com mais que o registro: $(find "$X/state" -type f)"
+# test_essentials_backup_includes_system_ota
+for p in state.json events.ndjson sets/2027.01.06.1.json snapshots/sat-aaaaaa.gz; do
+  [ -f "$X/state/system-ota/$p" ] && ok "System OTA: $p" || erro "backup sem system-ota/$p"
+done
+[ -z "$(find "$X/state/system-ota" -name '*.tmp' 2>/dev/null)" ] && ok "fora: sobras de escrita do System OTA" || erro "arquivo .tmp no backup"
 # test_essentials_backup_includes_voice_decisions
 [ -f "$X/state/voice-decisions/decisions.ndjson" ] && ok "registro de decisões de voz no backup" || erro "decisions.ndjson ausente do backup"
 [ ! -e "$X/state/voice-decisions/watchdog.json" ] && ok "fora: estado da vigia" || erro "watchdog.json incluído"

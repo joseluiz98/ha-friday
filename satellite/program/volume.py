@@ -47,6 +47,7 @@ class ControleVolume:
         self.em_alerta = False
         self._pendente = False
         self._ultima_mudanca = None  # instante da última mudança; None = gravar no próximo tique
+        self.mudado_a_mao_em = None  # last change on the device or in the app (monotonic): a closing volume gives way
         self._rampa = None  # (início, duração_s, posição alvo): alarme crescente (spec 2026-10-21 §11, alarm_ramp_s)
         self._ao_mudar = ao_mudar  # fn(pct): aviso visual de uma mudança pedida (voz, HA, MA); nunca na rampa nem no alerta
 
@@ -72,6 +73,8 @@ class ControleVolume:
         self._rampa = None
         self._mixer.escrever(pct)
         self._mudou_normal(pct, agora)
+        if agora is not None:  # only PUT /config (the app) passes a time: voice does not
+            self.mudado_a_mao_em = agora
         if self._ao_mudar is not None:
             try:
                 self._ao_mudar(pct)
@@ -99,6 +102,7 @@ class ControleVolume:
         self._mixer.sincronizar(min(len(escala.NIVEIS[self._mixer.placa]) - 1, max(0, base + delta)))
         # recalcula sempre: mesmo no fim da escala o aperto pode ter cancelado uma subida pendente
         self.atual = escala.pct_de_db(self._mixer.db(), self._mixer.placa)
+        self.mudado_a_mao_em = agora
         if not self.em_alerta:
             self._mudou_normal(self.atual, agora)
 

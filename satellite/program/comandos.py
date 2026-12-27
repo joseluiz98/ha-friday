@@ -1,6 +1,6 @@
 """Comandos que a Friday manda ao satélite dentro da conversa (spec 2026-10-12 §4). Lógica pura: devolve a
 resposta (que volta ao bot com o mesmo id) e os efeitos que o programa executa (ex.: tocar o bip de volume)."""
-import os, re
+import os, re, time
 import escala
 import volume as v
 import cadastro
@@ -19,6 +19,9 @@ def _volume(cmd, ctl):
     dados = {k: cmd[k] for k in ("numero", "percentual", "ajuste") if cmd.get(k) is not None}
     if len(dados) != 1:
         raise ValueError("informe só um: numero, percentual ou ajuste")
+    recente = cmd.get("unless_hand_changed_s")  # the closing volume of a routine
+    if recente is not None and ctl.mudado_a_mao_em is not None and time.monotonic() - ctl.mudado_a_mao_em <= recente:
+        return dict(v.descrever(ctl.normal), skipped=True)
     if "numero" in dados:
         k = ctl.definir(escala.grade(v.posicao_de_numero(dados["numero"])))
     elif "percentual" in dados:
@@ -53,7 +56,8 @@ def executar(cmd: dict, ctl, timers, agora: float, vozes=None, sons_dir=None, es
     try:
         if acao == "volume":
             r = _volume(cmd, ctl)
-            efeitos.append("bip_volume")
+            if not r.get("skipped"):
+                efeitos.append("bip_volume")
         elif acao == "timer_criar":
             x = timers.criar(cmd.get("duracao_s"), cmd.get("nome"), agora, music=cmd.get("music"))
             r = {"timer": _timer_publico(x, agora), "ativos": len(timers.consultar(agora))}
@@ -124,6 +128,15 @@ def executar(cmd: dict, ctl, timers, agora: float, vozes=None, sons_dir=None, es
                 raise ValueError("parametro_invalido")
             r = {"on": ligado}
             efeitos.append(("server_down", ligado))
+        elif acao == "ring_redraw":  # friday-error-light, after it wrote to the board itself
+            r = {}
+            efeitos.append(("ring_redraw", None))
+        elif acao == "system_error":  # the agent: the last System OTA failed; the red light stays until on=False
+            ligado = cmd.get("on")
+            if not isinstance(ligado, bool):
+                raise ValueError("parametro_invalido")
+            r = {"on": ligado}
+            efeitos.append(("system_error", ligado))
         elif acao == "timers_parar":  # 24/11: a ferramenta `parar_timers` do bot; quem para é o maestro (efeito)
             nome = cmd.get("nome")
             if nome is not None and not isinstance(nome, str):

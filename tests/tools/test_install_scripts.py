@@ -1,8 +1,10 @@
 """Install scripts (plan 2026-11-09 Task 8): files swapped, FRIDAY_VERSION written, restarts only through the guards."""
+import hashlib
 import http.server
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import threading
 
@@ -51,6 +53,59 @@ def test_install_requests_restart_when_idle(tmp_path):
                                           "FRIDAY_RESTART_URL": url + "/v1/restart", "FRIDAY_STATUS_TOKEN_FILE": str(tok)})
     srv.shutdown()
     assert r.returncode == 0 and "restart requested" in r.stdout
+
+
+CHIME = "satellite/sounds/anuncio_elevenlabs.wav"
+
+
+def _gateway_tree(tmp_path, blob=b"chime"):
+    """A release tree with its own vault manifest, and a vault that holds `blob` (None: the vault lacks it)."""
+    tree, vault = tmp_path / "tree", tmp_path / "vault"
+    for rel in ("voice_gateway/install.sh", "voice_gateway/bot.py", "scripts/vault.py"):
+        (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / rel, tree / rel)
+    sha = hashlib.sha256(b"chime").hexdigest()
+    (tree / "vault").mkdir()
+    (tree / "vault" / "manifest.json").write_text(json.dumps({"files": {CHIME: {"sha256": sha, "size": 5}}}))
+    (vault / "sha256").mkdir(parents=True)
+    if blob is not None:
+        (vault / "sha256" / sha).write_bytes(blob)
+    app = tmp_path / "app"
+
+    def install():
+        env = {"FRIDAY_APP_DIR": str(app), "FRIDAY_VERSION_LINE": LINE, "FRIDAY_NO_RESTART": "1",
+               "FRIDAY_VAULT": str(vault)}
+        return subprocess.run(["bash", str(tree / "voice_gateway" / "install.sh")], env={**os.environ, **env},
+                              capture_output=True, text=True)
+    return app, install
+
+
+def test_install_fetches_the_chime_from_the_vault(tmp_path):
+    app, install = _gateway_tree(tmp_path)
+    r = install()
+    assert r.returncode == 0, r.stderr
+    assert (app / "announce_chime.wav").read_bytes() == b"chime"
+    assert not list(app.glob("*.vault-tmp"))
+
+
+@pytest.mark.parametrize("blob", [None, b"damaged"])
+def test_install_goes_on_without_the_chime_and_keeps_the_installed_one(tmp_path, blob):
+    app, install = _gateway_tree(tmp_path, blob)
+    r = install()
+    assert r.returncode == 0, r.stderr
+    assert "announcement chime" in r.stderr and not (app / "announce_chime.wav").exists()
+    assert (app / "FRIDAY_VERSION").read_text().strip() == LINE and not list(app.glob("*.vault-tmp"))
+    (app / "announce_chime.wav").write_bytes(b"installed before")
+    assert install().returncode == 0
+    assert (app / "announce_chime.wav").read_bytes() == b"installed before"
+
+
+def test_voice_gateway_component_ships_what_the_chime_needs():
+    r = subprocess.run(["bash", "-c", '. ota/components.sh && friday_component voice-gateway && echo "$PATHS"'],
+                       cwd=ROOT, capture_output=True, text=True, check=True)
+    release = json.loads((ROOT / "ota" / "release.json").read_text())["components"]["voice-gateway"]
+    assert {"scripts/vault.py", "vault"} <= set(r.stdout.split())
+    assert {"scripts/vault.py", "vault/manifest.json"} <= set(release)
 
 
 def test_program_install_defers_when_satellite_busy(tmp_path):

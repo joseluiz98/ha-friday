@@ -14,6 +14,9 @@ for f in "$HERE"/*; do
   [ -f "$f" ] || continue
   cp "$f" "$DEST/.$n.new" && mv -f "$DEST/.$n.new" "$DEST/$n"
 done
+# Announcements in sync play the chime from the stream. A failed fetch leaves the installed one as it is.
+python3 "$HERE/../scripts/vault.py" fetch satellite/sounds/anuncio_elevenlabs.wav "$DEST/announce_chime.wav" \
+  || echo "install: announcement chime not fetched from the vault; without it announcements are not played in sync" >&2
 echo "$LINE" > "$DEST/.FRIDAY_VERSION.new" && mv -f "$DEST/.FRIDAY_VERSION.new" "$DEST/FRIDAY_VERSION"
 echo "voice gateway $LINE installed in $DEST"
 [ "${FRIDAY_NO_RESTART:-}" = 1 ] && { echo "restart skipped (FRIDAY_NO_RESTART=1)"; exit 0; }

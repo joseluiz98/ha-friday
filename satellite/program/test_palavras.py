@@ -32,6 +32,12 @@ class TestNomes(unittest.TestCase):
         self.assertEqual(pw.verificador_de("friday"), "/home/jose/modelos/friday_verificador.pkl")
         self.assertEqual(pw.verificador_de("sexta_feira"), "/home/jose/modelos/sexta_feira_verificador.pkl")
 
+    def test_paciencia_de_cada_palavra(self):
+        cfg = {"palavras_extras": [dict(EXTRA, paciencia=2)]}
+        self.assertEqual(pw.paciencia_de(cfg, "sexta_feira"), 2)
+        self.assertEqual(pw.paciencia_de(cfg, "friday"), 1)
+        self.assertEqual(pw.paciencia_de({"palavras_extras": [EXTRA]}, "sexta_feira"), 1)
+
     def test_todas_junta_principal_e_extras(self):
         self.assertEqual([p["nome"] for p in pw.todas({"palavras_extras": [EXTRA]})], ["friday", "sexta_feira"])
         self.assertEqual([p["nome"] for p in pw.todas({})], ["friday"])

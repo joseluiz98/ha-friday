@@ -105,11 +105,13 @@ PERIOD_S = 10.0
 
 
 async def run(board, program, core, kernel_71_count, watch: UsbWatch, reboot, sleep=None,
-              period_s: float = PERIOD_S, state: dict | None = None) -> None:
+              period_s: float = PERIOD_S, state: dict | None = None, installing=lambda: False) -> None:
     """The agent's loop. `board` = the board name or a function reading it (re-read every round: a board swap does not
     restart the agent). `kernel_71_count()` = total `error -71` lines of this boot (or None); `reboot()` = the
     privileged reboot; `state` = the agent's hello state (HA reads the count from it on connect). The first -71 reading
-    is the baseline: old lines of this boot never reboot. The after-boot event waits until HA is connected."""
+    is the baseline: old lines of this boot never reboot. The after-boot event waits until HA is connected.
+    While `installing()`, an update (apt, an OTA) loads the Pi and a reboot would cut it: nothing is counted, and the -71
+    lines of that time are old ones after it. The health check of the update looks at the capture itself."""
     import asyncio
     board_fn = board if callable(board) else (lambda: board)
     if board_fn() != "xvf3800":
@@ -131,7 +133,7 @@ async def run(board, program, core, kernel_71_count, watch: UsbWatch, reboot, sl
         n = await asyncio.to_thread(kernel_71_count)
         new = n - last if isinstance(n, int) and isinstance(last, int) else 0
         last = n if isinstance(n, int) else last
-        action = watch.observe(board_fn(), status, max(new, 0))
+        action = watch.observe(board_fn(), None if installing() else status, max(new, 0))
         if action == "exhausted":
             await core.push_event("usb_recovery", "exhausted", {"reason": watch.reason})
             await core.push_log(f"USB watchdog: {watch.reason}, but {MAX_PER_HOUR} reboots in the last hour; waiting", {})

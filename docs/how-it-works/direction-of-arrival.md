@@ -4,11 +4,12 @@ This page tells every part of the satellite that uses the direction of sound (ow
 direction, beam lock, release, room floor during a lock, listen direction, two-beam listening, TV direction and re-aim.
 The room report also has direction data.
 
-Status: after v0.5.1. The new code of §1, §2, §3, §5 and §8 is in branch `docs/doa-word-window`. It is not in a release.
-Last change: 22/12/2026.
+Status: after v0.5.2 (branches `docs/doa-word-window` and `fix/desk-check-findings`).
+§2.2 is in branch `fix/morning-voice-failures`. It is not in a release.
+Last change: 26/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.
 Code: `satellite/program/doa.py`, `satellite/program/friday_satelite.py`, `satellite/program/xvf_link.py`,
-`satellite/program/feixe_escuta.py`, `satellite/program/room_floor.py`.
+`satellite/program/feixe_escuta.py`, `satellite/program/room_floor.py`, `satellite/program/conversation_channel.py`.
 Specs: `docs/superpowers/specs/2026-11-17-xvf3800-support-design.md`, `2026-11-26-two-beam-listening-design.md`,
 `2026-12-04-tv-proof-listening-design.md`, `2026-12-22-doa-word-window-design.md`.
 Research and measurements: [docs/research/2026-12-17-doa-beam-lock-review/](../research/2026-12-17-doa-beam-lock-review/README.md)
@@ -25,6 +26,9 @@ and [docs/research/2026-12-22-doa-word-window/](../research/2026-12-22-doa-word-
 | Resultant length | A number from 0 to 1. It tells how much the readings agree. 1 = all readings have the same direction. |
 | Wake direction | The energy-weighted circular mean of the readings of the word window. §1. |
 | Beam lock | The board keeps a fixed beam on one direction. The conversation audio comes from that beam. |
+| Channel 0 | The conference output of the board: echo suppression and automatic gain. |
+| Channel 1 | The ASR output of the board: no suppression and no automatic gain. The wake word and the speech detector use it. |
+| Bridge | The first 1.0 s after the satellite moves the beams in a conversation. §2.2. |
 | Release | The end of a beam lock. The board goes back to its factory auto-select. §2 and §5. |
 | Caller | The enrolled person that the first turn of the conversation identified. See [voice document §3.2](voice-turns-and-identity.md#32-identity-of-the-caller). |
 | Confirmed turn | A turn of the caller that the server confirms with `caller_voice`. The satellite releases the beam only for a confirmed turn. §5. |
@@ -96,6 +100,9 @@ Measured on the MK2. These are not controlled tests, so they do not show the cau
 - A lock puts channel 1 on the fixed beam. That beam is about 10 dB lower, so the measured floor falls.
 - The rule applies during a lock and for 30 s after it. The room floor is then the higher of two values:
   the floor before the lock and the floor now.
+  The floor before the lock comes only from the last 30 s of sound with no lock.
+  A release that failed counts as a lock until the satellite writes the board again.
+- A mute takes its time in the 30 s window. After a mute of 30 s there is no floor for 8 s, and the room is not quiet.
 - If one of the two values is missing, there is no floor in that time. The room is then not quiet.
 - The room floor controls the quiet-room gain and the whisper rule on the satellite.
   The VM uses it for the "quiet room" of the turn ([voice document, Names](voice-turns-and-identity.md#names)).
@@ -113,13 +120,65 @@ Limits:
 - The satellite reads a TV that starts during a lock about 10 dB too low. The room can look quiet until about 24 s after the release.
 - When the TV goes off during a lock, the room counts as not quiet until 30 s after the release.
 
+### 2.2 Channel of the conversation audio
+
+**Done in the code.** The satellite selects the channel that goes to the voice model for each frame of 80 ms.
+
+| Situation | Channel |
+|---|---|
+| During the bridge | 1 |
+| Music plays on this satellite when the conversation opens, or when she starts an answer | 1, for the rest of the conversation or until a later check finds no music |
+| Her voice plays, and 0.5 s after it | 0 |
+| All other times | 0 |
+
+- The bridge starts when a conversation opens and when "Friday" moves beam A.
+  It also starts when the lock ends in a conversation (§5, the first answer, or the limit of 90 s).
+- The bridge lasts 1.3 s. It lasted 1.0 s in the first version, and channel 0 was sometimes still weak at its end.
+- Reason for the bridge: channel 0 is silent while the board moves its beams. A request said right after "Friday" lost its start.
+- Reason for the music rule: the echo suppression of channel 0 removes the voice of the person together with the music.
+- Reason for channel 0 while she speaks: it is the only channel without the rest of her own voice.
+- The sounds of the satellite (for example the start sound) are not her voice. They do not change the channel.
+- The satellite asks Sendspin about the music when a conversation opens, and when her voice starts and stops.
+  Until the first answer, the last regular check counts (every 3 s).
+- The MK1 has one channel. Nothing changes there.
+
+Measured on the MK2, 07/12 to 26/12, 433 wake words with both channels recorded, 0.3 s to 1.5 s after the word:
+
+| Wake words | Speech frames with a silent channel 0 | Speech frames with a silent channel 1 |
+|---|---|---|
+| All (433) | 9.8% | 0.1% |
+| With a beam lock (155) | 21% | 0% |
+| With music on the satellite (23) | 32% | 0% |
+
+A weak channel also makes the voice model miss words. MK2, 07/12 to 26/12, 419 wake words, speech frames with channel 0
+more than 10 dB below channel 1:
+
+| Time after the word | All | With a beam lock |
+|---|---|---|
+| 0.5 s to 0.95 s | 36% | 53% |
+| 1.36 s | 6% | 14% |
+
+With channel 1 until 1.2 s after the word, the loss without music is 0.3%. Before, it was 7.5%. This is a replay of the same clips.
+
+Limits:
+
+- The level changes when the bridge ends: channel 0 is about 20 dB louder. This is not new: the first 0.7 s always came from channel 1.
+- Not measured: how the voice model hears a complete conversation on channel 1.
+- VoiceAnchor now gets channel 1 in these situations. It accepts as many wake word clips on each channel: 84%.
+  With music it accepts 100% on channel 1 and 85% on channel 0 (13 clips). MK2, 07/12 to 26/12, 362 clips.
+  The score of a TV voice on channel 1 is not measured.
+- Music that starts from another satellite or a TV does not count.
+
 ## 3. Listen direction (θL)
 
 **Done.** At idle the two fixed beams point at θL.
 
 - θL comes from the wake directions of the last 7 days. It uses the wake direction of §1.
 - At idle the focused beams show θL, not the caller. Only the free beam is evidence of the caller at the wake word.
-- When θL moves, the satellite sends the event `listen_beam_moved`. This is the notice "listen direction moved".
+- The satellite compares θL with the direction last told to the owner. A difference of more than 20° sends the event
+  `listen_beam_moved`. This is the notice "listen direction moved". Slow changes count too.
+- The third pause of the second beam in one hour gives a notice. The notice says why: the satellite could not keep up
+  with the sound, it took too long to process the sound, or the process stopped.
 - MK2 measured (07/12 to 17/12): locked callers were a median of 39° from θL. 56% were more than 30° from θL. θL moved from 185° to 155° in one week.
 - θL is not a lock target. A lock on θL when there are too few readings was tested and taken out of v0.5.0 (owner, 17/12). See §9, item 1.
 
@@ -199,7 +258,7 @@ Limits:
 **Done.** The Pi sends a room report with each turn ([voice document §3.1](voice-turns-and-identity.md#31-conversation-anchor)). It holds the off-beam energy: the speech energy that does not come from the locked beam.
 
 - The VM uses the room report for "quiet room" ([voice document, Names](voice-turns-and-identity.md#names)).
-- The VM does not use the off-beam energy yet: its TV level is not set ([voice document, Open items](voice-turns-and-identity.md#7-open-items)).
+- The VM does not use the off-beam energy yet: its TV level is not set ([voice document, Open items](voice-turns-and-identity.md#8-open-items)).
 
 ## 8. Logs
 
@@ -209,6 +268,7 @@ Limits:
 | `two_beam_config` | Mode on or off, TV direction, `why_not`. Each start. |
 | `two_beam_reaim` | Old and new direction of beam A, number of polls, the list of polls (`poll_log`) and `cause`. |
 | `turn_direction` | One line each time the satellite judges a confirmed turn with a locked beam. A turn can have two lines (§5, step 5). `result` is one of the results of §5, step 6. Numbers: `turn_id`, `to_deg`, `off_deg`, `resultant`, `n`, `span_ms`, `beam_a_deg`. `far` is the share of readings more than 45° from the beam. `poll_log` holds the last 40 polls. |
+| `conversation_channel` | One line at the end of a conversation: seconds sent from channel 1 (`asr_s`) and from channel 0 (`conference_s`), and `music` (true if music played at any time in it). |
 | `two_beam_summary` | Lock time (`lock_s`) and release reason at the end of a conversation. |
 
 Poll list (`poll_log`):

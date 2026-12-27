@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from homeassistant.components.update import (
@@ -13,12 +14,33 @@ from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
 
 from .entity import FridayEntity, setup_platform
+from .page_titles import text_language
 
 SUMMARY_MAX = 255  # HA's limit for release_summary; async_release_notes has the full text
+SYSTEM_KEY = "system"  # the System OTA of a satellite: its state has `notes`, a list of changes, not a text
+NOTE_WORDS = {"en": {"security": "security", "new": "new"}, "pt-BR": {"security": "segurança", "new": "novo"}}
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     setup_platform(hass, entry, async_add_entities, "update", FridayUpdate)
+
+
+def _plain(value: Any) -> str:
+    """Package data as text: one line, and nothing that Markdown or HTML would read (`~` strikes through)."""
+    return re.sub(r"([\\`*_~<>\[\]&|])", r"\\\1", " ".join(str(value).split()))
+
+
+def notes_text(notes: Any, language: str) -> str | None:
+    """`- openssl 3.5.9 → 3.5.10 (security)`, one line for each change, in the language of the system."""
+    words = NOTE_WORDS[text_language(language)]
+    lines = []
+    for note in notes if isinstance(notes, list) else []:
+        if not isinstance(note, dict) or not note.get("name") or not note.get("new"):
+            continue
+        old = f"{_plain(note['old'])} → " if note.get("old") else ""
+        tags = [words["new"]] * (not old) + [words["security"]] * (note.get("security") is True)
+        lines.append(f"- {_plain(note['name'])} {old}{_plain(note['new'])}" + (f" ({', '.join(tags)})" if tags else ""))
+    return "\n".join(lines) or None
 
 
 class FridayUpdate(FridayEntity, UpdateEntity):
@@ -37,6 +59,11 @@ class FridayUpdate(FridayEntity, UpdateEntity):
     def _field(self, name: str) -> Any:
         value = self._value
         return value.get(name) if isinstance(value, dict) else None
+
+    @property
+    def available(self) -> bool:
+        # before the server answered a satellite once, there is nothing true to show
+        return super().available and (self.descriptor.key != SYSTEM_KEY or bool(self._field("installed")))
 
     @property
     def installed_version(self) -> str | None:
@@ -64,6 +91,8 @@ class FridayUpdate(FridayEntity, UpdateEntity):
         return summary[:SUMMARY_MAX] if isinstance(summary, str) else None
 
     async def async_release_notes(self) -> str | None:
+        if self.descriptor.key == SYSTEM_KEY:
+            return notes_text(self._field("notes"), self.hass.config.language)
         summary = self._field("summary")
         return summary if isinstance(summary, str) else None
 

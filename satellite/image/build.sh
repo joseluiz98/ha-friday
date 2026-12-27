@@ -93,7 +93,7 @@ $SUDO rm -f "$MNT/customize-chroot.sh" "$MNT/etc/resolv.conf" "$MNT/etc/resolv.c
 $SUDO mv -f "$MNT/etc/resolv.conf.orig" "$MNT/etc/resolv.conf" 2>/dev/null || true
 
 echo "== static checks"
-MNT="$MNT" SUDO="$SUDO" PRODUCTION_IDS="$(house FRIDAY_SATELLITE_IDS)" bash "$HERE/verify_image.sh"
+MNT="$MNT" SUDO="$SUDO" APT_LIST="$HERE/payload/apt-packages.txt" PRODUCTION_IDS="$(house FRIDAY_SATELLITE_IDS)" bash "$HERE/verify_image.sh"
 
 echo "== close"
 cleanup

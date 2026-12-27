@@ -41,9 +41,9 @@ def quadros_fala_livre(base):
     return [i for i in range(len(base)) if i not in perto]
 
 
-def aceita(base, notas, vad, lv, limiar, limiar_voz):
+def aceita(base, notas, vad, lv, limiar, limiar_voz, paciencia=1):
     """O que a captura faria: nota do verificador quando a base >= lv, porta de voz e DetectorPalavra."""
-    d = DetectorPalavra(limiar, limiar_voz)
+    d = DetectorPalavra(limiar, limiar_voz, paciencia=paciencia)
     for i, b in enumerate(base):
         s = notas[i] if b >= lv else b
         if d.alimentar(s, max(vad[max(0, i - JANELA_VOZ + 1): i + 1])):
@@ -51,7 +51,7 @@ def aceita(base, notas, vad, lv, limiar, limiar_voz):
     return False
 
 
-def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LIMIARES_PALAVRA):
+def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LIMIARES_PALAVRA, paciencia=1):
     """Validação cruzada por grupo (sessão): cada clipe é avaliado só pelo modelo que não viu o grupo dele.
     clipes: dicts com "cat", "grupo", "base", "vad", "rotulo" e "quadros". treinar(lista) → modelo;
     notas_de(modelo, clipe) → nota do verificador por quadro. Devolve {(lv, limiar): {cat: [aceitos, total]}} e,
@@ -64,7 +64,7 @@ def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LI
         cats = tabela.setdefault(("base", lp), {})
         for c in clipes:
             par = cats.setdefault(c["cat"], [0, 0])
-            par[0] += aceita(c["base"], c["base"], c["vad"], 2.0, lp, limiar_voz)  # lv > 1: nunca usa o verificador
+            par[0] += aceita(c["base"], c["base"], c["vad"], 2.0, lp, limiar_voz, paciencia)  # lv > 1: sem verificador
             par[1] += 1
     for f in range(k):
         fora = [c for c in clipes if d[c["grupo"]] == f]
@@ -77,7 +77,7 @@ def avaliar(clipes, treinar, notas_de, limiar_voz, k=DOBRAS, limiares_palavra=LI
                 if lv == "base":
                     continue
                 par = cats.setdefault(c["cat"], [0, 0])
-                par[0] += aceita(c["base"], notas, c["vad"], lv, lp, limiar_voz)
+                par[0] += aceita(c["base"], notas, c["vad"], lv, lp, limiar_voz, paciencia)
                 par[1] += 1
     return tabela
 
@@ -111,6 +111,22 @@ def criterios(cats, antes, base=None):
     return r
 
 
+# O motivo é lido em voz alta: palavras simples. O texto do critério, com os números, fica no diário (`textos`).
+_PIOR_PARA_QUEM_JA_CHAMA = "eu passaria a entender pior quem já me chamava"
+_MAIS_ENGANOS = "eu ainda confundiria outros sons com a palavra"
+MOTIVO_FALADO = (("tentativas da pessoa nova", "entendi poucas das tentativas"),
+                 ("disparos falsos", _MAIS_ENGANOS), ("disparos na fala livre", _MAIS_ENGANOS),
+                 ("tentativas antigas", _PIOR_PARA_QUEM_JA_CHAMA), ("tentativas de ", _PIOR_PARA_QUEM_JA_CHAMA),
+                 ("ativações verdadeiras", _PIOR_PARA_QUEM_JA_CHAMA),
+                 ("o limiar", "não consegui comparar com o que uso hoje"))
+
+
+def motivo_falado(texto):
+    if texto is None:
+        return None
+    return next((m for inicio, m in MOTIVO_FALADO if texto.startswith(inicio)), "o resultado não ficou bom o bastante")
+
+
 def escolher(tabela, antes, limiar_palavra):
     """(aprovado, (entrada, limiar), textos, falhou): os critérios do D17 no limiar da palavra já escolhido pela sala
     (`escolher_limiar`). Limiar fora da tabela: reprovado (nunca aprova o que não foi avaliado)."""
@@ -127,13 +143,37 @@ MOTIVOS_SALA = {
     "not_judged": "a palavra ainda não tem juiz validado no som da sala",
     "no_calls": "nenhuma chamada achada no som da sala: o freio não dá para medir",
 }
+# Fração das reamostragens dos dias (proposal["support"], medida na VM) que precisa apontar para o mesmo lado do valor
+# em uso para ele mudar. Abaixo disso a proposta só reflete o ruído da medida: em 26/12 o freio passava ou falhava por
+# uma chamada e o limiar ia 0,42 → 0,40 → 0,50 em manhãs seguidas, com 42% de apoio a 0,40 e 58% a 0,50.
+CERTEZA_MIN = 0.90
+MOTIVO_RUIDO = "a diferença ainda está dentro do ruído da medida"
+
+
+def _apoio_do_lado(support, proposto, anterior):
+    """Soma do apoio aos limiares do mesmo lado de `anterior` que o `proposto` (o igual a `anterior` não conta para
+    lado nenhum), ou None se `support` não é um {"limiar": fração} legível."""
+    if not isinstance(support, dict) or not support:
+        return None
+    soma, acima = 0.0, round(proposto, 2) > round(anterior, 2)
+    for chave, fracao in support.items():
+        try:
+            limiar = round(float(chave), 2)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(fracao, (int, float)) or isinstance(fracao, bool) or not 0 <= fracao <= 1:
+            return None
+        if limiar != round(anterior, 2) and (limiar > round(anterior, 2)) == acima:
+            soma += fracao
+    return round(soma, 3)  # 0,6 + 0,3 em ponto flutuante não chega a 0,9
 
 
 def escolher_limiar(sala, anterior, manual=False):
     """(limiar, motivo). `sala`: a última medida da VM ({"ok", "hours", "proposal"}); quem aplica a regra do dono
     (15/12) é a VM (`wake_rates.choose`: o menor limiar com até TETO_DISPAROS_H disparos sem a palavra por hora, nunca
-    acima do mais alto que ainda acorda 90% das chamadas achadas). Manual (posto à mão pelo dono): nunca muda. Sem
-    medida, sem proposta ou proposta vazia: fica o em uso."""
+    acima do mais alto que ainda acorda 95% das chamadas achadas). Manual (posto à mão pelo dono): nunca muda. Sem
+    medida, sem proposta ou proposta vazia: fica o em uso. Também fica quando a proposta muda o valor e o apoio dos
+    dados a esse lado é menor que CERTEZA_MIN (sem `support` legível ou sem valor anterior: vale a proposta)."""
     if manual and anterior is not None:
         return anterior, "manual"
     atual = REFERENCIA_PALAVRA if anterior is None else anterior
@@ -145,6 +185,10 @@ def escolher_limiar(sala, anterior, manual=False):
     lp = p.get("threshold")
     if not isinstance(lp, (int, float)) or isinstance(lp, bool):
         return atual, MOTIVOS_SALA.get(p.get("reason"), "sem proposta da sala")
+    if isinstance(anterior, (int, float)) and not isinstance(anterior, bool) and round(lp, 2) != round(anterior, 2):
+        apoio = _apoio_do_lado(p.get("support"), lp, anterior)
+        if apoio is not None and apoio < CERTEZA_MIN:
+            return anterior, MOTIVO_RUIDO
     return float(lp), None
 
 
@@ -155,9 +199,10 @@ def decidir(tabela, antes, sala, anterior, manual):
     cats = tabela.get((lv, lp), {})
     n, f = cats.get("nova"), cats.get("falsas")
     numeros = {"nova": f"{n[0]}/{n[1]}" if n else None, "aceitas": n[0] if n else None,
-               "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None, "textos": textos}
+               "falsas_barradas": f"{f[1] - f[0]}/{f[1]}" if f else None,
+               "textos": textos or ([falhou] if falhou else [])}
     taxa = (sala.get("proposal") or {}).get("rate") if motivo_limiar is None else None
-    return {"aprovado": ok, "motivo": falhou, "numeros": numeros, "limiar_verificador": lv, "limiar_palavra": lp,
+    return {"aprovado": ok, "motivo": motivo_falado(falhou), "numeros": numeros, "limiar_verificador": lv, "limiar_palavra": lp,
             "limiar_motivo": motivo_limiar, "taxa": taxa}
 
 

@@ -7,11 +7,11 @@ export DEBIAN_FRONTEND=noninteractive
 P=/payload
 H=/home/jose
 
-echo "== packages"
+echo "== packages (the satellite's common apt items of third_party.json, written by stage.sh as plain names)"
 apt-get update -q
-apt-get install -y -q --no-install-recommends \
-  python3 python3-venv python3-pip alsa-utils libasound2-plugins libportaudio2 libusb-1.0-0 rsync openssh-client \
-  libavahi-compat-libdnssd1 libpipewire-0.3-0 ca-certificates curl xz-utils network-manager
+PKGS=$(cat $P/apt-packages.txt)   # no python here before apt: stage.sh wrote the list
+[ -n "$PKGS" ] || { echo "apt-packages.txt is empty" >&2; exit 1; }
+apt-get install -y -q --no-install-recommends $PKGS
 
 echo "== user jose (no password, key only) + sudo + groups"
 id jose >/dev/null 2>&1 || useradd -m -s /bin/bash -G audio,plugdev,video,netdev,gpio,i2c,spi jose 2>/dev/null \
@@ -75,7 +75,7 @@ PY
   U=$R/system
   visudo -cf $U/sudoers.friday-satellite-agent >/dev/null
   install -m 0440 $U/sudoers.friday-satellite-agent /etc/sudoers.d/friday-satellite-agent
-  for h in friday-wifi-apply friday-agent-apply friday-ota-apply; do install -m 0755 $U/$h /usr/local/sbin/$h; done
+  for h in friday-wifi-apply friday-agent-apply friday-ota-apply friday-system-apply friday-error-light; do install -m 0755 $U/$h /usr/local/sbin/$h; done
   install -d -m 0755 /etc/friday-audio
   install -m 0644 $U/jabra.conf /etc/friday-audio/jabra.conf
   install -m 0644 $U/xvf3800.conf /etc/friday-audio/xvf3800.conf
@@ -85,6 +85,9 @@ PY
   install -D -m 0644 $U/audio-board.conf /etc/systemd/system/sendspin-cli.service.d/audio-board.conf
   install -m 0644 $U/friday-silence.service /etc/systemd/system/friday-silence.service
   install -m 0755 $U/sync_recordings.sh $H/satelite-sync/sync_recordings.sh
+  install -m 0644 $U/friday-system-recover.service /etc/systemd/system/friday-system-recover.service
+  systemctl enable friday-system-recover.service
+  install -m 0644 $U/friday-error-light.service /etc/systemd/system/friday-error-light.service
 else
   # old layout (a manual stage without --package): program in ~/satelite, agent in /opt/friday-satellite-agent
   cp -a $P/programa/. $H/satelite/
@@ -127,6 +130,8 @@ for u in friday-firstboot.service friday-satelite.service friday-satellite-agent
 done
 systemctl enable ssh.service friday-firstboot.service friday-satelite.service friday-satellite-agent.service \
   friday-sync-recordings.timer friday-netwatch.timer
+# only the System OTA installs by itself (spec 2026-12-23 §8.1; migration 0011 does the same on a satellite in use)
+systemctl disable apt-daily.timer apt-daily-upgrade.timer
 
 echo "== ownership and cleanup"
 chown -R jose:jose $H

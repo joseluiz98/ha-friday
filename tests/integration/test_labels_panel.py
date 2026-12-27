@@ -5,6 +5,7 @@ import itertools
 
 import pytest
 from aiohttp import web
+from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_setup_component
 
 from custom_components.friday import labels_panel
@@ -92,10 +93,11 @@ async def test_panel_registered_admin_only(hass):
     assert await async_setup_component(hass, DOMAIN, {})
     panel = hass.data["frontend_panels"][labels_panel.PANEL_URL_PATH]
     assert panel.require_admin is True
-    assert panel.sidebar_title == "Rótulos de voz"
+    assert panel.sidebar_title == "Voice clip labels"
     assert panel.frontend_url_path == "friday-labels"
     assert panel.config["_panel_custom"]["name"] == "friday-labels"
-    assert panel.config["_panel_custom"]["module_url"].startswith("/friday_frontend/friday-labels.js")
+    version = (await async_get_integration(hass, DOMAIN)).version
+    assert panel.config["_panel_custom"]["module_url"] == f"/friday_frontend/{version}/friday-labels.js"
 
 
 async def test_ws_list_requires_admin(hass, hass_ws_client, hass_read_only_access_token):
@@ -194,3 +196,15 @@ async def test_ws_without_server_says_so(hass, hass_ws_client):
     ws = await hass_ws_client(hass)
     msg = await _call(ws, "friday/labels/list")
     assert msg["success"] is False and msg["error"]["code"] == "not_connected"
+
+
+async def test_page_modules_load_by_version_and_plain(hass, hass_client):
+    """A browser that kept an old module asks for the new one by version; the plain path still serves the cards."""
+    assert await async_setup_component(hass, DOMAIN, {})
+    version = (await async_get_integration(hass, DOMAIN)).version
+    client = await hass_client()
+    for path in (f"/friday_frontend/{version}/friday-labels.js", f"/friday_frontend/{version}/labels-format.js",
+                 f"/friday_frontend/{version}/i18n.js", "/friday_frontend/labels-format.js",
+                 "/friday_frontend/i18n.js", "/friday_frontend/friday-activations-card.js"):
+        r = await client.get(path)
+        assert r.status == 200, path

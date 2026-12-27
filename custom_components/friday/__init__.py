@@ -18,7 +18,7 @@ from homeassistant.util import slugify
 
 from .connection import FridayConnection
 from .general import entity_id_for, general_listeners
-from . import image_view, labels_panel, music_link, provisioning, self_update
+from . import image_view, labels_panel, music_link, page_titles, provisioning, self_update, system_ota_panel
 from .recordings import RecordingView
 from .services import async_register_services
 from .const import (
@@ -51,11 +51,8 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.http.register_view(image_view.FridayImageView())
     hass.http.register_view(image_view.FridayImageListView())
     await _async_register_card(hass)
-    await _async_register_labels_panel(hass)
+    await _async_register_pages(hass)
     return True
-
-
-CARD_URL = "/friday_frontend"
 
 
 async def _async_register_card(hass: HomeAssistant) -> None:
@@ -67,20 +64,28 @@ async def _async_register_card(hass: HomeAssistant) -> None:
     from homeassistant.loader import async_get_integration
 
     version = (await async_get_integration(hass, DOMAIN)).version
-    await hass.http.async_register_static_paths(
-        [StaticPathConfig(CARD_URL, str(Path(__file__).parent / "frontend"), False)])
+    folder = str(Path(__file__).parent / "frontend")
+    # The pages load from the versioned path, so their imports change with each release; the cards keep the plain one.
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(f"{page_titles.STATIC_URL}/{version}", folder, False),
+        StaticPathConfig(page_titles.STATIC_URL, folder, False),
+    ])
     if "frontend_extra_module_url" not in hass.data:
         return  # frontend not loaded (e.g. headless): the card is simply unavailable
     for card in ("friday-activations-card", "friday-ota-card"):
-        add_extra_js_url(hass, f"{CARD_URL}/{card}.js?v={version}")
+        add_extra_js_url(hass, f"{page_titles.STATIC_URL}/{card}.js?v={version}")
 
 
-async def _async_register_labels_panel(hass: HomeAssistant) -> None:
-    """17/12: the admin-only "Rótulos de voz" page (served from the same folder as the cards)."""
+async def _async_register_pages(hass: HomeAssistant) -> None:
+    """The admin-only pages, served from the cards' folder. Their titles follow the system language."""
     from homeassistant.loader import async_get_integration
 
-    labels_panel.async_register_ws(hass)
-    await labels_panel.async_register_panel(hass, (await async_get_integration(hass, DOMAIN)).version)
+    version = (await async_get_integration(hass, DOMAIN)).version
+    for page, panel in (("labels", labels_panel), ("system_ota", system_ota_panel)):
+        panel.async_register_ws(hass)
+        await page_titles.async_register_page(
+            hass, page=page, url_path=panel.PANEL_URL_PATH, webcomponent=panel.PANEL_WEBCOMPONENT,
+            script=f"{panel.PANEL_WEBCOMPONENT}.js", icon=panel.PANEL_ICON, version=version)
 
 
 LEGACY_TITLE_PREFIX = "F.R.I.D.A.Y. "

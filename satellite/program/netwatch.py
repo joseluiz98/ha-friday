@@ -11,6 +11,8 @@ from net_recovery import (BOUNCE, NONE, REBOOT, RESTART_NM, STATE_PATH, Observat
 
 SONS = os.environ.get("FRIDAY_SONS", "/home/jose/satelite/sons")
 CFG_PATH = "/etc/friday-satelite/config.json"
+VAR = "/var/lib/friday"  # the result files of the root helpers
+INSTALL_BUSY_S = 3600  # = system_ota.INSTALL_BUSY_S: a stuck result file does not stop the recovery for ever
 WIFI_TYPE, ETH_TYPE = "802-11-wireless", "802-3-ethernet"
 
 
@@ -146,6 +148,19 @@ def conversation_open(cfg_path=CFG_PATH, http_get=_http_get) -> bool:
         return False
 
 
+def update_installing(now, var=VAR) -> bool:
+    """A System OTA or an OTA installs: a reboot would cut it in the middle. Any error -> False."""
+    for name, state in (("system-ota.json", "installing"), ("ota.json", "activating")):
+        try:
+            with open(os.path.join(var, name)) as f:
+                res = json.load(f)
+            if res["state"] == state and abs(now - res["at"]) < INSTALL_BUSY_S:  # abs: the clock of a Pi can go back
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return False
+
+
 def dnd_on(cfg_path=CFG_PATH) -> bool:
     """Do-not-disturb from the config; unreadable config counts as ON (silent)."""
     try:
@@ -202,13 +217,13 @@ def _speak(run, sons) -> bool:
 
 def passo(run=subprocess.run, now=time.time, state_path=STATE_PATH, cfg_path=CFG_PATH, sons=SONS, dry_run=False,
           sleep=time.sleep, http_get=_http_get, boot_path="/proc/sys/kernel/random/boot_id",
-          uptime_path="/proc/uptime", sys_root="/sys/class/net") -> dict:
+          uptime_path="/proc/uptime", sys_root="/sys/class/net", var=VAR) -> dict:
     dev = monitored_interface(run)
     ok = healthy(run) if dev else True
     fault = conv = False
     if dev and not ok:
         fault = pi_at_fault(dev, run, sys_root=sys_root)
-        conv = conversation_open(cfg_path, http_get=http_get)
+        conv = conversation_open(cfg_path, http_get=http_get) or update_installing(now(), var)
     try:
         bid, up = boot_id(boot_path), uptime_s(uptime_path)
     except (OSError, ValueError, IndexError):

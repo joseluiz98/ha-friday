@@ -587,7 +587,8 @@ def test_music_tolerant_wake_is_a_hidden_config_switch():
 def test_music_tolerant_wake_state_follows_the_board_when_auto():
     assert cap.Mapper(board="jabra").state(dict(CFG), WW, None)["music_tolerant_wake"] is True
     assert cap.Mapper().state(dict(CFG), WW, None)["music_tolerant_wake"] is True
-    assert cap.Mapper(board="xvf3800").state(dict(CFG), WW, None)["music_tolerant_wake"] is False
+    assert cap.Mapper(board="xvf3800").state(dict(CFG), WW, None)["music_tolerant_wake"] is True
+    assert cap.Mapper(board="xvf3800").state(dict(CFG, music_relaxed_wake=False), WW, None)["music_tolerant_wake"] is False
     assert cap.Mapper(board="xvf3800").state(dict(CFG, music_relaxed_wake=True), WW, None)["music_tolerant_wake"] is True
     assert cap.Mapper(board="jabra").state(dict(CFG, music_relaxed_wake=False), WW, None)["music_tolerant_wake"] is False
 
@@ -668,6 +669,8 @@ def test_aviso_is_persisted_as_a_notice_and_unknown_kinds_are_ignored(tmp_path):
     assert tr.on_event("aviso", {"deg": 1}) is None
     assert cap.Tracker(path=None).on_event("aviso", {"aviso": "listen_beam_learned", "deg": 1}) is None
     assert len(Outbox(str(tmp_path / "notices.json"), clock=lambda: 1000.0).due(1000.0)) == 1
+    tr.on_event("aviso", {"aviso": "calibration_refused", "reason": "conversation"})
+    assert ob.due(1000.0)[-1]["data"] == {"reason": "conversation"}  # the text is chosen by the reason
 
 
 def test_ducking_level_cap_is_the_programs_cap():

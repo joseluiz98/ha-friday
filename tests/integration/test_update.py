@@ -22,16 +22,16 @@ def _state(**over):
     return base
 
 
-def _hello(state):
+def _hello(state, desc=DESC):
     h = hello_msg()
     h["device"] = {"id": "sat1", "kind": "satellite", "name": "sat1"}
-    h["capabilities"] = [DESC]
+    h["capabilities"] = [desc]
     h["state"] = state
     return h
 
 
-async def _setup(hass, state, on_command=None):
-    agent = FakeAgent(_hello(state), on_command)
+async def _setup(hass, state, on_command=None, desc=DESC):
+    agent = FakeAgent(_hello(state, desc), on_command)
     await agent.start()
     entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, title="F", subentries_data=[
         ConfigSubentryData(data={"host": "127.0.0.1", "port": agent.port, "token": "t"},
@@ -171,4 +171,72 @@ async def test_update_entities_live_in_diagnostic(hass):
     from homeassistant.helpers import entity_registry as er
     agent, entry = await _setup(hass, {"ota": _state()})
     assert er.async_get(hass).async_get(EID).entity_category == "diagnostic"
+    await _stop(hass, entry, agent)
+
+
+# ---- the System OTA of a satellite (key `system`): the agent sends the changes, the integration writes the text
+
+SYSTEM = {**DESC, "key": "system", "name": "System"}
+SYSTEM_EID = "update.friday_sat1_system"
+NOTES = [{"name": "openssl", "old": "3.5.9", "new": "3.5.10", "security": True},
+         {"name": "tzdata", "old": "2026a", "new": "2026b", "security": False},
+         {"name": "dpkg-repack", "old": "", "new": "1.55", "security": False}]
+
+
+def _system(**over):
+    return _state(installed="2027.01.02", latest="2027.01.06", title="System", notes=NOTES, **over)
+
+
+async def _notes(hass, hass_ws_client):
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "update/release_notes", "entity_id": SYSTEM_EID})
+    msg = await ws.receive_json()
+    assert msg["success"]
+    return msg["result"]
+
+
+async def test_system_install_names_the_system_key(hass):
+    got = []
+
+    async def on_command(ws, cmd):
+        got.append(cmd)
+        await ws.send_json({"type": "result", "id": cmd["id"], "ok": True})
+
+    agent, entry = await _setup(hass, {"system": _system()}, on_command, SYSTEM)
+    await hass.services.async_call("update", "install", {"entity_id": SYSTEM_EID}, blocking=True)
+    assert [(c["name"], c["key"]) for c in got] == [("ota_install", "system")]
+    await _stop(hass, entry, agent)
+
+
+@pytest.mark.parametrize(("language", "security", "new"), [("pt-BR", "segurança", "novo"), ("en", "security", "new"),
+                                                           ("de", "security", "new")])
+async def test_system_notes_follow_the_system_language(hass, hass_ws_client, language, security, new):
+    hass.config.language = language
+    agent, entry = await _setup(hass, {"system": _system()}, desc=SYSTEM)
+    assert await _notes(hass, hass_ws_client) == (
+        f"- openssl 3.5.9 → 3.5.10 ({security})\n- tzdata 2026a → 2026b\n- dpkg-repack 1.55 ({new})")
+    await _stop(hass, entry, agent)
+
+
+async def test_system_notes_are_text_not_markup(hass, hass_ws_client):
+    """`1~deb13u1 → 1~deb13u2` would be struck through, and a name could carry HTML."""
+    notes = [{"name": "<b>x", "old": "1~deb13u1", "new": "1~deb13u2\n- y", "security": False}, "garbage", {}]
+    agent, entry = await _setup(hass, {"system": {**_system(), "notes": notes}}, desc=SYSTEM)
+    assert await _notes(hass, hass_ws_client) == "- \\<b\\>x 1\\~deb13u1 → 1\\~deb13u2 - y"
+    await _stop(hass, entry, agent)
+
+
+@pytest.mark.parametrize("notes", [None, [], "garbage"])
+async def test_system_without_notes_has_none(hass, hass_ws_client, notes):
+    agent, entry = await _setup(hass, {"system": {**_system(), "notes": notes}}, desc=SYSTEM)
+    assert await _notes(hass, hass_ws_client) is None
+    await _stop(hass, entry, agent)
+
+
+@pytest.mark.parametrize(("state", "desc"), [
+    ({}, SYSTEM), ({"system": None}, SYSTEM), ({"system": {}}, SYSTEM),
+    ({"system": _system()}, {**SYSTEM, "available": False})])
+async def test_system_is_unavailable_before_the_first_answer(hass, state, desc):
+    agent, entry = await _setup(hass, state, desc=desc)
+    assert hass.states.get(SYSTEM_EID).state == "unavailable"
     await _stop(hass, entry, agent)

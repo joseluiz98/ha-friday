@@ -2,8 +2,8 @@
 
 This page tells how the house selects one satellite when two or more satellites hear the same wake word.
 
-Status: v0.5.0 (branch `fix/arbiter-same-satellite-reclaim`). Last change: 20/12/2026.
-Code: `voice_gateway/arbitration.py`, `voice_gateway/canal_casa.py`, `satellite/program/arbitragem.py`,
+Status: after v0.5.2 (branch `fix/desk-check-findings`). §1.1 is in branch `fix/morning-voice-failures`. Last change: 26/12/2026.
+Code: `voice_gateway/arbitration.py`, `voice_gateway/one_conversation.py`, `voice_gateway/canal_casa.py`, `satellite/program/arbitragem.py`,
 `satellite/program/friday_satelite.py` (`_voz_dbfs`), `satellite/program/detectores.py` (`rms_dbfs`).
 Spec: house document `2026-11-16-satellite-arbitration-design.md` (not in this repository).
 
@@ -25,7 +25,8 @@ Spec: house document `2026-11-16-satellite-arbitration-design.md` (not in this r
 **Done** (since v0.3.7). The satellite with the loudest adjusted level answers. No setting turns it off.
 
 1. A satellite hears the wake word. It sends a claim only if other satellites are online (presence seen in the last 30 s).
-   Alone, it acts at once and sends the claim only for the log (`record_only`).
+   Alone, it acts at once and sends the claim with `record_only`.
+   If the VM sees other satellites online, this claim makes a closed round. A later claim for the same word is then late.
 2. The VM opens a round of **0.25 s**. The round closes early when every online satellite has sent a claim.
 3. The VM selects the highest adjusted level.
    Satellites less than **1 dB** below it are a tie. Among them, the highest wake word score wins.
@@ -48,6 +49,31 @@ Rules:
 - A word that the satellite would not act on sends no claim: muted, test or voice learning state, a word in shadow mode.
 - If the state of the satellite changed during the wait (a button, a timer, mute), it drops the word (`stale`).
 
+### 1.1 One person, one conversation
+
+**Done in the code.** The wake word on a second satellite ends the conversation that is open on the first one.
+
+1. A person opens a conversation on a satellite, with the wake word or the button.
+2. The VM looks for conversations that a person opened on other satellites.
+3. From that moment, such a conversation takes no new request. A sentence that already started goes to its end.
+4. With no work in progress, it ends after 2 s. It plays no sound.
+5. Work in progress ends first: her speech, a tool, or a request to the brain.
+   Then the conversation ends after 4 s with no new work.
+6. If "Friday" cuts her answer there, the person is back. That conversation goes on, and the other one ends by the same rule.
+
+- Reason: a satellite with an open microphone does not look for the wake word. It sends no claim, so it never loses a round.
+- Measured, 17/11 to 26/12: 76 pairs of conversations overlapped. In almost all, the same person had called again on the other satellite.
+  The first satellite then answered the room, or did the request a second time.
+- Conversations that she opens (a reminder, a timer, a message, the presentation) do not end and do not end others.
+
+Limits:
+
+- Two persons who speak to two satellites at the same time: the second wake word ends the conversation of the first person.
+  The gateway cannot tell them apart, because the MK1 has no VoiceAnchor. The 76 pairs show no clear case of this.
+- Until the first conversation ends, its light tells that it listens, but it does not take requests.
+- A request that waits for the VoiceAnchor check at that moment can be lost.
+- A false wake word on one satellite ends a conversation on the other one.
+
 ## 2. Offsets
 
 **Done in the code. Not active:** the VM has no offsets file (checked 18/12), so every offset is 0 dB.
@@ -65,7 +91,7 @@ AGC makes a near and a far satellite equal, so the selection would be random.
 - Software: the Pi does not change the gain before `_voz_dbfs`. The wake word detector gets the same audio.
 - MK2 (XMOS XVF3800): the Pi reads channel 1 (the ASR output) for the wake word, the speech detector and the voice level.
   The XMOS documentation says that channel 1 does not go through the AGC. Channel 0 has the AGC.
-  Channel 0 goes to the model during a conversation.
+  [direction-of-arrival.md §2.2](direction-of-arrival.md#22-channel-of-the-conversation-audio) tells which channel goes to the model.
 - MK1 (Jabra Speak 410): the Jabra has a closed processor. It has no AGC control, and Jabra does not say if it applies AGC.
 
 Limits:

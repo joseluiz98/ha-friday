@@ -2,7 +2,8 @@
 
 When several satellites hear the same wake word, each one sends a claim; the arbiter opens a short round, picks one
 winner and tells every claimant `go` or `lost`. A claim arriving after the round closed loses, unless it is much louder
-than the winner: then it takes the conversation over (spec 2026-12-08-v0415-morning-fixes, section 2). A satellite that
+than the winner: then it takes the conversation over (spec 2026-12-08-v0415-morning-fixes, section 2). A claim "only
+for the log" (a satellite that thought it was alone) counts as a closed round too. A satellite that
 already took part in the round and claims again in the same activation (a second beam) gets the verdict it already has.
 Pure logic: no
 FastAPI, no Pipecat. The gateway wraps it in HTTP routes. It uses its own clock (arrival time), never the satellites'.
@@ -108,11 +109,23 @@ class Arbiter:
         self._emit({"ts": time.time(), "round_id": round_id, "window_ms": 0,
                     "candidates": [self._candidate(sid, claim, self._other_busy(sid))], "winner": sid, "reason": reason})
 
+    def _remember_alone(self, sid: str, claim: dict, round_id: str) -> None:
+        """A satellite that thought it was alone has already answered. Others are online, so keep it as a closed round:
+        their claim for the same word is then late, not a second winner. An open or recent round stays."""
+        last = self._last
+        if self._round is not None or not (self._online() - {sid}) \
+                or (last is not None and self._clock() - last.start < self.same_activation_s):
+            return
+        rnd = self._last = _Round(round_id, self._clock())
+        rnd.candidates[sid], rnd.winner = claim, sid
+        rnd.done.set()
+
     async def claim(self, sid: str, claim: dict) -> dict:
         self.presence(sid)
         if claim.get("record_only"):
             round_id = uuid.uuid4().hex[:12]
             self._log_single(sid, claim, round_id, "record_only")
+            self._remember_alone(sid, claim, round_id)
             return {"verdict": "go", "reason": "record_only", "round_id": round_id}
 
         rnd = self._round

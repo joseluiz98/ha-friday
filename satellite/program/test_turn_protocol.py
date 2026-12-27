@@ -2,6 +2,8 @@
 program numbers the turns, reports the room and applies the server's decision.
 cd satellite/program && python3 -m unittest test_turn_protocol -v"""
 import asyncio
+import os
+import sys
 import unittest
 from unittest import mock
 
@@ -12,6 +14,7 @@ from maestro import Ajustes, Maestro
 from turno_protocolo import ACEITE_S, PARA_APOS, PARA_APOS_CARENCIA, ProtocoloTurnos
 
 F, fs = tl.F, tl.fs
+ARBITER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "voice_gateway")
 
 
 def tipos(acoes):
@@ -331,6 +334,34 @@ class TestMaestroProtocolo(unittest.TestCase):
         self.assertEqual(m.evento("turn_protocol", 1.2, 1),
                          [("avisar_bot", "speech_started"), ("avisar_bot", "speech_stopped")])
 
+    def test_word_over_at_connect_keeps_the_turn_open_during_the_grace(self):
+        """26/12: "Friday" ended before the connection and the request comes next. The start and the stop together ended
+        the turn at once (`pi_fallback`), so the 3 s for the request did not count: 12 of 215 openings, half of them mute."""
+        m = Maestro(Ajustes())
+        m.evento("palavra", 0.0, {"wake_word": "friday"})
+        m.turnos_pi(True)
+        m.waiting_request = True
+        self.assertEqual(m.evento("conectou", 0.5), [("turn_running", None), ("avisar_bot", "speech_started")])
+        self.assertTrue(m.start_replays_ended_speech)  # not proof that the caller spoke
+        self.assertIsNone(m._prazo)
+        self.assertEqual(m.evento("tique", Ajustes().espera_inicial_s + 0.1), [])  # the grace holds the conversation
+        self.assertEqual(m.evento("turn_protocol", 0.6, 1), [])  # once
+        self.assertNotIn(("avisar_bot", "speech_stopped"), m.evento("fim_decidido", 3.1, "grace_empty"))
+        self.assertEqual(m._prazo[0], "resposta_curta")  # then the usual wait for her
+
+    def test_word_over_at_the_late_answer_keeps_the_turn_open_too(self):  # MK1: the start goes out at `turn_protocol`
+        m = Maestro(Ajustes())
+        m.evento("palavra", 0.0, {"wake_word": "friday"})
+        m.evento("conectou", 0.5)
+        m.waiting_request = True
+        self.assertEqual(m.evento("turn_protocol", 0.6, 1), [("turn_running", None), ("avisar_bot", "speech_started")])
+
+    def test_waiting_request_does_not_pass_to_the_next_conversation(self):
+        m = Maestro(Ajustes())
+        m.waiting_request = True
+        m._zerar()
+        self.assertFalse(m.waiting_request)
+
     def test_answer_without_a_conversation_is_ignored(self):
         m = Maestro(Ajustes())
         self.assertEqual(m.evento("turn_protocol", 0.0, 1), [])
@@ -405,6 +436,17 @@ class Ligacao(tl.Base):
     async def test_speech_started_carries_the_turn_id_and_who_opened_it(self):
         await self.abrir_por_palavra()
         self.assertEqual(self.msgs("speech_started"), [("speech_started", {"turn_id": 1, "opened_by": "wake"})])
+
+    async def test_a_pause_of_the_setting_restarts_the_continuous_sound_count(self):
+        """The protocol holds the detector's stop to 2.0 s; a pause of `end_of_speech_pause_s` still restarts it."""
+        await self.abrir_por_palavra()
+        await self.quadros([0.9] * 3)
+        start = self.s.maestro._fala_desde
+        await self.quadros([0.0] * 9)  # 0.72 s: shorter than the 0.8 s of the setting
+        self.assertEqual(self.s.maestro._fala_desde, start)
+        await self.quadros([0.0])
+        self.assertGreater(self.s.maestro._fala_desde, start)
+        self.assertEqual(self.msgs("speech_stopped"), [])
 
     async def test_without_turn_protocol_pi_closes_at_pause(self):
         """No answer (old gateway): after the wait the detector is today's, nothing is proposed, no ids on the wire."""
@@ -715,6 +757,75 @@ class Ligacao(tl.Base):
             self._quadro_sem_loop(0.9)
         self.assertEqual(self.s._pausa_fim, 0.0)
         await self.flush()
+
+    # ---- 26/12: "Friday" is over when the conversation connects: one turn carries the word and the request
+    async def word_over_at_connect(self, probs, aceitar=True):
+        """The program, its detector and the arbiter of the server, together and frame by frame. -> the ends decided."""
+        if not os.path.exists(os.path.join(ARBITER, "turn_arbiter.py")):
+            self.skipTest("needs the voice gateway of the repository")
+        if ARBITER not in sys.path:
+            sys.path.append(ARBITER)
+        from turn_arbiter import TurnArbiter
+        arb, fins, vistos, agora = TurnArbiter(model_on=True, threshold=0.3), [], 0, [100.0]
+        with mock.patch.object(fs.time, "monotonic", side_effect=lambda: agora[0]):
+            self.s._despachar("palavra", {"wake_word": "friday"})
+            agora[0] += 0.4
+            self.s._despachar("conectou")
+            if aceitar:
+                self.s._de_fora("turn_protocol", 1)
+            for p in probs:
+                if self.s.fala_em_andamento:  # what the capture thread does with it
+                    self.s.fala_em_andamento = False
+                    self.df.iniciar_falando()
+                await self.quadros([p])
+                for tipo, d in F.mensagens[vistos:]:
+                    acoes = []
+                    if tipo == "speech_started" and aceitar:
+                        arb.open_turn(d["turn_id"], d["opened_by"])
+                    elif tipo == "speech_resumed":
+                        arb.on_speech_resumed(d["turn_id"])
+                    elif tipo == "end_candidate":
+                        acoes = arb.on_candidate(d["turn_id"], d["pause_seq"], d["silence_s"], d["since_open_s"],
+                                                 d["spoke_after_wake"], d["forced"])
+                        if acoes and acoes[0].kind == "ask_model":
+                            acoes = arb.on_model_result(d["turn_id"], d["pause_seq"], 0.9)
+                    elif tipo == "speech_stopped" and aceitar:
+                        acoes = arb.on_hard_end(d["turn_id"], "pi_fallback")
+                    for x in acoes:
+                        fins.append((x.turn_id, x.source, round(agora[0] - 100.0, 1)))
+                        if x.source != "pi_fallback":
+                            self.s._de_fora("turn_decision", {"turn_id": x.turn_id, "source": x.source})
+                vistos = len(F.mensagens)
+                agora[0] += 0.08
+        return fins
+
+    async def test_a_request_after_a_breath_is_one_turn_ended_by_the_model(self):
+        fins = await self.word_over_at_connect([0.0] * 10 + [0.9] * 15 + [0.0] * 20)  # silent for 0.8 s, 1.2 s of request
+        self.assertEqual([f[:2] for f in fins], [(1, "model")])
+        self.assertEqual(self.msgs("speech_started"), [("speech_started", {"turn_id": 1, "opened_by": "wake"})])
+        self.assertEqual(self.msgs("speech_stopped"), [])
+
+    async def test_the_word_alone_ends_as_an_empty_wake_after_three_seconds(self):
+        fins = await self.word_over_at_connect([0.0] * 60)
+        self.assertEqual([f[:2] for f in fins], [(1, "grace_empty")])
+        self.assertAlmostEqual(fins[0][2], 3.0, delta=0.3)
+        self.assertEqual(self.s.maestro._prazo[0], "resposta_curta")
+
+    async def test_a_request_after_the_wait_for_the_server_still_counts_as_said(self):
+        """The server answers after `ACEITE_S`: what was said until then is a request, so the turn is not empty."""
+        self.s._despachar("palavra", {"wake_word": "friday"})
+        self.s._despachar("conectou")
+        self.s.proto._t_conectou -= ACEITE_S + 1  # the wait is over: the mode is "off"
+        self.s.proto._ref -= 1
+        self.assertEqual(self.s._turnos_antes(self.df, 0.9, False)[0], "off")
+        self.s._turnos_antes(self.df, 0.9, False)
+        self.assertFalse(self.s.proto.em_carencia())
+
+    async def test_an_old_server_gets_the_stop_of_the_pi(self):
+        await self.word_over_at_connect([0.0] * 40, aceitar=False)
+        self.assertEqual(self.msgs("end_candidate"), [])
+        self.assertFalse(self.df.falando)
+        self.assertFalse(self.s.maestro._alguem_falando)
 
 
 if __name__ == "__main__":

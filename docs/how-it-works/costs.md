@@ -2,7 +2,7 @@
 
 This page tells where the cost figures come from, how the report divides them, and what Home Assistant shows.
 
-Status: after v0.5.1 (branch `feat/anthropic-cost`). Last change: 23/12/2026.
+Status: v0.5.2 (branches `fix/cost-split-from-invoice` and `feat/anthropic-cost`). Last change: 24/12/2026.
 Code: `server/cost/official.py`, `server/cost/official_anthropic.py`, `server/cost/cost_report.py`, `server/cost/pricing.py`, `agents/server/friday_server_agent/cost.py`.
 Spec: house document `2026-10-23-gemini-cost-instrumentation-design.md` (not in this repository).
 

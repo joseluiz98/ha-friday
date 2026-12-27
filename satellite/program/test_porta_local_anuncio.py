@@ -1,12 +1,13 @@
 """cd ~/satelite && ~/oww/bin/python -m unittest test_porta_local_anuncio -v   (na Pi: precisa de aiohttp)
 Spec 2026-11-20 (announcements on the satellites): POST /announce grava <dir>/<id>.wav e pergunta ao maestro."""
-import os, shutil, tempfile, unittest
+import contextlib, io, os, shutil, tempfile, unittest
 import importlib.util
 if importlib.util.find_spec("aiohttp") is None:  # the Pi venv and CI have it; a bare python does not
     raise unittest.SkipTest("needs aiohttp")
 from aiohttp.test_utils import TestClient, TestServer
 import configuracao as c
 import porta_local
+from maestro import Ajustes, Maestro
 
 WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 40
 
@@ -25,10 +26,12 @@ class Base(unittest.IsolatedAsyncioTestCase):
         self.seguros = set()  # ids que o "maestro" já tem (na fila ou tocando)
 
         self.idades = []
+        self.syncs = []
 
-        def fn(aid, idade_s=0):
+        def fn(aid, idade_s=0, sync=False):
             self.pedidos.append(aid)
             self.idades.append(idade_s)
+            self.syncs.append(sync)
             return "na_fila" if aid in self.seguros else "vou_tocar"
         app = porta_local.criar_app(self.p, lambda: {"estado": "parada"}, lambda n: None,
                                     anuncio_fn=fn if self.com_fn else None, anuncio_dir=self.pasta,
@@ -78,7 +81,7 @@ class TestAnnounce(Base):
         self.assertEqual(os.listdir(self.pasta), ["abcd1234.wav"])  # nenhum .tmp sobra
 
     async def test_funcao_que_levanta_nao_deixa_o_arquivo(self):
-        def quebra(aid, idade_s=0):
+        def quebra(aid, idade_s=0, sync=False):
             raise RuntimeError("boom")
         # a second app whose fn raises
         app = porta_local.criar_app(self.p, lambda: {}, lambda n: None, anuncio_fn=quebra, anuncio_dir=self.pasta)
@@ -108,7 +111,7 @@ class TestAnnounce(Base):
         self.assertEqual(os.listdir(self.pasta), ["abcd1234.wav"])
 
     async def test_id_em_maos_do_maestro_cujo_fn_levanta_nao_apaga_o_arquivo(self):
-        def quebra(aid, idade_s=0):
+        def quebra(aid, idade_s=0, sync=False):
             raise RuntimeError("boom")
         r = await self.cli.post("/announce", data=WAV, headers=dict(self.h, **{"X-Announcement-Id": "abcd1234"}))
         self.assertEqual(r.status, 200)
@@ -149,6 +152,69 @@ class TestAnnounce(Base):
             r = await self.cli.post("/announce", data=WAV, headers=h)
             self.assertEqual(r.status, 200, valor)
         self.assertEqual(self.idades, [e for _, e in casos])
+
+
+class TestSync(Base):
+    async def test_header_reaches_the_program(self):
+        for n, value in enumerate(("1", None, "0", "true", "")):
+            headers = dict(self.h, **{"X-Announcement-Id": f"abcd12{n:02d}"})
+            if value is not None:
+                headers["X-Announcement-Sync"] = value
+            r = await self.cli.post("/announce", data=WAV, headers=headers)
+            self.assertEqual(r.status, 200, value)
+        self.assertEqual(self.syncs, [True, False, False, False, False])
+
+    async def test_announce_player_route_token_404_401(self):
+        answers = ["SP:pairing-word", None, RuntimeError("SP:pairing-word")]
+
+        async def token_fn():
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        app = porta_local.criar_app(self.p, lambda: {}, lambda n: None, announce_token_fn=token_fn)
+        cli = TestClient(TestServer(app)); await cli.start_server()
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                r = await cli.get("/announce_player")
+                self.assertEqual(r.status, 401)
+                r = await cli.get("/announce_player", headers={"Authorization": "Bearer wrong"})
+                self.assertEqual(r.status, 401)
+                self.assertEqual(len(answers), 3)  # nothing was asked without the password
+                r = await cli.get("/announce_player", headers=self.h)
+                self.assertEqual((r.status, await r.json()), (200, {"token": "SP:pairing-word"}))
+                for _ in range(2):  # off, and a failure
+                    r = await cli.get("/announce_player", headers=self.h)
+                    self.assertEqual(r.status, 404)
+        finally:
+            await cli.close()
+        self.assertNotIn("SP:", out.getvalue())
+
+    async def test_without_the_function_the_route_does_not_exist(self):
+        r = await self.cli.get("/announce_player", headers=self.h)
+        self.assertEqual(r.status, 404)
+
+
+class TestEndedId(Base):
+    async def test_a_resend_of_an_ended_announcement_writes_no_file(self):
+        maestro = Maestro(Ajustes())
+        app = porta_local.criar_app(self.p, lambda: {}, lambda n: None, anuncio_dir=self.pasta,
+                                    anuncio_fn=lambda aid, idade_s=0, sync=False: maestro.anuncio(aid, 0.0)[0],
+                                    anuncio_tem_fn=maestro.anuncio_conhecido)
+        cli = TestClient(TestServer(app)); await cli.start_server()
+        headers = dict(self.h, **{"X-Announcement-Id": "abcd1234"})
+        try:
+            r = await cli.post("/announce", data=WAV, headers=headers)
+            self.assertEqual(await r.json(), {"resposta": "vou_tocar"})
+            maestro.evento("botao", 3.0)
+            os.unlink(os.path.join(self.pasta, "abcd1234.wav"))  # the program does this for the action
+            r = await cli.post("/announce", data=WAV, headers=headers)
+            self.assertEqual(await r.json(), {"resposta": "na_fila"})
+        finally:
+            await cli.close()
+        self.assertEqual(os.listdir(self.pasta), [])
 
 
 class TestSemFuncao(Base):

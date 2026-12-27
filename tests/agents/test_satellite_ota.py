@@ -363,6 +363,69 @@ async def test_activation_refused_before_detaching_is_a_failure(tmp_path):
     assert rings == ["updating", "off"] and w.c.in_progress is False
 
 
+def _offs(w):
+    return w.program.commands.count({"acao": "ring", "state": "off"})
+
+
+async def _installed(w):
+    await w.c.step()
+    assert w.c.data["activating"]
+    w.helper_result(tag="v0.3.0", previous="v0.2.1", state="installed", at=w.now)
+    w.http.offer = {"reason": "up_to_date"}  # no new activation in the same step
+
+
+@pytest.mark.parametrize("estado", ["alarme", "parada", "ouvindo"])
+async def test_the_updating_light_ends_whatever_she_is_doing(tmp_path, estado):
+    """Her wake words are off while it is on. `off` clears the outside layer only: no alarm or conversation loses
+    its light."""
+    w = World(tmp_path)
+    await _installed(w)
+    w.program.st["estado"] = estado
+    await w.c.step()
+    assert _offs(w) == 1
+
+
+async def test_an_off_that_did_not_arrive_is_sent_again(tmp_path):
+    w = World(tmp_path)
+    await _installed(w)
+    real, down = w.program.command, [True]
+
+    async def command(body):
+        if down[0] and body == {"acao": "ring", "state": "off"}:
+            raise OSError("restarting")
+        return await real(body)
+
+    w.program.command = command
+    await w.c.step()
+    assert _offs(w) == 0
+    assert json.loads((tmp_path / "state.json").read_text())["ring_off"]  # a restart of the agent does not lose it
+    down[0] = False
+    await w.c.step()
+    await w.c.step()
+    assert _offs(w) == 1
+
+
+async def test_no_off_while_the_system_update_has_the_light(tmp_path):
+    w = World(tmp_path)
+    await _installed(w)
+    w.c.other_busy = lambda: True
+    await w.c.step()
+    assert _offs(w) == 0
+    w.c.other_busy = lambda: False
+    await w.c.step()
+    assert _offs(w) == 1
+
+
+async def test_updating_is_said_again_while_the_activation_runs(tmp_path):
+    """The program restarts with the release: the one of the start may have found its port closed."""
+    w = World(tmp_path)
+    await w.c.step()
+    w.program.commands.clear()
+    await w.c.step()
+    await w.c.step()
+    assert [c for c in w.program.commands if c.get("acao") == "ring"] == [{"acao": "ring", "state": "updating"}] * 2
+
+
 def _restart(w):
     """The agent that comes back: same files, new process."""
     return ota.OtaClient(SAT, w.program, w.http, w.helper, clock=lambda: w.now, state_path=w.c.state_path,

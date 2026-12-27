@@ -361,15 +361,40 @@ class TestDeferredVolume(unittest.TestCase):
         self.assertEqual(self.d.reply_complete(), [self.A, self.B])
         self.assertEqual(self.d.reply_complete(), [])
 
-    def test_voice_before_add_does_not_count(self):
+    def test_voice_already_running_counts(self):
         d = vs.DeferredVolume()
-        d.voice_started()
+        d.voice_started()  # "on my way", and the reading follows without a stop
         d.add(self.A)
         self.assertEqual(d.reply_complete(), [])
-        self.assertEqual(d.voice_stopped(), [])  # era a fala que já estava em curso
+        self.assertEqual(d.voice_stopped(), [self.A])
+
+    def test_voice_that_ended_before_add_does_not_count(self):
+        d = vs.DeferredVolume()
         d.voice_started()
         d.voice_stopped()
-        self.assertEqual(d.reply_complete(), [self.A])
+        d.add(self.A)
+        self.assertEqual(d.reply_complete(), [])
+        d.voice_started()
+        self.assertEqual(d.voice_stopped(), [])
+
+    def test_a_cut_applies_at_once_and_one_time(self):
+        self.d.voice_started()
+        self.assertEqual(self.d.cut(), [self.A])
+        self.assertEqual(self.d.voice_stopped(), [])
+        self.d.voice_started()
+        self.assertEqual(self.d.reply_complete(), [])
+        self.assertEqual(self.d.voice_stopped(), [])
+
+    def test_a_cut_after_the_stop_of_her_voice_applies(self):
+        self.d.voice_started()
+        self.d.voice_stopped()
+        self.assertEqual(self.d.cut(), [self.A])
+
+    def test_a_cut_before_she_speaks_keeps_it_waiting(self):
+        self.assertEqual(self.d.cut(), [])
+        self.d.voice_started()
+        self.d.reply_complete()
+        self.assertEqual(self.d.voice_stopped(), [self.A])
 
     def test_clear_empties(self):
         self.d.voice_started()
@@ -381,6 +406,28 @@ class TestDeferredVolume(unittest.TestCase):
         self.d.clear()
         self.d.clear()
         self.assertEqual((self.d.voice_started(), self.d.voice_stopped(), self.d.reply_complete()), (None, [], []))
+
+
+class TestClosingCommand(unittest.TestCase):
+    def test_carries_the_age_of_the_routine(self):
+        self.assertEqual(vs.closing_command({"percentual": 60, "since": 100.0}, 112.5),
+                         {"acao": "volume", "percentual": 60, "unless_hand_changed_s": 12.5})
+
+
+class TestStepsThatDoNotRun(unittest.TestCase):
+    def test_a_step_that_does_not_run_does_not_bring_the_volume_forward(self):
+        skill = {"steps": [ha(), vol(numero=2), {"tool": "alternar_nao_perturbe", "args": {}}]}
+        self.assertEqual(whens(vs.run_plan(skill, MCP)), ["now", "after_reply", "now"])
+
+    def test_a_step_that_does_not_run_still_comes_before_the_closing_volume(self):
+        timer = {"tool": "criar_timer", "args": {}}
+        self.assertEqual(whens(vs.run_plan({"steps": [timer, vol(numero=2)]}, MCP)), ["now", "after_reply"])
+        self.assertEqual(whens(vs.run_plan({"steps": [vol(numero=8), timer, vol(numero=3)]}, MCP)),
+                         ["now", "now", "after_reply"])
+
+    def test_only_volume_runs_so_it_applies_at_once(self):
+        skill = {"steps": [vol(numero=2), {"tool": "alternar_nao_perturbe", "args": {}}]}
+        self.assertEqual(whens(vs.run_plan(skill, MCP)), ["now", "now"])
 
 
 class TestExecutePlan(unittest.TestCase):

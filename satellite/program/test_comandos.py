@@ -1,5 +1,6 @@
 """Testes do despacho de comandos: cd /homeassistant/tools/satelite/programa && python3 -m unittest test_comandos -v"""
 import shutil
+import time
 import unittest
 import comandos
 from timers import Timers
@@ -61,6 +62,40 @@ class TestVolume(Base):
             self.assertFalse(r["ok"], cmd)
             self.assertEqual(ef, [])
         self.assertEqual(self.escritas, [])
+
+
+class TestClosingVolume(Base):
+    """The closing volume of a routine gives way to a volume that a person changed on the device or in the app."""
+
+    def closing(self, seconds=30):
+        return self.run_(acao="volume", percentual=60, unless_hand_changed_s=seconds)
+
+    def test_applies_when_nobody_touched_it(self):
+        self.vol.definir(70)  # a voice command is no hand change
+        r, ef = self.closing()
+        self.assertEqual((r["percentual"], ef), (60, ["bip_volume"]))
+        self.assertNotIn("skipped", r)
+
+    def test_skipped_after_a_button_press(self):
+        self.vol.apertou(-1, time.monotonic())
+        before = self.vol.normal
+        r, ef = self.closing()
+        self.assertEqual((r["ok"], r["skipped"], r["percentual"], ef), (True, True, before, []))
+        self.assertEqual(self.vol.normal, before)
+
+    def test_skipped_after_a_drag_in_the_app(self):
+        self.vol.definir(40, time.monotonic())
+        r, _ = self.closing()
+        self.assertTrue(r["skipped"])
+        self.assertEqual(self.vol.normal, 40)
+
+    def test_a_change_from_before_the_routine_does_not_count(self):
+        self.vol.definir(40, time.monotonic() - 100)
+        self.assertEqual(self.closing()[0]["percentual"], 60)
+
+    def test_an_ordinary_volume_command_still_applies_after_a_press(self):
+        self.vol.apertou(-1, time.monotonic())
+        self.assertEqual(self.run_(acao="volume", percentual=60)[0]["percentual"], 60)
 
 
 class TestTimer(Base):
@@ -274,6 +309,16 @@ class TestProvisionamento(unittest.TestCase):
         self.assertEqual((r["ok"], ef), (True, [("server_down", True)]))
         r, ef = self.run_(acao="server_down", on="yes")
         self.assertEqual((r["ok"], ef), (False, []))
+
+    def test_system_error(self):
+        r, ef = self.run_(acao="system_error", on=True)
+        self.assertEqual((r["ok"], ef), (True, [("system_error", True)]))
+        r, ef = self.run_(acao="system_error", on=1)
+        self.assertEqual((r["ok"], ef), (False, []))
+
+    def test_ring_redraw(self):
+        r, ef = self.run_(acao="ring_redraw")
+        self.assertEqual((r["ok"], ef), (True, [("ring_redraw", None)]))
 
     def test_legacy_ring_error_is_a_flash(self):
         r, ef = self.run_(acao="ring", state="error")

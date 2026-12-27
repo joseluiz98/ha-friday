@@ -108,10 +108,29 @@ class TestVozes(unittest.TestCase):
             p2 = v.pasta_nova("bia", agora); os.makedirs(p2)
             v.descartar(p2)
             self.assertFalse(os.path.exists(p2))
-            p3 = v.pasta_nova("jose", agora); os.makedirs(p3)
-            self.assertEqual(v.limpar_novos(), 1)
+            p3 = v.pasta_nova("caio", agora); os.makedirs(p3)
+            self.assertEqual(v.limpar_novos(), ["Caio"])  # sem ficha nem nome anotado: o id
             self.assertFalse(os.path.exists(p3))
             self.assertIsNone(v.aceitas_de("ninguem"))
+
+    def test_limpar_novos_diz_o_nome_de_quem_perdeu_a_gravacao(self):
+        with tempfile.TemporaryDirectory() as d:
+            v, agora = ca.Vozes(d), datetime.datetime(2026, 10, 15, 18, 0)
+            p = v.pasta_nova("ines", agora); os.makedirs(p)
+            v.anotar_nome(p, "Inês")
+            v.aprovar("bia", "Bia", self._pasta(v, "bia", agora), {"aceitas": 9}, agora)
+            self._pasta(v, "bia", agora + datetime.timedelta(days=1))
+            self._pasta(v, "bia", agora + datetime.timedelta(days=2))
+            os.makedirs(os.path.join(d, "bia", "anterior.tmp"))  # a copy that the restart cut goes too
+            self.assertEqual(v.limpar_novos(), ["Bia", "Inês"])
+            self.assertEqual(sorted(os.listdir(os.path.join(d, "bia"))), ["atual", "cadastro.json"])
+            self.assertEqual(v.limpar_novos(), [])
+
+    @staticmethod
+    def _pasta(v, ident, agora):
+        p = v.pasta_nova(ident, agora)
+        os.makedirs(p)
+        return p
 
     def test_aprovar_de_novo_substitui_o_anterior(self):
         with tempfile.TemporaryDirectory() as d:
@@ -131,7 +150,7 @@ class TestVozes(unittest.TestCase):
                 open(os.path.join(p, n), "w").close()
                 v.guardar_reprovado("jose", p)
             self.assertEqual(os.listdir(os.path.join(d, "jose", "reprovado")), ["b.wav"])
-            self.assertEqual(v.limpar_novos(), 0)
+            self.assertEqual(v.limpar_novos(), [])
             self.assertEqual(v.listar(), [])
 
     def test_pastas_com_sublinhado_nao_sao_pessoas(self):
@@ -230,6 +249,21 @@ class TestVozesPorPalavra(unittest.TestCase):
             self.assertEqual(marcas, [{"nome": "tentativa_01", "ini": 0, "fim": 2}, {"nome": "fala_livre", "ini": 3, "fim": 4},
                                       {"nome": "sexta_feira__tentativa_01", "ini": 4, "fim": 6, "palavra": "sexta_feira"},
                                       {"nome": "fala_livre", "ini": 7, "fim": 9}])
+
+    def test_voltar_copia_desfaz_a_juncao_das_sessoes(self):
+        with tempfile.TemporaryDirectory() as d:
+            v = ca.Vozes(d)
+            p1 = v.pasta_nova("bia", self.agora); sessao(p1, [{"nome": "tentativa_01", "ini": 0, "fim": 2}], 4)
+            v.aprovar("bia", "Bia", p1, {}, self.agora, {"friday": {"aceitas": 9}})
+            arquivos = [os.path.join(d, "bia", n) for n in ("cadastro.json", "atual/marcas.json", "atual/sessao.wav")]
+            antes = [open(a, "rb").read() for a in arquivos]
+            v.guardar_copia("bia")
+            p2 = v.pasta_nova("bia", self.agora + datetime.timedelta(days=1))
+            sessao(p2, [{"nome": "sexta_feira__tentativa_01", "ini": 0, "fim": 2, "palavra": "sexta_feira"}], 2)
+            v.aprovar("bia", "Bia", p2, {}, self.agora, {"sexta_feira": {"aceitas": 8}})
+            v.voltar_copia("bia")
+            self.assertEqual([open(a, "rb").read() for a in arquivos], antes)
+            self.assertEqual(sorted(os.listdir(os.path.join(d, "bia"))), ["atual", "cadastro.json"])
 
     def test_regravar_a_mesma_palavra_troca_so_as_marcas_dela(self):
         with tempfile.TemporaryDirectory() as d:

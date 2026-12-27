@@ -1,19 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  KINDS, QUESTIONS, kindLabel, clipSubtitle, answersComplete, labelMessage, nextUnlabelled, base64ToBytes, errorText, scrollToClip,
+  KINDS, QUESTIONS, TEXTS, kindLabel, clipSubtitle, clipTitle, answersComplete, labelMessage, nextUnlabelled, base64ToBytes, errorText, scrollToClip,
 } from "../../custom_components/friday/frontend/labels-format.js";
+import { translator } from "../../custom_components/friday/frontend/i18n.js";
 
 const FULL = { who: "owner", for_her: "yes", wake_said: "unknown", whole: "whole" };
+const PT = translator(TEXTS, "pt-BR");
+const EN = translator(TEXTS, "en");
 
-test("every question offers Não sei", () => {
-  for (const q of QUESTIONS) assert.ok(q.options.some(([v, t]) => v === "unknown" && t === "Não sei"), q.key);
+test("both languages of the label page have the same keys, none empty", () => {
+  assert.deepEqual(Object.keys(TEXTS["pt-BR"]).sort(), Object.keys(TEXTS.en).sort());
+  for (const l of ["en", "pt-BR"]) for (const v of Object.values(TEXTS[l])) assert.ok(v.trim());
+});
+
+test("every question offers Não sei (not sure) in both languages", () => {
+  for (const q of QUESTIONS) {
+    const unknown = q.options.find(([v]) => v === "unknown");
+    assert.ok(unknown, q.key);
+    assert.equal(PT(unknown[1]), "Não sei");
+    assert.equal(EN(unknown[1]), "Not sure");
+  }
   assert.deepEqual(QUESTIONS.map((q) => q.key), ["who", "for_her", "wake_said", "whole"]);
 });
 
 test("the kinds match the server's", () => {
   assert.deepEqual(KINDS.map(([k]) => k), ["", "activation", "near_miss", "barred", "gate", "session"]);
-  assert.equal(kindLabel("near_miss"), "Quase ativações");
+  assert.equal(kindLabel("near_miss", PT), "Quase ativações");
+  assert.equal(kindLabel("near_miss", EN), "Near misses");
 });
 
 test("save needs the four answers; Não sei counts", () => {
@@ -33,13 +47,16 @@ test("next open clip comes after the current one, then wraps", () => {
 });
 
 test("subtitle and bytes", () => {
-  assert.equal(clipSubtitle({ kind: "gate", sat: null, seconds: 2.5 }), "Áudio do portão de voz · 2,5 s");
+  assert.equal(clipSubtitle({ kind: "gate", sat: null, seconds: 2.5 }, PT, "pt-BR"), "Áudio do portão de voz · 2,5 s");
+  assert.equal(clipSubtitle({ kind: "gate", sat: null, seconds: 2.5 }, EN, "en"), "Voice gate audio · 2.5 s");
   assert.deepEqual([...base64ToBytes("UklGRg==")], [82, 73, 70, 70]);
 });
 
-test("errors are in Portuguese", () => {
-  assert.match(errorText({ code: "not_connected" }), /não está conectado/);
-  assert.match(errorText({ code: "weird" }), /Não foi possível/);
+test("errors are in the language of the page", () => {
+  assert.match(errorText({ code: "not_connected" }, PT), /não está conectado/);
+  assert.match(errorText({ code: "weird" }, PT), /Não foi possível/);
+  assert.match(errorText({ code: "not_connected" }, EN), /not connected/);
+  assert.match(errorText({ code: "weird" }, EN), /Could not talk/);
 });
 
 import { ListenBatch, BATCH_SIZE } from "../../custom_components/friday/frontend/labels-format.js";
@@ -76,7 +93,6 @@ test("saved moves on with clean answers; skip moves on and saves nothing", () =>
   assert.equal(b.saved, 1); assert.equal(b.skipped, 1); assert.equal(b.current.id, "3");
   b.skip();
   assert.equal(b.done, true); assert.equal(b.current, null);
-  assert.equal(b.summaryText, "1 de 3 trechos rotulados.");
 });
 
 test("a short or empty batch", () => {
@@ -121,10 +137,11 @@ test("one column on a phone, two on a desktop", () => {
 });
 
 test("context buttons only for a clip that has a context", () => {
-  assert.deepEqual(listenSources({ has_context: false }).map((x) => x.key), ["clip"]);
-  assert.deepEqual(listenSources({}).map((x) => x.key), ["clip"]);
-  const all = listenSources({ has_context: true });
+  assert.deepEqual(listenSources({ has_context: false }, PT).map((x) => x.key), ["clip"]);
+  assert.deepEqual(listenSources({}, PT).map((x) => x.key), ["clip"]);
+  const all = listenSources({ has_context: true }, PT);
   assert.deepEqual(all.map((x) => x.label), ["Trecho", "Ouvir mais (15 s)", "Contexto"]);
+  assert.deepEqual(listenSources({ has_context: true }, EN).map((x) => x.label), ["Clip", "Listen longer (15 s)", "Context"]);
   assert.deepEqual(sourceMessage("a".repeat(24), "tail"), { type: "friday/labels/context", clip: "a".repeat(24), seconds: 15 });
   assert.deepEqual(sourceMessage("a".repeat(24), "full"), { type: "friday/labels/context", clip: "a".repeat(24) });
   assert.deepEqual(sourceMessage("a".repeat(24), "clip"), { type: "friday/labels/audio", clip: "a".repeat(24) });
@@ -159,4 +176,14 @@ test("scrollToClip asks the card to scroll to its start, instantly with reduced 
     { block: "start", behavior: "smooth" }, { block: "start", behavior: "auto" }, { block: "start", behavior: "smooth" },
   ]);
   assert.equal(scrollToClip({ querySelector: () => null }, {}), false);
+});
+
+test("the date of a clip uses the region of the person, and midnight is 00", () => {
+  const seen = [];
+  const real = Date.prototype.toLocaleString;
+  Date.prototype.toLocaleString = function (language, options) { seen.push([language, options.hourCycle]); return "x"; };
+  try {
+    for (const l of ["en-GB", "pt-BR", undefined]) clipTitle({ at: "2026-12-01T00:05:09-03:00" }, l);
+  } finally { Date.prototype.toLocaleString = real; }
+  assert.deepEqual(seen, [["en-GB", "h23"], ["pt-BR", "h23"], ["en", "h23"]]);
 });

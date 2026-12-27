@@ -34,12 +34,13 @@ class Kick:
             pass
 
 
-async def run(poll: Callable[[bool], object], kick: Kick, period: float, after=None) -> None:
-    """`after` (async, optional) runs after every poll: the agent pushes the OTA state to HA there."""
+async def run(poll: Callable[[bool], object], kick: Kick, period: float, after=None, executor=None) -> None:
+    """`after` (async, optional) runs after every poll: the agent pushes the OTA state to HA there. `executor`: the
+    threads for the poll; None = the default pool."""
     while True:
         full = kick.take()
         try:
-            await asyncio.to_thread(poll, full)
+            await asyncio.get_running_loop().run_in_executor(executor, poll, full)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 - the loop outlives any one bad poll

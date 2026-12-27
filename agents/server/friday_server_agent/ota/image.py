@@ -94,6 +94,10 @@ class ImageBuilder:
                                if not p.endswith(".part"))
         return data
 
+    def building(self) -> bool:
+        """True while a build runs. It only asks: no look at the share (a hung mount would hang the caller), no write."""
+        return self._read().get("status") == "building" and (self._locked() or self._unit_active())
+
     def _unit_active(self) -> bool:
         try:
             return self._run(["systemctl", "is-active", "-q", UNIT], timeout=30).returncode == 0

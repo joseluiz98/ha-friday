@@ -791,13 +791,16 @@ def _legacy(w, tag="v0.4.0"):
                                       "wheels": "/w"}}
 
 
-def test_legacy_package_held_by_install_requested_event(tmp_path):
-    w = World(tmp_path, [rel("v0.4.0")])
-    _legacy(w)
+def test_a_manual_install_request_does_not_hold_a_stale_package(tmp_path):
+    w = World(tmp_path, [rel("v0.3.0"), rel("v0.4.0")], own="v0.3.0")
+    w.server_at("v0.3.0")
     w.orch.poll()
-    w.store.event("sat-0000b2", "v0.4.0", "install_requested")
-    o = w.offer("stable", installed="v0.3.0")
-    assert o["tag"] == "v0.4.0" and o["sha256"] == "k" * 64 and w.built == []
+    w.offer("stable", installed="v0.3.0")
+    w.orch.install(SAT)  # pressed while the server is behind
+    w.server_at("v0.4.0")
+    w.agent_at("v0.4.0")
+    assert w.offer("stable", installed="v0.3.0")["tag"] == "v0.4.0"
+    assert w.built[-2:] == ["v0.4.0", "v0.4.0"] and w.orch.meta["v0.4.0"]["built_by"] == "v0.4.0"
 
 
 @pytest.mark.parametrize("field", ["attempts", "last_report"])
@@ -1334,3 +1337,13 @@ def test_satellite_download_that_exhausts_an_alpha_says_it_left_alpha(tmp_path):
         w.orch.report({"sat_id": "sat-0000a1", "tag": "v0.4.0", "result": "failed", "stage": "download", "error": "x"})
     assert w.store.soak()["v0.4.0"].failed
     assert len(w.pushed) == 1 and "saiu do canal alpha" in w.pushed[0]
+
+
+def test_the_image_waits_for_the_server(tmp_path):
+    w = World(tmp_path, [rel("v0.4.0")], own="v0.3.0")
+    w.orch.images = FakeImages()
+    w.orch.poll()
+    assert w.orch.images.started == [] and not w.store.data["server_ota"].get("image_auto")
+    w.agent_at("v0.4.0")
+    w.orch.poll()
+    assert w.orch.images.started == ["v0.4.0"] and w.store.data["server_ota"]["image_auto"] == "v0.4.0"

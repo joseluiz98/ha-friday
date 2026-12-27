@@ -40,6 +40,18 @@ class Base(unittest.TestCase):
 
 
 class TestDroppedIsSilence(Base):
+    def test_drop_after_a_cut_in_a_pause_closes_too(self):
+        """Desk-check C4: the word cuts her in a pause of her answer and only the TV talks after that."""
+        self.ev("palavra", 0.0)
+        self.m.turnos_pi(True)
+        self.ev("conectou", 1.0)
+        self.m._recado = True  # a message that she speaks with the microphone closed
+        self.ev("ela_comecou", 2.0)
+        self.ev("ela_parou", 5.0)
+        self.ev("palavra", 5.5)
+        self.ev("fala_comecou", 6.0)
+        self.assertEqual(closed(self.gate("dropped", 12.0)), "silencio")
+
     def test_drop_after_her_answer_closes_at_once(self):
         self.answered()
         self.assertIsNone(closed(self.ev("tique", 43.5)))

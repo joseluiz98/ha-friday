@@ -1,5 +1,10 @@
 {
   "files": {
+    "satellite/announce-player/friday-announce-player": {
+      "sha256": "b8070d85521fb975605201fe78f4baec1e2085baf560262e359f895e5601db2d",
+      "size": 3336664,
+      "source": "sendspin-cli 1.0.1 linux-arm64 (Sendspin/sendspin-cpp-cli release v1.0.1, Apache-2.0)"
+    },
     "satellite/image/ha_authorized_key.pub": {
       "sha256": "757680e278b936fde809304d20d0afedd310d25def8cc82358c2a5dea1552009",
       "size": 96,

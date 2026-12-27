@@ -2,6 +2,10 @@
 openWakeWord (injetado: os testes rodam sem ele). Verificador ausente ou quebrado: detector de hoje + um aviso."""
 import json, os, pickle
 
+import feature_engine as fe
+import oww_light
+import verifier_math
+
 MODELO_BASE = "/home/jose/modelos/friday.onnx"
 
 
@@ -88,37 +92,48 @@ def _verificadores_extras(cfg, avisar):
     return out
 
 
-def _carregar_pkl(caminho):
-    with open(caminho, "rb") as f:
-        return pickle.load(f)
+def _carregar_pkl(caminho, avisar):
+    """O verificador de um .pkl: a cópia sem scikit-learn (verifier_math); se ela falhar, o pickle de hoje, com um
+    aviso. O pickle precisa do módulo de verdade, por isso o substituto sai antes (oww_light.restore)."""
+    try:
+        return verifier_math.load(caminho)
+    except Exception as e:
+        oww_light.restore()
+        avisar(json.dumps({"verificador_sem_copia": f"{os.path.basename(caminho)}: {type(e).__name__}: {e}"}))
+        with open(caminho, "rb") as f:
+            return pickle.load(f)
 
 
-def criar(fabrica, cfg, avisar, carregar=_carregar_pkl):
-    """Devolve (modelo, a Friday tem verificador). O openWakeWord 0.6 recusa mais de um verificador no construtor (a
-    conferência das chaves fica dentro do laço que carrega os modelos), então o modelo nasce só com o da Friday e o
-    de cada extra entra depois em `custom_verifier_models`, que é o que o predict consulta. Um .pkl de extra quebrado
-    é avisado e não tira o da Friday. O limiar do verificador é um só (custom_verifier_threshold) para todas."""
+def criar(fabrica, cfg, avisar, carregar=None):
+    """Devolve (modelo, a Friday tem verificador). O modelo nasce sem verificador; cada um (o da Friday e o de cada
+    extra) é carregado por `carregar` e entra num dicionário próprio, que o modelo recebe depois de construído. O
+    openWakeWord 0.6 já dá a cada modelo o seu dicionário; atribuir o nosso só é mais simples e não muda nada. Um
+    verificador que não carrega é avisado e fica de fora; os outros seguem. O limiar é um só
+    (custom_verifier_threshold)."""
     v, lv = cfg.get("verificador"), entrada_do_verificador(cfg)
+    carregar = carregar or (lambda caminho: _carregar_pkl(caminho, avisar))
     extras = _verificadores_extras(cfg, avisar)
     kw = {"custom_verifier_threshold": lv} if (v or extras) else {}
-    modelo, com = None, False
+    modelo = _fabricar(fabrica, cfg, avisar, **kw)
+    verificadores, com = {}, False
     if v:
         try:
             if not os.path.exists(v):
                 raise FileNotFoundError(v)
-            modelo, com = _fabricar(fabrica, cfg, avisar, custom_verifier_models={"friday": v}, **kw), True
+            verificadores["friday"], com = carregar(v), True
         except Exception as e:
             avisar(json.dumps({"verificador_falhou": f"{type(e).__name__}: {e}"}))
-    if modelo is None:
-        modelo = _fabricar(fabrica, cfg, avisar, **kw)
     carregadas_ = carregadas(modelo) if extras else set()
     for nome, caminho in extras.items():
         if nome not in carregadas_:
             continue
         try:
-            modelo.custom_verifier_models[nome] = carregar(caminho)
+            verificadores[nome] = carregar(caminho)
         except Exception as e:
             avisar(json.dumps({"verificador_falhou": f"{nome}: {type(e).__name__}: {e}"}))
+    modelo.custom_verifier_models = verificadores  # sempre um dicionário próprio, também quando vazio
+    if hasattr(modelo, "preprocessor"):
+        avisar(json.dumps({"wake_engine": fe.attach(modelo, avisar)}))
     return modelo, com
 
 

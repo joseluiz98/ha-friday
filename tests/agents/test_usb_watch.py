@@ -209,3 +209,27 @@ def test_count_goes_in_the_hello_state_and_event_waits_for_ha(tmp_path):
         pass
     assert memo["usb_recoveries"] == 1
     assert [e[1] for e in core.events] == ["rebooted"]
+
+
+def test_no_reboot_while_an_update_installs_and_the_count_starts_again_after_it(tmp_path):
+    # 24/12: apt loads the Pi and the USB bus, and a reboot of ours would cut dpkg in the middle
+    import asyncio
+    c = Clock()
+    rounds, reboots = [], []
+    counts = iter([5, 6, 7, 8, 8, 8, 8])                    # -71 lines only while it installs
+    slow = ok(c, 0.5)
+
+    async def sleep(_s):
+        rounds.append(1)
+
+    async def reboot():
+        reboots.append(len(rounds) - 1)                    # the pause before the reboot is no round
+        raise asyncio.CancelledError
+
+    w = uw.UsbWatch(str(tmp_path / "usb.json"), now=c)
+    try:
+        asyncio.run(uw.run("xvf3800", Program([slow] * 6), Core(), lambda: next(counts), w, reboot, sleep=sleep,
+                           installing=lambda: len(rounds) <= 3))
+    except asyncio.CancelledError:
+        pass
+    assert reboots == [6] and w.reason == "capture_slow"   # three slow windows of its own after the end
