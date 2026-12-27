@@ -685,22 +685,23 @@ class DepsAnuncio:
         return await an.falar(_cliente_tts_anuncio(), ajustes, texto)
 
     async def enviar(self, ip, senha, anuncio_id, wav, idade_s, sync=False):
-        """Resposta da Pi; 404 (programa antigo) = sem_suporte; outro HTTP de erro = erro. Só falha de conexão/prazo levanta."""
+        """Resposta da Pi; 404 (programa antigo) = not_supported; outro HTTP de erro = error. Só falha de conexão/prazo levanta."""
         conectar, total = an.prazo_envio(len(wav))
         headers = {"Authorization": f"Bearer {senha}", "X-Announcement-Id": anuncio_id,
-                   "X-Announcement-Age": str(idade_s), "Content-Type": "audio/wav"}
+                   "X-Announcement-Age": str(idade_s), "Content-Type": "audio/wav",
+                   "X-Announcement-Answers": "en"}
         if sync:
             headers["X-Announcement-Sync"] = "1"
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(sock_connect=conectar, total=total)) as session:
             async with session.post(f"http://{ip}:8700/announce", data=wav, headers=headers) as resp:
                 if resp.status == 404:
-                    return "sem_suporte"
+                    return "not_supported"
                 if resp.status != 200:
-                    return "erro"
+                    return "error"
                 try:
                     return (await resp.json(content_type=None)).get("resposta")
                 except Exception:
-                    return "erro"
+                    return "error"
 
     async def mudar_config(self, ip, senha, changes):
         """PUT /config of the satellite; a status other than 200 raises."""
@@ -850,7 +851,7 @@ def registrar_rotas(app):
     @app.post("/announce")
     async def rota_announce(request: Request):
         """Anúncio de texto fixo nos satélites: TTS + cache + envio a cada satélite (anuncios.py). Responde já, com a
-        resposta de cada satélite; os que não responderam ficam `reenviando` e o bot insiste por até 5 min."""
+        resposta de cada satélite; os que não responderam ficam `retrying` e o bot insiste por até 5 min."""
         if not cc.token_confere(_ler_token_announce(), request.headers.get("authorization")):
             return JSONResponse({"erro": "não autorizado"}, status_code=401)
         try:

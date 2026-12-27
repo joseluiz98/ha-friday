@@ -12,7 +12,7 @@ from custom_components.friday.const import DOMAIN
 from .test_connection import FakeAgent, fast_backoff, hello_msg, wait_for  # noqa: F401
 from .test_set_setting_service import device_id, finish, setup
 
-BOT = {"id": "a1", "satelites": {"sat1": "vou_tocar", "sat2": "na_fila"}, "cache": "miss"}
+BOT = {"id": "a1", "satelites": {"sat1": "playing", "sat2": "queued"}, "cache": "miss"}
 
 
 def sat_device(hass, entry, subentry_id, dev_id):
@@ -180,7 +180,7 @@ async def test_one_logbook_entry_per_call_with_device_names(hass):
     hass.bus.async_listen("logbook_entry", lambda e: seen.append(e.data.get("message", "")))
     await announce(hass, message="Oi", device_id=devs)
     await hass.async_block_till_done()
-    assert seen == ["Announcement sent to MK1, MK2: MK1 vou_tocar, MK2 na_fila"]
+    assert seen == ["Announcement sent to MK1, MK2: MK1 playing, MK2 queued"]
     await finish(hass, entry, agents)
 
 

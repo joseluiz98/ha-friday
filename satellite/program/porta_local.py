@@ -12,6 +12,9 @@ ANUNCIO_MAX_BYTES = 16 * 1024 * 1024  # spec 2026-11-20: 500 caracteres em ritmo
 ANUNCIOS_PADRAO = "/home/jose/anuncios"
 _ID_TIMER = re.compile(r"^t[0-9a-f]{6}$")
 TIMER_VOZ_MAX_BYTES = 2 * 1024 * 1024  # spec 2026-11-24: "o timer <nome> terminou" cabe em uma fração disto
+# A gateway that sends X-Announcement-Answers: en gets these words; without the header it gets the old ones (old gateway).
+ANNOUNCE_ANSWERS = {"vou_tocar": "playing", "na_fila": "queued", "calado": "do_not_disturb",
+                    "expirado": "expired", "pronto": "ready"}
 
 
 def _idade(valor) -> int:
@@ -115,6 +118,8 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
                 except OSError:
                     pass
             raise
+        if req.headers.get("X-Announcement-Answers") == "en":
+            resposta = ANNOUNCE_ANSWERS.get(resposta, resposta)
         return web.json_response({"resposta": resposta})
 
     async def announce_player(req):
