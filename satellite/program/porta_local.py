@@ -56,7 +56,7 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
             if isinstance(mudancas, dict):
                 dos_dois = config_names.twice(mudancas)
                 if dos_dois:
-                    raise ValueError("the same setting twice: " + ", ".join(config_names.NAMES[k] for k in dos_dois))
+                    raise ValueError("the same setting twice: " + ", ".join(dos_dois))
                 for k in mudancas:
                     if k in config_names.RETIRED:  # to_program a descartaria em silêncio: um 200 seria mentira
                         raise ValueError(f"chave não alterável: {k}")

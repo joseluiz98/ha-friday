@@ -68,9 +68,24 @@ def with_english(cfg):
     return {**cfg, **{NAMES[k]: _value(k, v, True) for k, v in cfg.items() if k in NAMES}}
 
 
+WORD_LISTS = ("palavras_extras", "extra_wake_words")
+
+
 def twice(changes):
-    """The settings that a request gives with both names."""
-    return sorted(k for k in NAMES if isinstance(changes, dict) and k in changes and NAMES[k] in changes)
+    """The English names of the settings that a request gives under both names: a top-level setting ("mute") or a
+    setting of a wake word ("extra_wake_words.threshold"). Sorted, each once."""
+    if not isinstance(changes, dict):
+        return []
+    found = {NAMES[k] for k in NAMES if k in changes and NAMES[k] in changes}
+    for lista in WORD_LISTS:
+        if not isinstance(changes.get(lista), list):
+            continue
+        nome = NAMES.get(lista, lista)
+        for word in changes[lista]:
+            if isinstance(word, dict):
+                found |= {f"{nome}.{english}" for old, english in WORD_NAMES.items()
+                          if old in word and english in word}
+    return sorted(found)
 
 
 def message(text):

@@ -137,6 +137,8 @@ class TestNomesEmIngles(Base):
         self.assertEqual((corpo["wake_threshold"], corpo["limiar_palavra"]), (0.6, 0.6))
         self.assertIs(json.load(open(self.p))["mudo"], True)
         self.assertEqual(len(self.mudancas), 1)
+        for nome in self.SENHAS:
+            self.assertNotIn(nome, corpo)
 
     async def test_put_com_nome_antigo_de_versao_anterior(self):
         r = await self.cli.put("/config", headers=self.h, json={"limiar_palavra": 0.7})
@@ -149,6 +151,15 @@ class TestNomesEmIngles(Base):
         self.assertEqual(r.status, 200)
         self.assertEqual((await r.json())["palavras_extras"][0],
                          {"nome": "sexta_feira", "arquivo": "/m/sexta_feira.onnx", "limiar": 0.4, "modo": "sombra"})
+
+    async def test_put_de_uma_palavra_com_um_ajuste_em_dois_nomes_400_e_nada_muda(self):
+        antes = open(self.p).read()
+        palavra = {"name": "sexta_feira", "file": "/m/sexta_feira.onnx", "threshold": 0.4, "limiar": 0.5,
+                   "mode": "shadow"}
+        r = await self.cli.put("/config", headers=self.h, json={"extra_wake_words": [palavra]})
+        self.assertEqual(r.status, 400)
+        self.assertIn("extra_wake_words.threshold", (await r.json())["erro"])
+        self.assertEqual(open(self.p).read(), antes); self.assertEqual(self.mudancas, [])
 
     async def test_put_com_os_dois_nomes_da_mesma_chave_400_e_nada_muda(self):
         antes = open(self.p).read()

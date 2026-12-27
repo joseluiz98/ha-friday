@@ -60,6 +60,40 @@ class TestFile(unittest.TestCase):
         self.assertNotIn("volume_sons", self.raw())
 
 
+    def test_the_old_block_wins_inside_sons_and_extra_words(self):
+        self.write(dict(self.raw(),
+                        sons={"inicio": "antigo.wav"}, sounds={"start": "novo.wav"},
+                        palavras_extras=[{"nome": "sexta_feira", "arquivo": "/m/sexta_feira.onnx", "limiar": 0.4,
+                                          "modo": "sombra"}],
+                        extra_wake_words=[{"name": "sexta_feira", "file": "/m/sexta_feira.onnx", "threshold": 0.9,
+                                           "mode": "active"}]))
+        cfg = self.load()
+        self.assertEqual(cfg["sons"]["inicio"], "antigo.wav")
+        self.assertEqual((cfg["palavras_extras"][0]["limiar"], cfg["palavras_extras"][0]["modo"]), (0.4, "sombra"))
+
+
+class TestTwice(unittest.TestCase):
+    def test_a_top_level_setting_under_both_names(self):
+        self.assertEqual(n.twice({"mudo": True, "mute": False}), ["mute"])
+
+    def test_a_setting_of_a_wake_word_under_both_names_in_either_list(self):
+        self.assertEqual(n.twice({"extra_wake_words": [{"threshold": 0.4, "limiar": 0.5}]}),
+                         ["extra_wake_words.threshold"])
+        self.assertEqual(n.twice({"palavras_extras": [{"name": "x", "threshold": 0.4, "limiar": 0.5}]}),
+                         ["extra_wake_words.threshold"])
+
+    def test_each_name_once_and_sorted(self):
+        changes = {"mudo": True, "mute": False, "extra_wake_words": [{"threshold": 1, "limiar": 1, "mode": 1, "modo": 1},
+                                                                     {"threshold": 2, "limiar": 2}]}
+        self.assertEqual(n.twice(changes),
+                         ["extra_wake_words.mode", "extra_wake_words.threshold", "mute"])
+
+    def test_odd_input_gives_nothing_and_does_not_raise(self):
+        for changes in (None, [1], "mute", {"palavras_extras": "x"}, {"extra_wake_words": {"threshold": 1}},
+                        {"palavras_extras": [1, {"limiar": 0.5}]}, {"mudo": True}):
+            self.assertEqual(n.twice(changes), [], changes)
+
+
 class TestTable(unittest.TestCase):
     def test_no_two_settings_share_a_name(self):
         self.assertEqual(len(set(n.NAMES.values())), len(n.NAMES))
