@@ -587,7 +587,8 @@ def test_music_tolerant_wake_is_a_hidden_config_switch():
 def test_music_tolerant_wake_state_follows_the_board_when_auto():
     assert cap.Mapper(board="jabra").state(dict(CFG), WW, None)["music_tolerant_wake"] is True
     assert cap.Mapper().state(dict(CFG), WW, None)["music_tolerant_wake"] is True
-    assert cap.Mapper(board="xvf3800").state(dict(CFG), WW, None)["music_tolerant_wake"] is False
+    assert cap.Mapper(board="xvf3800").state(dict(CFG), WW, None)["music_tolerant_wake"] is True
+    assert cap.Mapper(board="xvf3800").state(dict(CFG, music_relaxed_wake=False), WW, None)["music_tolerant_wake"] is False
     assert cap.Mapper(board="xvf3800").state(dict(CFG, music_relaxed_wake=True), WW, None)["music_tolerant_wake"] is True
     assert cap.Mapper(board="jabra").state(dict(CFG, music_relaxed_wake=False), WW, None)["music_tolerant_wake"] is False
 

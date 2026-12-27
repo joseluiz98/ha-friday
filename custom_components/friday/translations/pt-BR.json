@@ -182,7 +182,7 @@
             "ota_channel": "alpha recebe as pre-releases primeiro; stable recebe depois da prova do alpha",
             "record_ambient": "Grava das 08:00 às 22:00 para treinar as palavras; vai para a VM de madrugada",
             "record_activations": "Guarda ~3,5 s em volta de cada ativação para análise",
-            "music_tolerant_wake": "Enquanto toca música aqui (e 5 s depois), as palavras dispensam o verificador de voz e pedem menos voz. Para o Jabra, cujo cancelamento de eco picota a voz com música. Padrão: ligado no Jabra, desligado no XVF3800.",
+            "music_tolerant_wake": "Enquanto toca música aqui (e 5 s depois), uma palavra ouvida com nota alta abre a conversa sem o verificador de voz e com menos voz. Padrão: ligado.",
             "pi_turns_without_lock": "Quando o feixe de escuta não consegue travar em quem fala, a Pi continua dirigindo os turnos da conversa. Desligado: essas conversas seguem o tratamento normal de turnos.",
             "listen_beam": "Aponta o feixe de escuta para quem chama, longe da TV. Desligado: a Friday ouve como antes.",
             "wakeword_friday_sensitivity": "Posto à mão, é seu: o processo automático nunca o muda. 0 = automático: a Friday volta a seguir o ambiente a cada manhã (o valor em uso fica até lá).",

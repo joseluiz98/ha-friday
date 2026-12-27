@@ -1,4 +1,6 @@
 import asyncio
+import os
+import types
 import unittest
 
 from loguru import logger
@@ -155,6 +157,34 @@ class ReadStateHttpTest(unittest.IsolatedAsyncioTestCase):
             await pg.read_state_http("media_player.err", url, "t")
         with self.assertRaises(Exception):
             await pg.read_state_http("media_player.slow", url, "t", timeout_s=0.2)
+
+
+
+class TestOneMusicPath(unittest.TestCase):
+    """26/12: Home Assistant's search and play say only "success", so she said "pronto" over a wrong song."""
+
+    @staticmethod
+    def tools(*names):
+        return [types.SimpleNamespace(name=n) for n in names]
+
+    def names(self, *names):
+        return [t.name for t in pg.one_music_path(self.tools(*names))]
+
+    def test_the_script_that_tells_what_plays_is_the_only_way(self):
+        self.assertEqual(self.names("media_player__play_media", "script__music_play", "media_player__search_media",
+                                    "media_player__HassMediaPause"),
+                         ["script__music_play", "media_player__HassMediaPause"])
+
+    def test_a_house_without_the_script_keeps_its_tools(self):
+        self.assertEqual(self.names("media_player__play_media", "media_player__search_media"),
+                         ["media_player__play_media", "media_player__search_media"])
+
+    def test_the_gateway_declares_the_filtered_tools_and_routines_keep_all_names(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py"), encoding="utf-8") as f:
+            src = f.read()
+        build = src[src.index("async def build_tools("):src.index("class TextoDigitadoParaGemini")]
+        self.assertLess(build.index("declared = pgd.one_music_path(declared)"), build.index("standard = declared + standard"))
+        self.assertIn("nomes_mcp = {t.name for t in ha_tools.standard_tools}", build)
 
 
 if __name__ == "__main__":
