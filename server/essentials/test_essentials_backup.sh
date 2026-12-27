@@ -75,6 +75,13 @@ SO=$R/state/system-ota
 mkdir -p "$SO/sets" "$SO/snapshots"
 echo '{}' > "$SO/state.json"; echo '{}' > "$SO/events.ndjson"; echo '{}' > "$SO/sets/2027.01.06.1.json"
 echo gz > "$SO/snapshots/sat-aaaaaa.gz"; echo meio > "$SO/state.json.tmp"; echo meio > "$SO/snapshots/sat-aaaaaa.gz.tmp"
+# as partes do estágio 2 (Python dos satélites e servidor) guardam o mesmo, cada uma na sua pasta
+for l in python server; do
+  mkdir -p "$SO/lanes/$l/sets" "$SO/lanes/$l/snapshots"
+  echo '{}' > "$SO/lanes/$l/state.json"; echo '{}' > "$SO/lanes/$l/events.ndjson"
+  echo '{}' > "$SO/lanes/$l/sets/2027.01.07.json"; echo gz > "$SO/lanes/$l/snapshots/sat-aaaaaa.gz"
+  echo meio > "$SO/lanes/$l/state.json.tmp"
+done
 for d in 20261001 20261002 20261003; do echo velho > "$B/friday-essentials-$d.tar.zst"; done
 
 # roda <ponto> [tipo]: o tipo padrão é o do / (no teste o "/" faz o papel do Samba montado)
@@ -122,6 +129,11 @@ done
 # test_essentials_backup_includes_system_ota
 for p in state.json events.ndjson sets/2027.01.06.1.json snapshots/sat-aaaaaa.gz; do
   [ -f "$X/state/system-ota/$p" ] && ok "System OTA: $p" || erro "backup sem system-ota/$p"
+done
+for l in python server; do
+  for p in state.json events.ndjson sets/2027.01.07.json snapshots/sat-aaaaaa.gz; do
+    [ -f "$X/state/system-ota/lanes/$l/$p" ] && ok "System OTA: lanes/$l/$p" || erro "backup sem system-ota/lanes/$l/$p"
+  done
 done
 [ -z "$(find "$X/state/system-ota" -name '*.tmp' 2>/dev/null)" ] && ok "fora: sobras de escrita do System OTA" || erro "arquivo .tmp no backup"
 # test_essentials_backup_includes_voice_decisions

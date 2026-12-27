@@ -59,13 +59,16 @@ if [ -f "$ROOT/state/labels/labels.ndjson" ]; then
 fi
 
 # System OTA (spec 2026-12-23 §13.3): o estado, o registro de cada conjunto, os eventos e a lista de pacotes de cada
-# satélite. Arquivo por arquivo: copiar a pasta inteira falharia se um .tmp sumisse no meio. Os pacotes ficam fora.
+# satélite, das três partes (lanes/ tem Python e servidor). Arquivo por arquivo: copiar a pasta inteira falharia se um
+# .tmp sumisse no meio. Os pacotes ficam fora.
 SO=$ROOT/state/system-ota
 if [ -d "$SO" ]; then
-  for f in "$SO"/state.json "$SO"/events.ndjson "$SO"/sets/*.json "$SO"/snapshots/*.gz; do
-    [ -f "$f" ] || continue
-    mkdir -p "$W/tree/state/system-ota/$(dirname "${f#"$SO"/}")"
-    cp -p "$f" "$W/tree/state/system-ota/${f#"$SO"/}"
+  for d in "$SO" "$SO"/lanes/*; do
+    for f in "$d"/state.json "$d"/events.ndjson "$d"/sets/*.json "$d"/snapshots/*.gz; do
+      [ -f "$f" ] || continue
+      mkdir -p "$W/tree/state/system-ota/$(dirname "${f#"$SO"/}")"
+      cp -p "$f" "$W/tree/state/system-ota/${f#"$SO"/}"
+    done
   done
 fi
 
