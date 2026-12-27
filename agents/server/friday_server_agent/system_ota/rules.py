@@ -42,6 +42,7 @@ _NEW_DEVICE = {
     "held_sets": [], "offered": None, "earlier": [], "no_change": None, "go_back": None, "fault_since": None,
     "silence": None,          # what it installs or goes back from: with no answer for too long, the owner is told
     "broken": None, "blocked": None, "reason": None, "waiting_since": None, "install_requested": False,
+    "pressed_set": None,      # `install_requested` is only for this set
     "pressed": False, "refused": 0, "refused_at": 0, "refused_why": "", "report_ids": [], "boot_id": None,
     "offer_open": False,      # an installation was offered, and its result is not known yet
     "late_back": None,        # the set of a way back that a status showed before its report came

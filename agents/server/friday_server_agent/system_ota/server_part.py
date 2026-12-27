@@ -13,7 +13,7 @@ SystemStore), and it is saved before each step:
 | (builds) | an OTA or an image build begins | the build ends; as before, looks again after it | - | as before |
 | (builds) | the build or a test fails | current + held: the libraries of the part that failed; Debian only when alone | record, `held` | held, set failed |
 | (builds) | it passes | ready | record, `ready` | waiting, or no satellite in alpha |
-| ready | an OTA brought another release | current, looks again now | `sha` | current |
+| ready | an OTA brought another release | current, looks again now | `sha`, `changed_at` | current |
 | ready | `Stop` | the same set, and no look, until `Resume`; also what an OTA made again of it | `proofs` | held, promotion stopped |
 | ready | a safe moment; for a set with no image, also no proof under way | step `switch` | `step` | installing |
 | `switch` | deferred, blocked | ready | `reason` | waiting (blocked: told once) |
@@ -62,6 +62,7 @@ from . import proof as pr
 from . import pypi
 from . import server_build as sb
 from .look import _OUR_PATH, SETS_SHOWN
+from .store import Unreadable
 from .view import SOURCE_ERROR_AFTER_S, _once
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -166,7 +167,7 @@ class ServerPart:
                 self._s.update(tries=tries, next_look=0)
                 self.store.save()
         except Exception as err:  # noqa: BLE001 - whatever it was, the next try is hours away and not a minute
-            self._looked(str(err) if isinstance(err, pk.AptError) else type(err).__name__)
+            self._looked(str(err) if isinstance(err, (pk.AptError, Unreadable)) else type(err).__name__)
         finally:
             shutil.rmtree(self._work, ignore_errors=True)
             if not self._closed.is_set():
@@ -460,17 +461,21 @@ class ServerPart:
 
     def _observe(self) -> None:
         """What runs now, whoever put it there, and its health."""
-        running = None if self._s["step"] or self.installer.pending() else self.installer.container()
+        with self.store.lock:
+            s, tag = self._s, self._s["tag"]
+        running = None if s["step"] or self.installer.pending() else self.installer.container()
         if running is None:
             return
         health, now = self.installer.health(), self._clock()
         with self.store.lock:
-            s = self._s
+            if s["step"] or s["tag"] != tag:        # look() and watch() are two threads: what docker said is old now
+                return
             if (running["sha"], running["tag"]) != (s["sha"], s["tag"]):
                 if running["sha"] != s["sha"]:      # an OTA: the image has no set, and what is ready is of the old release
                     s.update(ready=None, done=None, tries=None, next_look=0, waiting_since=None, pressed=False)
                 s.update({k: running[k] for k in ("sha", "release", "tag")}, previous=None, go_back=None, agent=None,
-                         fault_since=None, set=running["set"] if running["set"] in self.store.numbers() else None)
+                         fault_since=None, changed_at=now,      # a release and a set on one day: whose is a fault?
+                         set=running["set"] if running["set"] in self.store.numbers() else None)
                 if s["ready"] == s["set"]:          # somebody put it there by hand
                     s.update(ready=None, waiting_since=None, pressed=False)
             if now - s["seen_at"] > PROOF_GAP_S:    # nobody looked meanwhile: a fault counts from now

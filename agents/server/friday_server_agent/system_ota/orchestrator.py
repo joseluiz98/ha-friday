@@ -148,7 +148,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             d["offer_open"] = False
         if reason in ("up_to_date", "auto_off"):
             d["waiting_since"] = None
-        # the press is not for a set that closes much later; a plan that apt could not make is asked again
+        # a plan that apt could not make is asked again, for as long as the press is for this set (_offer)
         if reason in ("up_to_date", "blocked"):
             d["install_requested"] = False
         return {"action": "none", "part": self.box.part, "set": None, "kind": None, "install": [], "remove": [],
@@ -167,6 +167,10 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             return self._target(sat_id, d, numbers), "set"
         with_tool = [n for n in numbers if self.box.tool in self._names_of(n)]
         return self._target(sat_id, {**d, "set": None}, with_tool), "bootstrap"
+
+    def _wanted(self, sat_id: str, d: dict) -> str | None:
+        """The set that a press is for. A bootstrap is only a step to it, or all that this satellite lacks."""
+        return self._target(sat_id, d, self.store.numbers()) or self._pick(sat_id, d)[0]
 
     def _outside(self, sat_id: str) -> tuple[bool, int, bool]:
         """(OTA first, seconds to wait for a reminder, automatic updates). Asked without the lock: it is not ours."""
@@ -201,6 +205,10 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             if number is None:
                 d["blocked"] = None
                 return self._nothing(d, "up_to_date", d["set"])
+            if d["install_requested"]:
+                wanted = self._wanted(sat_id, d)
+                d["pressed_set"] = d["pressed_set"] or wanted      # a release before this one saved a press without it
+                d["install_requested"] = d["pressed_set"] == wanted
             if self._others(sat_id)["busy"]:
                 return self._nothing(d, "busy", number)
             record = self.store.record(number)
@@ -368,9 +376,13 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
     # ---- owner actions
 
     def install(self, sat_id: str) -> None:
-        """The button: install now, without the daily limit and also with automatic updates off."""
+        """The button: install the set that is offered now, without the daily limit and also with automatic updates off.
+        A set that closes later is not what the owner asked for."""
         with self.store.lock:
-            self._device(sat_id).update(install_requested=True, held_sets=[], refused_at=0)
+            d = self._device(sat_id)
+            d.update(held_sets=[], refused_at=0)
+            wanted = self._wanted(sat_id, d)
+            d.update(install_requested=wanted is not None, pressed_set=wanted)
             self.store.event(sat_id=sat_id, set=None, result="install_requested", trigger="owner")
             self.store.save()
 
