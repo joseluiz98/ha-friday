@@ -281,12 +281,17 @@ def test_a_new_library_becomes_an_image_and_goes_in(house, shop):
 
 @pytest.mark.parametrize("what", ["base", "apt"])
 def test_a_new_base_or_a_debian_package_is_a_change(house, what):
+    house.idle = False              # ready, and not in service yet: the entity offers it
     if what == "base":
         house.base = "sha256:" + "2" * 64
     else:
         house.apt = {"libssl3": "3.1"}
-    number = house.cycle()
-    assert len(house.builds) == 1 and house.part._s["set"] == number
+    house.cycle()
+    assert [n["where"] for n in house.part.entity()["notes"]] == ["image"]
+    house.idle = True
+    house.later(120)
+    number = house.part._s["set"]
+    assert len(house.builds) == 1 and number
     assert f"BASE=node:24-trixie-slim@{house.base}" in house.builds[0]
     house.now += DAY_S
     assert house.look() is None and len(house.builds) == 1       # the new image has it
@@ -1268,6 +1273,23 @@ def test_go_back_gives_the_agent_its_old_libraries_too(house, shop):
     assert house.tag == "v0.9.0" and house.lock == before and house.part._s["agent"] is None
     house.now += DAY_S
     assert house.look() is None
+
+
+@pytest.mark.parametrize(("answer", "told"), [("installed", "installed"), ("rolled_back", "went_back"), ("failed", "failed")])
+def test_the_old_libraries_of_the_agent_are_no_installation_of_the_set(house, shop, answer, told):
+    """The history must tell the way back of the agent from the set that comes in."""
+    shop.publish("httpfast", "1.1")
+    number = house.cycle()
+    agent_restarts(house)
+    house.part.action("go_back")
+    house.agent_answer, held = answer, {}
+    house.later(120)
+    held.update(house.store.data["held"])
+    agent_restarts(house)
+    agent = [(e["set"], e["result"]) for e in house.part.view()["history"] if e["stage"] == "agent_back"]
+    assert agent == [(number, told)] and house.part._s["agent"] is None
+    assert [e["result"] for e in house.part.view()["history"] if e["stage"] == "agent"] == ["installed"]     # it came in
+    assert house.store.data["held"] == held                 # nothing more is held for it
 
 
 # ---- the page

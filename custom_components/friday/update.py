@@ -19,6 +19,9 @@ from .page_titles import text_language
 SUMMARY_MAX = 255  # HA's limit for release_summary; async_release_notes has the full text
 SYSTEM_KEY = "system"  # the System OTA of a satellite: its state has `notes`, a list of changes, not a text
 NOTE_WORDS = {"en": {"security": "security", "new": "new"}, "pt-BR": {"security": "segurança", "new": "novo"}}
+# the image that the server is built on: a part of it is no package. The words of the System OTA page
+BASE_IMAGE = {"en": "- Base of the system: {name}, new version {new}",
+              "pt-BR": "- Base do sistema: {name}, versão nova {new}"}
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -36,6 +39,9 @@ def notes_text(notes: Any, language: str) -> str | None:
     lines = []
     for note in notes if isinstance(notes, list) else []:
         if not isinstance(note, dict) or not note.get("name") or not note.get("new"):
+            continue
+        if note.get("where") == "image" and not note.get("old"):
+            lines.append(BASE_IMAGE[text_language(language)].format(name=_plain(note["name"]), new=_plain(note["new"])))
             continue
         old = f"{_plain(note['old'])} → " if note.get("old") else ""
         tags = [words["new"]] * (not old) + [words["security"]] * (note.get("security") is True)

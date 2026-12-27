@@ -760,6 +760,14 @@ test("the questions and answers about the server speak of the server", () => {
   assert.equal(eventText(event({ stage: "bootstrap" }), v, PT), "Oficina já pode receber o conjunto 2027.01.06: agora sabe voltar atrás");
   assert.equal(eventText(event({ stage: "bootstrap" }), v, EN), "Oficina is ready for set 2027.01.06: it can go back now");
   assert.equal(eventText(event(), v, EN), "Oficina installed set 2027.01.06");       // the real set, and an old event
+  // the server went back from the set, and its control program gets its old libraries
+  const agentBack = (result, t) => eventText(event({ sat_id: "server", part: "server", stage: "agent_back", trigger: "auto", result }), v, t);
+  assert.equal(agentBack("installed", EN), "The control program of the server went back from set 2027.01.06");
+  assert.equal(agentBack("installed", PT), "O programa de controle do servidor voltou atrás do conjunto 2027.01.06");
+  for (const result of ["failed", "went_back"]) {
+    assert.equal(agentBack(result, EN), "The server could not go back from set 2027.01.06");
+    assert.equal(agentBack(result, PT), "O servidor não conseguiu voltar atrás do conjunto 2027.01.06");
+  }
   const failed = (over) => eventText(event({ sat_id: "server", part: "server", result: "failed", ...over }), v, EN);
   for (const trigger of ["owner", "fault"]) assert.equal(failed({ trigger, stage: "rollback" }), "The server could not go back from set 2027.01.06");
   assert.equal(failed({ stage: "rollback" }), "Set 2027.01.06 did not work on the server");

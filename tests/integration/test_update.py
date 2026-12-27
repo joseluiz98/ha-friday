@@ -247,6 +247,20 @@ async def test_system_notes_follow_the_system_language(hass, hass_ws_client, lan
     await _stop(hass, entry, agent)
 
 
+@pytest.mark.parametrize(("language", "line"), [
+    ("pt-BR", "- Base do sistema: example-base:stable, versão nova 1a2b3c4d5e6f"),
+    ("en", "- Base of the system: example-base:stable, new version 1a2b3c4d5e6f")])
+async def test_the_base_image_of_the_server_is_no_new_package(hass, hass_ws_client, language, line):
+    """The words of the page. `where` says what it is: a package can have a version of 12 digits."""
+    hass.config.language = language
+    notes = [{"name": "example-base:stable", "old": "", "new": "1a2b3c4d5e6f", "security": False, "where": "image"},
+             {"name": "tzlib", "old": "", "new": "202612270000", "security": False}]
+    agent, entry = await _setup(hass, {"system": {**_system(), "notes": notes}}, desc=SYSTEM)
+    first, second = (await _notes(hass, hass_ws_client)).split("\n")
+    assert first == line and second.startswith("- tzlib 202612270000 (")
+    await _stop(hass, entry, agent)
+
+
 async def test_system_notes_are_text_not_markup(hass, hass_ws_client):
     """`1~deb13u1 → 1~deb13u2` would be struck through, and a name could carry HTML."""
     notes = [{"name": "<b>x", "old": "1~deb13u1", "new": "1~deb13u2\n- y", "security": False}, "garbage", {}]
