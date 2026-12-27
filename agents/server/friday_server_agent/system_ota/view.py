@@ -125,6 +125,10 @@ class SystemOtaView:
             paused, held, barred = self._paused(proofs), self._holds(), self._barred(proofs)
             alone = set(self._cannot_repack())          # the newest set shows them too: it was closed without them
             waiting = {n for group in (data["search"] or {}).get("queue", []) for n in group}
+            # a set tells about the version that it has: under one with an older version a failure would look like its own
+            tells = {n: {name for name, new in self._versions_of(n)
+                         if name in held and held[name]["version"] in (new, None)}
+                     | (alone if n == numbers[-1] else set()) for n in numbers[-SETS_SHOWN:]}
             targets, audit = [], {}
             for sat_id, d in sorted(self._seen().items()):
                 state = self._state(sat_id, d, numbers)
@@ -159,10 +163,9 @@ class SystemOtaView:
                     # the satellites where the test could not compare each activation word with today's
                     "not_compared": sorted({w["sat_id"] for w in record.get("scores", []) if "not_compared" in w}),
                     "held": [{"name": name, **{k: held[name][k] for k in ("version", "since", "reason")}}
-                             for name in sorted(self._names_of(n) & set(held)
-                                                | (alone if n == numbers[-1] else set()))]})
+                             for name in sorted(tells[n])]})
             # what failed the tests got into no set, so no set tells why it is held
-            told = {name for n in numbers[-SETS_SHOWN:] for name in self._names_of(n)} | (alone if numbers else set())
+            told = set().union(*tells.values())
             left = [{"name": name, **{k: held[name][k] for k in ("version", "since", "reason")}}
                     for name in sorted(set(held) - told)]
             history = [{k: e.get(k) for k in ("at", "sat_id", "set", "part", "result", "stage", "error", "trigger")}

@@ -972,6 +972,17 @@ def test_the_page_tells_why_a_library_that_failed_the_tests_is_held(house, first
     assert house.ota.view()["held"] == []
 
 
+def test_a_held_version_is_told_when_the_sets_have_only_another_one(house):
+    older = house.release("python")
+    house.lanes["python"].box.check = lambda record, set_dir, snaps: {"lib-one": "program tests"}
+    house.box.upstream["lib-one"] = "3.0"
+    house.ota.look()
+    view = house.ota.view()
+    assert [(c["name"], c["new"]) for s in view["sets"] if s["number"] == older for c in s["changes"]] == [("lib-one", "2.0")]
+    assert [(h["name"], h["version"]) for h in view["held"]] == [("lib-one", "3.0")]
+    assert [h for s in view["sets"] for h in s["held"]] == []       # one time, and not under a set with a good version
+
+
 def test_a_held_package_of_a_set_is_told_there_only(house):
     house.installs("alpha", "packages", at=0)
     house.fault("alpha", at=0)
