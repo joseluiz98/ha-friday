@@ -1,12 +1,12 @@
 <!-- DRAFT opened 26/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #123, #124 and #127 to #131.
+     This draft covers #123, #124 and #127 to #132.
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and satellites that use less processor time and memory (draft)
 
 This release makes her hear the start of a request on the MK2, wake up better with music, and keep only one conversation with each person. The satellites also use less processor time and memory to listen.
 
-- On the MK2, a request said right after "Friday" keeps its first words, also with music.
+- On the MK2, a request said right after "Friday" keeps its first words, also with music. She also waits for the request when you make a short pause.
 - "Friday" works better over music on both boards.
 - When you call another satellite, the conversation that you left open ends.
 - She tells you the song that really plays.
@@ -38,6 +38,8 @@ None.
 ## Fixes
 
 - **A request said right after "Friday" lost its start on the MK2.** The conversation channel is silent while the board moves its beams, up to 1.2 s after the word. Measured on 433 wake words: 9.8% of the speech in that time was lost, 21% with a beam lock and 32% with music. The other channel lost 0.1%. (#124)
+- **The start of a request could still be weak on the MK2 when the beam moved slowly.** The satellite now uses the other microphone channel for 1.3 s, not 1.0 s, after the conversation opens. In 11 of 212 conversations with speech at that time, the first channel was still more than 10 dB too low. (#132)
+- **She answered "Friday" alone while you said the request.** The speech detector does not always take "Friday" alone as speech. Then the satellite closed the first turn at once, so the 3 s for the request did not count. This occurred in 12 of 215 conversations of the MK2 (18/12 to 26/12), and she gave no answer in 6 of them. The turn now stays open for the request. (#132)
 - **"Friday" was refused with music on the MK2.** The voice verifier gives a low score to a real call with music. In 2.4 h of recorded sound with music, the new rule wakes her for 7 more calls and loses none. (#124)
 - **She said "done" over a wrong song.** The play tool of Home Assistant answers "success" for any song. The script `music_play` tells what plays. (#124)
 - **Two satellites could stay in conversation with the same person.** The one left behind answered the room, and sometimes did the request again. (#124)
@@ -51,6 +53,7 @@ None.
   - The wake word models run in LiteRT. (#127)
   - Gain and level of the audio in numpy. (#128)
   - The wake word verifier runs without scikit-learn. (#129)
+  - The first turn stays open when nobody speaks at the moment of the connection. (#132)
 - **Voice gateway (VM):** it ends the conversation left open on another satellite, and declares one tool to play music. (#124)
 - **Server agent:** the nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
 - **Satellite agent:** the factory reset deletes the verifier of every word. (#129)
@@ -80,6 +83,7 @@ None.
 ## Promotion gate (stable)
 
 - [ ] **The start of a request on the MK2.** Say "Friday" and a request in one breath, 10 times, 5 of them with music on that satellite. Pass: she does the 10 requests, and each `conversation_channel` line of the journal has `asr_s` of 0.9 or more, with `music` true in the 5 with music.
+- [ ] **A pause after "Friday".** Say "Friday", wait about 1 s, and say the request. Do it 10 times on the MK2. Pass: she does the 10 requests, she never answers "Friday" alone, and the log of the voice gateway has no `id=1 source=pi_fallback` for them.
 - [ ] **"Friday" with music on the MK2.** Say it 10 times over music on that satellite. Pass: 9 or more wake at the first try. Then let music play for 5 h in total with nobody calling. Pass: one false wake or none, in the lines `"music_relaxed": true` of `eventos_palavra.ndjson`.
 - [ ] **One person, one conversation.** Open a conversation on one satellite, say nothing, and call the other one. Pass: the first one goes back to idle without a sound in about 2 s, and only the second one answers. Repeat it with a question that needs the brain on the first one. Pass: its answer is spoken.
 - [ ] **One tool for music.** Ask for three songs with the artist. Pass: the record of each conversation has `script__music_play` and no `media_player__play_media`, and she tells the song that plays.
@@ -101,5 +105,6 @@ After promotion (stable satellites only):
 - perf(satellite): the wake word verifier runs without scikit-learn (#129)
 - fix(satellite): out of memory stops the upload or the beam, not the voice (#130)
 - perf(satellite): cheap network checks (#131)
+- fix(satellite): the turn stays open for the request when nobody speaks at the connection (#132)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.2...vX.Y.Z

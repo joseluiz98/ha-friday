@@ -133,6 +133,7 @@ Limits:
 
 - The bridge starts when a conversation opens and when "Friday" moves beam A.
   It also starts when the lock ends in a conversation (§5, the first answer, or the limit of 90 s).
+- The bridge lasts 1.3 s. It lasted 1.0 s in the first version, and channel 0 was sometimes still weak at its end.
 - Reason for the bridge: channel 0 is silent while the board moves its beams. A request said right after "Friday" lost its start.
 - Reason for the music rule: the echo suppression of channel 0 removes the voice of the person together with the music.
 - Reason for channel 0 while she speaks: it is the only channel without the rest of her own voice.
@@ -148,6 +149,14 @@ Measured on the MK2, 07/12 to 26/12, 433 wake words with both channels recorded,
 | All (433) | 9.8% | 0.1% |
 | With a beam lock (155) | 21% | 0% |
 | With music on the satellite (23) | 32% | 0% |
+
+A weak channel also makes the voice model miss words. MK2, 07/12 to 26/12, 419 wake words, speech frames with channel 0
+more than 10 dB below channel 1:
+
+| Time after the word | All | With a beam lock |
+|---|---|---|
+| 0.5 s to 0.95 s | 36% | 53% |
+| 1.36 s | 6% | 14% |
 
 With channel 1 until 1.2 s after the word, the loss without music is 0.3%. Before, it was 7.5%. This is a replay of the same clips.
 
