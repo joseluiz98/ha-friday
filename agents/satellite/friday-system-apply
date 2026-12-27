@@ -662,14 +662,17 @@ def healthy(want, limit, network=True):
 
 
 def links():
-    """The network interfaces of the board, and which of them have a link now."""
-    found = {}
-    for path in glob.glob(f"{R}/sys/class/net/*/device"):
-        folder = os.path.dirname(path)
-        found[os.path.basename(folder)] = False
-        with contextlib.suppress(OSError), open(f"{folder}/carrier", encoding="ascii") as f:
-            found[os.path.basename(folder)] = f.read().strip() == "1"  # one that is down does not say
-    return found
+    """The network interfaces of the board, and which of them have a link now. Not the carrier alone: Wi-Fi has it before
+    its keys, and is `dormant` until then. `unknown` = the driver does not report it: use the interface (kernel
+    documentation, networking/operstates)."""
+    def tells(folder, name):
+        with contextlib.suppress(OSError), open(f"{folder}/{name}", encoding="ascii") as f:
+            return f.read().strip()
+        return ""  # the carrier of an interface that is down cannot be read
+
+    folders = map(os.path.dirname, glob.glob(f"{R}/sys/class/net/*/device"))
+    return {os.path.basename(f): (state := tells(f, "operstate")) == "up"
+            or state == "unknown" and tells(f, "carrier") == "1" for f in folders}
 
 
 def nmcli(*args):
@@ -698,12 +701,15 @@ def link_lost(number, end):
     except (KeyError, TypeError, ValueError):
         say("network not checked: nothing says how it was before the set")
         return ""
+    since = None  # a link that comes and goes is no link. One that is there at the limit gets its time to hold
     while True:  # a daemon that its package started again needs some seconds, a router after a power cut some minutes
         now = links()
         gone = had.keys() - now.keys()
-        if not gone and (any(now.values()) or not any(had.values())):
+        good = not gone and (any(now.values()) or not any(had.values()))
+        since = (since or time.monotonic()) if good else None
+        if good and time.monotonic() - since >= AGENT_STABLE_S:
             return ""
-        if time.monotonic() >= end:
+        if not good and time.monotonic() >= end:
             break
         time.sleep(2)
     if gone:

@@ -170,8 +170,9 @@ elif name == "apt-get":
                 if carrier is None:
                     os.rename(folder, T + "/gone-" + card)
                 else:
-                    with open(folder + "/carrier", "w") as out:
-                        out.write(carrier)
+                    for file, text in (("carrier", carrier), ("operstate", "up" if carrier == "1" else "down")):
+                        with open(folder + "/" + file, "w") as out:
+                            out.write(text)
     open(T + "/changed", "w").close()
 elif name == "dpkg":
     db = load()
@@ -603,6 +604,7 @@ def net(env, **cards):
         folder = env["root"] / "sys/class/net" / card
         (folder / "device").mkdir(parents=True, exist_ok=True)
         (folder / "carrier").write_text(carrier)
+        (folder / "operstate").write_text("up" if carrier == "1" else "down")
     (env["root"] / "sys/class/net/lo").mkdir(exist_ok=True)  # no hardware: never looked at
 
 
@@ -700,6 +702,44 @@ def test_the_health_and_the_link_share_one_time_limit(env, monkeypatch):
     links.write_text(json.dumps({"links": {"wlan0": True}, "ssids": ["home"]}))
     assert module.proved(SET, {}, 600) == (False, "no network link")
     assert 600 <= now[0] < 610
+
+
+def timed(env, monkeypatch, card):
+    """`proved` on a clock of its own. `card(seconds)` says what the kernel tells of wlan0: (carrier, operstate)."""
+    module, now = load_module(env, monkeypatch), [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        for file, text in zip(("carrier", "operstate"), card(now[0])):
+            (env["root"] / "sys/class/net/wlan0" / file).write_text(text)
+
+    module.time = types.SimpleNamespace(monotonic=lambda: now[0], time=time.time, sleep=sleep)
+    module.HEALTH_TIMEOUT_S, module.AGENT_STABLE_S = 0, 20
+    module.unwell, module.matches = (lambda network=True: ""), (lambda want: True)
+    net(env, wlan0="0")
+    after_set(env, "home")
+    links = env["root"] / f"var/lib/friday/system/{SET}/links.json"
+    links.parent.mkdir(parents=True)
+    links.write_text(json.dumps({"links": {"wlan0": True}, "ssids": ["home"]}))
+    return module.proved(SET, {}, 180), now[0]
+
+
+UP, DOWN, WAITS = ("1", "up"), ("0", "down"), ("1", "dormant")
+
+
+@pytest.mark.parametrize("card", [lambda t: UP if t % 30 < 6 else DOWN, lambda t: WAITS,
+                                  lambda t: UP if 170 <= t < 184 else DOWN], ids=["flaps", "no_key", "last_moment"])
+def test_a_link_that_does_not_hold_is_no_link(env, monkeypatch, card):
+    """Wi-Fi that joins and then fails the key exchange has a carrier each time, and the kernel says `dormant`."""
+    end, seconds = timed(env, monkeypatch, card)
+    assert end == (False, "no network link") and 180 <= seconds <= 202
+
+
+@pytest.mark.parametrize("comes,up", [(100, UP), (100, ("1", "unknown")), (175, UP)])
+def test_a_link_that_comes_late_and_holds_is_a_link(env, monkeypatch, comes, up):
+    """`unknown`: the driver does not report it, and then the kernel documentation says to use the interface."""
+    end, seconds = timed(env, monkeypatch, lambda t: up if t >= comes else DOWN)
+    assert end == (True, "") and comes + 20 <= seconds <= comes + 24
 
 
 @pytest.mark.parametrize("content", [None, "", "[]", '{"links": 3, "ssids": []}', '{"links": {"wlan0": true}}'])

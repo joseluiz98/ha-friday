@@ -92,8 +92,8 @@ While it installs, a satellite opens no conversation, for 45 minutes at most. Th
 ([voice document §7](voice-turns-and-identity.md#7-no-new-conversation-during-an-update)).
 During the System OTA or the OTA, the satellite also refuses `Reboot`, `Restart` and the voice switch, for 1 hour at most.
 
-After a change of a base library or of `systemd`, the satellite starts again (reboot). Other sets start only our programs
-again.
+After a change of a base library, of `systemd` or of the network programs, the satellite starts again (reboot).
+Other sets start only our programs again.
 
 ## 4. Proof
 
@@ -122,11 +122,12 @@ Before a change of system packages, the satellite writes which network interface
 
 | After the installation, at the time limit | Result |
 |---|---|
-| All interfaces are there, and one has a link | The set stays. |
+| All interfaces are there, and one has a link that holds for 20 seconds | The set stays. |
 | An interface is missing | The satellite goes back. |
 | No link, and the satellite hears our Wi-Fi | The satellite goes back. |
 | No link, and the satellite hears no Wi-Fi | The satellite goes back. |
-| No link, and the satellite hears only other Wi-Fi networks | The set stays: our router is off. |
+| No link, only Wi-Fi had one before, and the satellite hears only other Wi-Fi networks | The set stays: our router is off. |
+| No link, and before the set a cable had one | The satellite goes back. |
 | No link, and before the set there was no link | The set stays. |
 
 Limits:

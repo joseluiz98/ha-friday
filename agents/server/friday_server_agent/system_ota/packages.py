@@ -35,8 +35,11 @@ from friday_agent_core.system_ota import BOOT_PACKAGES
 
 from .versions import newer
 
-# A set that installs or changes one of these ends with a reboot.
-REBOOT_PACKAGES: tuple[str, ...] = ("libc6", "systemd", "dbus*", "udev", "libssl3*")
+# A set that installs or changes one of these ends with a reboot. Those of the network: the satellite looks at its
+# network after the set, and a daemon that still holds the old library would show the fault only at the next start.
+REBOOT_PACKAGES: tuple[str, ...] = ("libc6", "systemd", "dbus*", "udev", "libssl3*",
+                                    "network-manager", "wpasupplicant", "libnm0", "libnl-*", "libndp0",
+                                    "netplan-generator", "libnetplan1")
 REPACK_TOOL = "dpkg-repack"   # makes the way back on the satellite (§8.1)
 
 PACKED_MAX = 4 * 1024 * 1024
