@@ -4,6 +4,8 @@ import shutil
 import array, asyncio, contextlib, io, json, os, sys, tempfile, time, types, unittest
 from unittest import mock
 
+import pcm_math  # noqa: F401 - the real pcm_math, bound before the fake numpy below; detectores imports it
+
 # Módulos que só existem na Pi (ou que mexem em hardware) viram simulados SÓ durante o import do programa; depois
 # os originais voltam, senão os outros testes da suíte (test_conexao, test_hardware) pegariam os simulados.
 _SIMULADOS = ("numpy", "aiohttp", "openwakeword", "openwakeword.model", "openwakeword.vad", "hardware", "conexao",

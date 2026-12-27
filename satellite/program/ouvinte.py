@@ -3,8 +3,9 @@
 
 O processo recebe quadros de 80 ms (`("quadro", seq, pcm)`) e devolve `(seq, {palavra: nota}, voz)`. Nunca bloqueia quem
 chama: `enviar` usa `put_nowait` e devolve False com a fila cheia (25 quadros = 2 s). Usa o contexto `spawn`, então o
-corpo (`correr`) e qualquer fábrica de teste são funções de topo. Sem numpy na importação: o numpy só entra na hora de
-ler as amostras, e o modelo/VAD padrão (openwakeword) só são importados dentro de `correr`.
+corpo (`correr`) e qualquer fábrica de teste são funções de topo. O módulo importa sem numpy: `pcm_math` escolhe a versão
+uma vez, no import; `_amostras` importa o numpy só na hora de ler as amostras, e o modelo/VAD padrão (openwakeword) só são
+importados dentro de `correr`.
 """
 import array
 import multiprocessing
@@ -14,6 +15,7 @@ import time
 
 import oww_patch
 import palavra_modelo
+import pcm_math
 
 FILA_MAX = 25          # 25 quadros de 80 ms = 2 s de atraso no máximo
 QUADRO_S = 0.08
@@ -26,8 +28,7 @@ def aplicar_ganho(pcm: bytes, ganho_db: float) -> bytes:
     """Ganho em dB sobre amostras int16, com corte nos limites. Sem ganho (0 dB) devolve o mesmo áudio."""
     if ganho_db == 0:
         return bytes(pcm)
-    fator = 10.0 ** (ganho_db / 20.0)
-    return array.array("h", (max(-32768, min(32767, int(v * fator))) for v in array.array("h", pcm))).tobytes()
+    return pcm_math.gain(pcm, ganho_db)
 
 
 def _amostras(pcm: bytes):
