@@ -212,6 +212,7 @@ class Satelite:
         # 21/11: pausa depois da fala dela com o microfone fechado: o áudio é guardado na conexão (não vai ao Gemini). Não
         # reaproveita `microfone_aberto`: com ele a inferência da palavra é pulada, e a palavra tem de ser ouvida na pausa.
         self.guardando_pausa = False
+        self._word_turn = False  # 26/12: the turn went on after the word alone (`turn_running`); no request known in it yet
         self.canal = conversation_channel.ConversationChannel()  # 26/12: canal do XVF que vai à voz, quadro a quadro
         self.conversa_sussurrada = False
         self.fala_em_andamento = False
@@ -739,6 +740,8 @@ class Satelite:
             self._fim_verde = valor == "green"  # the green button's end: no 1.5 s of silence behind it (spec parte 4)
             self._fechar_fala()  # 22/12: sem mensagem para ela, a fala fecha aqui
         estado_antes = self.maestro.estado
+        if nome in ("conectou", "turn_protocol"):
+            self.maestro.waiting_request = self.proto.oferecida and self.proto.em_carencia()
         acoes = self.maestro.evento(nome, time.monotonic(), valor)
         self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
         for tipo, arg in acoes:
@@ -746,6 +749,10 @@ class Satelite:
         self._stop_fallback = self._fim_verde = False
         if nome in ("fala_comecou", "conectou"):
             self._commit_historico_sem_turnos_pi()
+        if nome == "fim_decidido" and self._word_turn:  # no `fala_comecou` in this turn: its end tells that a request came
+            self._word_turn = False
+            if valor not in (None, "grace_empty"):
+                self._commit_historico()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
             agora = time.monotonic()
             em = self._instante_da_palavra(valor, agora)
@@ -848,6 +855,7 @@ class Satelite:
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa
                 arg = dict(arg, claim_id=self._claim_id)
             self.proto.zerar()
+            self._word_turn = False
             if oferece:
                 self.proto.oferecer()
                 como = (self.maestro._abertura or {}).get("como_abriu")
@@ -896,6 +904,8 @@ class Satelite:
             self.alto.parar_ja()
             if self.conexao:
                 self.conexao.cortar_fala()
+        elif tipo == "turn_running":  # 26/12: the word is over and the request is still to come: the detector holds the turn
+            self.fala_em_andamento = self._word_turn = True
         elif tipo == "cancelar_conversa":
             # Botão vermelho (spec 2026-11-04): para o som na hora, avisa o bot (cancela ferramentas e cérebro) e
             # fecha a conexão depois de 0,3 s, para a mensagem sair. O `desconectar` seguinte não encontra conexão.

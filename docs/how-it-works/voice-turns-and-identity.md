@@ -48,6 +48,9 @@ Other rules:
   - If no request starts in 3.0 s, the turn ends as an empty wake. An empty wake does not count as the first request.
     This is also true when the Pi reaches its silence limit just before the 3.0 s.
   - During the grace, the Pi silence limit is 3.0 s. After the request starts, it is 2.0 s again.
+  - The grace also applies when the word is over before the connection opens. The Pi sends only the start of the turn.
+    Before 26/12, the Pi also sent the stop, and the turn ended with the word alone.
+    MK2, 18/12 to 26/12: this occurred in 12 of 215 conversations. In 6 of them she gave no answer.
   - Reason: a person can pause 2.4 s after "Friday" (dialogue 104). 5 s was rejected as premature (owner, 15/12).
 - **Green button (MK1 only; the MK2 has no buttons):** while the caller speaks, the VM ends the turn at once (`green`). The conversation stays open.
 - **Fallback:** if the VM does not answer the turn protocol in 1.0 s after the connection, the Pi ends turns by itself.
