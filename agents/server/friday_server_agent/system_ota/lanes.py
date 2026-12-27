@@ -213,7 +213,7 @@ class Lanes:
         return {"targets": targets, "audit": audit, "notices": joined("notices") + told, "behind": behind,
                 "sets": sorted(joined("sets"), key=lambda s: number_key(s["number"]), reverse=True),
                 "history": sorted(joined("history"), key=lambda e: e["at"], reverse=True)[:EVENTS_SHOWN],
-                "testing": [{**view["testing"], "part": part} for part, view in views.items() if view["testing"]]}
+                "testing": [{**view["testing"], "part": part} for part, view in views.items() if view.get("testing")]}
 
     def _held_by_fault(self) -> list[dict]:
         """A notice for each part with sets that wait for more than a day, because an alpha had a fault and nobody knows
