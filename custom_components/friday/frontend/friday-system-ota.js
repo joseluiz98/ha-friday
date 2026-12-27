@@ -90,8 +90,8 @@ const CSS = `
   .state { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
   .part { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--so-line); }
   .part h4 { margin: 0 auto 0 0; font-size: 15px; font-weight: 600; }
-  .part .state { display: inline-flex; align-items: center; gap: 6px; }
-  .part .state svg { color: var(--tone); }
+  .part .state { display: inline-flex; align-items: baseline; gap: 6px; }
+  .part .state svg { align-self: center; color: var(--tone); }
   .ask { margin-top: 14px; padding: 14px 16px; border: 2px solid var(--so-you); border-radius: 12px; background: var(--so-surface); outline: 0; }
 
   /* ---- a set ---- */
@@ -110,7 +110,7 @@ const CSS = `
   summary { min-height: 48px; padding: 12px 16px; cursor: pointer; }
   summary::marker { color: var(--so-muted); }
   summary .state { float: right; font-weight: 400; color: var(--so-muted); font-size: 13px; line-height: 1.65; }
-  summary .of { display: block; padding-left: 18px; }
+  summary .of { padding-left: 8px; }
 
   /* ---- history ---- */
   .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
@@ -134,6 +134,7 @@ const CSS = `
   .compact .verdict { padding: 22px 0; gap: 0 12px; }
   .compact .verdict h2 { font-size: 25px; }
   .compact .proof, .compact .verdict .btns, .compact .verdict .ask, .compact .verdict .also { grid-column: 1 / -1; }
+  .compact summary .long { float: none; display: block; padding-left: 17px; }
   .compact .log li { grid-template-columns: minmax(0, 1fr); }
   .compact .log .when { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
   .compact .note { padding-left: 16px; padding-right: 16px; }
@@ -309,8 +310,8 @@ class FridaySystemOta extends HTMLElement {
         <div class="btns" style="grid-column: 2"><button class="ghost" data-do="retry">${esc(t("retry"))}</button></div></div>`;
     }
     const rail = (proof) => `<div class="rail" aria-hidden="true">${proofCells(proof).map((on) => (on ? '<i class="on"></i>' : "<i></i>")).join("")}</div>`;
-    const [first, ...others] = v.proofs;
-    const proof = !first ? "" : others.length
+    const [first] = v.proofs;
+    const proof = !first ? "" : first.label
       ? `<div class="proof">${v.proofs.map((p) => `${rail(p.proof)}<div class="hours"><span>${esc(p.label)}</span><b>${esc(proofText(p.proof, t))}</b></div>`).join("")}</div>`
       : `<div class="proof">${rail(first.proof)}<b>${esc(proofText(first.proof, t))}</b><span class="small">${esc(t(isServer(first.unit)
         ? "proof_left.server" : "proof_left"))}</span></div>`;
@@ -393,7 +394,7 @@ class FridaySystemOta extends HTMLElement {
     return `<section><h2>${esc(t(newest.length > 1 ? "newest_many" : "newest"))}</h2><div class="sheet">${tests}${newest.map((s) => `<div class="set"><div class="head"><h3 class="number">${esc(s.number)}</h3>
         <span class="state">${esc(setStateText(s, t))}</span></div>${s.part ? `<p><b>${of(s)}</b></p>` : ""}${this._setBodyHtml(s, skip(s))}</div>`).join("")}</div></section>
       ${older.length ? `<section><h2>${esc(t("older"))}</h2><div class="sheet">${older.map((s) => this._detailsHtml(`older:${s.number}`,
-        `${esc(s.number)} <span class="state">${esc(setStateText(s, t))}</span>${s.part ? `<span class="small of">${of(s)}</span>` : ""}`,
+        `${esc(s.number)}${s.part ? `<span class="small of">${of(s)}</span>` : ""} <span class="state long">${esc(setStateText(s, t))}</span>`,
         `<div class="set" style="padding-top: 0">${this._setBodyHtml(s, skip(s))}</div>`)).join("")}</div></section>` : ""}`;
   }
 

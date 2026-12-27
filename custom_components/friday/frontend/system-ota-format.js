@@ -36,6 +36,7 @@ export const TEXTS = {
     "verdict.away_sat": "{place} gives no answer",
     "verdict.away_sat.body": "{since} It gets the updates when it is back. Check that it is on.",
     "verdict.sick": "{place} is not working well", "verdict.sick.body": "{fault} Nothing is installed on it until that is solved.",
+    "verdict.sick.body.server": "{fault} Nothing new goes in until that is solved. If it lasts, restart the server machine.",
     "verdict.voice_off": "The voice of {place} is switched off", "verdict.voice_off.body": "Its updates wait until you switch it on.",
     "verdict.auto_off": "An update waits for you",
     "verdict.auto_off.body": "Automatic updates are off. Turn them on, or press Install on the System entity ({places}).",
@@ -222,13 +223,14 @@ export const TEXTS = {
     "notice.source_error.do.server": "It tries again by itself. The updates of the satellites go on.",
     "notice.no_safe_moment.server": "The update of the server has waited for more than 3 days. {why}",
     "notice.no_safe_moment.do.server": "To not wait for a quiet moment, press Install on the System entity of the server.",
+    "notice.no_safe_moment.do_cause": "It goes in by itself when this is solved. Look at the server.",
     "notice.held_14_days.server": "Held on the server for 14 days, because the new version did not work: {detail}.",
     "notice.held_14_days.do.server": "Nothing to do. The server tries again by itself.",
     "notice.new_version": "There is a new version of a program that the updates only watch: {detail}.",
     "notice.new_version.do": "Nothing to do. It comes with a later version of F.R.I.D.A.Y., after a check by hand.",
     "notice.part_off": "These updates do not work now: {part}.",
     "notice.part_off.do": "The other updates go on. If this notice stays, the server needs a repair.",
-    "notice.held_by_fault": "{place} has had a fault since {when}, and nobody knows if it has passed. So the proof of {sets} waits.",
+    "notice.held_by_fault": "{place} has had a fault since {when}, and nobody knows if it has passed. So this proof waits: {sets}.",
     "notice.held_by_fault.do": "Repair it and leave it on, with its voice on. If you no longer use it, remove it.",
     "notice.other": "The server has a notice that this page does not know.", "notice.other.do": "Update the F.R.I.D.A.Y. integration to read it.",
     since: "Since {when}",
@@ -284,6 +286,7 @@ export const TEXTS = {
     "verdict.away_sat": "{place} não responde",
     "verdict.away_sat.body": "{since} As atualizações chegam quando voltar. Confira se o satélite está ligado.",
     "verdict.sick": "{place} não está funcionando bem", "verdict.sick.body": "{fault} Nada é instalado nesse satélite até isso se resolver.",
+    "verdict.sick.body.server": "{fault} Nada novo entra até isso se resolver. Se durar, reinicie a máquina do servidor.",
     "verdict.voice_off": "{place} está com a voz desligada", "verdict.voice_off.body": "As atualizações desse satélite esperam você ligar a voz.",
     "verdict.auto_off": "Uma atualização espera por você",
     "verdict.auto_off.body": "As atualizações automáticas estão desligadas. Ligue-as ou aperte Instalar na entidade System ({places}).",
@@ -470,13 +473,14 @@ export const TEXTS = {
     "notice.source_error.do.server": "Ele tenta de novo sozinho. As atualizações dos satélites continuam.",
     "notice.no_safe_moment.server": "A atualização do servidor espera há mais de 3 dias. {why}",
     "notice.no_safe_moment.do.server": "Para não esperar um momento livre, aperte Instalar na entidade System do servidor.",
+    "notice.no_safe_moment.do_cause": "Ela entra sozinha quando isso se resolver. Confira o servidor.",
     "notice.held_14_days.server": "Retido no servidor há 14 dias, porque a versão nova não funcionou: {detail}.",
     "notice.held_14_days.do.server": "Nada a fazer. O servidor tenta de novo sozinho.",
     "notice.new_version": "Saiu uma versão nova de um programa que as atualizações só acompanham: {detail}.",
     "notice.new_version.do": "Nada a fazer. Ela chega numa versão seguinte da F.R.I.D.A.Y., depois de uma conferência à mão.",
     "notice.part_off": "Estas atualizações não estão funcionando: {part}.",
     "notice.part_off.do": "As outras atualizações seguem. Se este aviso continuar, o servidor precisa de conserto.",
-    "notice.held_by_fault": "{place} teve um problema em {when}, e ainda não se sabe se passou. Por isso a prova de {sets} espera.",
+    "notice.held_by_fault": "{place} teve um problema em {when}, e ainda não se sabe se passou. Por isso esta prova espera: {sets}.",
     "notice.held_by_fault.do": "Conserte e deixe o satélite ligado, com a voz ligada. Se ele não é mais usado, remova-o.",
     "notice.other": "O servidor tem um aviso que esta página não conhece.", "notice.other.do": "Atualize a integração F.R.I.D.A.Y. para lê-lo.",
     since: "Desde {when}",
@@ -786,6 +790,8 @@ export function heldPackageText(held, t, language, part) {
 
 // ---- notices ----
 
+// Install does not help the server against these: a person must look for the cause.
+const CAUSES = ["disk", "snapshot", "missing_privileges", "container not healthy"];
 const NEEDS_YOU = ["no_safe_moment", "refused", "search_stuck", "part_off", "held_by_fault"];   // the others end or go on by themselves
 
 export function noticeText(notice, view, t, language) {
@@ -801,8 +807,9 @@ export function noticeText(notice, view, t, language) {
     part: partText(notice.part, t), when: dateText(notice.since, language), why: reasonText(notice.detail, t, SERVER),
     sets: String(notice.detail ?? "").split(", ").map((set) => t("set_name", { set })).join(", "),
   };
+  const what = server && kind === "no_safe_moment" && CAUSES.includes(reasonKey(notice.detail)) ? "do_cause" : "do";
   return {
-    text: tell(`notice.${kind}`, notice.sat_id, view, t, vars), what: tell(`notice.${kind}.do`, notice.sat_id, view, t, vars),
+    text: tell(`notice.${kind}`, notice.sat_id, view, t, vars), what: tell(`notice.${kind}.${what}`, notice.sat_id, view, t, vars),
     needsYou: NEEDS_YOU.includes(kind),
     detail: ["source_error", "refused", "part_off"].includes(kind) ? faultText(notice.detail, t) : "",
     since: kind === "held_by_fault" ? "" : dateText(notice.since, language),
@@ -905,21 +912,24 @@ function situation(view, t) {
   if (alone && !having("waiting").length && !having("in_proof").length) {
     return { ...make("held", ownRisk(alone), t(`verdict.${ownRisk(alone)}.body`, { set: alone.number })), action: { action: "promote", set: alone.number } };
   }
-  if (having("held").length) return make("held", "held");
+  // the proof of another part goes on, whatever this title says
+  const beside = (these) => proofsOf(having("in_proof").filter((s) => !these.some((o) => partOf(o) === partOf(s))), view, t);
+  if (having("held").length) return make("held", "held", undefined, beside(having("held")));
   // a part that lets another part of its satellite go first says nothing new
   const first = having("waiting").filter((s) => isServer(s) || s.reason !== "busy");
   const waiting = first.length ? first : having("waiting");
   if (waiting.length) {
     const free = waiting.filter((s) => !s.reason || s.reason === "heavy_idle");
-    if (free.length === waiting.length) return make("proof", "waiting");
+    const proofs = beside(waiting);
+    if (free.length === waiting.length) return make("proof", "waiting", undefined, proofs);
     const key = waiting.some((s) => s.reason === "installing") ? "installing" : free.length ? "waiting" : "delayed";
-    return make("proof", key, [...new Set(waiting.map((s) => `${placeOf(s.sat_id, view, t)}: ${whyText(s, t)}`))].join(" "));
+    return make("proof", key, [...new Set(waiting.map((s) => `${placeOf(s.sat_id, view, t)}: ${whyText(s, t)}`))].join(" "), proofs);
   }
   if (having("in_proof").length) {
     const proofs = proofsOf(having("in_proof"), view, t);
     if (proofs.length > 1) return { ...make("proof", "in_proof_many", undefined, proofs), title: t("verdict.in_proof_many", { n: proofs.length }) };
     const unit = proofs[0]?.unit;
-    return make("proof", "in_proof", unit && unit.channel !== "stable" ? tell("verdict.in_proof.body", unit.sat_id, view, t) : t("verdict.in_proof.body_none"), proofs);
+    return make("proof", "in_proof", unit && unit.channel !== "stable" ? tell("verdict.in_proof.body", unit.sat_id, view, t) : t("verdict.in_proof.body_none"), proofs.map((p) => ({ ...p, label: "" })));      // the title is about it
   }
   if (list(view.testing).length) return make("proof", "testing");
   return list(view.notices).some((n) => n.kind === "source_error") ? make("idle", "source") : make("ok", "current");
