@@ -65,6 +65,7 @@ Plans: `docs/superpowers/plans/2026-12-23-system-ota-stage-1.md` and `2026-12-24
 - Before an offer, the VM simulates the installation for that satellite.
 - The VM does not offer a set that cannot install, or that removes a required package.
 - The first installation on a satellite can add only the tool for the way back (`dpkg-repack`). The set comes next.
+  The history then says that the satellite can go back, not that it installed the set.
 
 ## 3. Python sets
 
@@ -267,7 +268,8 @@ These libraries are part of the same set. They go in also when you turned off au
 **Proof.** The server is its own tester: 48 hours of healthy time, or 24 hours for a severe set.
 The time counts only when the agent has its libraries too. Healthy means that the brain answers and the voice program runs.
 A fault of 10 minutes during the proof brings the previous image back by itself.
-If the previous image also does not work, the set is not guilty. The second time, it waits for `Resume`.
+If the previous image also does not work, the set is not guilty, and the page shows it as waiting.
+The second time, it waits for `Resume`.
 
 **Way back.** `Go back` puts the previous image and agent libraries in service. Those versions are then held,
 until newer ones exist. It does not wait for 30 idle minutes, but it does not start during a conversation.
@@ -286,6 +288,7 @@ Limits:
 **Done.** The page `System OTA` is in the sidebar, for administrators, in English or Portuguese. It shows each
 satellite with its parts, the server, the sets, the history, the notices and what the updates do not cover.
 The sensor `System OTA status` shows the worst state ([protocol](../protocol.md#system-ota)).
+A library that failed the tests is in no set. The page lists it apart, under the newest sets.
 
 Each button works on one part. The server has a `System` entity with `Install`.
 For the server, the page offers `Promote` only when no satellite is alpha. It offers no `Stop` for a set in proof.

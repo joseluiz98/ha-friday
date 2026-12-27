@@ -314,16 +314,21 @@ with `send_packages` as before.
 The bearer is the agent token.
 
 - `GET /v1/system/view`: `{"targets":[...],"sets":[...],"history":[...],"audit":{...},"notices":[...],
-  "behind":[...],"testing":[...]}` (`system_ota/view.py`, `lanes.py`). States are keys; the page has the texts.
+  "behind":[...],"testing":[...],"held":[...]}` (`system_ota/view.py`, `lanes.py`). States are keys; the page has the texts.
   - `targets`: one for each satellite, and one for the server (`sat_id` `"server"`, `room` null). The fields are of
     the part in the worst state. `parts` has, for each part: `part`, `set`, `state`, `proof`, `held`, `can_go_back`,
     `reason`, `blocked`.
   - `sets`, `history` and `notices` lines have `part`, except the notice `new_version`.
+  - `held`: `[{"part":"<part>","name":"<name>","version":"<version>","since":<epoch>,"reason":"<text>"}]`, what is held
+    and is in none of the `sets`, for example a library that failed the tests. The server never has lines here.
+  - `history`: `result` `installed` with `stage` `bootstrap` means that only the tool for the way back came.
+  - `sets[].state` of the server is `waiting` also for a set that went back and is not guilty: it goes in again.
   - `sets[].not_compared`: ids of the satellites where the test could not compare each activation word (`python`).
   - `sets[].changes[].where` (`server`): `image`, `gateway` or `agent`.
   - `behind`: `[{"part":"python","name":"<library>","reason":"<text>"}]`, the libraries that keep an old version.
   - `testing`: `[{"set":"<number>","since":<epoch>,"part":"python"}]` while the VM tests a set.
-  - `notices[].kind` of the parts: `part_off` (`detail` = why), `held_by_fault` (`detail` = the sets) and
+  - `notices[].kind` of the parts: `part_off` (`detail` = the name of an error, or a sentence), `held_by_fault`
+    (`detail` = the sets) and
     `new_version` (`sat_id` null, `detail` = program and version).
 - `POST /v1/system/action` `{"action":"promote|stop|resume|go_back","set":"<number>","sat_id":"<for go_back>",
   "part":"<optional>"}`: without `part`, the set number or `sat_id` `"server"` says it. `200` with `{"ok":true}`, or
