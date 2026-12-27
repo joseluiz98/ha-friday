@@ -642,6 +642,64 @@ class TestTravaNaConversa(Base2):
         self.assertEqual(self.roteios, [178.0])
 
 
+class TestConversationChannelWiring(Base2):
+    """26/12: the opening of a conversation and music use channel 1 (conversation_channel.py)."""
+    async def _abre(self, tocando, placa="xvf3800"):
+        if placa == "xvf3800":
+            self.ligar_escuta()
+
+        self.perguntas = 0
+
+        async def musica():
+            self.perguntas += 1
+            return tocando
+        self.s._musica_agora = musica
+        self.s._agir("conectar", {"wake_word": "friday"})
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    async def test_the_opening_bridges_and_then_channel_0(self):
+        await self._abre(False)
+        agora = time.monotonic()
+        self.assertEqual(self.s.canal.pick(b"1", b"0", agora), b"1")
+        self.assertEqual(self.s.canal.pick(b"1", b"0", agora + 5), b"0")
+
+    async def test_music_at_the_opening_keeps_channel_1(self):
+        await self._abre(True)
+        self.assertEqual(self.s.canal.pick(b"1", b"0", time.monotonic() + 5), b"1")
+
+    async def test_the_close_writes_one_journal_line_and_ends_the_choice(self):
+        await self._abre(True)
+        self.s.canal.pick(b"1", b"0", time.monotonic())
+        with mock.patch("builtins.print") as saida:
+            self.s._agir("desconectar", None)
+        linhas = [c.args[0] for c in saida.call_args_list if "conversation_channel" in str(c.args[0])]
+        self.assertEqual(linhas, ['{"conversation_channel": {"asr_s": 0.08, "conference_s": 0.0, "music": true}}'])
+
+    async def test_the_jabra_asks_nothing_and_sends_its_only_channel(self):
+        await self._abre(True, placa="jabra")
+        self.assertEqual((self.perguntas, self.s.canal.conversation), (0, 0))
+
+    async def test_the_end_of_the_lock_after_the_answer_and_the_90_s_ceiling_bridge(self):
+        await self._abre(False)
+        for acao in (lambda: self.s._agir("fim_da_resposta", None),):
+            self.s.canal._bridge_until = 0.0
+            self.s.doa_trava = mock.Mock(travado=True)
+            self.s.doa_regra = mock.Mock()
+            self.s.doa_regra.resposta_acabou.side_effect = lambda: setattr(self.s.doa_trava, "travado", False)
+            acao()
+            self.assertEqual(self.s.canal.pick(b"1", b"0", time.monotonic()), b"1")
+
+    async def test_music_that_starts_during_her_answer(self):
+        await self._abre(False)
+        self.s.cfg["no_follow_up_while_music"] = False
+        self.s._musica_agora = mock.AsyncMock(return_value=True)
+        self.s.evento("ela_parou")
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        self.assertEqual(self.s.canal.pick(b"1", b"0", time.monotonic() + 5), b"1")
+
+
 class TestCapturaFiacao(Base2):
     def fonte(self):
         return inspect.getsource(fs.Satelite.captura)

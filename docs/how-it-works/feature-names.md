@@ -14,7 +14,7 @@ Rules:
 
 | Name | What it does (one tweet maximum) | Where it runs | Detailed document |
 |---|---|---|---|
-| **WakeSense** | It is the second check after the wake word. It compares the wake word voice with the voices that the satellite knows. It decides if the wake opens a conversation. | Pi (satellite) | [voice-turns-and-identity.md, Names](voice-turns-and-identity.md#names). No detailed document yet. |
+| **WakeSense** | It is the second check after the wake word. It compares the wake word voice with the voices that the satellite knows. It decides if the wake opens a conversation, with [one exception for music](satellite-music.md#5-the-voice-and-the-wake-word-with-music). | Pi (satellite) | [voice-turns-and-identity.md, Names](voice-turns-and-identity.md#names). No detailed document yet. |
 | **VoiceAnchor** | During an open conversation, it lets speech reach the assistant only if the voice is a person of the house or the person who called. TV and other voices stay out. | VM | [voice-turns-and-identity.md, section 3](voice-turns-and-identity.md#3-voiceanchor-vm) |
 | VoiceAnchor: house profiles | It is the first way to pass VoiceAnchor. The speech must match a voice profile from guided enrolment at the gate threshold. | VM | [voice-turns-and-identity.md, section 3](voice-turns-and-identity.md#3-voiceanchor-vm) |
 | VoiceAnchor: conversation anchor | It is the second way to pass VoiceAnchor. It keeps the voice of the first request in memory. Later speech of that same voice passes, also if the person has no profile. It is not kept after the conversation. | VM | [voice-turns-and-identity.md, section 3.1](voice-turns-and-identity.md#31-conversation-anchor) |

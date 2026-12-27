@@ -2,7 +2,7 @@
 
 This page tells how music plays on a satellite: the Music Assistant player, its fixed identity, its settings, and the audio path to the speaker.
 
-Status: v0.5.2 (branch `feat/satellite-music-identity`). Last change: 24/12/2026.
+Status: after v0.5.2 (branch `feat/satellite-music-identity`). The changes of 26/12 in §5 are in branch `fix/morning-voice-failures`. Last change: 26/12/2026.
 Code: `custom_components/friday/music_link.py`, `custom_components/friday/music_settings.py`, `satellite/program/firstboot.py`,
 `satellite/migrations/0010_music_id.sh`, `satellite/sendspin/sendspin-cli.conf`, `satellite/audio/jabra.conf`, `satellite/audio/xvf3800.conf`,
 `satellite/program/ducking.py`, `satellite/program/music_wake.py`, `voice_gateway/music_state.py`.
@@ -91,10 +91,24 @@ Limits:
 The read has a limit of 0.3 s. A failure gives no state, and the conversation still opens.
 The voice plays, moves and stops music with Home Assistant scripts. These scripts are not in this repository.
 
-**Done. Not active on the XVF3800.** The wake word tolerates music on the Jabra satellites. It is off by default on the XVF3800.
+- The script `music_play` tells the title and the artist that play. With an artist in the request, it also tells if that artist plays.
+- If the house has `music_play`, the voice does not get the search tool and the play tool of Home Assistant.
+  Reason: they answer "success" also when another song plays, and she then says that it is done. Taught routines can still use them.
+
+**Done in the code.** The wake word tolerates music on all satellites. Until v0.5.1 the rule was off on the XVF3800.
 
 - Every 3 s the satellite asks Sendspin if music plays. An answer older than 15 s counts as "not playing".
-- While music plays, and for 5 s after, the satellite sets the personal voice check aside. The voice gate drops to 0.35 or lower.
+- While music plays, and for 5 s after, a wake word passes in one of two ways:
+  - Its score reaches a floor. On the MK1 the floor is the threshold of the word.
+    On the MK2 it is 0.5, or the threshold if that is higher.
+    Then [WakeSense](feature-names.md) does not check it. The voice gate drops to 0.35 or lower.
+  - It passes the rule that applies without music.
+- Reason: music on the satellite lowers the WakeSense score of a real call. The wake word score stays high.
+- Measured on the MK2, 15/12 to 26/12, 2.4 h of room sound with music: 24 wakes with the old rule, 31 with the new rule.
+  No wake was lost, and the 7 new ones were calls. 2.4 h is not enough to prove the rate of false wakes.
+- The second way is new on the MK1 too. It only adds wakes there, and it is not measured.
+- The nightly measure of the wake word threshold does not know the first way. It does not count its false wakes.
+- The room report of the MK2 now tells that music plays. Then the VM does not take the room for a quiet room.
 - An Advanced switch overrides the default.
 
 ## 6. Open items
