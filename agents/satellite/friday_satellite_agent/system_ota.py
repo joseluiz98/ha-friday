@@ -165,7 +165,7 @@ class SystemOtaClient:
         self._idle_mark = None
         self._not_before = 0.0
         self._retry_at: dict[str, float] = {}  # per part
-        self._pressed = False  # the button, until an installation starts or there is nothing to install
+        self._pressed = False  # the button, until the VM has it: it keeps the press for the set of that moment
         self._fresh_press = False  # a press not yet used to end the pause of a failed try
         self._offer_manual: dict[str, bool] = {}  # per part: the VM's last answer asked for it by hand
         self._since = clock()  # when this process first saw the running installation
@@ -748,14 +748,14 @@ class SystemOtaClient:
         elif offer["manual"] and not self._offer_manual.get(part):
             self._retry_at.pop(part, None)
         self._offer_manual[part] = offer["manual"]
-        if pressed and offer["reason"] in ("up_to_date", "blocked", "plan_failed"):
-            self._pressed = False  # nothing to install: never armed for a set that shows up later
+        if pressed:  # told one time: said again and again, the next press would be no news for the VM
+            self._pressed = False
         if offer["reason"] in ("up_to_date", "auto_off", "blocked") or offer["action"] == "go_back":  # not a wait
             shutil.rmtree(self.downloads, ignore_errors=True)
         if self._voice_off() or part not in here:
             return  # switched off by the owner: it says so and installs nothing
         if offer["action"] == "install":
-            await self._install(offer, offer["manual"] or self._pressed)
+            await self._install(offer, offer["manual"])  # only the VM knows which set the press is for
         elif offer["action"] == "go_back":
             await self._go_back(offer)
 
