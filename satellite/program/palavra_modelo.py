@@ -2,6 +2,8 @@
 openWakeWord (injetado: os testes rodam sem ele). Verificador ausente ou quebrado: detector de hoje + um aviso."""
 import json, os, pickle
 
+import feature_engine as fe
+
 MODELO_BASE = "/home/jose/modelos/friday.onnx"
 
 
@@ -119,6 +121,8 @@ def criar(fabrica, cfg, avisar, carregar=_carregar_pkl):
             modelo.custom_verifier_models[nome] = carregar(caminho)
         except Exception as e:
             avisar(json.dumps({"verificador_falhou": f"{nome}: {type(e).__name__}: {e}"}))
+    if hasattr(modelo, "preprocessor"):
+        avisar(json.dumps({"wake_engine": fe.attach(modelo, avisar)}))
     return modelo, com
 
 

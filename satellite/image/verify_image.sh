@@ -91,7 +91,7 @@ n=$($SUDO find "$MNT/etc/ssh" -name 'ssh_host_*' 2>/dev/null | wc -l)
 
 echo "-- python (arm64 venv, run under qemu)"
 $SUDO env TMPDIR=/tmp chroot "$MNT" $PY -c \
-  "import spake2, usb, libusb_package, openwakeword, zeroconf, cryptography, aiohttp, numpy, onnxruntime, aiortc, av, scipy, threadpoolctl" 2>/dev/null \
+  "import spake2, usb, libusb_package, openwakeword, zeroconf, cryptography, aiohttp, numpy, onnxruntime, ai_edge_litert.interpreter, aiortc, av, scipy, threadpoolctl" 2>/dev/null \
   || bad "venv imports failed"
 $SUDO env TMPDIR=/tmp chroot "$MNT" $PY -c "import sys; sys.path.insert(0,'$PROG'); import ring, firstboot, comandos, maestro" \
   2>/dev/null || bad "program modules do not import"
