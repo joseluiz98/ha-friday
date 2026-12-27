@@ -356,13 +356,12 @@ class SystemOtaRules:
     def _no_promote(self, number: str, proofs: dict[str, pr.Proof], paused: dict[str, str]) -> str | None:
         """Why the owner cannot promote this set now, or None. One that failed can be promoted only when every
         satellite that doubts it is gone or is not alpha any more: then nobody is left to clear it."""
-        if number in self.store.data["held_sets"]:       # the owner went back from it: it waits for a newer one
-            return "failed"
+        if number in self.store.data["held_sets"] or not self._has_files(number):
+            return "failed"      # the owner went back from it, or nobody can get it: it waits for a newer one
         if proofs[number].failed:
             keys = {f"{name} {version}" for name, version in self._versions_of(number)}
             doubters = [d for d in self.store.data["devices"].values() if keys & set(d["doubts"])]
-            if not doubters or number in self._judging() or not self._has_files(number) \
-                    or not all(self._gone(d) for d in doubters):
+            if not doubters or number in self._judging() or not all(self._gone(d) for d in doubters):
                 return "failed"
         return "stopped" if number in paused else None
 

@@ -72,6 +72,7 @@ import reminders_client
 import something_new as sn
 import rooms
 from arbitration import Arbiter, load_offsets
+import one_conversation as oc
 import takeover as to
 import voice_gate as vg
 import whisper_mode as wm
@@ -155,6 +156,7 @@ SUPERSEDED = to.Superseded()
 ARBITRO = Arbiter(offsets=load_offsets(cc.arbitration_offsets_path()), log=cc.write_arbitration_record,
                   on_takeover=lambda sid, claim_id: SUPERSEDED.mark(claim_id))
 ARBITRO_OFFSETS = cc.OffsetsReloader()
+CONVERSAS_ABERTAS = oc.OpenConversations()  # 26/12: a palavra em outro satélite encerra a conversa que ficou para trás
 # Presence (every 4 s per satellite) and claims (0.3 s budget) authenticate against this in-memory copy, refreshed in
 # the background; they never wait for the SMB read (final review 16/11).
 REGISTRO_SATELITES = cc.SatelliteRegistryCache(SATELITES_ARQ, SATELITES_CACHE)
@@ -1083,6 +1085,7 @@ async def build_tools(eh_satelite: bool = False, brain_desc: str | None = None, 
             mcp = MCPClient(server_params=mcp_params)
         ha_tools = await mcp.tools()
         declared = ls.without_old_tools(ha_tools.standard_tools) if house_lists else ha_tools.standard_tools
+        declared = pgd.one_music_path(declared)  # 26/12: uma ferramenta só para tocar música; as rotinas ainda usam as do HA
         standard = declared + standard
         nomes_mcp = {t.name for t in ha_tools.standard_tools}
         logger.info(f"MCP do HA: {len(ha_tools.standard_tools)} ferramentas")
@@ -2386,6 +2389,7 @@ async def bot(runner_args: RunnerArguments):
                 logger.info(f"botão vermelho [{sessao}]: {n} tarefa(s) cancelada(s)")
                 await runner.cancel()
             elif msg.type == "cortar_fala":  # v0.3.7 (M6): a palavra cortou o recado na Pi
+                CONVERSAS_ABERTAS.returned(chave_aberta)  # 26/12: a pessoa voltou para este satélite
                 if fala_desde[0] is not None and time.monotonic() - fala_desde[0] <= 2.0:
                     corte_cedo[0] = True  # Task 13 (spec Part 6 cond. 3): her answer was cut within 2 s
                 armou = corte.cut()
@@ -2427,6 +2431,7 @@ async def bot(runner_args: RunnerArguments):
     # 08/12: outro satélite tomou esta ativação. A conexão é aceita e o satélite é avisado para fechar; recusar ou
     # derrubar tocaria o som de erro nele.
     connected = [False]
+    chave_aberta = f"{sessao}/{satelite_id}"  # dois satélites podem abrir no mesmo segundo (a sessão tem o mesmo nome)
 
     async def close_superseded():
         await worker.queue_frames([_quadros.InterruptionWorkerFrame()])  # corta a fala já a caminho
@@ -2437,6 +2442,10 @@ async def bot(runner_args: RunnerArguments):
         deferred_volume.clear()
         if connected[0]:  # antes de conectar, o aviso sai no on_client_connected
             _manter(asyncio.create_task(close_superseded()))
+
+    def trabalhando() -> bool:  # 26/12: pedido já começado, fala dela, ferramenta ou cérebro: termina antes de encerrar
+        return bool(takeover_session.turn_open or estado.voz_falando or takeover_session.running
+                    or pelo_telegram.segurando(na_janela[0] + estado.pendentes) > 0)
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
@@ -2449,6 +2458,9 @@ async def bot(runner_args: RunnerArguments):
         if takeover_session.superseded:  # substituída antes de conectar: sem contexto nem abertura, só o aviso para fechar
             await avisar_pi(sm.MSG_ENCERRAR_TAKEOVER)
             return
+        if eh_satelite and not (id_entrega or timer or apresentacao):  # aberta por uma pessoa
+            CONVERSAS_ABERTAS.joined(chave_aberta, satelite_id, busy=trabalhando, close=on_superseded,
+                                     leave=takeover_session.leave)
         aperto = tsn.TurnSession.handshake(turn_cfg)
         if aperto:  # the Pi only proposes ends after this; without it it closes turns as today
             await avisar_pi(aperto)
@@ -2470,6 +2482,7 @@ async def bot(runner_args: RunnerArguments):
     async def on_client_disconnected(transport, client):
         logger.info("cliente desconectado")
         ATIVIDADE.closed(sessao)
+        CONVERSAS_ABERTAS.left(chave_aberta)
         if eh_satelite:
             ARBITRO.set_busy(satelite_id, False)
         if not ab_fim:
@@ -2485,6 +2498,7 @@ async def bot(runner_args: RunnerArguments):
         await runner.run()
     finally:
         SUPERSEDED.unregister(claim)
+        CONVERSAS_ABERTAS.left(chave_aberta)
         if not ab_fim:  # conversa encerrada sem o evento de desconexão (inatividade): fecha a janela do A/B
             ab_fim.append(True)
             ab.end(sessao, arm)

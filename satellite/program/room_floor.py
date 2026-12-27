@@ -1,9 +1,11 @@
 """Quiet room (spec 2026-12-08 §6): the noise floor of the microphone and the gain for the end-of-speech detector.
-Standard library only: the satellite tests run without numpy. PCM is 16 kHz mono S16LE."""
-import array
+The arithmetic is in pcm_math (numpy on the Pi, the same results in pure Python for the tests).
+PCM is 16 kHz mono S16LE."""
 import bisect
 import collections
 import math
+
+from pcm_math import gain, mean_square
 
 
 class _Window:
@@ -48,8 +50,7 @@ class RoomFloor:
         self._locked = locked
         level = None
         if pcm.strip(b"\0"):
-            samples = array.array("h", pcm)
-            level = 10 * math.log10(sum(v * v for v in samples) / len(samples) / 32768.0 ** 2)
+            level = 10 * math.log10(mean_square(pcm) / 32768.0 ** 2)
         self._all.add(level)
         if not locked:
             self._free.add(level)
@@ -72,6 +73,4 @@ def is_quiet(floor, threshold) -> bool:
 
 def amplify(pcm: bytes, gain_db: float) -> bytes:
     """Gain in dB over int16 samples, clipped at the limits."""
-    factor = 10.0 ** (gain_db / 20.0)
-    return array.array("h", [32767 if (s := int(v * factor)) > 32767 else -32768 if s < -32768 else s
-                             for v in array.array("h", pcm)]).tobytes()
+    return gain(pcm, gain_db)

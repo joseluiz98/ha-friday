@@ -4,7 +4,7 @@
 
 ## What it is
 
-The XVF3800 (MK2) sends two channels. Channel 0 has the AGC and goes to the model in a conversation.
+The XVF3800 (MK2) sends two channels. Channel 0 has the AGC and goes to the model in most of a conversation ([which channel goes when](../how-it-works/direction-of-arrival.md#22-channel-of-the-conversation-audio)).
 Channel 1 (the ASR output) has no AGC, by the XMOS documentation. The Pi uses it for the wake word, the speech detector and the voice level.
 The idea (owner, 16/12) gives each channel one fixed role:
 

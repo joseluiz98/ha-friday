@@ -60,3 +60,13 @@ repository: the image build fetches them (pinned in `voice_gateway/requirements.
   `5d3c84394dd2af0b40bfdcf6473b08209747485cec602d34eedd46421da4a4f6` for the archive).
 - Upstream: github.com/Sendspin/sendspin-cpp-cli. Apache License 2.0. The binaries are not committed here: the
   project's vault holds them (`vault/manifest.json` pins their hashes) and the image or the satellite package carries them.
+
+## LiteRT (`ai-edge-litert` 2.5.0, satellite)
+
+- Used by `satellite/program/feature_engine.py` to run the two feature models of openWakeWord (`melspectrogram.tflite`,
+  `embedding_model.tflite`) in LiteRT on the satellite. If the library or a model fails, the satellite keeps the
+  onnxruntime path.
+- Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Installed with `--no-deps` (see
+  `satellite/program/requirements.lock`).
+- The two `.tflite` files are downloaded by openWakeWord (`download_models()`, run by the satellite image build), not
+  shipped inside its package. No model file is committed here.

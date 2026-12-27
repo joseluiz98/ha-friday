@@ -143,13 +143,37 @@ MOTIVOS_SALA = {
     "not_judged": "a palavra ainda não tem juiz validado no som da sala",
     "no_calls": "nenhuma chamada achada no som da sala: o freio não dá para medir",
 }
+# Fração das reamostragens dos dias (proposal["support"], medida na VM) que precisa apontar para o mesmo lado do valor
+# em uso para ele mudar. Abaixo disso a proposta só reflete o ruído da medida: em 26/12 o freio passava ou falhava por
+# uma chamada e o limiar ia 0,42 → 0,40 → 0,50 em manhãs seguidas, com 42% de apoio a 0,40 e 58% a 0,50.
+CERTEZA_MIN = 0.90
+MOTIVO_RUIDO = "a diferença ainda está dentro do ruído da medida"
+
+
+def _apoio_do_lado(support, proposto, anterior):
+    """Soma do apoio aos limiares do mesmo lado de `anterior` que o `proposto` (o igual a `anterior` não conta para
+    lado nenhum), ou None se `support` não é um {"limiar": fração} legível."""
+    if not isinstance(support, dict) or not support:
+        return None
+    soma, acima = 0.0, round(proposto, 2) > round(anterior, 2)
+    for chave, fracao in support.items():
+        try:
+            limiar = round(float(chave), 2)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(fracao, (int, float)) or isinstance(fracao, bool) or not 0 <= fracao <= 1:
+            return None
+        if limiar != round(anterior, 2) and (limiar > round(anterior, 2)) == acima:
+            soma += fracao
+    return round(soma, 3)  # 0,6 + 0,3 em ponto flutuante não chega a 0,9
 
 
 def escolher_limiar(sala, anterior, manual=False):
     """(limiar, motivo). `sala`: a última medida da VM ({"ok", "hours", "proposal"}); quem aplica a regra do dono
     (15/12) é a VM (`wake_rates.choose`: o menor limiar com até TETO_DISPAROS_H disparos sem a palavra por hora, nunca
-    acima do mais alto que ainda acorda 90% das chamadas achadas). Manual (posto à mão pelo dono): nunca muda. Sem
-    medida, sem proposta ou proposta vazia: fica o em uso."""
+    acima do mais alto que ainda acorda 95% das chamadas achadas). Manual (posto à mão pelo dono): nunca muda. Sem
+    medida, sem proposta ou proposta vazia: fica o em uso. Também fica quando a proposta muda o valor e o apoio dos
+    dados a esse lado é menor que CERTEZA_MIN (sem `support` legível ou sem valor anterior: vale a proposta)."""
     if manual and anterior is not None:
         return anterior, "manual"
     atual = REFERENCIA_PALAVRA if anterior is None else anterior
@@ -161,6 +185,10 @@ def escolher_limiar(sala, anterior, manual=False):
     lp = p.get("threshold")
     if not isinstance(lp, (int, float)) or isinstance(lp, bool):
         return atual, MOTIVOS_SALA.get(p.get("reason"), "sem proposta da sala")
+    if isinstance(anterior, (int, float)) and not isinstance(anterior, bool) and round(lp, 2) != round(anterior, 2):
+        apoio = _apoio_do_lado(p.get("support"), lp, anterior)
+        if apoio is not None and apoio < CERTEZA_MIN:
+            return anterior, MOTIVO_RUIDO
     return float(lp), None
 
 
