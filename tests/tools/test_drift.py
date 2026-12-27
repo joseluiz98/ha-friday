@@ -42,3 +42,8 @@ def test_expected_tree_from_git_paths_applies_filters():
              "satellite/program/install.sh": b"i"}
     exp = drift.expected(files, "satellite/program/", skip_tests=True, skip=("install.sh",))
     assert exp == {"maestro.py": _h(b"m")}
+
+
+def test_ignores_the_lock_copy_that_the_agent_install_writes(tmp_path):
+    (tmp_path / "INSTALLED_LOCK").write_text("abc\n")
+    assert drift.drift({}, str(tmp_path)) == []

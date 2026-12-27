@@ -4,7 +4,7 @@ The inventory is agents/common/friday_agent_core/third_party.json. What the chec
 - apt, npm, pip: the `install` commands of shell files and Dockerfiles of the product folders, and the
   dependencies of package.json. A shell file is *.sh, Dockerfile* or a file whose shebang names a shell;
 - pip: also every library that satellite/, agents/ or voice_gateway/ import and that is not ours or standard;
-- image: the `FROM` images of Dockerfiles;
+- image: the `FROM` images of Dockerfiles (an ARG of the file is read as its default);
 - download: the URLs that curl, wget or `git clone` bring to the disk or to a program;
 - vault: the entries of vault/manifest.json whose source is a public address or says "upstream".
 A declaration covers its own target only. Test folders and tools/ are out. Declared items must be complete, and an
@@ -64,6 +64,7 @@ VALUE_OPTIONS = {"-o", "-t", "-r", "-c", "-f", "-i", "-C", "--requirement", "--c
                  "--cache-dir", "--omit", "--include"}
 END_RE = re.compile(r"&&|\|\||;|\||(?:^|\s)(?:\d?>|<|#)")
 FROM_RE = re.compile(r"^FROM\s+(\S+)")
+ARG_RE = re.compile(r"^ARG\s+(\w+)=(\S+)")
 FROM_IMPORT_RE = re.compile(r"^\s*from\s+([A-Za-z_][\w.]*)\s+import\b")
 IMPORT_RE = re.compile(r"^\s*import\s+([\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*)\s*(?:[#;].*)?$")
 CURL_TO_DISK_RE = re.compile(
@@ -242,10 +243,13 @@ def base_images(root: Path) -> dict[tuple, list[str]]:
     """(image reference of each FROM, target) -> the places."""
     uses: dict[tuple, list[str]] = {}
     for rel in _dockerfiles(root):
+        args: dict[str, str] = {}
         for number, line in enumerate((root / rel).read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
-            m = FROM_RE.match(line)
-            if m:
-                uses.setdefault((m.group(1), target_of(rel)), []).append(f"{rel}:{number}")
+            if a := ARG_RE.match(line):
+                args[a.group(1)] = a.group(2)
+            elif m := FROM_RE.match(line):
+                ref = re.sub(r"\$\{(\w+)\}", lambda v: args.get(v.group(1), v.group(0)), m.group(1))
+                uses.setdefault((ref, target_of(rel)), []).append(f"{rel}:{number}")
     return uses
 
 

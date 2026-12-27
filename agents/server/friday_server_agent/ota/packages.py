@@ -26,7 +26,7 @@ SATELLITE_PATHS = [
     "agents/satellite/friday_satellite_agent", "agents/satellite/friday-satellite-agent.service",
     "agents/satellite/sudoers.friday-satellite-agent", "agents/satellite/friday-agent-apply",
     "agents/satellite/friday-wifi-apply", "agents/satellite/friday-ota-apply", "agents/satellite/friday-system-apply",
-    "agents/satellite/friday-system-recover.service", "agents/satellite/friday-error-light",
+    "agents/satellite/friday-system-python", "agents/satellite/friday-system-recover.service", "agents/satellite/friday-error-light",
     "agents/satellite/friday-error-light.service", "agents/satellite/requirements.lock",
     "agents/common/friday_agent_core", "vault/manifest.json", "ota/release.json",
 ]
@@ -41,7 +41,7 @@ SYSTEM_SOURCES = ["satellite/program", "satellite/sync", "satellite/audio/jabra.
                   "agents/satellite/friday-satellite-agent.service", "agents/satellite/sudoers.friday-satellite-agent",
                   "agents/satellite/friday-agent-apply", "agents/satellite/friday-wifi-apply",
                   "agents/satellite/friday-ota-apply", "agents/satellite/friday-system-apply",
-                  "agents/satellite/friday-system-recover.service", "agents/satellite/friday-error-light",
+                  "agents/satellite/friday-system-python", "agents/satellite/friday-system-recover.service", "agents/satellite/friday-error-light",
                   "agents/satellite/friday-error-light.service"]
 SYSTEM_SUFFIXES = (".service", ".timer", ".sh")
 # a release with ota/release.json (OTA era) must carry these; only pre-OTA refs may lack them

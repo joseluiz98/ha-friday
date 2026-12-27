@@ -112,10 +112,10 @@ class Sat:
             offer = self.world.ota.status(self.message(**extra))
         return parse_offer(offer) | {"reason": offer["reason"]}
 
-    def report(self, result, number, error=None, rid=None, stage="health"):
+    def report(self, result, number, error=None, rid=None, stage="health", part="packages"):
         self.reports += 1
         return self.world.ota.report({"id": rid or f"{self.id}-{self.reports}", "sat_id": self.id, "set": number,
-                                      "part": "packages", "result": result, "stage": stage, "error": error})
+                                      "part": part, "result": result, "stage": stage, "error": error})
 
     def apply(self, offer):
         """Installs what was offered and tells the VM."""

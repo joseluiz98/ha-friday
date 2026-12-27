@@ -150,6 +150,10 @@ class CheckTests(unittest.TestCase):
                 problems = self.repo(files, items=[item("curl", "apt")]).check()
                 self.assertTrue(any("curl" in p for p in problems), problems)
 
+    def test_a_base_image_in_an_arg_is_read_from_its_default(self):
+        r = self.repo({"server/image/Dockerfile": "ARG BASE=python:3.13-slim\nFROM ${BASE}\nRUN echo\n"})
+        self.assertTrue(any("base image python:3.13-slim " in p for p in r.check()), r.check())
+
     def test_undeclared_base_image_of_a_dockerfile_fails(self):
         r = self.repo({"server/image/Dockerfile": "FROM python:3.13-slim\nRUN echo\n"})
         problems = r.check()

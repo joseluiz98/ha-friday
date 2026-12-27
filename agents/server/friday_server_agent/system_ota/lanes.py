@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
+from friday_agent_core import third_party
 from friday_agent_core.system_ota import PARTS, number_key, parse_report, parse_status
 
 from .orchestrator import SystemOta
@@ -42,10 +44,14 @@ def _weight(offer: dict) -> int:
 
 
 class Lanes:
-    def __init__(self, lanes: dict[str, SystemOta]):
+    def __init__(self, lanes: dict[str, SystemOta], off: dict[str, str] | None = None, watched=None,
+                 clock=time.time):
         """`packages` is always there. Make it before any thread uses a lane, with the lanes in the order of PARTS and
-        with `taken` and `others` of this module, bound to the same dict."""
-        self.lanes = lanes
+        with `taken` and `others` of this module, bound to the same dict. `off`: part -> why it did not start.
+        `watched`: the releases that are only told (watched.Watched)."""
+        self.lanes, self.watched, self.off = lanes, watched, off or {}
+        self._off = [{"kind": "part_off", "sat_id": None, "detail": why, "since": clock(), "part": part}
+                     for part, why in self.off.items()]
         self._lock = lanes[MAIN].store.lock
         self._looking = threading.Lock()                 # two looks could give one number to two sets
         for lane in lanes.values():
@@ -149,7 +155,10 @@ class Lanes:
         def joined(what: str) -> list[dict]:
             return [{**line, "part": part} for part, view in views.items() for line in view[what]]
 
-        return {"targets": targets, "audit": audit, "notices": joined("notices"),
+        told = self._off + (self.watched.notices() if self.watched else [])
+        behind = [{**line, "part": part} for part, lane in self.lanes.items()
+                  for line in getattr(lane.box, "blocked", list)()]
+        return {"targets": targets, "audit": audit, "notices": joined("notices") + told, "behind": behind,
                 "sets": sorted(joined("sets"), key=lambda s: number_key(s["number"]), reverse=True),
                 "history": sorted(joined("history"), key=lambda e: e["at"], reverse=True)[:EVENTS_SHOWN],
                 "testing": [{**view["testing"], "part": part} for part, view in views.items() if view["testing"]]}
@@ -171,7 +180,17 @@ class Lanes:
 
     def look(self, full: bool = False) -> bool:
         with self._looking:
-            return all(self._each(lambda lane: lane.look(full)))
+            try:
+                return all(self._each(lambda lane: lane.look(full)))
+            finally:
+                self._look_watched()
+
+    def _look_watched(self) -> None:
+        try:
+            if self.watched:
+                self.watched.look(third_party.load())
+        except Exception as err:  # noqa: BLE001 - only a notice
+            LOG.warning("System OTA: watched releases failed: %s", type(err).__name__)
 
     def watch(self) -> None:
         self._each(lambda lane: lane.watch())

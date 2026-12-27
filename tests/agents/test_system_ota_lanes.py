@@ -575,7 +575,8 @@ def test_the_view_has_one_target_for_each_satellite(house):
     new = house.release("python")
     house.sats["alpha"].status()
     view = house.ota.view()
-    assert set(view) == {"targets", "sets", "history", "audit", "notices", "testing"} and view["testing"] == []
+    assert set(view) == {"targets", "sets", "history", "audit", "notices", "behind", "testing"}
+    assert view["testing"] == []
     assert [t["sat_id"] for t in view["targets"]] == ["sat-alpha", "sat-stable"]
     target = view["targets"][0]
     assert set(target) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held", "can_go_back",

@@ -1,9 +1,9 @@
 """Refresh the lock files of the repository from PyPI. A person runs it once for each release.
 
 Each group of lock files is resolved in one `uv pip compile` call: every library gets its version in the lock as a floor
-(`name>=version`), so nothing goes down; the `ota` items of the inventory keep their pin (`name==version`). The new
-versions are written back into the same lines, with the comments, the order and the extras of the file. `--check`
-only prints what would change. Needs `uv` on the PATH.
+(`name>=version`), so nothing goes down; the `ota` items of the inventory and the libraries that have only source keep
+their pin (`name==version`). The new versions are written back into the same lines, with the comments, the order and the
+extras of the file. `--check` only prints what would change. Needs `uv` on the PATH.
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = "agents/common/friday_agent_core/third_party.json"
 # openwakeword asks for tflite-runtime, which has no build for Python 3.13; the satellite does not use it.
 OVERRIDES = "tflite-runtime ; sys_platform == 'never'\n"
-# Libraries that have only a source package: uv builds them (no wheel to take), and their names are the only exception
-# to `--only-binary :all:`, which keeps uv from choosing a version that would need a build on the Pi.
+# Libraries that have only a source package: uv runs their setup, so they never move here, and only a server lock may
+# have one. Their names are the only exception to `--only-binary :all:`.
 SOURCE_ONLY = {"docopt": "no wheel is published for it; it is a small pure-Python package"}
 PRE_RELEASE_RE = re.compile(r"(?:a|b|c|rc|alpha|beta|dev)\d")
 
@@ -61,6 +61,8 @@ def uv_compile(requirements: str, platform: str, exempt: list[str]) -> str:
     """The answer of uv for these requirements on this platform: the newest versions of 7 days ago or older, except
     the `exempt` names, which may be as new as now (an ota pin that came out this week must still resolve)."""
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    built = sorted(SOURCE_ONLY.keys() & {name for name, _ in ANSWER_RE.findall(requirements)}
+                   if platform.startswith("x86_64") else ())
     with tempfile.TemporaryDirectory() as tmp:
         source, overrides = Path(tmp, "requirements.in"), Path(tmp, "overrides.txt")
         source.write_text(requirements, encoding="utf-8")
@@ -69,7 +71,7 @@ def uv_compile(requirements: str, platform: str, exempt: list[str]) -> str:
             ["uv", "pip", "compile", str(source), "--override", str(overrides), "--python-version", "3.13",
              "--python-platform", platform, "--exclude-newer", "7 days", "--prerelease", "explicit",
              *[arg for name in sorted(exempt) for arg in ("--exclude-newer-package", f"{name}={now}")],
-             "--only-binary", ":all:", *[arg for name in sorted(SOURCE_ONLY) for arg in ("--no-binary", name)],
+             "--only-binary", ":all:", *[arg for name in built for arg in ("--no-binary", name)],
              "--no-header", "--no-annotate"],
             capture_output=True, text=True, check=False)
     if done.returncode:
@@ -126,13 +128,14 @@ def ota_names(root: Path, target: str) -> set[str]:
 def plan_group(root: Path, group: Group, compile_fn: CompileFn) -> tuple[list[str], dict[str, str]]:
     """The changes of one group, and the new text of each lock file that changes. Writes nothing."""
     ota = ota_names(root, group.target)
+    pinned = ota | SOURCE_ONLY.keys()
     texts = {lock: (root / lock).read_text(encoding="utf-8").splitlines(keepends=True) for lock in group.locks}
     floors: dict[str, tuple[str, str]] = {}  # name -> (extras, the highest version in any lock of the group)
     for lines in texts.values():
         for name, extras, version in pins(lines).values():
             if name not in floors or version_key(version) > version_key(floors[name][1]):
                 floors[name] = (extras, version)
-    request = "".join(f"{name}{extras}=={version}\n" if name in ota else f"{name}{extras}>={version}\n"
+    request = "".join(f"{name}{extras}=={version}\n" if name in pinned else f"{name}{extras}>={version}\n"
                       for name, (extras, version) in sorted(floors.items()))
     answer = {norm(name): version
               for name, version in ANSWER_RE.findall(compile_fn(request, group.platform, sorted(ota & set(floors))))}
@@ -144,7 +147,7 @@ def plan_group(root: Path, group: Group, compile_fn: CompileFn) -> tuple[list[st
     for lock, lines in texts.items():
         original = "".join(lines)
         for index, (name, _, version) in pins(lines).items():
-            if name in ota or name not in answer:
+            if name in pinned or name not in answer:
                 continue
             new = answer[name]
             if version_key(new) < version_key(version):

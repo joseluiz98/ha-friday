@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+from contextlib import nullcontext
 from datetime import date
 
 from friday_agent_core.system_ota import HELD_S, NO_ANSWER_S, PARTS, next_number
@@ -57,7 +58,8 @@ class SystemOtaLook:
         with self._work:
             skipped = self._busy(None)
             if not skipped:
-                self._look(full)
+                with getattr(self.box, "looking", nullcontext)():     # a box can limit what one look takes
+                    self._look(full)
         self.watch()
         return not skipped
 
