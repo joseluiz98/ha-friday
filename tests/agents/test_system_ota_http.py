@@ -766,7 +766,10 @@ def test_a_stopped_ota_is_not_busy(tmp_path, stopped):
 
 def test_the_releases_in_use_are_what_the_satellites_have(tmp_path):
     w = ota_world(tmp_path)
-    w.store.device(SAT)["installed"] = "v0.3.0"
+    w.store.device(SAT).update(installed="v0.3.0", last_seen=w.now - 6 * 24 * 3600)
+    # retired, or never seen: nobody deletes its record, and its release can be gone, which ends every test
+    w.store.device("sat-eeeeee").update(installed="v0.0.1", last_seen=w.now - 8 * 24 * 3600)
+    w.store.device("sat-ffffff")["installed"] = "v0.0.2"
     assert w.orch.releases_in_use() == {"v0.3.0": os.path.join(w.orch.root, "packages", "v0.3.0")}
 
 
