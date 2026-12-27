@@ -387,11 +387,15 @@ class FridaySystemOta extends HTMLElement {
     const t = this._t;
     const { newest, older } = splitSets(this._view);
     const tests = list(this._view.testing).map((one) => `<div class="row" data-tone="proof">${mark("proof", 24)}<p>${esc(testingText(one, t, this._hass?.language))}</p></div>`).join("");
-    if (!newest.length) return `<section><h2>${esc(t("newest"))}</h2><div class="sheet">${tests || `<div class="set"><b>${esc(t("no_sets"))}</b><p>${esc(t("no_sets_body"))}</p></div>`}</div></section>`;
+    // a library that fails its tests gets into no set, so its reason has a place of its own
+    const alone = list(this._view.held);
+    const held = alone.length ? this._detailsHtml("held", `${esc(t("held_alone"))} <span class="state">${alone.length}</span>`,
+      `<ul class="set" style="padding-top: 0">${alone.map((h) => `<li class="extra">${esc(heldPackageText(h, t, this._hass?.language, h.part))}</li>`).join("")}</ul>`) : "";
+    if (!newest.length) return `<section><h2>${esc(t("newest"))}</h2><div class="sheet">${tests || `<div class="set"><b>${esc(t("no_sets"))}</b><p>${esc(t("no_sets_body"))}</p></div>`}${held}</div></section>`;
     // a button that is at the top is not repeated here
     const skip = (s) => [v, ...v.more].find((m) => m.action?.set === s.number)?.action.action;
     const of = (s) => (s.part ? esc(partText(s.part, t)) : "");
-    return `<section><h2>${esc(t(newest.length > 1 ? "newest_many" : "newest"))}</h2><div class="sheet">${tests}${newest.map((s) => `<div class="set"><div class="head"><h3 class="number">${esc(s.number)}</h3>
+    return `<section><h2>${esc(t(newest.length > 1 ? "newest_many" : "newest"))}</h2><div class="sheet">${tests}${held}${newest.map((s) => `<div class="set"><div class="head"><h3 class="number">${esc(s.number)}</h3>
         <span class="state">${esc(setStateText(s, t))}</span></div>${s.part ? `<p><b>${of(s)}</b></p>` : ""}${this._setBodyHtml(s, skip(s))}</div>`).join("")}</div></section>
       ${older.length ? `<section><h2>${esc(t("older"))}</h2><div class="sheet">${older.map((s) => this._detailsHtml(`older:${s.number}`,
         `${esc(s.number)}${s.part ? `<span class="small of">${of(s)}</span>` : ""} <span class="state long">${esc(setStateText(s, t))}</span>`,

@@ -89,7 +89,7 @@ export const TEXTS = {
     "reason.busy": "Another update of this satellite goes first.",
     "reason.none.server": "Installs as soon as nobody uses F.R.I.D.A.Y.",
     "reason.heavy_idle": "Installs by itself after 30 minutes without use.",
-    "reason.busy.server": "F.R.I.D.A.Y. is talking or working, or another change ends first.",
+    "reason.busy.server": "F.R.I.D.A.Y. is talking or working, or another change has not ended.",
     "reason.satellite": "A satellite installs an update now. The server goes after it.",
     "reason.daily_limit.server": "The server changes only one time in 24 hours. This one waits for the next day.",
     "reason.proof": "The update before this one is still in proof.",
@@ -147,7 +147,7 @@ export const TEXTS = {
     base_image: "Base of the system", base_image_new: "{name}, new version {version}",
     testing: "The server tests the libraries of set {set} since {when}. It can take hours.",
     testing_no_time: "The server tests the libraries of set {set}. It can take hours.",
-    not_compared: "The activation words of {places} were not all compared with the ones of before, because recordings or a model were missing. The proof decides.",
+    not_compared: "The test did not check that every activation word of {places} is heard as before, because recordings or a model were missing. The proof decides.",
     severe: "It fixes a severe flaw, so its proof takes 24 h and not 48 h.",
     security: "security", new_package: "new", fixes_one: "fixes 1 known flaw", fixes_many: "fixes {n} known flaws",
     show_all: "Show all {n} packages", show_less: "Show less",
@@ -174,7 +174,7 @@ export const TEXTS = {
     "behind.no_answer": "{name}: nobody could say if its version has a known flaw. The server asks again.",
     "behind.unsent": "{name}: the file of the newer version cannot go to the satellites.",
     "behind.other": "{name}: it keeps its version.",
-    no_sets: "No set yet", no_sets_body: "The server looks for updates every 6 hours. The first set shows up here.",
+    held_alone: "Held, and in none of these sets", no_sets: "No set yet", no_sets_body: "The server looks for updates every 6 hours. The first set shows up here.",
 
     "do.promote": "Promote", "do.stop": "Stop the promotion", "do.resume": "Resume", "do.go_back": "Go back",
     "ask.promote": "Set {set} goes to all satellites now, without the end of its proof. If it has a fault, all of them can stop working on the same day.",
@@ -224,6 +224,7 @@ export const TEXTS = {
     "notice.no_safe_moment.server": "The update of the server has waited for more than 3 days. {why}",
     "notice.no_safe_moment.do.server": "To not wait for a quiet moment, press Install on the System entity of the server.",
     "notice.no_safe_moment.do_cause": "It goes in by itself when this is solved. Look at the server.",
+    "notice.no_safe_moment.do_wait": "Nothing to do. It goes in by itself when this ends.",
     "notice.held_14_days.server": "Held on the server for 14 days, because the new version did not work: {detail}.",
     "notice.held_14_days.do.server": "Nothing to do. The server tries again by itself.",
     "notice.new_version": "There is a new version of a program that the updates only watch: {detail}.",
@@ -231,15 +232,17 @@ export const TEXTS = {
     "notice.part_off": "These updates do not work now: {part}.",
     "notice.part_off.do": "The other updates go on. If this notice stays, the server needs a repair.",
     "notice.held_by_fault": "{place} has had a fault since {when}, and nobody knows if it has passed. So this proof waits: {sets}.",
-    "notice.held_by_fault.do": "Repair it and leave it on, with its voice on. If you no longer use it, remove it.",
+    "notice.held_by_fault.do": "Repair it and leave it on, with its voice on. If you no longer use it, leave it off: after 7 days without contact it no longer counts.",
     "notice.other": "The server has a notice that this page does not know.", "notice.other.do": "Update the F.R.I.D.A.Y. integration to read it.",
     since: "Since {when}",
 
     history: "History", no_history: "Nothing happened yet.", all: "All", filter: "Show the history of", show_older: "Show older",
     "event.closed": "Set {set} is ready", "event.closed_search": "Set {set} is ready, to find the package that caused a fault",
+    "event.installed_tool": "{place} is ready for set {set}: it can go back now",
     "event.installed": "{place} installed set {set}", "event.went_back": "{place} went back from set {set}",
     "event.failed": "{place} stopped working with set {set}", "event.refused": "{place} did not start set {set}",
     "event.failed_test": "Set {set} did not pass the tests, and did not go to the server", "event.failed.server": "Set {set} did not work on the server",
+    "event.failed_back": "{place} could not go back from set {set}",
     "event.installed_agent": "The control program of the server got set {set}",
     "event.fault": "{place} had a fault with set {set}", "event.freed": "Set {set} was not the cause of the fault of {place}",
     "event.install_requested": "You asked {place} to install now", "event.promote": "You promoted set {set}",
@@ -339,7 +342,7 @@ export const TEXTS = {
     "reason.busy": "Outra atualização deste satélite vai primeiro.",
     "reason.none.server": "Instala assim que ninguém estiver usando a F.R.I.D.A.Y.",
     "reason.heavy_idle": "Instala sozinho depois de 30 minutos sem uso.",
-    "reason.busy.server": "A F.R.I.D.A.Y. está falando ou trabalhando, ou outra mudança termina antes.",
+    "reason.busy.server": "A F.R.I.D.A.Y. está falando ou trabalhando, ou outra mudança ainda não terminou.",
     "reason.satellite": "Um satélite está instalando uma atualização. O servidor vai depois dele.",
     "reason.daily_limit.server": "O servidor só muda uma vez a cada 24 horas. Esta fica para o dia seguinte.",
     "reason.proof": "A atualização anterior ainda está em prova.",
@@ -375,13 +378,13 @@ export const TEXTS = {
     "fault.owner": "Você mandou um satélite voltar atrás dele.", cannot_repack: "Não consegue guardar uma cópia de {name}, então não poderia voltar atrás.", fault_quote: "Mensagem do sistema: “{text}”",
     "fault.fault": "Ficou 10 minutos sem funcionar.", "fault.not answering": "A voz não responde.",
     "fault.the way back is not there": "Não há cópia para voltar atrás.", "fault.set not prepared": "Os arquivos do conjunto não estavam prontos.",
-    "fault.program tests": "O programa do satélite não passou nos testes com ela.", "fault.does not install": "Ela não instala.",
-    "fault.wake word score": "A palavra de ativação é ouvida de outro jeito com ela.",
-    "fault.no wake word score": "Não deu para experimentar a palavra de ativação com ela.",
+    "fault.program tests": "O programa do satélite não passou nos testes com a versão nova.", "fault.does not install": "A versão nova não instala.",
+    "fault.wake word score": "A palavra de ativação é ouvida de outro jeito com a versão nova.",
+    "fault.no wake word score": "Não deu para experimentar a palavra de ativação com a versão nova.",
     "fault.less than 2 GB free on the VM": "Pouco espaço livre no servidor.",
     "fault.disk: less than 10 GB free on the VM": "Pouco espaço livre no servidor.",
     "fault.memory: less than 3 GB free on the VM": "Pouca memória livre no servidor.",
-    "fault.interrupted": "Foi interrompida.",
+    "fault.interrupted": "Houve uma interrupção.",
     "blocked.removes": "O conjunto removeria {name}, de que este satélite precisa. Não foi instalado.",
     "blocked.changes": "O conjunto mudaria {name} antes de existir um caminho de volta. Não foi instalado.",
     "blocked.missing": "O conjunto não traz {name}, de que este satélite precisa primeiro.",
@@ -397,7 +400,7 @@ export const TEXTS = {
     base_image: "Base do sistema", base_image_new: "{name}, versão nova {version}",
     testing: "O servidor testa as bibliotecas do conjunto {set} desde {when}. Pode levar horas.",
     testing_no_time: "O servidor testa as bibliotecas do conjunto {set}. Pode levar horas.",
-    not_compared: "Nem todas as palavras de ativação de {places} foram comparadas com as de antes, porque faltaram gravações ou um modelo. Quem decide é a prova.",
+    not_compared: "O teste não conferiu se todas as palavras de ativação de {places} são ouvidas como antes, porque faltaram gravações ou um modelo. Quem decide é a prova.",
     severe: "Corrige uma falha grave, por isso a prova dura 24 h e não 48 h.",
     security: "segurança", new_package: "novo", fixes_one: "corrige 1 falha conhecida", fixes_many: "corrige {n} falhas conhecidas",
     show_all: "Mostrar todos os {n} pacotes", show_less: "Mostrar menos",
@@ -416,7 +419,7 @@ export const TEXTS = {
     "set.stopped": "Parado por você", "set.stopped_with": "Parado junto com o conjunto {set}", "set.other": "Estado desconhecido",
     "set.waiting.server": "Espera para entrar", "set.stable.server": "Aprovado no servidor", "set.failed.server": "Retido por enquanto: não funcionou",
     "set.stopped.server": "Parado, espera Retomar",
-    "behind.absent": "{name}: não está na lista pública de bibliotecas, então ninguém atualiza.",
+    "behind.absent": "{name}: não está na lista pública de bibliotecas, então não recebe atualizações.",
     "behind.by": "{name}: {by} ainda não aceita a versão mais nova.",
     "behind.resolver": "{name}: a versão mais nova ainda não combina com as outras bibliotecas.",
     "behind.fix_by": "{name}: a versão {version} corrige uma falha conhecida, mas {by} ainda não aceita.",
@@ -424,7 +427,7 @@ export const TEXTS = {
     "behind.no_answer": "{name}: não deu para saber se a versão atual tem uma falha conhecida. O servidor pergunta de novo.",
     "behind.unsent": "{name}: o arquivo da versão mais nova não pode ir para os satélites.",
     "behind.other": "{name}: continua na versão que tem.",
-    no_sets: "Nenhum conjunto ainda", no_sets_body: "O servidor procura atualizações a cada 6 horas. O primeiro conjunto aparece aqui.",
+    held_alone: "Retidos, fora destes conjuntos", no_sets: "Nenhum conjunto ainda", no_sets_body: "O servidor procura atualizações a cada 6 horas. O primeiro conjunto aparece aqui.",
 
     "do.promote": "Promover", "do.stop": "Parar promoção", "do.resume": "Retomar", "do.go_back": "Voltar",
     "ask.promote": "O conjunto {set} vai agora para todos os satélites, sem terminar a prova. Se ele tiver um defeito, todos podem parar de funcionar no mesmo dia.",
@@ -474,22 +477,25 @@ export const TEXTS = {
     "notice.no_safe_moment.server": "A atualização do servidor espera há mais de 3 dias. {why}",
     "notice.no_safe_moment.do.server": "Para não esperar um momento livre, aperte Instalar na entidade System do servidor.",
     "notice.no_safe_moment.do_cause": "Ela entra sozinha quando isso se resolver. Confira o servidor.",
+    "notice.no_safe_moment.do_wait": "Nada a fazer. Ela entra sozinha quando isso terminar.",
     "notice.held_14_days.server": "Retido no servidor há 14 dias, porque a versão nova não funcionou: {detail}.",
     "notice.held_14_days.do.server": "Nada a fazer. O servidor tenta de novo sozinho.",
     "notice.new_version": "Saiu uma versão nova de um programa que as atualizações só acompanham: {detail}.",
-    "notice.new_version.do": "Nada a fazer. Ela chega numa versão seguinte da F.R.I.D.A.Y., depois de uma conferência à mão.",
+    "notice.new_version.do": "Nada a fazer. Ela chega numa versão seguinte da F.R.I.D.A.Y., depois de conferida à mão.",
     "notice.part_off": "Estas atualizações não estão funcionando: {part}.",
     "notice.part_off.do": "As outras atualizações seguem. Se este aviso continuar, o servidor precisa de conserto.",
     "notice.held_by_fault": "{place} teve um problema em {when}, e ainda não se sabe se passou. Por isso esta prova espera: {sets}.",
-    "notice.held_by_fault.do": "Conserte e deixe o satélite ligado, com a voz ligada. Se ele não é mais usado, remova-o.",
+    "notice.held_by_fault.do": "Conserte e deixe o satélite ligado, com a voz ligada. Se ele não é mais usado, deixe-o desligado: depois de 7 dias sem contato, ele deixa de contar.",
     "notice.other": "O servidor tem um aviso que esta página não conhece.", "notice.other.do": "Atualize a integração F.R.I.D.A.Y. para lê-lo.",
     since: "Desde {when}",
 
     history: "Histórico", no_history: "Nada aconteceu ainda.", all: "Todos", filter: "Mostrar o histórico de", show_older: "Mostrar mais antigos",
     "event.closed": "Conjunto {set} pronto", "event.closed_search": "Conjunto {set} pronto, para achar o pacote que causou um problema",
+    "event.installed_tool": "{place} já pode receber o conjunto {set}: agora sabe voltar atrás",
     "event.installed": "{place} instalou o conjunto {set}", "event.went_back": "{place} voltou atrás do conjunto {set}",
     "event.failed": "{place} parou de funcionar com o conjunto {set}", "event.refused": "{place} não começou o conjunto {set}",
     "event.failed_test": "O conjunto {set} não passou nos testes e não foi para o servidor", "event.failed.server": "O conjunto {set} não funcionou no servidor",
+    "event.failed_back": "{place} não conseguiu voltar atrás do conjunto {set}",
     "event.installed_agent": "O programa de controle do servidor recebeu o conjunto {set}",
     "event.fault": "{place} teve um problema com o conjunto {set}", "event.freed": "O conjunto {set} não era a causa do problema de {place}",
     "event.install_requested": "Você pediu para {place} instalar já", "event.promote": "Você promoveu o conjunto {set}",
@@ -773,7 +779,7 @@ const packageName = (name, t) => (name === "Debian" ? t("debian") : name);
 // Why a package is held: "failed" (the reason is the error of the satellite), "no_way_back", or "other" for a key that
 // this page does not know. An error has spaces or is one of ours; a key has underscores. "tested": the server tried it
 // before anybody got it. "owner": only the server says it like that.
-const TESTS = /^(program tests|does not install|(no )?wake word score|gateway tests|pip check|versions|no answer after)\b/;
+const TESTS = /^(program tests|does not install|(no )?wake word score|build:|(gateway tests|versions|(agent )?pip check|agent (venv|pip|import)|test_\w+\.sh):|no answer after )/;
 function holdKind(reason, part) {
   if (part === SERVER && reason === "owner") return reason;
   if (part && TESTS.test(reason ?? "")) return "tested";
@@ -791,7 +797,8 @@ export function heldPackageText(held, t, language, part) {
 
 // ---- notices ----
 
-// Install does not help the server against these: a person must look for the cause.
+// The server waits. A press of Install passes only these; against the causes a person must look; the others end alone.
+const PRESS_PASSES = ["heavy_idle", "daily_limit"];
 const CAUSES = ["disk", "snapshot", "missing_privileges", "container not healthy"];
 const NEEDS_YOU = ["no_safe_moment", "refused", "search_stuck", "part_off", "held_by_fault"];   // the others end or go on by themselves
 
@@ -799,7 +806,8 @@ export function noticeText(notice, view, t, language) {
   let kind = known(`notice.${notice.kind}`) ? notice.kind : "other";
   const server = notice.sat_id === SERVER;
   if (kind === "held_14_days" && !server) {      // the notice has only the name; the sets have the reason
-    const held = list(view?.sets).filter((s) => partOf(s) === partOf(notice)).flatMap((s) => list(s.held)).find((h) => h.name === notice.detail);
+    const held = list(view?.sets).flatMap((s) => list(s.held).map((h) => ({ ...h, part: s.part }))).concat(list(view?.held))
+      .find((h) => partOf(h) === partOf(notice) && h.name === notice.detail);
     const why = holdKind(held?.reason);
     if (why !== "other") kind = `held_${why}`;
   }
@@ -808,10 +816,11 @@ export function noticeText(notice, view, t, language) {
     part: partText(notice.part, t), when: dateText(notice.since, language), why: reasonText(notice.detail, t, SERVER),
     sets: String(notice.detail ?? "").split(", ").map((set) => t("set_name", { set })).join(", "),
   };
-  const what = server && kind === "no_safe_moment" && CAUSES.includes(reasonKey(notice.detail)) ? "do_cause" : "do";
+  const why = reasonKey(notice.detail);
+  const what = !server || kind !== "no_safe_moment" || PRESS_PASSES.includes(why) ? "do" : CAUSES.includes(why) ? "do_cause" : "do_wait";
   return {
     text: tell(`notice.${kind}`, notice.sat_id, view, t, vars), what: tell(`notice.${kind}.${what}`, notice.sat_id, view, t, vars),
-    needsYou: NEEDS_YOU.includes(kind),
+    needsYou: NEEDS_YOU.includes(kind) && what !== "do_wait",
     detail: ["source_error", "refused", "part_off"].includes(kind) ? faultText(notice.detail, t) : "",
     since: kind === "held_by_fault" ? "" : dateText(notice.since, language),
   };
@@ -987,7 +996,9 @@ export const errorText = (err, t) => say("err", err?.code, t);
 export function eventText(event, view, t) {
   const { result, stage, trigger } = event;
   const key = result === "closed" && trigger === "search" ? "closed_search"
+    : result === "installed" && stage === "bootstrap" ? "installed_tool"
     : isServer(event) && result === "failed" && stage === "test" ? "failed_test"
-      : isServer(event) && result === "installed" && stage === "agent" ? "installed_agent" : result;
+    : isServer(event) && result === "failed" && ["owner", "fault"].includes(trigger) ? "failed_back"
+    : isServer(event) && result === "installed" && stage === "agent" ? "installed_agent" : result;
   return tell(known(`event.${key}`) ? `event.${key}` : "event.other", event.sat_id, view, t, { set: event.set ?? "" });
 }

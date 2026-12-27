@@ -860,7 +860,8 @@ class ServerPart:
                 out.append({
                     "number": number, "closed_at": record["closed_at"], "severe": record["severe"],
                     "state": "failed" if proof.failed else "stopped" if number in paused else "stable"
-                    if pr.complete(proof) else "in_proof" if proof.started_at else "waiting",
+                    if pr.complete(proof) else "in_proof" if proof.started_at and number != self._s["ready"]
+                    else "waiting",         # also one that went back and is not guilty: it goes in again
                     "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
                     "stopped_by": paused.get(number),
                     "can_promote": not alpha and not proof.promoted and self._no_promote(number) is None,

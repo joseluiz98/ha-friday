@@ -556,7 +556,9 @@ test("every reason of the server has its own text in both languages", () => {
     const n = noticeText({ kind: "no_safe_moment", sat_id: "server", detail: r, since: NOW }, view(), t, language);
     assert.ok(n.text.endsWith(text), r);
     // Install passes the idle time and the limit of the day, and nothing else
-    if (/snapshot|disk|privileges|healthy/.test(r)) assert.doesNotMatch(n.what, /Install|Instalar/, r);
+    assert.equal(/Install|Instalar/.test(n.what), ["heavy_idle", "daily_limit"].includes(r), r);
+    // what ends by itself does not ask for a person
+    assert.equal(n.needsYou, /heavy_idle|daily_limit|snapshot|disk|privileges|healthy/.test(r), r);
   }
   assert.notEqual(reasonText("daily_limit", PT, "server"), reasonText("daily_limit", PT));
   assert.match(reasonText("daily_limit", EN, "server"), /24 hours/);
@@ -578,6 +580,7 @@ test("a fault that holds sets: which satellite, since when, which sets, and that
     for (const part of ["Varanda", "2027.01.07", dateText(NOW - 30 * HOUR, language)]) assert.ok(n.text.includes(part), part);
     assert.equal(n.needsYou, true);
     assert.equal(n.since, "");       // the sentence has it
+    assert.match(n.what, /after 7 days without contact it no longer counts|depois de 7 dias sem contato, ele deixa de contar/);
   }
 });
 
@@ -615,14 +618,24 @@ test("every refusal, part and place of a change has a text in both languages", (
   }
 });
 
+// Every `SetFailed(f"<what>: ...")`, with the names of the steps and of the scripts in the place of the variables.
+const BUILD = file("server_build.py");
+const STEPS = found(body(BUILD, "test_agent"), /\], "([\w ]+)"\)/g);
+const SCRIPTS = body(BUILD, "test").match(/for script in \(([^)]*)\)/)[1].match(/[\w.]+/g);
+const FAILS = found(BUILD, /SetFailed\)?\(f"((?:[\w ]|\{\w+\})+): /g).flatMap((r) => (r.includes("{what}") ? STEPS.map((s) => r.replace("{what}", s))
+  : r === "{script}" ? SCRIPTS : [r]));
+
 test("what the tests on the server refuse was on no satellite", () => {
+  assert.equal([...BUILD.matchAll(/SetFailed\)?\(/g)].length - 1, [...BUILD.matchAll(/SetFailed\)?\(f"(?:[\w ]|\{\w+\})+: /g)].length);   // -1: the class
   const reasons = [...found(body(PYTHON_TESTS, "_program") + body(PYTHON_TESTS, "_scores") + body(PYTHON_TESTS, "_hold"), /return (?:"|\(f")([a-z][a-z ]+)/g),
-    ...found(file("server_build.py"), /SetFailed\(f"([\w ]+): /g).map((r) => `${r}: audio`), "no answer after 3 tries"];
-  assert.ok(reasons.length >= 7, reasons.join());
+    ...FAILS.map((r) => `${r}: audio`), "no answer after 3 tries"];
+  for (const r of ["build: audio", "agent pip: audio", "agent pip check: audio", "agent import: audio", "test_openclaw_pin.sh: audio", "test_python_version.sh: audio",
+    "versions: audio", "pip check: audio", "gateway tests: audio", "program tests", "does not install", "wake word score", "no wake word score"]) assert.ok(reasons.includes(r), r);
   for (const [language, t] of BOTH) for (const reason of reasons) for (const part of ["python", "server"]) {
     const text = heldPackageText({ name: "lib-one", version: "2.0", since: NOW, reason: reason === "wake word score" ? "wake word score: worst 0.050, changed 1" : reason }, t, language, part);
-    readable(text, reason);
+    readable(text.replace(/“.*”/, ""), reason);       // what the system said is quoted as it is
     assert.match(text, /did not pass the tests|não passou nos testes/, reason);
+    if (t === PT) assert.doesNotMatch(text, /\b[Ee]la\b|interrompida/, reason);      // "retido", and the name can be anything
   }
   for (const reason of ["owner", "fault", "container not healthy in 120s"]) {
     const text = heldPackageText({ name: "Debian", version: "", since: NOW, reason }, EN, "en", "server");
@@ -740,6 +753,13 @@ test("the questions and answers about the server speak of the server", () => {
   assert.deepEqual(actionsOfSet(set({ part: "server", state: "in_proof", can_promote: false })), []);
   assert.deepEqual(actionsOfSet(set({ part: "server", state: "waiting", can_promote: false })), ["stop"]);
   assert.equal(eventText(event({ sat_id: "server", part: "server", set: "2027.01.05", result: "failed", stage: "test" }), v, EN), "Set 2027.01.05 did not pass the tests, and did not go to the server");
+  // the tool for the way back comes first, with the number of the same set
+  assert.equal(eventText(event({ stage: "bootstrap" }), v, PT), "Oficina já pode receber o conjunto 2027.01.06: agora sabe voltar atrás");
+  assert.equal(eventText(event({ stage: "bootstrap" }), v, EN), "Oficina is ready for set 2027.01.06: it can go back now");
+  assert.equal(eventText(event(), v, EN), "Oficina installed set 2027.01.06");       // the real set, and an old event
+  const failed = (over) => eventText(event({ sat_id: "server", part: "server", result: "failed", ...over }), v, EN);
+  for (const trigger of ["owner", "fault"]) assert.equal(failed({ trigger, stage: "rollback" }), "The server could not go back from set 2027.01.06");
+  assert.equal(failed({ stage: "rollback" }), "Set 2027.01.06 did not work on the server");
   assert.equal(eventText(event({ sat_id: "server", part: "server" }), v, PT), "O servidor instalou o conjunto 2027.01.06");
 });
 
@@ -765,4 +785,11 @@ test("sets: the newest of each part, what they change in the words of the part",
   const base = changeText(newest[0].changes[0], PT);
   assert.deepEqual([base.name, /novo/.test(base.version), /1a2b3c4d5e6f/.test(base.version)], ["Base do sistema", false, true]);
   assert.equal(changeText(newest[0].changes[2], PT).version, "4.1 → 4.2, voz");
+});
+
+test("a package that is held and in no set gives its reason to the notice of 14 days", () => {
+  const held = [{ part: "python", name: "math-lib", version: "2.0", since: NOW, reason: "no_way_back" }];
+  const n = (part) => noticeText(notice("held_14_days", { sat_id: null, detail: "math-lib", part }), view({ held }), PT).text;
+  assert.match(n("python"), /cópia/);
+  assert.doesNotMatch(n("packages"), /cópia/);
 });

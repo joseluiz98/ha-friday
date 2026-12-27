@@ -313,8 +313,10 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                 self._install_report(sat_id, d, number, (offered or {}).get("kind", "set"), result, error)
             # last: when something above raises, the satellite sends the report again and it is not a duplicate
             d["report_ids"] = (d["report_ids"] + [r["id"]])[-REPORT_IDS_KEPT:]
-            self.store.event(sat_id=sat_id, set=number, result=result, stage=r["stage"], error=r["error"] or "",
-                             trigger=trigger)
+            # the tool for the way back comes first, under the number of the same set: the history tells them apart
+            tool = result == "installed" and (offered or {}).get("kind") == "bootstrap"
+            self.store.event(sat_id=sat_id, set=number, result=result, stage="bootstrap" if tool else r["stage"],
+                             error=r["error"] or "", trigger=trigger)
             self.store.save()
         self._wake()
         return {"ok": True}

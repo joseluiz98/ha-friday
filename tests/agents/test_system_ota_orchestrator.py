@@ -330,6 +330,10 @@ def test_first_offer_is_a_bootstrap_when_dpkg_repack_is_missing(world):
     assert world.store.data["devices"]["sat-alpha"]["history"] == []
     normal = alpha.status()
     assert normal["kind"] == "set" and names(normal) == ["tool"]
+    alpha.apply(normal)
+    # the page must not say two times that the same set was installed
+    assert [(e["set"], e["stage"]) for e in world.ota.view()["history"] if e["result"] == "installed"] == [
+        (number, "health"), (number, "bootstrap")]
 
 
 def test_first_offer_brings_the_other_missing_packages_with_the_normal_set(world):

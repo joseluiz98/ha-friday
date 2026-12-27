@@ -883,11 +883,14 @@ def test_a_fault_that_stays_is_not_of_the_set(house, shop):
     house.later(FAULT_S + 300)
     assert house.tag == "v0.9.0" and not house.store.data["held"] and house.part._s["ready"] == number
     assert house.state == "error" and house.sent == [nt.format_system_server_fault_stays(number)]
+    # it was in the server and is not now: it waits to go in again, and the page offers Stop
+    assert [s["state"] for s in house.part.sets() if s["number"] == number] == ["waiting"]
     house.later(HOUR)
     assert len(house.switches) == 2               # it does not go to and fro
     house.sick = set()
     house.later(DAY_S)
     assert house.part._s["set"] == number         # back in its proof
+    assert house.part.sets()[0]["state"] == "in_proof"
 
 
 def test_a_set_that_is_not_guilty_two_times_waits_for_the_owner(house, shop):

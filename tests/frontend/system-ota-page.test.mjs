@@ -401,3 +401,13 @@ test("new data keep the place on the page", async () => {
   assert.doesNotMatch(p.text(), /testa as bibliotecas do conjunto/);
   assert.equal(p.el.scrollTop, 900);
 });
+
+test("a library that failed the tests is in no set, and the page still says why", async () => {
+  const held = [{ part: "python", name: "math-lib", version: "2.0", since: NOW, reason: "program tests" }];
+  for (const sets of [house().sets, []]) {          // also when the first set of all failed
+    const { text, html } = await page({ ...house(), sets, held });
+    assert.match(text(), /math-lib 2\.0 está retido desde .* não passou nos testes, e ninguém recebeu/);
+    assert.match(html(), /data-key="held"/);
+  }
+  assert.doesNotMatch((await page(house())).html(), /data-key="held"/);
+});
