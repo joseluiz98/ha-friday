@@ -238,7 +238,8 @@ class Lanes:
                   for line in getattr(lane.box, "blocked", list)()]
         with self._lock:
             told += self._held_by_fault()
-        return {"targets": targets, "audit": audit, "notices": joined("notices") + told, "behind": behind,
+        held = [{**line, "part": part} for part, view in views.items() for line in view.get("held", [])]
+        return {"targets": targets, "audit": audit, "notices": joined("notices") + told, "behind": behind, "held": held,
                 "sets": sorted(joined("sets"), key=lambda s: number_key(s["number"]), reverse=True),
                 "history": sorted(joined("history"), key=lambda e: e["at"], reverse=True)[:EVENTS_SHOWN],
                 "testing": [{**view["testing"], "part": part} for part, view in views.items()

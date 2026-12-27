@@ -2,7 +2,7 @@
 // the page's own click listener and only reaches a button that is printed and not disabled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NOW, change, doubted, event, failedAlone, house, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import { NOW, change, doubted, event, failedAlone, house, inProof, noAlpha, notice, second, server, set, stopped, target, view } from "./system-ota-data.mjs";
 
 let Page;
 globalThis.HTMLElement = class {
@@ -400,4 +400,24 @@ test("new data keep the place on the page", async () => {
   await p.el._load();
   assert.doesNotMatch(p.text(), /testa as bibliotecas do conjunto/);
   assert.equal(p.el.scrollTop, 900);
+});
+
+test("a library that failed the tests is in no set, and the page still says why", async () => {
+  const held = [{ part: "python", name: "math-lib", version: "2.0", since: NOW, reason: "program tests" }];
+  for (const sets of [house().sets, []]) {          // also when the first set of all failed
+    const { text, html } = await page({ ...house(), sets, held });
+    assert.match(text(), /math-lib 2\.0 está retido desde .* não passou nos testes, e ninguém recebeu/);
+    assert.match(html(), /data-key="held"/);
+  }
+  assert.doesNotMatch((await page(house())).html(), /data-key="held"/);
+});
+
+test("a sentence as the error of the server is quoted whole and as text, in its notice and in its row", async () => {
+  const detail = "lanes/server/sets cannot be read: <b>NotADirectoryError</b>";
+  const v = house();
+  v.targets[2] = server({ state: "error", blocked: detail });
+  v.notices = [notice("part_off", { sat_id: null, part: "server", detail })];
+  const { html } = await page(v);
+  assert.equal(html().match(/“lanes\/server\/sets cannot be read: &lt;b&gt;NotADirectoryError&lt;\/b&gt;”/g).length, 2);
+  assert.doesNotMatch(html(), /<b>NotADirectoryError/);
 });
