@@ -26,20 +26,31 @@ class Names(unittest.TestCase):
         with mock.patch.object(ps, "_reader", lambda ref: ([], read)):
             self.assertEqual(tools - ps.names(), set())
 
-    def test_a_renamed_setting_that_keeps_its_old_name_is_not_a_removal(self):
-        def settings(*keys):
-            return "_REGRAS = {\n" + "".join(f'    "{k}": ((int,), 0, 1),\n' for k in keys) + "}\n"
-
+    def removed_settings(self, base, tree):
+        """Removed names between two (keys of _REGRAS, NAMES table or None) pairs."""
         def reader(ref):
+            keys, table = tree if ref is None else base
             files = {"satellite/program/configuracao.py":
-                         settings("wake_threshold") if ref is None else settings("limiar_palavra", "volume_sons"),
-                     "satellite/program/config_names.py": 'NAMES = {"limiar_palavra": "wake_threshold"}\n'
-                         if ref is None else ""}  # the table of the working tree counts for the base too
+                     "_REGRAS = {\n" + "".join(f'    "{k}": ((int,), 0, 1),\n' for k in keys) + "}\n"}
+            if table is not None:
+                files["satellite/program/config_names.py"] = f"NAMES = {table!r}\n"
             return [], lambda path: files.get(path, "")
 
         with mock.patch.object(ps, "_reader", reader):
-            removed = ps.names("v0.5.2") - ps.names()
+            return ps.names("v0.5.2") - ps.names()
+
+    def test_a_renamed_setting_that_keeps_its_old_name_is_not_a_removal(self):
+        removed = self.removed_settings((["limiar_palavra", "volume_sons"], None),
+                                        (["limiar_palavra"], {"limiar_palavra": "wake_threshold"}))
         self.assertEqual(removed, {"setting:volume_sons"})
+
+    def test_a_changed_english_name_is_a_removal(self):
+        removed = self.removed_settings((["mudo"], {"mudo": "mute"}), (["mudo"], {"mudo": "silence"}))
+        self.assertEqual(removed, {"setting:mute"})
+
+    def test_a_deleted_english_name_is_a_removal_also_without_a_rule_line(self):
+        removed = self.removed_settings(([], {"endereco_friday": "gateway_address"}), ([], {}))
+        self.assertEqual(removed, {"setting:gateway_address"})
 
 
 class Problems(unittest.TestCase):
@@ -60,6 +71,12 @@ class Problems(unittest.TestCase):
     def test_breaking_bump_without_naming_it_fails(self):
         notes = "## Breaking changes\n- something.\n\n" + OK
         self.assertEqual(len(ps.problems({"service:old_call"}, (0, 4, 14), (0, 5, 0), notes)), 1)
+
+    def test_a_name_inside_a_longer_name_does_not_count(self):
+        notes = "## Breaking changes\n- `memory_views_mode` is gone.\n\n" + OK
+        for version in ((0, 4, 14), (0, 5, 0)):  # draft and release
+            self.assertEqual(len(ps.problems({"setting:mode"}, (0, 4, 14), version, notes)), 1, version)
+            self.assertEqual(ps.problems({"entity:sensor.memory_views_mode"}, (0, 4, 14), version, notes), [], version)
 
     def test_tool_without_a_taught_routine_may_stay_a_patch(self):
         notes = "## Behaviour changes\nNone.\n\n## House side\ntool old_tool: no taught routine uses it\n"

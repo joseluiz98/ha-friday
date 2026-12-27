@@ -4,8 +4,8 @@ The settings dialog of each satellite (gear → Advanced) keeps its help texts s
 It is the one place for the key, the meaning, the default and the fallback of these settings.
 The how-it-works pages tell what each mechanism does, and link here.
 
-Status: v0.5.2 (branches `fix/desk-check-findings`, `feat/system-ota-packages` and `feat/english-names`).
-Last change: 27/12/2026.
+Status: v0.5.2 (branches `fix/desk-check-findings` and `feat/system-ota-packages`).
+The English key names are in branch `feat/english-names`. It is not in a release. Last change: 27/12/2026.
 Code: `agents/satellite/friday_satellite_agent/capabilities.py` (keys and ranges in Home Assistant),
 `satellite/program/configuracao.py` (Pi keys, defaults and limits),
 `satellite/program/config_names.py` (English names and old names).

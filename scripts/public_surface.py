@@ -35,10 +35,9 @@ def _reader(ref):
     return paths, lambda p: _git("show", f"{ref}:{p}") if p in have else ""
 
 
-def _setting_names():
-    """NAMES of the working tree's config_names.py, for the base too: the program still reads an old name that has an
-    English one there, so that rename removes nothing."""
-    for node in ast.parse(_reader(None)[1]("satellite/program/config_names.py")).body:
+def _english_names(read):
+    """The English names in the NAMES table of that tree's config_names.py ({} before the table existed)."""
+    for node in ast.parse(read("satellite/program/config_names.py")).body:
         if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "NAMES" for t in node.targets):
             return ast.literal_eval(node.value)
     return {}
@@ -55,9 +54,10 @@ def names(ref=None):
     for p in paths:
         if p.startswith("agents/") and p.endswith(".py") and "test" not in p:
             out |= {f"entity:{n}" for n in re.findall(r'(?:\b(?:s|_d)\(\s*|"key":\s*)"([a-z0-9_]{4,})"', read(p))}
-    english = _setting_names()
-    out |= {f"setting:{english.get(n, n)}" for n in re.findall(r'^\s+"([a-z0-9_]+)":\s*\(\(',
-                                                               read("satellite/program/configuracao.py"), re.M)}
+    # both names of a setting are public: the program's, and the English one that this same tree gives to it
+    out |= {f"setting:{n}" for n in re.findall(r'^\s+"([a-z0-9_]+)":\s*\(\(',
+                                                 read("satellite/program/configuracao.py"), re.M)}
+    out |= {f"setting:{n}" for n in _english_names(read).values()}
     for p in VOICE_FILES:
         out |= {f"tool:{n}" for n in re.findall(r'\bname="([a-z_]{4,})"', read(p))}
     for block in re.findall(r"^TOOLS\s*=\s*\(([^)]*)\)", read("voice_gateway/lists.py"), re.M):
@@ -98,7 +98,8 @@ def problems(removed, base, version, notes):
         short = item.split(":", 1)[1].split(".")[-1]
         if _excused(item, notes):
             continue
-        if not (draft or is_breaking_bump(base, version)) or short not in (breaking or ""):
+        named = re.search(rf"(?<![a-z0-9_]){re.escape(short)}(?![a-z0-9_])", breaking or "")  # the whole name
+        if not (draft or is_breaking_bump(base, version)) or not named:
             todo = ("name it under Breaking changes in docs/release-notes/next.md" if draft
                     else "bump the breaking number and name it under Breaking changes")
             out.append(f"removed or renamed {item}: {todo}")

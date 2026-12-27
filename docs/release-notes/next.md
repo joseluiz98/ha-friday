@@ -87,7 +87,7 @@ None.
   - New names for the cost and alpha promotion entities, and no memory views sensor. (#NNN)
 - **Integration:**
   - It removes the three old entities, and shows the XVF3800 settings in "Advanced". (#NNN)
-  - It accepts the old and the new name of the wake word threshold. (#NNN)
+  - It accepts the new name of the wake word threshold, and the old name only for a satellite of an older release. (#NNN)
 - **Satellite units:** memory priority of the voice, the agent and the upload. (#130)
 - **Satellite program and agent:** cheap network checks. (#131)
 - **Repository tooling:** the release-number check does not count a renamed setting that keeps its old name. (#NNN)
