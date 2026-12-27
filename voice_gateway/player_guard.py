@@ -89,3 +89,15 @@ async def read_state_http(entity_id, ha_url, token, timeout_s=READ_TIMEOUT_S):
             if resp.status != 200:
                 raise RuntimeError(f"HA responded {resp.status} for {entity_id}")
             return (await resp.json()).get("state")
+
+
+# Home Assistant's own search and play. They answer {"success": true} whatever plays, so she says "pronto" over a wrong
+# song (26/12/2026: she asked for one artist and another one played). `music_play` does both and tells the title and artist.
+NATIVE_MUSIC_TOOLS = frozenset({"media_player__search_media", "media_player__play_media"})
+
+
+def one_music_path(tools: list) -> list:
+    """The declared tools with one way to play music. A house without the script keeps Home Assistant's tools."""
+    if not any(t.name == "script__music_play" for t in tools):
+        return tools
+    return [t for t in tools if t.name not in NATIVE_MUSIC_TOOLS]

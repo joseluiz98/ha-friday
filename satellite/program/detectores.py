@@ -79,7 +79,7 @@ class EpisodioVerificador:
             self._ep = ep
             return None
         ep, self._ep = self._ep, None
-        if ep and not ep["disparou"]:
+        if ep and not (ep["disparou"] or disparou):  # 26/12: com música a nota base acorda no quadro que fecha o episódio
             return {"nota": round(ep["nota"], 2), "voz": round(ep["voz"], 2)}
         return None
 

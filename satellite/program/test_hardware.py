@@ -210,6 +210,26 @@ class TestAltoFalanteParaJa(unittest.TestCase):
             time.sleep(0.01)
         return cond()
 
+    def test_the_start_sound_is_not_her_voice(self):
+        """26/12: the start sound over the bridge sent the silent channel 0 (conversation_channel.py)."""
+        import os, tempfile, wave
+        with mock.patch.object(hardware.subprocess, "Popen"), tempfile.TemporaryDirectory() as d:
+            a = hardware.AltoFalante(ocioso_s=5.0)
+            try:
+                path = os.path.join(d, "s.wav")
+                with wave.open(path, "wb") as w:
+                    w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+                    w.writeframes(b"\x00" * 400)
+                a.tocar_wav(path)
+                self.assertTrue(self._espera(lambda: a.ultimo_envio is not None))
+                self.assertIsNone(a.ultima_voz)
+                a.tocar_pcm48(b"\x00" * 960)
+                self.assertTrue(self._espera(lambda: a.ultima_voz is not None))
+                a.parar_ja()  # the word cut her: what the microphone hears now is the person
+                self.assertIsNone(a.ultima_voz)
+            finally:
+                a.fechar()
+
     def test_parar_ja_esvazia_fila_e_mata_o_aplay(self):
         import tempfile, os, wave
         with mock.patch.object(hardware.subprocess, "Popen") as popen:

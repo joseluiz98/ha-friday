@@ -101,6 +101,13 @@ class TestPalavra(unittest.TestCase):
 
 
 class TestEpisodioVerificador(unittest.TestCase):
+    def test_a_word_that_wakes_on_its_base_score_is_not_a_refusal(self):
+        """26/12, com música: base 0,30 (verificador 0,06) e, no quadro seguinte, 0,90 acorda sem consultá-lo."""
+        e = EpisodioVerificador()
+        self.assertIsNone(e.alimentar(True, 0.06, 0.9, False))
+        self.assertIsNone(e.alimentar(False, 0.0, 0.9, True))
+        self.assertIsNone(e.alimentar(False, 0.0, 0.1, False))
+
     """20/10: "Friday" barrado pelo verificador não deixava rastro (a nota base é trocada pela dele)."""
     def test_barrada_quando_o_verificador_foi_consultado_e_nao_disparou(self):
         e = EpisodioVerificador()
