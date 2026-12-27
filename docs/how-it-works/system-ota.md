@@ -101,7 +101,8 @@ On the satellite, the helper makes a second library folder and exchanges the two
 
 - A Python set does not reboot the satellite. The health check and the way back of §6 apply, with no network check.
 - The satellite needs free space of 5 times the download, plus 500 MB.
-- An OTA with a new lock file of libraries removes the set. The set then comes again, and the old way back is gone.
+- An OTA with a new lock file of libraries removes the set. The set then comes again.
+- Limit: after any OTA, the libraries that the satellite has have no way back. The page then offers no `Go back` for them.
 - A power cut right after the exchange can remove the previous way back.
 
 ## 4. When a satellite installs
@@ -160,7 +161,7 @@ Other sets start only our programs again.
 - With no alpha satellite, a set waits until you press `Promote`. For a severe flaw, Telegram tells it.
 - A set that changes nothing on any alpha satellite gets its time while an alpha satellite is healthy.
 - If an alpha satellite has a fault for 10 minutes during the proof, it goes back by itself.
-  With no way back, the page shows an error and Telegram sends an urgent message.
+  With no way back (for example after an OTA, §3), the page shows an error and Telegram sends an urgent message.
 - Time with no report for more than 5 minutes is not time of a fault. The count starts again.
 - If the fault ends after the way back, the set is guilty. If the fault stays 10 minutes more, the set is free again.
 - With no result of the way back in 24 hours, the set counts as guilty.

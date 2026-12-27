@@ -730,6 +730,7 @@ def test_a_set_without_a_way_back_is_told_and_does_not_go_to_stable(house, part)
     assert lives(house, hours(49), lambda: True) == set()
     assert house.device("alpha", part)["broken"] == number
     assert len(house.sent) == 1 and number in house.sent[0]
+    assert "não há cópia" in house.sent[0] and "falhou" not in house.sent[0]       # nobody tried a way back
     assert next(t for t in house.ota.view()["targets"] if t["sat_id"] == "sat-alpha")["state"] == "error"
     before = healthy_s(house, part, number)
     lives(house, hours(1), lambda: False)

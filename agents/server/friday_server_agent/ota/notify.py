@@ -75,9 +75,10 @@ def format_system_no_answer(number: str, room: str) -> str:
             "Pode ser preciso religar o satélite na tomada.")
 
 
-def format_system_broken(number: str, room: str) -> str:
+def format_system_broken(number: str, room: str, tried: bool = True) -> str:
+    """`tried` False: no way back was tried, because the satellite has none."""
     return (f"F.R.I.D.A.Y.: {room} não consegue funcionar depois da atualização do sistema {number}, "
-            "e a volta também falhou.")
+            + ("e a volta também falhou." if tried else "e não há cópia da versão anterior para voltar atrás."))
 
 
 def format_system_severe_no_alpha(number: str) -> str:

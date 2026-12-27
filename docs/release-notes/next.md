@@ -61,7 +61,7 @@ This release lets the System OTA keep the libraries of the satellites and the so
 - A severe fix that is only for the server agent waits up to 48 hours while an image is in proof.
 - A set with only server agent libraries has no automatic way back on a fault.
 - A power cut right after the change of the libraries on a satellite can remove the previous way back.
-- An OTA with a new lock file of libraries removes the library set of a satellite until the set comes again.
+- An OTA with a new lock file of libraries removes the library set of a satellite until the set comes again. After any OTA, `Go back` is not offered for the libraries that are there.
 - A satellite can install an older library set while a new one is tested.
 - When you turn off `Automatic updates` after a new image went in, the server agent still gets its libraries.
 - While a satellite prepares a set of system packages (49 minutes for the first set on the MK2), it sends no System OTA status. The proof does not count that time, and a `Go back` or a new state shows only after it.
