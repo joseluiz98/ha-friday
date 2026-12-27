@@ -5,8 +5,9 @@ voice tools) of the working tree with the last released tag, and checks the next
 Usage: python3 scripts/public_surface.py [--base vX.Y.Z]   (default base: the highest v* tag)
 Draft (manifest version = base): docs/release-notes/next.md must name each removed name under "## Breaking changes";
 the number is chosen later. Release (version > base): fails when a name disappeared without a breaking bump and a
-"## Breaking changes" section naming it, or when vX.Y.Z.md lacks "## Behaviour changes" or "## House side". Static reading of the sources: a name built at run time is
-not seen, so the author still has to check."""
+"## Breaking changes" section naming it, or when vX.Y.Z.md lacks "## Behaviour changes" or "## House side".
+An agent's entity that becomes hidden=True counts as removed. Static reading of the sources: a name built at run time
+is not seen, so the author still has to check."""
 import argparse
 import ast
 import json
@@ -43,6 +44,17 @@ def _english_names(read):
     return {}
 
 
+def _hidden_keys(source):
+    """Keys that the agent declares only as hidden=True (s(...) and _d(...) calls): no entity comes from them."""
+    shown, hidden = set(), set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("s", "_d") and node.args \
+                and isinstance(node.args[0], ast.Constant):
+            off = any(k.arg == "hidden" and getattr(k.value, "value", None) is True for k in node.keywords)
+            (hidden if off else shown).add(node.args[0].value)
+    return hidden - shown
+
+
 def names(ref=None):
     paths, read = _reader(ref)
     out = set()
@@ -53,9 +65,11 @@ def names(ref=None):
                                                read("custom_components/friday/const.py"), re.M)}
     for p in paths:
         if p.startswith("agents/") and p.endswith(".py") and "test" not in p:
-            out |= {f"entity:{n}" for n in re.findall(r'(?:\b(?:s|_d)\(\s*|"key":\s*)"([a-z0-9_]{4,})"', read(p))}
+            source = read(p)
+            keys = set(re.findall(r'(?:\b(?:s|_d)\(\s*|"key":\s*)"([a-z0-9_]{4,})"', source))
+            out |= {f"entity:{n}" for n in keys - _hidden_keys(source)}
     # both names of a setting are public: the program's, and the English one that this same tree gives to it
-    out |= {f"setting:{n}" for n in re.findall(r'^\s+"([a-z0-9_]+)":\s*\(\(',
+    out |= {f"setting:{n}" for n in re.findall(r'"([a-z0-9_]+)":\s*\(\(',
                                                  read("satellite/program/configuracao.py"), re.M)}
     out |= {f"setting:{n}" for n in _english_names(read).values()}
     for p in VOICE_FILES:

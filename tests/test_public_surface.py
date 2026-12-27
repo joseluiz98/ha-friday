@@ -52,6 +52,25 @@ class Names(unittest.TestCase):
         removed = self.removed_settings(([], {"endereco_friday": "gateway_address"}), ([], {}))
         self.assertEqual(removed, {"setting:gateway_address"})
 
+    def test_every_setting_of_a_line_is_seen(self):
+        source = '_REGRAS = {\n    "volume": ((int,), 0, 1), "mudo": ((bool,), None, None),\n}\n'
+        read = {"satellite/program/configuracao.py": source}
+        with mock.patch.object(ps, "_reader", lambda ref: ([], lambda path: read.get(path, ""))):
+            self.assertEqual({n for n in ps.names() if n.startswith("setting:")}, {"setting:volume", "setting:mudo"})
+
+    def test_an_entity_that_becomes_hidden_is_removed(self):
+        base = 'out = [_d("beam_lock", "switch", "B"), _d("reply_wait", "number", "R", hidden=True)]\n'
+        tree = ('out = [_d("beam_lock", "switch", "B", hidden=True), _d("reply_wait", "number", "R", hidden=True),\n'
+                '       s("shown_once", "A"), s("shown_once", "B", hidden=True)]\n')  # one visible declaration counts
+
+        def reader(ref):
+            source = tree if ref is None else base
+            return ["agents/x/caps.py"], lambda path: source if path == "agents/x/caps.py" else ""
+
+        with mock.patch.object(ps, "_reader", reader):
+            self.assertEqual(ps.names("v0.5.3") - ps.names(), {"entity:beam_lock"})
+            self.assertEqual({n for n in ps.names() if n.startswith("entity:")}, {"entity:shown_once"})
+
 
 class Problems(unittest.TestCase):
     def test_patch_with_both_sections_passes(self):
