@@ -1,6 +1,6 @@
 <!-- DRAFT opened 26/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #123, #124, #127, #128 and #129.
+     This draft covers #123, #124, #127, #128, #129 and #130.
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and satellites that use less processor time and memory (draft)
 
@@ -22,6 +22,7 @@ This release makes her hear the start of a request on the MK2, wake up better wi
 - **She changes the wake word threshold only when the room data clearly point one way.** A move that is inside the noise of the nightly measure keeps the value, with no notice. (#123)
 - **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. The gain and the level of the audio also run in numpy on the Pi, with the same bytes. (#127, #128)
 - **The listening processes do not load scikit-learn.** The wake word verifier runs from a copy with its weights, read with numpy. The first start after the update converts each verifier once, about 10 s each. The wake decision does not change. Measured on one MK1 satellite (bench): about 70 MB less private memory in each listening process (124 MB before, 54 MB after). (#129)
+- **When memory runs out, the satellite stops the upload or the listening beam before the voice.** The voice program has a low kernel memory score, the listening worker and the voice learning a higher one, and the upload of the recordings the highest. The upload no longer has a 150 MB limit, which had no effect. The listening worker, the second listening process, also runs with a lower processor priority. (#130)
 - **A factory reset deletes the verifiers of all words.** Before, it left the verifiers of the extra words on the card. The reset now deletes every `*_verificador.pkl` in the models folder, their backup copies (`.anterior`, `.bak.*`) and temporary copies, and the copies that load them. (#129)
 
 ## New features
@@ -47,6 +48,7 @@ None.
 - **Voice gateway (VM):** it ends the conversation left open on another satellite, and declares one tool to play music. (#124)
 - **Server agent:** the nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
 - **Satellite agent:** the factory reset deletes the verifier of every word. (#129)
+- **Satellite units:** memory priority of the voice, the agent and the upload. (#130)
 - **Migrations:** none.
 
 ## Known limits
@@ -57,7 +59,8 @@ None.
 - Two persons who talk to two satellites at the same time: the second "Friday" ends the conversation of the first person.
 - The new rule of the wake word with music was proved on 2.4 h of recorded sound. That is not enough to know the rate of false wakes.
 - The certainty rule of the wake word threshold was tested with invented room data. No morning in the house ran it yet. (#123)
-- The MK2 has two listening processes. LiteRT was not measured with both of them. (#127)
+- A real lack of memory was not provoked on a satellite. The kernel order is set, but was not tested on a Pi. (#130)
+- The MK2 has two listening processes. LiteRT, the lighter verifier and the new priorities were not measured with both of them. (#127, #129, #130)
 
 ## House side
 
@@ -85,5 +88,6 @@ After promotion (stable satellites only):
 - feat(satellite): the feature models of the wake word run in LiteRT (#127)
 - perf(satellite): gain and level of the audio in numpy (#128)
 - perf(satellite): the wake word verifier runs without scikit-learn (#129)
+- fix(satellite): out of memory stops the upload or the beam, not the voice (#130)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.2...vX.Y.Z

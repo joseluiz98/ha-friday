@@ -17,6 +17,7 @@ import oww_light
 import oww_patch
 import palavra_modelo
 import pcm_math
+import process_priority
 
 FILA_MAX = 25          # 25 quadros de 80 ms = 2 s de atraso no máximo
 QUADRO_S = 0.08
@@ -121,6 +122,14 @@ def correr(entrada, saida, cfg, ganho_db, fabrica=None, vad=None):
         saida.put(("erro", f"{type(e).__name__}: {e}"))
 
 
+def _processo(*args) -> None:
+    """Alvo do processo do worker: atrás da voz na CPU (nice +5) e na memória (oom_score_adj 300); depois o corpo.
+    Top level: o contexto spawn pickla a função. `correr` não mexe na prioridade (os testes o chamam no próprio processo)."""
+    os.nice(5)
+    process_priority.yield_memory(300)
+    correr(*args)
+
+
 def _ler_ticks(pid):
     """utime + stime do processo (em ticks), de /proc/<pid>/stat; None se ilegível."""
     try:
@@ -136,7 +145,7 @@ class Ouvinte:
     def __init__(self, cfg, ganho_db, ctx=multiprocessing.get_context("spawn"), fabrica=None, vad=None):
         self._entrada = ctx.Queue(maxsize=FILA_MAX)
         self._saida = ctx.Queue()
-        self._p = ctx.Process(target=correr, args=(self._entrada, self._saida, cfg, ganho_db, fabrica, vad), daemon=True)
+        self._p = ctx.Process(target=_processo, args=(self._entrada, self._saida, cfg, ganho_db, fabrica, vad), daemon=True)
         self._p.start()
         self._cpu_anterior = None  # (ticks, instante) da última leitura de cpu_pct
         self._fechado = False
