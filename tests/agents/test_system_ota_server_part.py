@@ -253,6 +253,7 @@ def shop(monkeypatch):
 def house(tmp_path, shop):
     h = House(tmp_path, shop)
     h.part.watch()
+    h.part._s["changed_at"] = 0         # its release is there for longer than a day
     return h
 
 
@@ -617,6 +618,41 @@ def test_one_change_a_day(house, shop):
     assert len(house.switches) == 1 and house.part.target()["reason"] == "daily_limit"
     house.later(DAY_S)
     assert len(house.switches) == 2
+
+
+def ota(house, release="v0.9.1", sha=SHA2):
+    """An OTA brings another release, with the libraries of the one before."""
+    house.images[release] = {"base": house.base, "libs": dict(GATEWAY), "apt": {}, "labels": {"sha": sha}}
+    house.tag, house.release, house.sha = release, release, sha
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_a_set_waits_a_day_after_a_release(tmp_path, shop, first):
+    """Two new images in one night: nobody could say which one a fault is of."""
+    house = House(tmp_path, shop)
+    if not first:
+        house.part.watch()
+        house.now += 3 * DAY_S
+        ota(house)
+    shop.publish("codec", "1.1")
+    assert house.look()
+    house.later(20 * HOUR)
+    assert not house.switches and house.part.target()["reason"] == "daily_limit"
+    house.later(5 * HOUR)
+    assert len(house.switches) == 1 and not house.sent
+
+
+@pytest.mark.parametrize("why", ["severe", "pressed"])
+def test_a_severe_set_and_a_press_do_not_wait_after_a_release(tmp_path, shop, monkeypatch, why):
+    house = House(tmp_path, shop)
+    if why == "severe":
+        monkeypatch.setattr(house.part.flaws, "classify", lambda c: (True, True, ["CVE-2026-0007"]))
+    shop.publish("codec", "1.1")
+    house.look()
+    if why == "pressed":
+        assert house.part.action("install") == {"ok": True}
+    house.later(60)
+    assert len(house.switches) == 1
 
 
 def test_a_severe_flaw_ignores_the_daily_limit(house, shop, monkeypatch):
@@ -1276,6 +1312,35 @@ def test_a_fix_that_another_library_keeps_out_is_named(house, shop):
     assert changes(house, number) == {("gateway", "codec"): ("1.0", "1.1")}
 
 
+@pytest.mark.parametrize("where", ["container", "health"])
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_change_while_the_look_asks_docker_keeps_its_way_back(house, shop, where, ended):
+    """Two threads ask what runs. What the slow one read is old when a change began, or ended, meanwhile."""
+    shop.publish("codec", "1.1")
+    number = house.look()
+    real = getattr(house, where)
+
+    def slow():
+        answer = real()
+        delattr(house, where)
+        if ended:
+            house.part._start_switch(number)
+        else:
+            house.part._begin({"what": "switch", "number": number, "tag": f"v0.9.0-s{number}"})
+            house.tag = f"v0.9.0-s{number}"
+            answer = real()
+        return answer
+
+    setattr(house, where, slow)
+    before = json.loads(json.dumps(house.part._s))
+    house.part._observe()
+    s = house.part._s
+    if ended:
+        assert (s["set"], s["tag"], s["previous"]) == (number, house.tag, {"tag": "v0.9.0", "set": None})
+    else:
+        assert {**s, "step": None} == before
+
+
 def test_a_set_put_in_by_hand_is_not_ready_any_more(house, shop):
     house.alpha = False
     shop.publish("codec", "1.1")
@@ -1330,6 +1395,7 @@ def test_a_power_cut_at_any_point_ends_in_a_set_that_runs(house, shop, tmp_path,
 
     agent()
     minutes(60)
+    house.part._s["changed_at"] = 0
     shop.publish("codec", "1.1")
     number = house.look()
     w.now = house.now
@@ -1363,6 +1429,7 @@ def test_the_agent_is_replaced_for_real(house, shop, tmp_path):
     house.installer = w.inst
     house.start()
     house.part.watch()
+    house.part._s["changed_at"] = 0
     shop.publish("httpfast", "1.1")
     number = house.look()
     w.now = house.now
