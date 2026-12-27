@@ -134,6 +134,7 @@ SYSTEM_SERVER_WAITS = {     # why the server did not change; any other text is a
     "reminder": "sempre havia um lembrete para a hora seguinte",
     "held": "as versões novas falharam e estão retidas",
     "proof": "a atualização anterior ainda está em prova",
+    "disk": "falta espaço no disco da VM",
 }
 
 

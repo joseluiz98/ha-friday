@@ -425,6 +425,26 @@ def test_the_name_of_a_library_is_no_network_error(house, shop, said, verdict):
     assert bool(house.store.data["held"]) == verdict
 
 
+def test_an_agent_that_stops_ends_the_build(house, shop):
+    """Else the look holds the end of the agent until systemd kills it."""
+    shop.publish("codec", "1.1")
+    began, start = threading.Event(), house.run
+
+    def run(cmd, timeout, stop):
+        if cmd[:2] == ["docker", "build"]:
+            began.set()
+            return sb.run_docker(["sleep", "60"], 60, stop)
+        return start(cmd, timeout, stop)
+
+    house.part._build._start = run
+    look = threading.Thread(target=house.look)
+    look.start()
+    assert began.wait(60)
+    house.part.close()
+    look.join(20)
+    assert not look.is_alive() and house.part._s["tries"] is None and not house.store.numbers()
+
+
 @pytest.mark.parametrize("during", ["the build", "the tests of the agent"])
 def test_an_ota_ends_the_build_and_it_is_no_try(house, shop, during):
     shop.publish("httpfast", "1.1")
@@ -1091,6 +1111,20 @@ def test_a_set_that_was_only_for_the_old_agent_leaves(house, shop):
     assert not house.renewals and house.part.entity()["installed"] == "base"
 
 
+def test_an_ota_that_takes_the_libraries_of_the_agent_away_gets_them_again(house, shop):
+    """Only the agent changed, so the container says the same as before; its lock says what the agent lost."""
+    house.images["v0.9.0"]["libs"]["httpfast"] = "1.1"
+    shop.publish("httpfast", "1.1")
+    first = house.cycle()
+    agent_restarts(house)
+    assert "httpfast==1.1" in house.lock
+    house.lock = "httpfast==1.0\nneedful==3.0\nuv==1.0\n"
+    shop.publish("needful", "3.0", age=300)
+    second = house.cycle()
+    agent_restarts(house)
+    assert second != first and "httpfast==1.1" in house.lock and "needful==3.0" in house.lock
+
+
 def test_an_agent_that_left_no_copy_of_its_lock_still_changes(house, shop):
     shop.publish("httpfast", "1.1")
     house.look()
@@ -1183,6 +1217,11 @@ def test_the_page_shows_the_server_as_a_lane(house, shop):
     assert set(view["targets"][0]) >= set(lanes._IN_PART) - {"part"}
     assert view["history"][0]["part"] == "server" and view["history"][0]["sat_id"] == "server"
     assert json.loads(json.dumps(view)) == view
+
+
+@pytest.mark.parametrize("why", ["heavy_idle", "busy", "ota", "satellite", "reminder", "held", "proof", "disk"])
+def test_each_wait_is_told_in_words(why):
+    assert f"Motivo: {why}." not in nt.format_system_server_stuck(3, why)
 
 
 def test_a_wait_without_an_end_is_told_once(house, shop):

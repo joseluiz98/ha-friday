@@ -120,6 +120,10 @@ class ServerPart:
         for key, value in _NEW.items():
             self._s.setdefault(key, json.loads(json.dumps(value)))
 
+    def close(self) -> None:
+        """The agent stops: a build that runs ends now, and is no try."""
+        self._build.stop.set()
+
     # ---- the slow cycle
 
     def look(self, full: bool = False) -> None:
@@ -259,9 +263,10 @@ class ServerPart:
             new_image = bool(system or wheels["gateway"])
             if not new_image and not wheels["agent"]:
                 return
+            # an OTA can change only the agent, and takes the libraries of its set away: then the same set is new again
             key = hashlib.sha256(json.dumps([
-                running["sha"], system, *(sorted((n, w.version) for n, w in found.items())
-                                          for found in wheels.values())]).encode()).hexdigest()
+                running["sha"], agent_lock, system, *(sorted((n, w.version) for n, w in found.items())
+                                                      for found in wheels.values())]).encode()).hexdigest()
             if key == self._s["done"]:
                 return
             tries = self._s["tries"] or {}
