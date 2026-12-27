@@ -31,6 +31,8 @@ from typing import Callable
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import Version
 
+from friday_agent_core.ota.channels import version_key
+
 from .. import wake_rates
 from ..ota.repo import RepoError
 from . import packages as pk
@@ -53,6 +55,7 @@ TIMEOUT_S = 3 * 3600                        # the program tests took 43 min here
 BUILD_TIMEOUT_S = 3600
 ASK_S = 5                                   # a container ends this soon after an installation or an image build starts
 SCORE_DIFF = 0.01
+FAST = "litert"                              # the engine of the feature models that the program wants
 CLIPS_MAX, CLIPS_MIN = 60, 20
 SCORE_BATCH = 20                            # ~9 min: what a stop loses
 GROUPS_MAX = 6
@@ -62,6 +65,9 @@ KEPT_S = 30 * 24 * 3600                     # results of steps
 # what a test tree takes from the clone; the sounds and the vendor files come from the satellite package
 SOURCES = ["satellite", "agents/satellite", "agents/common", "agents/server", "tests/__init__.py", "tests/agents",
            "pyproject.toml", "vault/manifest.json", "ota/release.json"]
+# The program looks for the feature models in the folder of openWakeWord. The wheel does not have them, the image does.
+WITH_MODELS = ["sh", "-c", '"$@" && if [ -d /env/openwakeword ]; then mkdir -p /env/openwakeword/resources/models && '
+               'cp /opt/oww/* /env/openwakeword/resources/models/; fi', "sh"]
 SUITES = ("program", "agent")
 CRASHED = "(crashed)"
 _PIP_REFUSES = "No matching distribution found"     # no wheel of the set is for this machine
@@ -217,7 +223,7 @@ class Checker:
                 if (old, new) not in lists:      # satellites with the same libraries need one run of the program
                     lists.append((old, new))
                     self._hold(bad, old, new, groups, self._program(releases, old, new))
-                self._scores(record, sat_id, old, new, groups, bad)
+                self._scores(record, sat_id, old, new, groups, bad, os.path.join(releases[-1]["tree"], "satellite", "program"))
             if not lists:
                 raise NoVerdict("no satellite would install a library of this set")
             return bad
@@ -251,7 +257,7 @@ class Checker:
     def _trees(self) -> list[dict]:
         """One source tree for each release in use: the tests from the clone, what a satellite installs on top."""
         out = []
-        for tag, folder in sorted(self._releases().items()):
+        for tag, folder in sorted(self._releases().items(), key=lambda item: version_key(item[0])):
             meta = wake_rates._load(os.path.join(folder, "meta.json"))
             tree = os.path.join(self._job, f"tree-{len(out)}")
             try:
@@ -355,7 +361,10 @@ class Checker:
 
     # ---- the wake word scores
 
-    def _scores(self, record: dict, sat_id: str, old: dict, new: dict, groups: list[dict], bad: dict) -> None:
+    def _scores(self, record: dict, sat_id: str, old: dict, new: dict, groups: list[dict], bad: dict,
+                program: str) -> None:
+        """`program`: of the newest release in use. It chooses the engine of the feature models. A satellite with an older
+        one, from before that choice, has no LiteRT in its list, so the answer is the same."""
         def not_compared(why: str, **word) -> None:
             record["scores"].append({"sat_id": sat_id, **word, "not_compared": why})
             LOG.info("System OTA python: scores of %s not compared: %s", sat_id, why)
@@ -378,6 +387,9 @@ class Checker:
                    for w in words]
         names = [os.path.basename(c) for c in clips]
 
+        chooses = os.path.join(program, "feature_engine.py")
+        inputs["program"] = _file_sha(chooses) if os.path.isfile(chooses) else ""
+
         def batch(libs: dict, today: bool, some: list[str]) -> dict | None:
             def step():
                 out = tempfile.mkdtemp(prefix="scores-", dir=self._job)
@@ -386,7 +398,7 @@ class Checker:
                 env = self._env(libs, today)
                 args = ["--network", "none", "-v", f"{out}:/job", "-v", f"{os.path.dirname(clips[0])}:/clips:ro",
                         "-v", f"{models}:/models:ro", "-v", f"{env}:/env:ro",
-                        "-v", f"{SCORES_SCRIPT}:/code/env_scores.py:ro",
+                        "-v", f"{SCORES_SCRIPT}:/code/env_scores.py:ro", "-v", f"{program}:/program:ro",
                         "-e", "PYTHONPATH=/env", "-e", "OMP_NUM_THREADS=1", "-e", "OPENBLAS_NUM_THREADS=1",
                         IMAGE, "python", "/code/env_scores.py", "/job/request.json", "/job/out.json"]
                 for _ in range(1 + AGAIN):
@@ -402,21 +414,27 @@ class Checker:
             return self._kept(_sha("scores", self._image_id(), _file_sha(SCORES_SCRIPT), sat_id, libs, inputs, some),
                               step)
 
-        def scores(libs: dict, today: bool = False) -> dict[str, dict[str, float]] | None:
+        def scores(libs: dict, today: bool = False) -> tuple[dict[str, dict[str, float]], bool] | None:
+            """({word: {clip: score}}, the fast engine did all of it)"""
             found: dict[str, dict[str, float]] = {w.word: {} for w in words}
+            fast = True
             for i in range(0, len(names), SCORE_BATCH):
                 part = batch(libs, today, names[i:i + SCORE_BATCH])
                 if not all(map(os.path.isfile, clips)):
                     raise NoVerdict("a recording went away during the test")
                 if not part:
                     return None
+                if part["engine"] != FAST:
+                    fast = False
+                    LOG.info("System OTA python: the features of %s ran in %s: %s", sat_id, part["engine"], part["said"])
                 for word, values in found.items():
-                    values.update({c: v for c, v in part.get(word, {}).items() if math.isfinite(v)})
-            return found
+                    values.update({c: v for c, v in part["scores"].get(word, {}).items() if math.isfinite(v)})
+            return found, fast
 
-        before = scores(old, True)
-        if before is None:
+        today = scores(old, True)
+        if today is None:
             raise NoVerdict("the libraries of today give no wake word score")
+        before, was_fast = today
         for word, values in before.items():
             if len(values) < CLIPS_MIN:
                 not_compared("few clips", word=word)
@@ -426,12 +444,15 @@ class Checker:
         worst: dict[str, Difference] = {}
 
         def probe(libs: dict) -> str | None:
-            after = scores(libs)
-            if after is None:
+            answer = scores(libs)
+            if answer is None:
                 return "no wake word score"
+            after, fast = answer
             found = {w.word: compare(before[w.word], after[w.word], w.threshold) for w in words}
             if libs == new:
                 worst.update(found)
+            if was_fast and not fast:
+                return "wake word engine"       # the program went back to onnx, with 40% more work for the processor
             over = [d for d in found.values() if d.worst > SCORE_DIFF or d.changed]
             if not over:
                 return None
@@ -551,7 +572,7 @@ class Checker:
         source = ["--only-binary=:all:"] if missing else ["--no-index"]
         try:
             got = self._docker([*([] if missing else ["--network", "none"]), "-v", f"{house}:/wheels:ro",
-                                "-v", f"{folder}:/env", IMAGE, "pip", "install", "-q", "--no-deps", "--no-cache-dir",
+                                "-v", f"{folder}:/env", IMAGE, *WITH_MODELS, "pip", "install", "-q", "--no-deps", "--no-cache-dir",
                                 *source, "--find-links", "/wheels", "--target", "/env",
                                 *(f"{n}=={v}" for n, v in sorted(libs.items()))])
         except TimeLimit as err:

@@ -630,7 +630,7 @@ test("what the tests on the server refuse was on no satellite", () => {
   const reasons = [...found(body(PYTHON_TESTS, "_program") + body(PYTHON_TESTS, "_scores") + body(PYTHON_TESTS, "_hold"), /return (?:"|\(f")([a-z][a-z ]+)/g),
     ...FAILS.map((r) => `${r}: audio`), "no answer after 3 tries"];
   for (const r of ["build: audio", "agent pip: audio", "agent pip check: audio", "agent import: audio", "test_openclaw_pin.sh: audio", "test_python_version.sh: audio",
-    "versions: audio", "pip check: audio", "gateway tests: audio", "program tests", "does not install", "wake word score", "no wake word score"]) assert.ok(reasons.includes(r), r);
+    "versions: audio", "pip check: audio", "gateway tests: audio", "program tests", "does not install", "wake word score", "no wake word score", "wake word engine"]) assert.ok(reasons.includes(r), r);
   for (const [language, t] of BOTH) for (const reason of reasons) for (const part of ["python", "server"]) {
     const text = heldPackageText({ name: "lib-one", version: "2.0", since: NOW, reason: reason === "wake word score" ? "wake word score: worst 0.050, changed 1" : reason }, t, language, part);
     readable(text.replace(/“.*”/, ""), reason);       // what the system said is quoted as it is

@@ -86,6 +86,8 @@ Before a satellite gets a set, the VM tests it in emulated arm64 containers with
 
 - A test that fails with the new libraries and passes with the old ones counts.
 - The limit is a score difference of 0.01, and no changed decision.
+- The scores use the engine that the satellite program chooses with those libraries
+  ([LiteRT or onnxruntime](satellite-hardware.md)). A set that loses LiteRT fails, because the satellite then works more.
 - The VM uses at most 60 recordings for each satellite. With fewer than 20, it compares no scores there.
 - With no comparison, the program tests decide, and the page says which satellite had no comparison.
 - The VM holds the libraries that fail. The next look closes a set without them.
