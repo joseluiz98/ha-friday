@@ -2,9 +2,11 @@
 the state on the disk are real; docker, the installer and PyPI are local ones with invented versions."""
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1123,6 +1125,15 @@ def test_the_libraries_of_the_agent_are_tried_before_the_set_is_ready(house, sho
     assert mine and all(c[c.index("--slice") + 1] == sb.SLICE for c in mine)
     assert house.cmds.index(mine[-1]) < house.cmds.index(house.builds[0])       # the short one first
     assert not Path(house.store.files, "work").exists()
+
+
+def test_the_import_check_of_the_agent_passes_with_our_real_code():
+    """The house above has a false `python -c`. A module that loads only in another container failed each set."""
+    root = Path(__file__).resolve().parents[2] / "agents"
+    env = {"PATH": os.environ["PATH"], "PYTHONPATH": f"{root}/server:{root}/common", "PYTHONDONTWRITEBYTECODE": "1",
+           "ORT_DISABLE_TELEMETRY": "1"}
+    out = subprocess.run([sys.executable, "-c", sb.IMPORT_AGENT], capture_output=True, text=True, env=env, timeout=120)
+    assert out.returncode == 0, out.stderr[-600:]
 
 
 def test_a_download_that_fails_for_the_agent_is_no_verdict(house, shop):

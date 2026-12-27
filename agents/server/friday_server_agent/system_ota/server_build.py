@@ -48,12 +48,14 @@ _NO_VERDICT = re.compile(
 
 # Every module of the agent, and the libraries that it loads only when it needs them (a name that is not installed is one
 # of our own, found by its folder at that moment: what a library lacks is for `pip check`).
+# `env_*` run only inside the test container of the satellites, with its libraries.
 IMPORT_AGENT = """
 import ast, importlib, importlib.util, pathlib, pkgutil
 import friday_agent_core, friday_server_agent
 for root in (friday_agent_core, friday_server_agent):
     for m in pkgutil.walk_packages(root.__path__, root.__name__ + "."):
-        importlib.import_module(m.name)
+        if not m.name.rpartition(".")[2].startswith("env_"):
+            importlib.import_module(m.name)
     for path in pathlib.Path(root.__path__[0]).rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names = [a.name for a in node.names] if isinstance(node, ast.Import) else \\
