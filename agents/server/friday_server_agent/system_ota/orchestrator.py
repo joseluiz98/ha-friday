@@ -148,7 +148,8 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             d["offer_open"] = False
         if reason in ("up_to_date", "auto_off"):
             d["waiting_since"] = None
-        if reason in ("up_to_date", "blocked", "plan_failed"):   # the press is not for a set that closes much later
+        # the press is not for a set that closes much later; a plan that apt could not make is asked again
+        if reason in ("up_to_date", "blocked"):
             d["install_requested"] = False
         return {"action": "none", "part": self.box.part, "set": None, "kind": None, "install": [], "remove": [],
                 "reboot": False, "manual": False, "not_before": 0, "reason": reason, "latest": latest, "notes": [],

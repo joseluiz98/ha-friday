@@ -634,18 +634,27 @@ def test_a_repeated_press_does_not_clear_the_hold_of_a_set_that_went_back(world)
     assert stable.status(install_requested=True)["set"] == number
 
 
-@pytest.mark.parametrize("answer", ["blocked", "plan_failed"])
-def test_a_press_without_a_possible_installation_is_over(world, monkeypatch, answer):
+def test_a_press_stays_when_apt_could_not_make_the_plan(world, monkeypatch):
+    """The satellite forgets it with this answer, so the server keeps it: the owner presses one time."""
     alpha, _, number = pair(world)
+    world.auto = False
 
     def plan(*args):
-        if answer == "blocked":
-            return pk.Plan(blocked="removes:tool")
         raise pk.AptError("no answer")
 
     real = world.apt.plan
     monkeypatch.setattr(world.apt, "plan", plan)
-    assert alpha.status(install_requested=True)["reason"] == answer
+    assert alpha.status(install_requested=True)["reason"] == "plan_failed"
+    monkeypatch.setattr(world.apt, "plan", real)
+    offer = alpha.status()
+    assert (offer["action"], offer["set"], offer["manual"]) == ("install", number, True)
+
+
+def test_a_press_without_a_possible_installation_is_over(world, monkeypatch):
+    alpha, _, number = pair(world)
+    real = world.apt.plan
+    monkeypatch.setattr(world.apt, "plan", lambda *args: pk.Plan(blocked="removes:tool"))
+    assert alpha.status(install_requested=True)["reason"] == "blocked"
     monkeypatch.setattr(world.apt, "plan", real)
     world.newer(tool="3.0")
     world.close()

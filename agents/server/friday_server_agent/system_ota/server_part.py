@@ -45,6 +45,7 @@ import re
 import shutil
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import date
 from typing import Callable
@@ -106,14 +107,17 @@ class ServerPart:
                  taken: Callable[[], list[str]], ota_busy: Callable[[None], bool], ota_waits: Callable[[], bool],
                  satellites_install: Callable[[], bool], next_reminder_at: Callable[[], float | None], notifier,
                  debian_flaws=None, clock: Callable[[], float] = time.time, run=sb.run_docker, solve=pk.run_limited,
-                 free: Callable[[], tuple[int, int]] = sb.free, pinned: Callable[[], set[str]] = pinned):
+                 free: Callable[[], tuple[int, int]] = sb.free, pinned: Callable[[], set[str]] = pinned,
+                 looking=nullcontext):
         """`alpha()` a satellite is in alpha; `auto()` the OTA switch; `taken()` the numbers of all sets of all parts;
         `ota_busy(None)` an OTA installation or an image build runs; `ota_waits()` an OTA waits for the server;
-        `satellites_install()` a satellite installs now; `flaws` those of Python, `debian_flaws` those of Debian."""
+        `satellites_install()` a satellite installs now; `flaws` those of Python, `debian_flaws` those of Debian;
+        `looking()` is around one search, for its time limit."""
         self.store, self.installer, self.index, self.flaws, self.notifier = store, installer, index, flaws, notifier
         self._alpha, self._auto, self._taken, self._ota_busy, self._ota_waits = alpha, auto, taken, ota_busy, ota_waits
         self._satellites, self._reminder, self._debian_flaws = satellites_install, next_reminder_at, debian_flaws
         self._clock, self._solve, self._free, self._pinned = clock, solve, free, pinned
+        self._looking = looking
         self._build = sb.ServerBuild(store.files, run)
         self._building, self._closed = threading.Event(), threading.Event()
         self._s = store.data["devices"].setdefault(ID, {})
@@ -138,6 +142,8 @@ class ServerPart:
             return                      # stopped: until the owner says so. Else it goes in soon: a newer one would wait again
         if self._ota_busy(None) or self._ota_waits() or self.installer.pending():
             return
+        # The first look can come before the first watch(), which would take the set for one of an older release
+        self._observe()
         running = self.installer.container()
         if running is None or running["status"] != "running":
             return
@@ -150,7 +156,9 @@ class ServerPart:
         try:
             os.makedirs(self.store.files, exist_ok=True)
             self._build.tidy(self._kept())
-            self._search(running)
+            pypi.trim(self._uv_cache)
+            with self._looking():
+                self._search(running)
             self._looked(None)
         except sb.Stopped:
             self._build.stop.clear()        # what it made can go away now
@@ -168,6 +176,10 @@ class ServerPart:
     @property
     def _work(self) -> str:
         return os.path.join(self.store.files, "work")
+
+    @property
+    def _uv_cache(self) -> str:
+        return os.path.join(self.store.files, "uv-cache")
 
     def _kept(self) -> set[str]:
         with self.store.lock:
@@ -195,7 +207,7 @@ class ServerPart:
         stay = self._pinned()
         while True:
             choice = pypi.choose(installed, stay, self.index, self.flaws, pypi.SERVER, self._clock(),
-                                 cache=os.path.join(self.store.files, "uv-cache"), extras=extras,
+                                 cache=self._uv_cache, extras=extras,
                                  run=self._solve)
             if choice.absent:
                 raise pypi.ResolveError(f"not on PyPI: {', '.join(sorted(choice.absent))}")
@@ -826,8 +838,8 @@ class ServerPart:
         with self.store.lock:
             s, proof = self._s, self._proof(self._s["set"])
             stop = self._paused().get(s["ready"])
-            reason = s["go_back"]["why"] if s["go_back"] else "installing" if s["step"] else s["reason"] if s["ready"] \
-                else None
+            reason = s["go_back"]["why"] if s["go_back"] else "installing" if s["step"] else \
+                s["reason"] if s["ready"] or s["agent"] else None
             return {"sat_id": ID, "name": ID, "room": None, "channel": channel,
                     "set": s["set"], "state": state,
                     "proof": {"done_s": int(proof.healthy_s), "total_s": PROOF_SEVERE_S if proof.severe else PROOF_S}
@@ -862,7 +874,10 @@ class ServerPart:
             if stuck is None:
                 return []
             why, since, after = stuck
-            kind = "source_error" if self._s["error"] else "held_14_days" if why == "held" else "no_safe_moment"
+            if why == "held":
+                why = ", ".join(sorted(key.partition(" ")[2] or "Debian" for key, h in self.store.data["held"].items()
+                                       if h["since"] == since))
+            kind = "source_error" if self._s["error"] else "held_14_days" if stuck[0] == "held" else "no_safe_moment"
             after = SOURCE_ERROR_AFTER_S if kind == "source_error" else after
             return [{"kind": kind, "sat_id": ID, "detail": why, "since": since}] if now - since >= after else []
 
@@ -872,6 +887,13 @@ class ServerPart:
                    for e in _once(reversed(self.store.events()))]
         return {"targets": [self.target()], "sets": self.sets(), "history": history, "audit": {},
                 "notices": self.notices()}
+
+    def view_damaged(self) -> dict:
+        """The page when the state cannot be read: only that there is an error."""
+        return {"targets": [{
+            "sat_id": ID, "name": ID, "room": None, "channel": "stable", "set": None, "state": "error", "proof": None,
+            "held": [], "can_go_back": False, "health": "", "reason": None, "last_seen": self._s["seen_at"],
+            "away": False, "blocked": None}], "sets": [], "history": [], "audit": {}, "notices": []}
 
     def entity(self) -> dict:
         """The `System` update entity, with the keys of the one of a satellite."""

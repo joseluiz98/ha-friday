@@ -140,3 +140,16 @@ async def test_a_bad_request_is_an_error_and_not_an_answer(hass, hass_ws_client,
     house.answer = lambda: web.Response(text=body, status=400)
     msg = await _call(await hass_ws_client(hass), ACTION, action="stop", set="2027.01.06")
     assert msg["success"] is False and msg["error"]["code"] == "invalid_format"
+
+
+async def test_the_server_as_a_target_passes_through(hass, hass_ws_client, house, monkeypatch):
+    """A server with more parts than this integration knows: nothing here reads the view, and an action needs no part."""
+    target = {"sat_id": "server", "name": "server", "room": None, "set": "2027.01.06", "state": "waiting",
+              "reason": "heavy_idle", "parts": [{"part": "server", "set": "2027.01.06"}]}
+    monkeypatch.setitem(VIEW, "targets", [target])
+    ws = await hass_ws_client(hass)
+    msg = await _call(ws, SHOW)
+    assert msg["success"] and msg["result"]["targets"] == [target]
+    msg = await _call(ws, ACTION, action="go_back", set="2027.01.06", sat_id="server")
+    assert msg["success"]
+    assert house.requests[-1] == ("action", {"action": "go_back", "set": "2027.01.06", "sat_id": "server"})

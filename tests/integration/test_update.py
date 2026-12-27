@@ -30,8 +30,8 @@ def _hello(state, desc=DESC):
     return h
 
 
-async def _setup(hass, state, on_command=None, desc=DESC):
-    agent = FakeAgent(_hello(state, desc), on_command)
+async def _setup(hass, state, on_command=None, desc=DESC, agent=None):
+    agent = agent or FakeAgent(_hello(state, desc), on_command)
     await agent.start()
     entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, title="F", subentries_data=[
         ConfigSubentryData(data={"host": "127.0.0.1", "port": agent.port, "token": "t"},
@@ -193,6 +193,25 @@ async def _notes(hass, hass_ws_client):
     msg = await ws.receive_json()
     assert msg["success"]
     return msg["result"]
+
+
+async def test_the_server_has_a_system_entity_too(hass):
+    got = []
+
+    async def on_command(ws, cmd):
+        got.append((cmd["name"], cmd["key"]))
+        await ws.send_json({"type": "result", "id": cmd["id"], "ok": True})
+
+    agent = FakeAgent(_hello({"system": {**_state(installed="base", latest="2027.01.06", title="System"), "notes": []}},
+                             {"key": "system", "platform": "update", "name": "System", "category": "diagnostic"}),
+                      on_command)
+    agent.hello["device"] = {"id": "srv1", "kind": "server", "name": "Server"}
+    agent, entry = await _setup(hass, None, agent=agent)
+    entity, = hass.states.async_entity_ids("update")
+    assert hass.states.get(entity).attributes["latest_version"] == "2027.01.06"
+    await hass.services.async_call("update", "install", {"entity_id": entity}, blocking=True)
+    assert got == [("ota_install", "system")]
+    await _stop(hass, entry, agent)
 
 
 async def test_system_install_names_the_system_key(hass):

@@ -15,7 +15,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import check_third_party as ctp  # noqa: E402
 import refresh_locks as rl  # noqa: E402
 
-OTA_PAIRS = (("voice_gateway/requirements-ota.txt", "voice_gateway/requirements.lock"),)
+OTA_PAIRS = (("voice_gateway/requirements-ota.txt", "voice_gateway/requirements.lock"),
+             ("agents/server/requirements-ota.txt", "agents/server/requirements.lock"))
+# The image that tests the Python sets writes its pytest inline: with another one than CI, tests that are green here could
+# fail there, and then no set passes.
+TESTS_IMAGE = "agents/server/friday_server_agent/system_ota/image/Dockerfile"
+TESTS_LOCK = "requirements_test.lock"
 DOCKERFILE_OF = {"voice_gateway/requirements-ota.txt": "server/image/Dockerfile"}
 PIN_IN_LINE = re.compile(r'"?([A-Za-z0-9][\w.-]*)(\[[^\]"\s]*\])?==([\w.+!-]+)"?')
 
@@ -64,6 +69,15 @@ class OtaPinTests(unittest.TestCase):
         for requirements, lock in OTA_PAIRS:
             with self.subTest(requirements=requirements):
                 self.assertEqual(ota_problems(ROOT, requirements, lock, DOCKERFILE_OF.get(requirements)), [])
+
+    def test_every_ota_file_has_its_lock_here(self):
+        found = {str(path.relative_to(ROOT)) for depth in ("*", "*/*") for path in ROOT.glob(f"{depth}/requirements-ota.txt")}
+        self.assertEqual(found, {requirements for requirements, _ in OTA_PAIRS})
+
+    def test_the_image_of_the_python_tests_has_the_pytest_of_ci(self):
+        pins = _dockerfile_pip_pins((ROOT / TESTS_IMAGE).read_text(encoding="utf-8"))
+        self.assertIn("pytest", {name for name, _, _ in pins})
+        self.assertEqual(ota_problems(ROOT, TESTS_LOCK, TESTS_LOCK, TESTS_IMAGE), [])
 
     def test_a_pin_that_differs_from_the_lock_fails(self):
         root = self.tree({"req.txt": "pipecat-ai[google]==1.13.0\n", "lock.lock": "pipecat-ai==1.12.0\n"})

@@ -868,6 +868,6 @@ def test_a_uv_cache_over_its_limit_is_removed(box, monkeypatch):
     (cache / "file").write_bytes(b"x" * 10)
     with python_box.looking():
         assert cache.exists()
-    monkeypatch.setattr(pb, "UV_CACHE_MAX", 9)
+    monkeypatch.setattr(pypi, "UV_CACHE_MAX", 9)
     with python_box.looking():
         assert not cache.exists()

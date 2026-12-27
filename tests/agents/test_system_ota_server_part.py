@@ -1176,7 +1176,7 @@ def test_no_space_for_the_copy_of_the_agent_waits_and_is_told_once(house, shop):
     number = house.cycle()
     house.later(3 * HOUR)
     assert house.sent == [nt.format_blocked(f"do sistema {number}", "disk", [])] and "disco" in house.sent[0]
-    assert not house.store.data["held"]
+    assert not house.store.data["held"] and house.part.target()["reason"] == "disk"
     house.renew_agent = renew
     house.later(HOUR + 60)
     assert len(house.renewals) == 1

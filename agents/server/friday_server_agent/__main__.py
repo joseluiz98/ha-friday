@@ -224,6 +224,14 @@ def make_alpha_promotion_handler(orch, ota_state_push, push_log):
     return handler
 
 
+def make_install_dispatch(system_ota, fallback):
+    """The `ota_install` command: the `System` entity of the server, then `fallback` (the OTA)."""
+    async def install_dispatch(cmd: dict) -> dict:
+        args = cmd["args"] if isinstance(cmd.get("args"), dict) else cmd
+        return await (system_ota.install() if args.get("key") == sysota.ENTITY else fallback(cmd))
+    return install_dispatch
+
+
 def make_set_dispatch(orch, state: dict, push_state, ota_state_push, push_log, fallback):
     """The `set` command: the OTA switches, then `fallback` (budget / voice)."""
     promotion = make_alpha_promotion_handler(orch, ota_state_push, push_log)
@@ -367,7 +375,8 @@ async def main() -> None:
 
     system_ota = sysota.Service(lambda wake: sysota.build(
         auto_install=lambda: ota_store.auto_install, next_reminder_at=remmod.next_at, room_of=satellite_names.room,
-        ota_busy=orch.busy, releases=orch.releases_in_use, source=ota_repo.archive, notifier=notifier, wake=wake),
+        ota_busy=orch.busy, ota_waits=orch.server_waits, installer=installer, releases=orch.releases_in_use,
+        source=ota_repo.archive, notifier=notifier, wake=wake),
         push=system_ota_push)
 
     async def press_dispatch(cmd: dict) -> dict:
@@ -381,6 +390,7 @@ async def main() -> None:
             return {"ok": bool(out.get("ok")), **({"error": out["error"]} if out.get("error") else {})}
         return await cmd_handlers["press"](cmd)
 
+    ota_handlers = otahttp.make_handlers(orch, kick, lambda: ota_tls)
     core = AgentCore(token, device, lambda: c.capabilities(bool(pve)), lambda: dict(state),
                      {"set": set_dispatch,
                       "alpha_promotion": make_alpha_promotion_handler(orch, ota_state_push, promotion_log),
@@ -388,7 +398,7 @@ async def main() -> None:
                       **modelsmod.make_handlers(store),
                       **provmod.make_handlers(bundles),
                       **cmd_handlers, **announcemod.make_handlers(), "press": press_dispatch,
-                      **otahttp.make_handlers(orch, kick, lambda: ota_tls)})
+                      **ota_handlers, "ota_install": make_install_dispatch(system_ota, ota_handlers["ota_install"])})
 
     async def loop(fn, arg, period, label, src):
         while True:

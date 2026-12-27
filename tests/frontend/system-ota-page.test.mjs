@@ -342,3 +342,26 @@ test("the package of an error in the history is text", async () => {
   assert.match(p.text(), /cópia de &lt;b&gt;x/);
   assert.doesNotMatch(p.html(), /<b>x/);
 });
+
+// Until this page knows the server, it is one more line in the list: no error, and its own button.
+for (const language of ["en", "pt-BR"]) {
+  for (const over of [{ reason: "heavy_idle", state: "waiting" }, { reason: "container not healthy", state: "waiting" },
+    { state: "held", held: ["Debian", "codec"] }, { state: "error", health: "not answering" }, { state: "current", health: "", set: null }]) {
+    test(`the server is a target: ${over.state} ${over.reason ?? ""} (${language})`, async () => {
+      const server = target({ sat_id: "server", name: "server", room: null, can_go_back: true, reason: null, last_seen: NOW, away: false, ...over,
+        parts: [{ part: "server", set: "2027.01.06", state: over.state, proof: null, held: [], can_go_back: true, reason: null, blocked: null }] });
+      const data = view({ targets: [target(), server], behind: [], testing: [],
+        sets: [set({ part: "server", changes: [change("debian:trixie", { old: "", new: "1a2b3c4d5e6f", where: "image" }), change("codec", { where: "gateway" })] })],
+        notices: [{ kind: "part_off", sat_id: null, detail: "KeyError", since: NOW, part: "server" }] });
+      const { html, buttons, press, box } = await page(data, { language });
+      assert.ok(!/undefined|\[object|NaN/.test(html()), html().match(/.{60}(undefined|\[object|NaN).{20}/)?.[0]);
+      assert.equal(server.set ? 1 : 0, buttons("ask").filter((b) => b.includes('data-sat="server"')).length);
+      if (!server.set) return;
+      press("ask", buttons("ask").findIndex((b) => b.includes('data-sat="server"')));
+      await settle();
+      press("run");
+      await settle();
+      assert.deepEqual(box.sent, [{ type: "friday/system_ota/action", action: "go_back", set: "2027.01.06", sat_id: "server" }]);
+    });
+  }
+}
