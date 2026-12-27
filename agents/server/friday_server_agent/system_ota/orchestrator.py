@@ -258,15 +258,16 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         """What the set changes on this satellite, or the reason why nobody can say now."""
         if self._busy(None):
             return "ota"
-        if self._work.locked():     # a look has apt for minutes: the satellite asks again, it does not wait
+        testing = self.testing      # hours, and the box is free: the sets that are closed can go on
+        if self._work.locked() and not testing:     # a look has apt for minutes: the satellite asks again
             return "changed"
         if not self._planning.acquire(blocking=False):     # the same for the plan of another request
             return "changed"
         try:
             snap = self._snapshot(sat_id)
-            if kind == "bootstrap":
-                return self.box.bootstrap(snap, self.store.set_dir(number))
-            return self.box.plan(snap, self.store.set_dir(number), held, list(self._required(board)))
+            plan = (self.box.bootstrap(snap, self.store.set_dir(number)) if kind == "bootstrap" else
+                    self.box.plan(snap, self.store.set_dir(number), held, list(self._required(board))))
+            return "changed" if testing and self.testing is not testing else plan     # the look goes on since then
         except (pk.AptError, OSError, ValueError) as err:
             LOG.warning("System OTA: no plan for %s: %s", sat_id, type(err).__name__)
             return "plan_failed"
