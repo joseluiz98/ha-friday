@@ -893,6 +893,18 @@ def test_a_fault_in_the_proof_goes_back_once(house, shop):
     assert len(house.builds) == 1
 
 
+def test_a_change_that_was_blocked_does_not_hold_back_the_way_back(house, shop, monkeypatch):
+    """A severe set was ready when the container fell down: its hour of rest is not for the way back."""
+    shop.publish("codec", "1.1")
+    house.cycle()
+    monkeypatch.setattr(house.part.flaws, "classify", lambda c: (True, True, ["CVE-2026-0007"]))
+    shop.publish("codec", "1.2")
+    house.part.look(full=True)
+    house.sick, house.answers = {house.tag}, [{"result": "blocked", "stage": "preflight", "error": "container not healthy"}]
+    house.later(FAULT_S + 60)
+    assert len(house.switches) == 3 and house.switches[-1][3] and house.tag == "v0.9.0"
+
+
 @pytest.mark.parametrize("before", [60, FAULT_S - 60, FAULT_S + 60])
 def test_a_container_that_the_owner_stopped_is_not_started(house, shop, before):
     """`docker stop friday`: the watch can still see it not ready, one time or for minutes."""

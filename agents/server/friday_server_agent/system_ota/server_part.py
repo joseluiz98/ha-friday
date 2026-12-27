@@ -489,7 +489,7 @@ class ServerPart:
                 s["fault_since"] = s["fault_since"] or now
                 if proves and now - s["fault_since"] >= FAULT_S and self._can_go_back() and s["previous"]["tag"] \
                         and not s["previous"].get("tried"):
-                    s["go_back"] = {"why": "fault", "strikes": 0}
+                    s.update(go_back={"why": "fault", "strikes": 0}, retry_at=0)    # an hour of rest was for a set
             else:       # it works, or nobody can say (the owner stopped it): nothing goes back because of a guess
                 s["fault_since"], s["broken"] = None, s["broken"] and not health
                 if (s["go_back"] or {}).get("why") == "fault":
