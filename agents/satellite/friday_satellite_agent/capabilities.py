@@ -35,7 +35,7 @@ STATES = {"parada": "idle", "alarme": "idle", "cadastro": "idle", "conectando": 
 ONBOARDING_RESULTS = ("wake_word_ok", "wake_word_failed", "area_selected")
 ORIGINS = {"voz": "voice", "botao": "button", "porta": "agent"}
 RESULTS = {"conversa": "conversation", "barrada": "rejected", "sombra": "shadow"}
-_WW = re.compile(r"^wakeword_(.+)_(mode|sensitivity)$")
+_WW = re.compile(r"^wakeword_(.+)_(mode|threshold)$")
 
 
 def read_board(path: str = AUDIO_BOARD_FILE) -> str | None:
@@ -125,9 +125,10 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
     ]
     if board == "xvf3800":  # settings of the XVF3800 only; the Jabra satellites never see them
         out += [
+            # engineering values: the Advanced step shows them (hidden = no entity)
             _d("xvf_sys_delay", "number", "XVF3800 delay", min=0, max=256, step=1, category=c, mode="box",
-               icon="mdi:timer-cog-outline"),
-            _d("beam_lock", "switch", "Beam lock", category=c, icon="mdi:crosshairs-gps"),
+               icon="mdi:timer-cog-outline", hidden=True),
+            _d("beam_lock", "switch", "Beam lock", category=c, icon="mdi:crosshairs-gps", hidden=True),
             # 17/11: USB watchdog (usb_watch.py): reboots of the Pi it made, and one event per reboot or exhausted hour
             # 26/11: two-beam listening (spec 2026-11-26); settings live in the Advanced step (hidden)
             _d("two_beam_listening", "switch", "Two-beam listening", category=c, icon="mdi:account-voice", hidden=True),
@@ -163,7 +164,7 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
                       options=["active", "shadow", "off"], icon="mdi:microphone-message", hidden=True))
         # Task 11b (owner 15/12): a value set here is the owner's and the voice learning never changes it; 0 gives
         # the threshold back to the voice learning (the value in use stays until the next learning)
-        out.append(_d(f"wakeword_{n}_sensitivity", "number", f"Wake word {n} threshold (0 = automatic)", category=c,
+        out.append(_d(f"wakeword_{n}_threshold", "number", f"Wake word {n} threshold (0 = automatic)", category=c,
                       min=0, max=0.99, step=0.01, mode="box", hidden=True))
     out += [
         _d("program_state", "sensor", "Program state", device_class="enum",
@@ -305,7 +306,7 @@ class Mapper:
             st["volume"] = pct
         for w in wakewords:
             st[f"wakeword_{w['nome']}_mode"] = MODES.get(w.get("modo"))
-            st[f"wakeword_{w['nome']}_sensitivity"] = w.get("limiar")
+            st[f"wakeword_{w['nome']}_threshold"] = w.get("limiar")
         if status:
             st["program_state"] = STATES.get(str(status.get("estado")), "idle")
         self.program_keys = set(st)

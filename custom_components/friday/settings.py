@@ -34,8 +34,9 @@ ADVANCED_FIXED: tuple[str, ...] = ("ducking_restore", "continuous_speech_limit",
                                    "ota_channel",  # 14/11: the update channel left the device page
                                    "record_ambient", "record_activations",  # 18/11: per-satellite recordings
                                    "music_tolerant_wake",  # 27/11: music-tolerant wake word
-                                   "pi_turns_without_lock", "listen_beam")  # tv-proof kill switches (no entity)
-_WAKEWORD_KEYS = ("_mode", "_sensitivity")
+                                   "pi_turns_without_lock", "listen_beam",  # tv-proof kill switches (no entity)
+                                   "beam_lock", "xvf_sys_delay")  # XVF3800 engineering values (no entity)
+_WAKEWORD_KEYS = ("_mode", "_threshold", "_sensitivity")  # _sensitivity: a satellite older than 0.6.0
 _EPS = 1e-6
 
 

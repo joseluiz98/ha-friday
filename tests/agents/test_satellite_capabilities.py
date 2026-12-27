@@ -52,7 +52,7 @@ def test_controls_cover_existing_settings():
     keys = {c["key"]: c for c in cap.controls_from_config(CFG, WW)}
     for k in ("volume", "do_not_disturb", "alarm_volume", "alarm_ramp", "whisper_mode",
               "reply_wait", "ducking", "ducking_level", "ducking_restore", "wakeword_friday_mode",
-              "wakeword_sexta_feira_sensitivity", "program_state", "activations_today", "rejected_today",
+              "wakeword_sexta_feira_threshold", "program_state", "activations_today", "rejected_today",
               "last_activation", "sw_version", "activation"):
         assert k in keys, k
     assert keys["volume"].get("category") is None and keys["do_not_disturb"].get("category") is None
@@ -68,23 +68,24 @@ def test_wakeword_mode_mapping():
     st = m.state(CFG, WW, None)
     assert st["wakeword_friday_mode"] == "active"
     assert st["wakeword_sexta_feira_mode"] == "shadow"
-    assert st["wakeword_sexta_feira_sensitivity"] == 0.35
+    assert st["wakeword_sexta_feira_threshold"] == 0.35
     assert m.to_program(CFG, "wakeword_sexta_feira_mode", "off") == {"wakeword": ("sexta_feira", "desligada")}
     assert m.to_program(CFG, "wakeword_friday_mode", "active") == {"wakeword": ("friday", "ativa")}
+    assert m.to_program(CFG, "wakeword_friday_sensitivity", 0.4) is None  # the old name is gone
     # Task 11b: a threshold set by hand is the owner's; voice learning never changes it
-    assert m.to_program(CFG, "wakeword_friday_sensitivity", 0.4) == {
+    assert m.to_program(CFG, "wakeword_friday_threshold", 0.4) == {
         "config": {"limiar_palavra": 0.4, "limiar_palavra_manual": True}}
-    r = m.to_program(CFG, "wakeword_sexta_feira_sensitivity", 0.2)["config"]["palavras_extras"]
+    r = m.to_program(CFG, "wakeword_sexta_feira_threshold", 0.2)["config"]["palavras_extras"]
     assert r == [{"nome": "sexta_feira", "modo": "sombra", "limiar": 0.2, "limiar_manual": True}]
 
 
-def test_sensitivity_zero_gives_the_threshold_back_to_the_voice_learning():
+def test_threshold_zero_gives_the_threshold_back_to_the_voice_learning():
     # owner 15/12: release = set the existing threshold setting to 0 ("automatic"); the value in use stays
     m = cap.Mapper()
-    assert m.to_program(CFG, "wakeword_friday_sensitivity", 0) == {"config": {"limiar_palavra_manual": False}}
-    r = m.to_program(CFG, "wakeword_sexta_feira_sensitivity", 0.0)["config"]["palavras_extras"]
+    assert m.to_program(CFG, "wakeword_friday_threshold", 0) == {"config": {"limiar_palavra_manual": False}}
+    r = m.to_program(CFG, "wakeword_sexta_feira_threshold", 0.0)["config"]["palavras_extras"]
     assert r == [{"nome": "sexta_feira", "modo": "sombra", "limiar": 0.35, "limiar_manual": False}]
-    d = {x["key"]: x for x in cap.controls_from_config({}, [{"nome": "friday"}])}["wakeword_friday_sensitivity"]
+    d = {x["key"]: x for x in cap.controls_from_config({}, [{"nome": "friday"}])}["wakeword_friday_threshold"]
     assert d["min"] == 0 and "automatic" in d["name"].lower()
 
 
@@ -442,7 +443,7 @@ def test_engineering_keys_hidden_with_ranges():
     keys = {c["key"]: c for c in cap.controls_from_config(CFG, WW)}
     for k in ("reply_wait", "follow_up_window", "no_follow_up_while_music", "no_follow_up_after_home_commands",
               "only_wake_word_interrupts", "end_of_speech_pause", "continuous_speech_limit", "ducking_restore",
-              "wakeword_friday_mode", "wakeword_friday_sensitivity"):
+              "wakeword_friday_mode", "wakeword_friday_threshold"):
         assert keys[k].get("hidden") is True, k
     assert (keys["continuous_speech_limit"]["min"], keys["continuous_speech_limit"]["max"],
             keys["continuous_speech_limit"]["step"]) == (0, 120, 5)

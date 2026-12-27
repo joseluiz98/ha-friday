@@ -151,8 +151,10 @@
           "data": {
             "wakeword_friday_mode": "Wake word friday mode",
             "wakeword_friday_sensitivity": "Wake word friday threshold (0 = automatic)",
+            "wakeword_friday_threshold": "Wake word friday threshold (0 = automatic)",
             "wakeword_sexta_feira_mode": "Wake word sexta_feira mode",
             "wakeword_sexta_feira_sensitivity": "Wake word sexta_feira threshold (0 = automatic)",
+            "wakeword_sexta_feira_threshold": "Wake word sexta_feira threshold (0 = automatic)",
             "ducking_restore": "Ducking restore delay",
             "continuous_speech_limit": "Continuous sound cutoff",
             "two_beam_listening": "Two-beam listening",
@@ -167,7 +169,9 @@
             "record_activations": "Record activations",
             "music_tolerant_wake": "Wake word tolerant to music",
             "pi_turns_without_lock": "Satellite turns without beam lock",
-            "listen_beam": "Listening beam"
+            "listen_beam": "Listening beam",
+            "beam_lock": "Beam lock",
+            "xvf_sys_delay": "XVF3800 delay"
           },
           "data_description": {
             "continuous_speech_limit": "Ends the conversation after this long of sound without a pause (TV, music, noise) while she is silent. It can also cut a long dictation with no pauses. 0 = off: nothing is cut, but continuous sound keeps the mic open. Default: 15 s.",
@@ -185,8 +189,12 @@
             "music_tolerant_wake": "While music plays here (and 5 s after), a wake word heard with a high score opens the conversation without the voice verifier and with less voice. Default: on.",
             "pi_turns_without_lock": "When the listening beam cannot lock on the caller, the satellite still lets the Pi drive that conversation's turns. Off: those conversations keep the usual turn handling.",
             "listen_beam": "Points the listening beam at the caller, away from the TV. Off: the satellite listens as it did before.",
+            "beam_lock": "Holds the listening beam on the caller. It has no effect while two-beam listening is on.",
+            "xvf_sys_delay": "Audio delay of the board, in samples (factory value 12). A wrong value makes the echo cancellation worse.",
             "wakeword_friday_sensitivity": "Set by hand, it is yours: the automatic process never changes it. 0 = automatic: the satellite follows the room again each morning (the value in use stays until then).",
-            "wakeword_sexta_feira_sensitivity": "Set by hand, it is yours: the automatic process never changes it. 0 = automatic: the satellite follows the room again each morning (the value in use stays until then)."
+            "wakeword_friday_threshold": "Set by hand, it is yours: the automatic process never changes it. 0 = automatic: the satellite follows the room again each morning (the value in use stays until then).",
+            "wakeword_sexta_feira_sensitivity": "Set by hand, it is yours: the automatic process never changes it. 0 = automatic: the satellite follows the room again each morning (the value in use stays until then).",
+            "wakeword_sexta_feira_threshold": "Set by hand, it is yours: the automatic process never changes it. 0 = automatic: the satellite follows the room again each morning (the value in use stays until then)."
           }
         }
       },

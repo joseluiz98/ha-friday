@@ -151,8 +151,10 @@
           "data": {
             "wakeword_friday_mode": "Wake word friday mode",
             "wakeword_friday_sensitivity": "Wake word friday threshold (0 = automatic)",
+            "wakeword_friday_threshold": "Wake word friday threshold (0 = automatic)",
             "wakeword_sexta_feira_mode": "Wake word sexta_feira mode",
             "wakeword_sexta_feira_sensitivity": "Wake word sexta_feira threshold (0 = automatic)",
+            "wakeword_sexta_feira_threshold": "Wake word sexta_feira threshold (0 = automatic)",
             "ducking_restore": "Ducking restore delay",
             "continuous_speech_limit": "Continuous sound cutoff",
             "two_beam_listening": "Two-beam listening",
@@ -167,7 +169,9 @@
             "record_activations": "Gravar ativações",
             "music_tolerant_wake": "Palavra tolerante à música",
             "pi_turns_without_lock": "Turnos da Pi sem a trava de feixe",
-            "listen_beam": "Feixe de escuta"
+            "listen_beam": "Feixe de escuta",
+            "beam_lock": "Trava de feixe",
+            "xvf_sys_delay": "Atraso da XVF3800"
           },
           "data_description": {
             "continuous_speech_limit": "Encerra a conversa após esse tempo de som sem pausa (TV, música, ruído) com ela calada. Também pode cortar um ditado longo sem pausas. 0 = desligado: nada é cortado, mas som contínuo deixa o microfone aberto. Padrão: 15 s.",
@@ -185,8 +189,12 @@
             "music_tolerant_wake": "Enquanto toca música aqui (e 5 s depois), uma palavra ouvida com nota alta abre a conversa sem o verificador de voz e com menos voz. Padrão: ligado.",
             "pi_turns_without_lock": "Quando o feixe de escuta não consegue travar em quem fala, a Pi continua dirigindo os turnos da conversa. Desligado: essas conversas seguem o tratamento normal de turnos.",
             "listen_beam": "Aponta o feixe de escuta para quem chama, longe da TV. Desligado: a Friday ouve como antes.",
+            "beam_lock": "Mantém o feixe de escuta em quem chamou. Não tem efeito com a escuta por dois feixes ligada.",
+            "xvf_sys_delay": "Atraso de áudio da placa, em amostras (de fábrica, 12). Um valor errado piora o cancelamento de eco.",
             "wakeword_friday_sensitivity": "Posto à mão, é seu: o processo automático nunca o muda. 0 = automático: a Friday volta a seguir o ambiente a cada manhã (o valor em uso fica até lá).",
-            "wakeword_sexta_feira_sensitivity": "Posto à mão, é seu: o processo automático nunca o muda. 0 = automático: a Friday volta a seguir o ambiente a cada manhã (o valor em uso fica até lá)."
+            "wakeword_friday_threshold": "Posto à mão, é seu: o processo automático nunca o muda. 0 = automático: a Friday volta a seguir o ambiente a cada manhã (o valor em uso fica até lá).",
+            "wakeword_sexta_feira_sensitivity": "Posto à mão, é seu: o processo automático nunca o muda. 0 = automático: a Friday volta a seguir o ambiente a cada manhã (o valor em uso fica até lá).",
+            "wakeword_sexta_feira_threshold": "Posto à mão, é seu: o processo automático nunca o muda. 0 = automático: a Friday volta a seguir o ambiente a cada manhã (o valor em uso fica até lá)."
           }
         }
       },

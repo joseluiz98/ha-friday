@@ -64,6 +64,22 @@ def test_advanced_keys_in_descriptor_order():
     assert st.advanced_keys([Descriptor("volume", "number", "V")]) == []
 
 
+def test_board_settings_and_both_threshold_names_reach_the_advanced_form():
+    """A v0.6 satellite announces `_threshold`; a satellite older than 0.6.0 still announces `_sensitivity`."""
+    caps = [
+        Descriptor("beam_lock", "switch", "Beam lock", hidden=True),
+        Descriptor("xvf_sys_delay", "number", "XVF3800 delay", min=0, max=256, step=1, hidden=True),
+        Descriptor("wakeword_friday_threshold", "number", "T", min=0.05, max=0.99, step=0.01, hidden=True),
+        Descriptor("wakeword_sexta_feira_sensitivity", "number", "T", min=0.05, max=0.99, step=0.01, hidden=True),
+    ]
+    assert st.advanced_keys(caps) == [
+        "beam_lock", "xvf_sys_delay", "wakeword_friday_threshold", "wakeword_sexta_feira_sensitivity"]
+    assert st.validate_advanced(caps, "beam_lock", False) is False
+    assert st.validate_advanced(caps, "xvf_sys_delay", 20) == 20
+    assert st.validate_advanced(caps, "wakeword_friday_threshold", 0.35) == 0.35
+    assert code(st.validate_advanced, caps, "wakeword_friday_sensitivity", 0.35) == "unknown_key"
+
+
 def test_update_channel_is_an_advanced_setting():
     """14/11: the update channel lives in the satellite's Advanced step, not on the device page."""
     caps = _caps() + [Descriptor("ota_channel", "select", "Update channel", options=["stable", "alpha"], hidden=True)]
@@ -137,8 +153,39 @@ def test_wake_word_threshold_fields_explain_automatic():
     base = pathlib.Path(st.__file__).parent
     for f in ("strings.json", "translations/en.json", "translations/pt-BR.json"):
         adv = json.loads((base / f).read_text())["config_subentries"]["satellite"]["step"]["advanced"]
-        keys = [k for k in adv["data"] if k.startswith("wakeword_") and k.endswith("_sensitivity")]
-        assert keys
+        keys = [k for k in adv["data"] if k.startswith("wakeword_") and k.endswith(("_sensitivity", "_threshold"))]
+        assert {"wakeword_friday_threshold", "wakeword_sexta_feira_threshold",
+                "wakeword_friday_sensitivity", "wakeword_sexta_feira_sensitivity"} <= set(keys)
         for k in keys:
             text = adv["data_description"].get(k, "")
             assert "0" in text and 0 < len(text) <= 220, (f, k)
+
+
+BOARD_TEXTS = {
+    "strings.json": {
+        "beam_lock": ("Beam lock", "Holds the listening beam on the caller. It has no effect while two-beam listening is on."),
+        "xvf_sys_delay": ("XVF3800 delay", "Audio delay of the board, in samples (factory value 12). A wrong value makes the echo cancellation worse."),
+    },
+    "translations/en.json": {
+        "beam_lock": ("Beam lock", "Holds the listening beam on the caller. It has no effect while two-beam listening is on."),
+        "xvf_sys_delay": ("XVF3800 delay", "Audio delay of the board, in samples (factory value 12). A wrong value makes the echo cancellation worse."),
+    },
+    "translations/pt-BR.json": {
+        "beam_lock": ("Trava de feixe", "Mantém o feixe de escuta em quem chamou. Não tem efeito com a escuta por dois feixes ligada."),
+        "xvf_sys_delay": ("Atraso da XVF3800", "Atraso de áudio da placa, em amostras (de fábrica, 12). Um valor errado piora o cancelamento de eco."),
+    },
+}
+
+
+def test_board_settings_and_threshold_rows_have_the_texts_of_the_brief():
+    """The labels and help of the two board settings, and the `_threshold` rows copied from the `_sensitivity` ones."""
+    import json, pathlib
+    base = pathlib.Path(st.__file__).parent
+    for f, texts in BOARD_TEXTS.items():
+        adv = json.loads((base / f).read_text())["config_subentries"]["satellite"]["step"]["advanced"]
+        for key, (label, help_text) in texts.items():
+            assert adv["data"][key] == label, (f, key)
+            assert adv["data_description"][key] == help_text, (f, key)
+        for word in ("friday", "sexta_feira"):
+            for kind in ("data", "data_description"):
+                assert adv[kind][f"wakeword_{word}_threshold"] == adv[kind][f"wakeword_{word}_sensitivity"], (f, word, kind)

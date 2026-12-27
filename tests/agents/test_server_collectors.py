@@ -37,7 +37,7 @@ def test_status_metrics_maps_fields():
                  "brain_memory_watcher_degraded": True,
                  "brain_memory_watcher_degraded_attributes": {"since": "2026-11-17T20:31:32.857Z",
                                                               "reason": "memory watcher unavailable; x"},
-                 "memory_views_mode": "ab", "conversation_open": True, "conversation_open_attributes": None}
+                 "conversation_open": True, "conversation_open_attributes": None}
     assert c.status_metrics({})["lucid_last_run"] is None
     assert c.status_metrics({})["lucid_last_run_attributes"] is None
 
@@ -197,6 +197,12 @@ def test_sample_vm_wires_the_tts_sensor(monkeypatch, tmp_path):
     assert m.sample_vm()["tts_failing"] is None
     arq.write_text('{"seguidas": 3, "desde": 1.0, "ultimo_erro": "E", "origem": "timer", "ultima_tentativa": %s}' % __import__("time").time())
     assert m.sample_vm()["tts_failing"] is True
+
+
+def test_memory_views_mode_is_gone():
+    """The sensor showed the arm of a test that ended on 11/11; the value is always on."""
+    assert "memory_views_mode" not in {d["key"] for d in c.capabilities(proxmox=True)}
+    assert "memory_views_mode" not in c.status_metrics({"memory_views": {"mode": "ab"}})
 
 
 def test_wakeword_sync_sensor_is_gone():
