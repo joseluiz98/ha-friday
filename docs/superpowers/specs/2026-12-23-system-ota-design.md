@@ -208,7 +208,14 @@ Each part installs, proves its health and goes back alone. Order: `packages`, `p
 the parts before it.
 
 **Health** = the health check of the OTA (program, wake words, network, agent) + the microphone delivers audio at real
-time + the installed versions are the versions of the set. Time limit: 3 min after a restart, 10 min after a reboot.
+time + the installed versions are the versions of the set + (parts `packages` and `boot`) the network that was there
+before: every interface, and a link when there was one. Time limit for all of it: 3 min after a restart, 10 min after a
+reboot. The network is no part of the health of a way back.
+
+**Network, changed on 26/12 [call]:** the program does not say in time that the network is out, and a satellite with no
+link cannot get a `Go back`. A link counts when it holds for 20 s. No link at the limit = way back, except when Wi-Fi was
+the only link before and the radio hears other networks and not ours: then our router is off, and the set stays. A cable that
+lost its link goes back only when there is no Wi-Fi link either.
 
 ### 8.1 `packages`
 
@@ -218,7 +225,8 @@ time + the installed versions are the versions of the set. Time limit: 3 min aft
   back without a network. The satellite makes them from the installed files (`dpkg-repack`). When this fails too, the
   package is held: nothing installs by itself without a way back. **[call]** Stage 1 must prove `dpkg-repack` on a Pi.
 - Configuration files changed by us or by the owner stay.
-- A set that changes a base library or `systemd` ends with a reboot. Other sets restart only our programs.
+- A set that changes a base library, `systemd` or the network programs and their libraries ends with a reboot. Other sets
+  restart only our programs.
 - The timers of `apt` on the satellite stop. Only the System OTA installs by itself.
 - **Packages installed by hand** also get updates, from the source that the satellite has for them. A failure there
   never holds the others. HA lists them as "installed by hand".

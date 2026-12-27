@@ -232,6 +232,21 @@ def test_version_with_an_epoch(tmp_path, web, make_deb, keys, box):
     assert names(box.plan(snap, freeze(tmp_path, web, found), set(), []).install) == names(found)
 
 
+@pytest.mark.parametrize("name,reboot", [
+    ("network-manager", True), ("wpasupplicant", True), ("libnm0", True), ("libnl-3-200", True),
+    ("libnl-genl-3-200", True), ("libnl-route-3-200", True), ("libndp0", True), ("libnetplan1", True),
+    ("netplan-generator", True), ("libndpi4.2t64", False)])
+def test_what_makes_the_network_ends_with_a_reboot(tmp_path, web, make_deb, keys, box, name, reboot):
+    """The satellite looks at its network after the set. A library that a daemon still holds in its old version would
+    show its fault only at the next start, and then nobody can reach the satellite."""
+    web.publish(DEBIAN, keys["vm"], [make_deb(name, "3.1")])
+    snap = snapshot(installed((name, "3.0")))
+    box.refresh(snap)
+    found = box.candidates(snap, set())
+    assert names(found) == {name: ("3.0", "3.1")}
+    assert box.plan(snap, freeze(tmp_path, web, found), set(), []).reboot is reboot
+
+
 def test_security_origin_and_reboot(tmp_path, web, make_deb, keys, box):
     web.publish(DEBIAN, keys["vm"], [make_deb("libssl3t64", "3.1")], label="Debian-Security")
     snap = snapshot(installed(("libssl3t64", "3.0")))

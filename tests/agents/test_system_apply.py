@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -162,6 +163,16 @@ elif name == "apt-get":
     for r in removes:
         db.pop(r, None)
     save(db)
+    if flag("net_after.json") and not back:
+        with open(T + "/net_after.json") as f:
+            for card, carrier in json.load(f).items():
+                folder = os.environ["FRIDAY_OTA_ROOT"] + "/sys/class/net/" + card
+                if carrier is None:
+                    os.rename(folder, T + "/gone-" + card)
+                else:
+                    for file, text in (("carrier", carrier), ("operstate", "up" if carrier == "1" else "down")):
+                        with open(folder + "/" + file, "w") as out:
+                            out.write(text)
     open(T + "/changed", "w").close()
 elif name == "dpkg":
     db = load()
@@ -200,6 +211,17 @@ elif name == "systemctl":
         sys.exit(1 if flag("reboot_fails") else 0)
 elif name == "vcgencmd":
     print("throttled=0x1" if flag("low_voltage") else "throttled=0x50000")
+elif name == "nmcli":
+    if flag("nm_stopped"):
+        print("Error: NetworkManager is not running.", file=sys.stderr)
+        sys.exit(8)
+    if args[-2:] == ["con", "show"]:
+        print("uuid-cable\nuuid-home")
+    elif "con" in args:
+        print({"uuid-cable": "", "uuid-home": "home"}[args[-1]])
+    elif flag("heard"):
+        with open(T + "/heard") as f:
+            print(f.read())
 elif name == "systemd-run":
     env = dict(os.environ)
     while args and args[0].startswith("--"):
@@ -247,7 +269,8 @@ def env(tmp_path):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     fake = tmp_path / "fakebin"
     fake.mkdir()
-    for name in ("apt-get", "dpkg", "dpkg-query", "dpkg-deb", "dpkg-repack", "systemctl", "systemd-run", "vcgencmd"):
+    for name in ("apt-get", "dpkg", "dpkg-query", "dpkg-deb", "dpkg-repack", "nmcli", "systemctl", "systemd-run",
+                 "vcgencmd"):
         (fake / name).write_text(FAKE)
         (fake / name).chmod(0o755)
     root = tmp_path / "root"
@@ -574,6 +597,189 @@ def test_a_program_that_does_not_work_after_the_way_back_is_failed(env, status):
     assert (state(env)["state"], state(env)["step"], db(env)) == ("failed", "health", BEFORE)
 
 
+# ------------------------------------------------------------------------------------------- the network after a set
+def net(env, **cards):
+    """The interfaces of the board: "1" a link, "0" none, "" one that is down and does not say."""
+    for card, carrier in cards.items():
+        folder = env["root"] / "sys/class/net" / card
+        (folder / "device").mkdir(parents=True, exist_ok=True)
+        (folder / "carrier").write_text(carrier)
+        (folder / "operstate").write_text("up" if carrier == "1" else "down")
+    (env["root"] / "sys/class/net/lo").mkdir(exist_ok=True)  # no hardware: never looked at
+
+
+def after_set(env, heard="", **cards):
+    (env["tmp"] / "net_after.json").write_text(json.dumps(cards))
+    (env["tmp"] / "heard").write_text(heard)
+
+
+def end_of(env, reboot):
+    """The end of an installation, over its reboot when it has one."""
+    install(env, reboot=reboot)
+    if reboot:
+        assert state(env)["step"] == "reboot"
+        helper(env, "recover", detached=True)
+        if state(env)["step"] == "return_reboot":
+            helper(env, "recover", detached=True)
+    return state(env)["state"], state(env)["error"], db(env)
+
+
+@pytest.mark.parametrize("reboot", [False, True])
+@pytest.mark.parametrize("before,after,heard,error", [
+    ({"wlan0": "1"}, {"wlan0": "0"}, "neighbour\nhome", "no network link"),
+    ({"wlan0": "1"}, {"wlan0": ""}, "", "no network link"),  # nothing heard: the radio itself may be the fault
+    ({"wlan0": "1"}, {"wlan0": None}, "", "network interface missing"),
+    ({"wlan0": "1", "eth0": ""}, {"eth0": None}, "", "network interface missing"),
+    ({"wlan0": "0", "eth0": "1"}, {"eth0": "0"}, "neighbour", "no network link"),  # a cable has no router to hear
+    ({"wlan0": "1", "eth0": "1"}, {"wlan0": "0", "eth0": "0"}, "neighbour", "no network link"),
+])
+def test_a_set_that_breaks_the_network_goes_back(env, reboot, before, after, heard, error):
+    """The program is well, and nobody could ask this satellite to go back."""
+    net(env, **before)
+    after_set(env, heard, **after)
+    assert end_of(env, reboot) == ("went_back", error, BEFORE)
+
+
+@pytest.mark.parametrize("reboot", [False, True])
+@pytest.mark.parametrize("before,after,heard", [
+    ({"wlan0": "1"}, {"wlan0": "0"}, "neighbour\nother"),  # our router is off
+    ({"wlan0": "1", "eth0": "1"}, {"eth0": "0"}, "home"),    # the cable is out, the Wi-Fi works
+    ({"wlan0": "0", "eth0": "0"}, {"wlan0": "0"}, "home"),   # there was no link before
+    ({"wlan0": "1", "eth0": ""}, {}, ""),
+])
+def test_a_network_that_is_not_the_fault_of_the_set_keeps_it(env, reboot, before, after, heard):
+    net(env, **before)
+    after_set(env, heard, **after)
+    assert end_of(env, reboot) == ("installed", "", AFTER)
+
+
+@pytest.mark.parametrize("how", ["nm_stopped", "no_profiles_before"])
+def test_without_the_names_of_our_networks_a_lost_link_goes_back(env, how):
+    """`Only others are heard` needs a name to compare. One that the set lost must not look like a router that is off."""
+    net(env, wlan0="1")
+    after_set(env, "neighbour", wlan0="0")
+    prepare(env, reboot=True)
+    if how == "no_profiles_before":
+        (env["tmp"] / "nm_stopped").touch()
+    helper(env, "install", SET, detached=True)
+    (env["tmp"] / "nm_stopped").unlink(missing_ok=True)
+    if how == "nm_stopped":
+        (env["tmp"] / "nm_stopped").touch()
+    helper(env, "recover", detached=True)
+    assert (state(env)["step"], state(env)["error"]) == ("return_reboot", "no network link")
+
+
+def test_a_link_that_comes_back_in_time_is_enough(env):
+    """NetworkManager starts again when its package changes: some seconds with no link."""
+    env["env"]["FRIDAY_OTA_HEALTH_TIMEOUT"] = "20"
+    net(env, wlan0="1")
+    after_set(env, "home", wlan0="0")
+    prepare(env)
+    child = subprocess.Popen([sys.executable, str(HELPER), "install", SET],
+                             env={**env["env"], "FRIDAY_SYSTEM_DETACHED": "1"}, stdout=subprocess.DEVNULL)
+    for _ in range(200):
+        if (env["root"] / "var/lib/friday/system-ota.json").exists() and state(env)["step"] == "health":
+            break
+        time.sleep(0.05)
+    time.sleep(1)
+    assert child.poll() is None and state(env)["state"] == "installing"
+    net(env, wlan0="1")
+    assert child.wait(timeout=15) == 0 and state(env)["state"] == "installed"
+
+
+def test_the_health_and_the_link_share_one_time_limit(env, monkeypatch):
+    """The caller and the VM count on it: a satellite silent for 15 min is told to the owner."""
+    module = load_module(env, monkeypatch)
+    now = [0.0]
+    module.time = types.SimpleNamespace(monotonic=lambda: now[0], time=time.time,
+                                        sleep=lambda s: now.__setitem__(0, now[0] + s))
+    module.HEALTH_TIMEOUT_S = 0
+    module.unwell = lambda network=True: "" if now[0] > 100 else "program not answering"
+    module.matches = lambda want: True
+    net(env, wlan0="0")
+    links = env["root"] / f"var/lib/friday/system/{SET}/links.json"
+    links.parent.mkdir(parents=True)
+    links.write_text(json.dumps({"links": {"wlan0": True}, "ssids": ["home"]}))
+    assert module.proved(SET, {}, 600) == (False, "no network link")
+    assert 600 <= now[0] < 610
+
+
+def timed(env, monkeypatch, card):
+    """`proved` on a clock of its own. `card(seconds)` says what the kernel tells of wlan0: (carrier, operstate)."""
+    module, now = load_module(env, monkeypatch), [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        for file, text in zip(("carrier", "operstate"), card(now[0])):
+            (env["root"] / "sys/class/net/wlan0" / file).write_text(text)
+
+    module.time = types.SimpleNamespace(monotonic=lambda: now[0], time=time.time, sleep=sleep)
+    module.HEALTH_TIMEOUT_S, module.AGENT_STABLE_S = 0, 20
+    module.unwell, module.matches = (lambda network=True: ""), (lambda want: True)
+    net(env, wlan0="0")
+    after_set(env, "home")
+    links = env["root"] / f"var/lib/friday/system/{SET}/links.json"
+    links.parent.mkdir(parents=True)
+    links.write_text(json.dumps({"links": {"wlan0": True}, "ssids": ["home"]}))
+    return module.proved(SET, {}, 180), now[0]
+
+
+UP, DOWN, WAITS = ("1", "up"), ("0", "down"), ("1", "dormant")
+
+
+@pytest.mark.parametrize("card", [lambda t: UP if t % 30 < 6 else DOWN, lambda t: WAITS,
+                                  lambda t: UP if 170 <= t < 184 else DOWN], ids=["flaps", "no_key", "last_moment"])
+def test_a_link_that_does_not_hold_is_no_link(env, monkeypatch, card):
+    """Wi-Fi that joins and then fails the key exchange has a carrier each time, and the kernel says `dormant`."""
+    end, seconds = timed(env, monkeypatch, card)
+    assert end == (False, "no network link") and 180 <= seconds <= 202
+
+
+@pytest.mark.parametrize("comes,up", [(100, UP), (100, ("1", "unknown")), (175, UP)])
+def test_a_link_that_comes_late_and_holds_is_a_link(env, monkeypatch, comes, up):
+    """`unknown`: the driver does not report it, and then the kernel documentation says to use the interface."""
+    end, seconds = timed(env, monkeypatch, lambda t: up if t >= comes else DOWN)
+    assert end == (True, "") and comes + 20 <= seconds <= comes + 24
+
+
+@pytest.mark.parametrize("content", [None, "", "[]", '{"links": 3, "ssids": []}', '{"links": {"wlan0": true}}'])
+def test_a_set_with_no_record_of_the_network_is_not_checked_and_the_log_says_so(env, content):
+    """An installation that the helper before this one started has no links.json."""
+    net(env, wlan0="1")
+    after_set(env, "home", wlan0="0")
+    install(env, reboot=True)
+    links = env["root"] / f"var/lib/friday/system/{SET}/links.json"
+    links.unlink() if content is None else links.write_text(content)
+    r = helper(env, "recover", detached=True)
+    assert state(env)["state"] == "installed" and "network not checked" in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("how", ["sick", "go-back"])
+def test_the_way_back_never_waits_for_a_network(env, how):
+    net(env, wlan0="1")
+    if how == "sick":
+        (env["tmp"] / "bad_version").write_text("1.1-1")
+    else:
+        assert install(env).returncode == 0
+    n = len(calls(env))
+    net(env, wlan0="0")
+    (env["tmp"] / "nm_stopped").touch()
+    env["env"]["FRIDAY_OTA_HEALTH_TIMEOUT"] = "2" if how == "sick" else "60"
+    t0 = time.monotonic()
+    install(env) if how == "sick" else helper(env, "go-back", detached=True)
+    assert (state(env)["state"], db(env)) == ("went_back", BEFORE) and time.monotonic() - t0 < 30
+    assert not [c for c in calls(env, "nmcli") if "wifi" in c["args"]] and (how == "sick" or not [
+        c for c in calls(env)[n:] if c["cmd"] == "nmcli"])
+
+
+def test_the_names_of_our_networks_are_for_root_only(env):
+    net(env, wlan0="1")
+    install(env)
+    links = env["root"] / f"var/lib/friday/system/{SET}/links.json"
+    assert json.loads(links.read_text()) == {"links": {"wlan0": True}, "ssids": ["home"]}
+    assert links.stat().st_mode & 0o777 == 0o600
+
+
 # ------------------------------------------------------------------------------------------- the red light
 LIGHT = ["start", "--no-block", "friday-error-light.service"]
 
@@ -891,12 +1097,17 @@ def test_a_conffile_that_the_new_version_dropped_is_not_brought_back(env):
     assert state(env)["state"] == "installed" and not conf.exists()
 
 
-def test_a_prune_error_never_undoes_a_success(env, monkeypatch):
+def load_module(env, monkeypatch):
     for k, v in env["env"].items():
         monkeypatch.setenv(k, v)
     loader = importlib.machinery.SourceFileLoader("system_apply_under_test", str(HELPER))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
+    return module
+
+
+def test_a_prune_error_never_undoes_a_success(env, monkeypatch):
+    module = load_module(env, monkeypatch)
 
     def broken(*a):
         raise OSError("disk")
