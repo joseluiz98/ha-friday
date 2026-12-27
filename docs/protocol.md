@@ -320,8 +320,10 @@ The bearer is the agent token.
     `reason`, `blocked`.
   - `sets`, `history` and `notices` lines have `part`, except the notice `new_version`.
   - `held`: `[{"part":"<part>","name":"<name>","version":"<version>","since":<epoch>,"reason":"<text>"}]`, what is held
-    and is in none of the `sets`, for example a library that failed the tests. The server never has lines here.
+    and is in none of the `sets` with that version, for example a library that failed the tests. The server never has lines here.
   - `history`: `result` `installed` with `stage` `bootstrap` means that only the tool for the way back came.
+  - `history` of the server: `stage` `agent` is the libraries of its control program. `agent_back` is their way back:
+    `installed` means that it has the libraries of before the set, `went_back` or `failed` that it does not.
   - `sets[].state` of the server is `waiting` also for a set that went back and is not guilty: it goes in again.
   - `sets[].not_compared`: ids of the satellites where the test could not compare each activation word (`python`).
   - `sets[].changes[].where` (`server`): `image`, `gateway` or `agent`.
@@ -341,6 +343,7 @@ a row can read the sources of no satellite or of the server). The button `Check 
 again.
 
 The server agent also declares the `update` entity `system` (name `System`), with the keys of the
-[platform `update`](#platform-update) and `notes` (`name`, `old`, `new`, `security`). `installed` and `latest` are set
-numbers; `installed` is `base` when the image has no set. Its Install sends the command `ota_install` with
+[platform `update`](#platform-update) and `notes` (`name`, `old`, `new`, `security`, `where`). `where` is `image`,
+`gateway` or `agent`; `image` with an empty `old` is the base image. `installed` and `latest` are set numbers;
+`installed` is `base` when the image has no set. Its Install sends the command `ota_install` with
 `key=system`, and the answer can be `nothing_to_install` or `unavailable`.

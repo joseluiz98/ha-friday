@@ -768,6 +768,12 @@ test("the questions and answers about the server speak of the server", () => {
     assert.equal(agentBack(result, EN), "The server could not go back from set 2027.01.06");
     assert.equal(agentBack(result, PT), "O servidor não conseguiu voltar atrás do conjunto 2027.01.06");
   }
+  // only its control program did not take the new libraries: the image of the set stays
+  for (const result of ["failed", "went_back"]) {
+    const own = (t) => eventText(event({ sat_id: "server", part: "server", stage: "agent", trigger: "auto", result }), v, t);
+    assert.equal(own(EN), "The control program of the server could not take its libraries of set 2027.01.06");
+    assert.equal(own(PT), "O programa de controle do servidor não aceitou as bibliotecas do conjunto 2027.01.06");
+  }
   const failed = (over) => eventText(event({ sat_id: "server", part: "server", result: "failed", ...over }), v, EN);
   for (const trigger of ["owner", "fault"]) assert.equal(failed({ trigger, stage: "rollback" }), "The server could not go back from set 2027.01.06");
   assert.equal(failed({ stage: "rollback" }), "Set 2027.01.06 did not work on the server");

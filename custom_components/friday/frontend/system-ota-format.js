@@ -245,6 +245,7 @@ export const TEXTS = {
     "event.failed_back": "{place} could not go back from set {set}",
     "event.installed_agent": "The control program of the server got set {set}",
     "event.agent_back": "The control program of the server went back from set {set}",
+    "event.agent_failed": "The control program of the server could not take its libraries of set {set}",
     "event.fault": "{place} had a fault with set {set}", "event.freed": "Set {set} was not the cause of the fault of {place}",
     "event.install_requested": "You asked {place} to install now", "event.promote": "You promoted set {set}",
     "event.stop": "You stopped the promotion of set {set}", "event.resume": "You resumed the promotion of set {set}",
@@ -499,6 +500,7 @@ export const TEXTS = {
     "event.failed_back": "{place} não conseguiu voltar atrás do conjunto {set}",
     "event.installed_agent": "O programa de controle do servidor recebeu o conjunto {set}",
     "event.agent_back": "O programa de controle do servidor voltou atrás do conjunto {set}",
+    "event.agent_failed": "O programa de controle do servidor não aceitou as bibliotecas do conjunto {set}",
     "event.fault": "{place} teve um problema com o conjunto {set}", "event.freed": "O conjunto {set} não era a causa do problema de {place}",
     "event.install_requested": "Você pediu para {place} instalar já", "event.promote": "Você promoveu o conjunto {set}",
     "event.stop": "Você parou a promoção do conjunto {set}", "event.resume": "Você retomou a promoção do conjunto {set}",
@@ -1002,6 +1004,6 @@ export function eventText(event, view, t) {
     : isServer(event) && stage === "agent_back" ? (result === "installed" ? "agent_back" : "failed_back")
     : isServer(event) && result === "failed" && stage === "test" ? "failed_test"
     : isServer(event) && result === "failed" && ["owner", "fault"].includes(trigger) ? "failed_back"
-    : isServer(event) && result === "installed" && stage === "agent" ? "installed_agent" : result;
+    : isServer(event) && stage === "agent" ? (result === "installed" ? "installed_agent" : "agent_failed") : result;
   return tell(known(`event.${key}`) ? `event.${key}` : "event.other", event.sat_id, view, t, { set: event.set ?? "" });
 }
