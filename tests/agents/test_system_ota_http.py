@@ -317,9 +317,9 @@ async def test_without_a_system_ota_the_routes_say_503_and_the_sensor_error(aioh
 async def test_an_error_inside_is_500_and_not_a_crash(world, aiohttp_client, monkeypatch):
     def boom(*a):
         raise KeyError("damaged")
-    monkeypatch.setattr(world.ota, "view", boom)
-    monkeypatch.setattr(world.ota, "overall", boom)
     svc = service(world)
+    monkeypatch.setattr(svc.system, "view", boom)        # one damaged part does not do this: lanes.py
+    monkeypatch.setattr(svc.system, "overall", boom)
     c = await client(aiohttp_client, svc)
     assert (await c.get("/v1/system/view", headers=PAGE)).status == 500
     assert svc.status_value() == "error"
