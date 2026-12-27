@@ -38,7 +38,8 @@ def separar_canais(pcm: bytes) -> tuple:
 class CapturaDupla:
     """XVF3800 (18/11, dono, opção b): os dois canais do chip a 16 kHz numa leitura só (PCM `xvf_dois` do asound).
     `ler()` devolve o canal 1 (reconhecimento: linear, o de sempre para palavra, VAD e gravações); `conversa` guarda o
-    canal 0 do mesmo quadro (conferência: AEC + supressão do eco residual + AGC), o que vai ao Gemini na conversa."""
+    canal 0 do mesmo quadro (conferência: AEC + supressão do eco residual + AGC). Qual vai na conversa:
+    conversation_channel.py."""
     def __init__(self, chunk=2560, dispositivo="xvf_dois"):
         self.chunk, self.conversa = chunk, b""
         self._p = subprocess.Popen(["arecord", "-q", "-D", dispositivo, "-f", "S16_LE", "-r", "16000", "-c", "2",
@@ -70,6 +71,7 @@ class AltoFalante:
         self._p = None
         self._vivo = True
         self.ultimo_envio = None  # monotônico do último write no aplay (o ducking olha isto)
+        self.ultima_voz = None    # 26/12: idem, só da voz dela (os sons do satélite não contam); None depois de um corte
         self._geracao = 0  # sobe a cada `parar_ja`: distingue aplay morto de propósito de Jabra fora
         threading.Thread(target=self._laco, daemon=True).start()
 
@@ -94,7 +96,7 @@ class AltoFalante:
     def _laco(self):
         while self._vivo:
             try:
-                dados = self._fila.get(timeout=self._ocioso_s if self._p else 0.5)
+                dados, voz = self._fila.get(timeout=self._ocioso_s if self._p else 0.5)
             except queue.Empty:
                 self._fechar_aplay()
                 continue
@@ -105,17 +107,20 @@ class AltoFalante:
             try:
                 p.stdin.write(dados); p.stdin.flush()
                 self.ultimo_envio = time.monotonic()
+                if voz and geracao == self._geracao:
+                    self.ultima_voz = self.ultimo_envio
             except (BrokenPipeError, ValueError, OSError, AttributeError):
                 if geracao != self._geracao:
                     continue  # `parar_ja` matou este aplay de propósito (botão vermelho): não é o Jabra fora
                 os._exit(3)  # aplay morreu (Jabra fora): o systemd religa
 
     def tocar_pcm48(self, pcm: bytes):
-        self._fila.put(pcm)
+        """A voz dela."""
+        self._fila.put((pcm, True))
 
     def tocar_wav(self, caminho: str):
         with wave.open(caminho) as w:
-            self._fila.put(w.readframes(w.getnframes()))
+            self._fila.put((w.readframes(w.getnframes()), False))
 
     def limpar(self):
         """Descarta o que ainda não foi para o aplay (pausar/parar o alarme). O que já está no buffer do aplay
@@ -131,6 +136,7 @@ class AltoFalante:
         O próximo som reabre o aplay normalmente."""
         self._geracao += 1
         self.limpar()
+        self.ultima_voz = None
         p, self._p = self._p, None
         if p:
             try:

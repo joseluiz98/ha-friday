@@ -129,6 +129,9 @@ class Maestro:
         self.turn_proto = False
         self._connected = False  # 08/12: this conversation's `conectou` already arrived
         self._start_sent = False  # 08/12: a `speech_started` already went out before it
+        # 26/12: set by the program before `conectou` and `turn_protocol`: the word opened the turn, nothing was said
+        # after it yet, and the turn protocol is offered (`ProtocoloTurnos.em_carencia`)
+        self.waiting_request = False
         self._alguem_falando = False
         self._fala_desde = None  # R13: instante em que a fala contínua atual começou
         # 25/11: what the speech detector hears now, in any state (even while a recado ignores it), and since when; a
@@ -979,6 +982,17 @@ class Maestro:
             return [("avisar_bot", "speech_started")]
         # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again
         self.start_replays_ended_speech = not self._alguem_falando  # read before it is cleared
+        if self.waiting_request:
+            # 26/12: no speech now (the detector does not always take the word alone as speech): the request comes next.
+            # The start and the stop together ended the turn at the server before its 3 s for the request (owner,
+            # 15/12): she answered the word alone, or nothing. The turn stays open: the detector goes on as "speaking",
+            # and the server or the Pi's own limit ends it.
+            self._alguem_falando, self._fala_desde = True, agora
+            self._detector_falando, self._detector_desde, self._sound_running = True, agora, True
+            if self._prazo and self._prazo[0] in ("espera_inicial", "resposta", "resposta_curta"):
+                self._prazo = None
+            self._start_sent = True
+            return [("turn_running", None), ("avisar_bot", "speech_started")]
         self._alguem_falando, self._fala_desde = False, None
         # 08/12: the word and what came with it ended while connecting. As without Pi-driven turns (the MK1), all
         # of it goes to the model, which decides; no guess whether there was a request.

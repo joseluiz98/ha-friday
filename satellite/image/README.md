@@ -83,7 +83,7 @@ do satélite de produção (`requirements.lock`, mais `spake2`, `pyusb`, `libusb
 (sem verificador); programa em `~/satelite`, agente em `/opt/friday-satellite-agent` (+ helpers e sudoers); unidades
 `friday-firstboot` (antes das outras duas), `friday-satelite`, `friday-satellite-agent`, `friday-sync-recordings.{service,timer}`;
 a saúde da Pi vai à integração pelo agente (o antigo `satelite-status`, por webhook, foi aposentado em 16/11); regra udev do XVF3800
-(VID 2886). `friday-netwatch.{service,timer}` (a cada 5 min) é a **recuperação automática da rede**, não um aviso:
+(VID 2886). `friday-netwatch.{service,timer}` (a cada 1 min) é a **recuperação automática da rede**, não um aviso:
 interface → NetworkManager → reboot (até 3 reboots da própria cadeia em 24 h, estado em `/var/lib/friday-netwatch/`),
 luz de erro persistente quando esgota, fala só com não perturbe desligado (spec 2026-11-08-satellite-network-resilience).
 

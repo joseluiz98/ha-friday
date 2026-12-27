@@ -2,6 +2,7 @@
 server agent (`friday_server_agent.wake_rates`) after a satellite's voice learning:
 
   wake_rates_score.py <sat_id> <voice_threshold>     reads /job/{meta.json,model.onnx,verifier.pkl}, writes /job/fires.json
+(`hours`, `hours_by_day` = {"YYYYMMDD": hours} by the date in the ambient file name, and `fires`).
 
 Reuses the nightly feature cache (featcache_nightly.sh: the expensive extractor ran once per day of ambient), so only
 the word head and the verifier run here. For every whole-day cache of this satellite whose wav is still on the VM
@@ -42,27 +43,33 @@ def fire_times(scores, voice, threshold, voice_threshold):
     return out
 
 
-def main(sat, voice_threshold):
+def day_of(name):
+    m = re.search(r"(\d{8})_", name)
+    return m.group(1) if m else ""
+
+
+def main(sat, voice_threshold, job="/job", audio="/g", cache_dir="/fc"):
     import pickle
     import numpy as np
     import onnxruntime as ort
     sys.path.insert(0, "/code")
     import featcache as fc
-    meta = json.load(open("/job/meta.json"))
+    meta = json.load(open(os.path.join(job, "meta.json")))
     ths = [float(x) for x in meta["thresholds"]]
     so = ort.SessionOptions(); so.intra_op_num_threads = 2; so.inter_op_num_threads = 1
-    s = ort.InferenceSession("/job/model.onnx", so, providers=["CPUExecutionProvider"])
-    ver = pickle.load(open("/job/verifier.pkl", "rb"))
-    wavs = set(os.listdir("/g"))
-    hours, fires = 0.0, []
-    for name in day_caches(os.listdir("/fc"), sat):
-        stem = os.path.join("/fc", name[:-5])
+    s = ort.InferenceSession(os.path.join(job, "model.onnx"), so, providers=["CPUExecutionProvider"])
+    ver = pickle.load(open(os.path.join(job, "verifier.pkl"), "rb"))
+    wavs = set(os.listdir(audio))
+    hours, by_day, fires = 0.0, collections.defaultdict(float), []
+    for name in day_caches(os.listdir(cache_dir), sat):
+        stem = os.path.join(cache_dir, name[:-5])
         cache = json.load(open(stem + ".json"))
         emb = np.load(stem + ".emb.npy", mmap_mode="r"); vad = np.load(stem + ".vad.npy")
         for it in cache["arquivos"]:
             if it["nome"] not in wavs or not it["passos"]:
                 continue
             hours += float(it["dur"]) / 3600
+            by_day[day_of(it["nome"])] += float(it["dur"]) / 3600
             w = fc.janelas(emb, it["linha0"], it["passos"])
             base = np.concatenate([s.run(None, {s.get_inputs()[0].name: np.ascontiguousarray(w[i:i + 8192])})[0].reshape(-1)
                                    for i in range(0, len(w), 8192)])
@@ -76,8 +83,8 @@ def main(sat, voice_threshold):
             for th in ths:
                 for t in fire_times(sc, vz, th, voice_threshold):
                     fires.append({"L": th, "f": it["nome"], "t": float(t)})
-    with open("/job/fires.json", "w") as f:
-        json.dump({"hours": float(hours), "fires": fires}, f)
+    with open(os.path.join(job, "fires.json"), "w") as f:
+        json.dump({"hours": float(hours), "hours_by_day": by_day, "fires": fires}, f)
 
 
 if __name__ == "__main__":

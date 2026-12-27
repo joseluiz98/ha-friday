@@ -117,7 +117,7 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
         # the recordings reach the VM (mtime of the local stamp the sync script writes after a whole upload)
         _d("record_ambient", "switch", "Record ambient audio", category=c, icon="mdi:waveform", hidden=True),
         _d("record_activations", "switch", "Record activations", category=c, icon="mdi:record-rec", hidden=True),
-        # 27/11: music-tolerant wake word (program music_wake.py); Advanced step only. Auto = on with the Jabra
+        # 27/11: music-tolerant wake word (program music_wake.py); Advanced step only. Auto = on (both boards since 26/12)
         _d("music_tolerant_wake", "switch", "Wake word tolerant to music", category=c, icon="mdi:music-note",
            hidden=True),
         _d("recordings_sync_last_ok", "sensor", "Recordings sync last OK", device_class="timestamp",
@@ -209,12 +209,12 @@ def timers_state(timers) -> dict:
 
 
 def music_tolerant(cfg: dict, board: str | None) -> bool:
-    """27/11: the effective state (program music_wake.enabled): an explicit bool wins; None = on with the Jabra
-    (an unknown board is the Jabra, as in the program's placa.ler_placa)."""
+    """27/11: the effective state (program music_wake.enabled): an explicit bool wins; None = on with
+    both boards since 26/12 (an unknown board is the Jabra, as in the program's placa.ler_placa)."""
     v = cfg.get("music_relaxed_wake")
     if isinstance(v, bool):
         return v
-    return board in (None, "jabra")
+    return board in (None, "jabra", "xvf3800")
 
 
 class Mapper:

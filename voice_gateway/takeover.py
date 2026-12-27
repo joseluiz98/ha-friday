@@ -75,14 +75,20 @@ if importlib.util.find_spec("pipecat") is not None:
             self.name = name
             self.superseded = False
             self._tool_ran = False
+            self.running = 0  # tools of this conversation still at work
+            self.leaving = False    # one_conversation.py: the person went to another satellite; no new request here
+            self.turn_open = False  # a turn of the person is on its way to the model
 
         def supersede(self) -> None:
             if self.superseded:
                 return
             self.superseded = True
-            logger.info(f"takeover [{self.name}]: another satellite took this activation over")
+            logger.info(f"takeover [{self.name}]: another satellite has the conversation")
             if self._tool_ran:  # left alone: it is not undone
                 logger.info(f"takeover [{self.name}]: tool already ran")
+
+        def leave(self, leaving: bool) -> None:
+            self.leaving = leaving
 
         def tool(self, handler):
             """Function-call handler that does not run once the session is superseded."""
@@ -92,7 +98,11 @@ if importlib.util.find_spec("pipecat") is not None:
                     await params.result_callback(NOT_RUN, properties=FunctionCallResultProperties(run_llm=False))
                     return
                 self._tool_ran = True
-                await handler(params)
+                self.running += 1
+                try:
+                    await handler(params)
+                finally:
+                    self.running -= 1
             return guarded
 
         def mcp_call(self, call_tool_text):
@@ -101,7 +111,11 @@ if importlib.util.find_spec("pipecat") is not None:
                 if self.superseded:
                     return NOT_RUN_TEXT
                 self._tool_ran = True
-                return await call_tool_text(function_name, arguments)
+                self.running += 1
+                try:
+                    return await call_tool_text(function_name, arguments)
+                finally:
+                    self.running -= 1
             return guarded
 
     class _DropSuperseded(FrameProcessor):
@@ -124,6 +138,19 @@ if importlib.util.find_spec("pipecat") is not None:
         Without the start frame, what is already in the model's pre-roll is never sent."""
 
         DROPPED = (InputAudioRawFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame)
+
+        async def process_frame(self, frame, direction):
+            """A conversation that is leaving hears its open turn to the end, and nothing after it."""
+            s = self._session
+            if direction == FrameDirection.DOWNSTREAM and isinstance(frame, self.DROPPED):
+                if s.leaving and not s.turn_open:
+                    await FrameProcessor.process_frame(self, frame, direction)
+                    return
+                if isinstance(frame, UserStartedSpeakingFrame):
+                    s.turn_open = True
+                elif isinstance(frame, UserStoppedSpeakingFrame):
+                    s.turn_open = False
+            await super().process_frame(frame, direction)
 
     class DropSupersededOutput(_DropSuperseded):
         """Before the transport output: her audio and text. Messages to the satellite still pass."""

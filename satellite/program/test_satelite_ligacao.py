@@ -4,6 +4,8 @@ import shutil
 import array, asyncio, contextlib, io, json, os, sys, tempfile, time, types, unittest
 from unittest import mock
 
+import pcm_math  # noqa: F401 - the real pcm_math, bound before the fake numpy below; detectores imports it
+
 # Módulos que só existem na Pi (ou que mexem em hardware) viram simulados SÓ durante o import do programa; depois
 # os originais voltam, senão os outros testes da suíte (test_conexao, test_hardware) pegariam os simulados.
 _SIMULADOS = ("numpy", "aiohttp", "openwakeword", "openwakeword.model", "openwakeword.vad", "hardware", "conexao",
@@ -44,7 +46,7 @@ class FineMixer:
 
 
 class AltoFalante:
-    ultimo_envio = None
+    ultimo_envio = ultima_voz = None
     def tocar_wav(self, p): F.sons.append(os.path.basename(p))
     def tocar_pcm48(self, b): pass
     def limpar(self): F.limpou += 1
@@ -448,7 +450,8 @@ class TestMusicTolerantWake(Base):
         fonte = inspect.getsource(fs.Satelite.captura)
         self.assertLess(fonte.index("desvio.set(palavra, com_musica)"), fonte.index("pred = notas_simples(palavra.predict(x))"))
         self.assertIn("dp.limiar, dp.limiar_voz = self.cfg[\"limiar_palavra\"], limiar_voz_q", fonte)
-        self.assertIn("det.limiar, det.limiar_voz = e[\"limiar\"], limiar_voz_q", fonte)
+        self.assertIn("det.limiar, det.limiar_voz = e[\"limiar\"], voz_da(nome_e)", fonte)
+        self.assertLess(fonte.index("desvio.judge(palavra, pred,"), fonte.index("dp.limiar_voz = voz_da(\"friday\")"))
         self.assertIn("desvio.forget()", fonte)
         self.assertNotIn("registro_palavra.linha(", fonte.split("while True:", 1)[1])
         self.assertNotIn("payload_ativacao(", fonte.split("while True:", 1)[1])
@@ -622,7 +625,7 @@ class TestComandos(Base):
         src = open(fs.__file__).read()
         corpo = src.split("    def captura(self):", 1)[1].split("\n    def ", 1)[0]
         self.assertIn("pcm, conversa, descartou = leitor.get()", corpo)
-        self.assertIn("saida = conversa or pcm", corpo)
+        self.assertIn("saida = self.canal.pick(pcm, conversa, time.monotonic(), self.alto.ultima_voz)", corpo)
         loop = corpo.split("leitor = LeitorFila(", 1)[1]
         self.assertNotIn('getattr(cap, "conversa"', loop)
         ini = corpo.index("if descartou and limita_reset.deve_zerar(time.monotonic()):")
@@ -2581,8 +2584,9 @@ class TestDoisFeixesLigacao(TestXvf3800):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             s.evento("palavra", dict(self.PALAVRA))
+            s.proto._falou = True  # a request in one breath with the word, over before the connection
             s.evento("conectou")
-        # 08/12: with no speech running, the connection sends the word's own turn; the tests look at what follows it
+        # 08/12: with no speech running, the connection sends that complete turn; the tests look at what follows it
         self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"])
         F.mensagens.clear()
         return s, self._linhas(buf.getvalue())
@@ -2630,11 +2634,37 @@ class TestDoisFeixesLigacao(TestXvf3800):
                     s._fim_payload, _ = s.ouvido.fala("fala_parou", fs.time.monotonic(), False, *s._beam_deg())
                     s.evento("fala_parou")
                 self.assertEqual(F.mensagens, [])  # not connected yet
+                s.proto._falou = True  # the request was said after the word
                 s.evento("conectou")
             self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"], before_opening)
             self.assertEqual(F.mensagens[-1][1]["by"], "pause")
             self.assertFalse(s.janela_pi.aberta)
             self.assertIsNone(s._fim_payload)
+
+    async def test_word_over_at_connect_opens_the_turn_and_the_request_still_belongs_to_it(self):
+        """26/12: no speech at the connection and nothing was said yet: the turn stays open for the request."""
+        import contextlib, io
+        s = self._satelite()
+        F.mensagens.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.evento("palavra", dict(self.PALAVRA))
+            self.assertTrue(s.proto.em_carencia())
+            s.evento("conectou")
+        self.assertEqual([m[0] for m in F.mensagens], ["speech_started"])
+        self.assertEqual(F.mensagens[0][1]["opened_by"], "wake")
+        self.assertTrue(s.fala_em_andamento)  # the capture thread starts its detector as "speaking"
+        self.assertTrue(s.proto.aberto and s.proto.em_carencia())
+
+    async def test_request_said_and_over_at_connect_sends_the_pair(self):
+        import contextlib, io
+        s = self._satelite()
+        F.mensagens.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.evento("palavra", dict(self.PALAVRA))
+            s.proto._falou = True  # two speech frames after the word: the request was said
+            s.evento("conectou")
+        self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"])
+        self.assertFalse(s.fala_em_andamento)
 
     async def test_a_word_that_waited_for_a_go_verdict_locks_with_the_time_of_the_word(self):
         import contextlib, io
@@ -2671,13 +2701,42 @@ class TestDoisFeixesLigacao(TestXvf3800):
             s.evento("palavra", dict(self.PALAVRA))
             s.evento("fala_parou")  # ended while connecting: a lone, maybe false, wake
             s.evento("conectou")
-            self.assertEqual([m[0] for m in F.mensagens], ["speech_started", "speech_stopped"])
+            self.assertEqual([m[0] for m in F.mensagens], ["speech_started"])  # 26/12: open for the request
+            self.assertEqual(commits, [])
+            s.evento("fim_decidido", "grace_empty")  # nothing was said
             self.assertEqual(commits, [])
             s.evento("fala_comecou")  # real speech afterwards still records the wake direction, once
             self.assertEqual(len(commits), 1)
             s.evento("fala_parou")
             s.evento("fala_comecou")
         self.assertEqual(len(self._history_of(steps)), 1)
+
+    async def test_request_in_the_turn_of_the_word_commits_the_direction_at_its_end(self):
+        def steps(s, commits):
+            s.evento("palavra", dict(self.PALAVRA))
+            s.evento("conectou")
+            self.assertEqual(commits, [])  # the word alone
+            s.evento("fim_decidido", "model")  # the server ended a turn with a request in it
+        self.assertEqual(len(self._history_of(steps)), 1)
+
+    async def test_request_in_the_turn_of_the_word_commits_the_direction_when_the_pi_ends_it(self):
+        """No decision of the server (an old one, or the Pi's own limit): the detector's stop ends the turn."""
+        for said in (True, False):
+            def steps(s, commits):
+                s.evento("palavra", dict(self.PALAVRA))
+                s.evento("conectou")
+                s.proto._falou = said
+                s.evento("fala_parou")
+            self.assertEqual(len(self._history_of(steps)), int(said), said)
+
+    async def test_the_word_alone_without_pi_turns_does_not_commit_the_direction(self):
+        def steps(s, commits):
+            s.cfg["two_beam_listening"] = False
+            s.evento("palavra", dict(self.PALAVRA))
+            s._de_fora("turn_protocol", 1)  # the answer of the server came before `conectou`
+            s.evento("conectou")
+            self.assertTrue(s._word_turn)
+        self.assertEqual(self._history_of(steps), [])
 
     async def test_speech_running_at_connect_commits_the_direction(self):
         def steps(s, commits):
@@ -3636,6 +3695,21 @@ class TestLimiarDiario(Base):
         r = self.s._limiar_diario_passo(self.MANHA)
         self.assertEqual(r[0]["acao"], "enviar")
         self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
+
+    async def test_mudanca_dentro_do_ruido_resolve_o_dia_so_com_a_medida_de_hoje(self):
+        """26/12: kept value = no change and no notice; like "same value", only tonight's result closes the day."""
+        def ruido(**k):
+            r = self._resposta(0.3, **k)
+            r["proposal"]["support"] = {"0.3": 0.6, "0.5": 0.4}
+            return r
+        self.respostas[:] = [ruido(computed_at=self.DE_ONTEM)]
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([(d["acao"], d["motivo"]) for d in r], [("nada", fs.vfmod.MOTIVO_RUIDO)])
+        self.assertFalse(os.path.exists(self.estado))
+        self.respostas[:] = [ruido()]
+        self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+        self.assertEqual((self.s.cfg["limiar_palavra"], self.avisos, self.muda), (0.5, [], []))
 
     async def test_resultado_de_ontem_com_o_mesmo_valor_nao_resolve_o_dia(self):
         """A VM pode terminar a medida desta madrugada depois das 06:15: até lá ela guarda a de ontem."""
