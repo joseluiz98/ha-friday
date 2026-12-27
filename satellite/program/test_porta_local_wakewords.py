@@ -126,5 +126,62 @@ class TestStatusMusica(unittest.IsolatedAsyncioTestCase):
             await cli.close()
 
 
+class TestNomesEmIngles(Base):
+    """The settings show the English name and the old one; a request may use either; both at once is refused."""
+    SENHAS = ("senha_porta_local", "local_port_password")
+
+    async def test_put_com_nome_ingles_e_resposta_com_os_dois(self):
+        r = await self.cli.put("/config", headers=self.h, json={"wake_threshold": 0.6, "mute": True})
+        self.assertEqual(r.status, 200)
+        corpo = await r.json()
+        self.assertEqual((corpo["wake_threshold"], corpo["limiar_palavra"]), (0.6, 0.6))
+        self.assertIs(json.load(open(self.p))["mudo"], True)
+        self.assertEqual(len(self.mudancas), 1)
+
+    async def test_put_com_nome_antigo_de_versao_anterior(self):
+        r = await self.cli.put("/config", headers=self.h, json={"limiar_palavra": 0.7})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(json.load(open(self.p))["wake_threshold"], 0.7)
+
+    async def test_put_palavra_extra_em_ingles_vira_o_nome_do_programa(self):
+        extra = {"name": "sexta_feira", "file": "/m/sexta_feira.onnx", "threshold": 0.4, "mode": "shadow"}
+        r = await self.cli.put("/config", headers=self.h, json={"extra_wake_words": [extra]})
+        self.assertEqual(r.status, 200)
+        self.assertEqual((await r.json())["palavras_extras"][0],
+                         {"nome": "sexta_feira", "arquivo": "/m/sexta_feira.onnx", "limiar": 0.4, "modo": "sombra"})
+
+    async def test_put_com_os_dois_nomes_da_mesma_chave_400_e_nada_muda(self):
+        antes = open(self.p).read()
+        r = await self.cli.put("/config", headers=self.h, json={"mute": True, "mudo": False})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(open(self.p).read(), antes); self.assertEqual(self.mudancas, [])
+
+    async def test_put_fora_da_faixa_erro_com_o_nome_ingles(self):
+        antes = open(self.p).read()
+        r = await self.cli.put("/config", headers=self.h, json={"wake_threshold": 7})
+        self.assertEqual(r.status, 400)
+        self.assertIn("wake_threshold", (await r.json())["erro"])
+        self.assertEqual(open(self.p).read(), antes)
+
+    async def test_put_de_ajuste_retirado_400(self):
+        antes = open(self.p).read()
+        r = await self.cli.put("/config", headers=self.h, json={"volume_sons": -5})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(open(self.p).read(), antes); self.assertEqual(self.mudancas, [])
+
+    async def test_put_com_lista_em_vez_de_objeto_400(self):
+        antes = open(self.p).read()
+        r = await self.cli.put("/config", headers=self.h, json=[1, 2])
+        self.assertEqual(r.status, 400)
+        self.assertEqual(open(self.p).read(), antes); self.assertEqual(self.mudancas, [])
+
+    async def test_get_config_nao_mostra_a_senha_com_nenhum_dos_nomes(self):
+        corpo = await (await self.cli.get("/config", headers=self.h)).json()
+        for nome in self.SENHAS:
+            self.assertNotIn(nome, corpo)
+        self.assertNotIn(self.h["Authorization"].removeprefix("Bearer "), json.dumps(corpo))
+        self.assertEqual(corpo["wake_threshold"], corpo["limiar_palavra"])
+
+
 if __name__ == "__main__":
     unittest.main()
