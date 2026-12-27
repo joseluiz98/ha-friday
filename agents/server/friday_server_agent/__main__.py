@@ -367,7 +367,8 @@ async def main() -> None:
 
     system_ota = sysota.Service(lambda wake: sysota.build(
         auto_install=lambda: ota_store.auto_install, next_reminder_at=remmod.next_at, room_of=satellite_names.room,
-        ota_busy=orch.busy, notifier=notifier, wake=wake), push=system_ota_push)
+        ota_busy=orch.busy, releases=orch.releases_in_use, source=ota_repo.archive, notifier=notifier, wake=wake),
+        push=system_ota_push)
 
     async def press_dispatch(cmd: dict) -> dict:
         if cmd.get("key") == "ota_check_now":

@@ -1,0 +1,16 @@
+# The base of the tests of a Python set (python_tests.py): everything that is not one of the libraries under test.
+# The test containers have no network, so it is here. It is built again when this file changes.
+FROM python:3.13-slim-trixie
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl libportaudio2 libusb-1.0-0 libasound2t64 libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir pytest==9.0.3 pytest-asyncio==1.4.0 pytest-socket==0.8.1
+# without its aiohttp: the one of the set is the one under test
+RUN pip install --no-cache-dir --no-deps pytest-aiohttp==1.1.1
+# openWakeWord keeps its feature models outside the wheel
+RUN mkdir /opt/oww && cd /opt/oww \
+    && curl -fsSL -o melspectrogram.onnx https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx \
+    && curl -fsSL -o embedding_model.onnx https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx \
+    && printf '%s  %s\n' \
+       ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f melspectrogram.onnx \
+       70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f embedding_model.onnx | sha256sum -c

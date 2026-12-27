@@ -77,6 +77,14 @@ class AptError(RuntimeError):
     the same as "nothing to install"."""
 
 
+class NoVerdict(AptError):
+    """A test of a frozen set that could not be run to its end. It runs again at a later look."""
+
+
+class Stopped(NoVerdict):
+    """An OTA installation or an image build goes first."""
+
+
 @dataclass
 class Snapshot:
     status: str                  # /var/lib/dpkg/status

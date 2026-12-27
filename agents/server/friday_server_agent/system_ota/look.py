@@ -32,6 +32,7 @@ def _note(errors: dict[str, str], line: str) -> None:
 class SystemOtaLook:
     _blind_looks = 0             # looks in a row that could read no satellite
     _asked = _answered = False   # in this look: apt was asked for candidates, and gave them for a satellite
+    testing: dict | None = None  # {set, since}: the box tests this frozen set now, for the page
 
     @property
     def blind(self) -> bool:
@@ -245,9 +246,36 @@ class SystemOtaLook:
         if not union() or group and not open_try and not set(group) & {c.name for c in union()}:
             return               # every satellite has the group: the healthy time of its testers is the try
         record = self._freeze(union(), snaps, errors)
+        if record and not self._tested(record, snaps, errors):
+            shutil.rmtree(self.store.set_dir(record["number"]), ignore_errors=True)
+            return
         if record and not self._open(mark, group, wanted, record["number"], record):
             shutil.rmtree(self.store.set_dir(record["number"]), ignore_errors=True)
             self._wake()
+
+    def _tested(self, record: dict, snaps, errors) -> bool:
+        """The box tests the frozen set, which can take hours. What fails is held, and the next look closes a set
+        without it."""
+        self.testing = {"set": record["number"], "since": self._clock()}
+        try:
+            bad = self.box.check(record, self.store.set_dir(record["number"]), snaps)
+        except pk.AptError as err:
+            if isinstance(err, pk.Stopped):
+                self._wake()
+            else:
+                for sat_errors in errors.values():
+                    _note(sat_errors, f"test: {err}")
+            return False
+        finally:
+            self.testing = None
+        if bad:
+            versions = {c["name"]: c["new"] for c in record["changes"]}
+            with self.store.lock:
+                for name, why in bad.items():
+                    self._hold([name], why, versions)
+                self.store.save()
+            self._wake()
+        return not bad
 
     def _has_all(self, sat_id: str, group: list[str]) -> bool:
         """This satellite has the whole group already: its healthy time is the try."""

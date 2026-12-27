@@ -36,6 +36,9 @@ class Python:
     def installed(self, snap):
         return snap
 
+    def check(self, record, set_dir, snaps):
+        return {}
+
     def audit(self, snap, board):
         return None
 
@@ -905,7 +908,8 @@ def test_the_view_has_one_target_for_each_satellite(house):
     new = house.release("python")
     house.sats["alpha"].status()
     view = house.ota.view()
-    assert set(view) == {"targets", "sets", "history", "audit", "notices", "behind"}
+    assert set(view) == {"targets", "sets", "history", "audit", "notices", "behind", "testing"}
+    assert view["testing"] == []
     assert [t["sat_id"] for t in view["targets"]] == ["sat-alpha", "sat-stable"]
     target = view["targets"][0]
     assert set(target) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held", "can_go_back",
@@ -921,6 +925,56 @@ def test_the_view_has_one_target_for_each_satellite(house):
     assert [e["at"] for e in view["history"]] == sorted((e["at"] for e in view["history"]), reverse=True)
     assert set(view["audit"]) == {"sat-alpha", "sat-stable"}
     assert [c["name"] for c in view["sets"][0]["changes"]] == ["lib-one"]
+
+
+def test_the_page_tells_that_a_set_is_tested(house):
+    house.installs("alpha", "packages", at=0)
+    seen = []
+    house.lanes["python"].box.check = lambda record, set_dir, snaps: seen.append(
+        (house.ota.view()["testing"], record["number"])) or {}
+    number = house.release("python")
+    assert seen == [([{"set": number, "since": house.now, "part": "python"}], number)]
+    assert house.ota.view()["testing"] == []
+
+
+def test_an_older_set_is_offered_while_a_new_one_is_tested(house):
+    older, seen = house.release("python"), []
+    house.lanes["python"].box.check = lambda record, set_dir, snaps: seen.append(house.sats["alpha"].status()) or {}
+    newer = house.release("python")
+    assert [(o["action"], o["part"], o["set"]) for o in seen] == [("install", "python", older)]
+    assert house.sats["alpha"].status()["set"] == newer
+
+
+def test_a_status_while_a_look_closes_a_set_asks_again(house, monkeypatch):
+    house.release("python")
+    lane, seen = house.lanes["python"], []
+    for name in ("freeze", "open"):      # before and after the test
+        owner, name = (lane.box, name) if name == "freeze" else (lane, "_open")
+        monkeypatch.setattr(owner, name, lambda *a, real=getattr(owner, name), **kw: (
+            seen.append(house.reason("alpha", "python")), real(*a, **kw))[1])
+    house.release("python")
+    assert seen == ["changed", "changed"]
+
+
+def test_a_plan_that_ends_after_the_test_asks_again(house, monkeypatch):
+    """The look closes the set by then."""
+    house.release("python")
+    lane, seen = house.lanes["python"], []
+    real = lane.box.plan
+
+    def slow(*args):
+        lane.testing = None
+        return real(*args)
+
+    def check(record, set_dir, snaps):
+        with monkeypatch.context() as m:
+            m.setattr(lane.box, "plan", slow)
+            seen.append(house.reason("alpha", "python"))
+        return {}
+
+    lane.box.check = check
+    house.release("python")
+    assert seen == ["changed"] and house.offer("alpha") == ("install", "python")
 
 
 def test_the_page_shows_the_real_health_while_a_fault_is_of_the_other_part(house):

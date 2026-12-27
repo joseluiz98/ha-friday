@@ -18,6 +18,7 @@ from friday_agent_core.system_ota import DAY_S, parse_offer
 from friday_server_agent.ota import notify as nt
 from friday_server_agent.system_ota import orchestrator as orc
 from friday_server_agent.system_ota import packages as pk
+from friday_server_agent.system_ota import python_tests as pt
 from friday_server_agent.system_ota import web
 from friday_server_agent.system_ota.store import SystemStore
 
@@ -214,6 +215,27 @@ def texts(world, part):
 
 
 # ---- closing sets
+
+def test_what_fails_the_test_of_a_set_is_held_and_the_rest_closes_again(world):
+    alpha = world.sat()
+    world.apt.check = lambda record, set_dir, snaps: {"tool": "program tests"} if "tool" in record["index"] else {}
+    world.newer(tool="2.0", libthing1="2.0")
+    assert world.close() is None and world.held() == {"tool"}
+    assert world.close() and names(alpha.status()) == ["libthing1"]
+
+
+@pytest.mark.parametrize("error", [pt.NoVerdict, pt.Stopped])
+def test_a_set_without_a_verdict_does_not_open(world, error):
+    world.sat()
+    world.newer(tool="2.0")
+
+    def check(record, set_dir, snaps):
+        raise error("no answer")
+
+    world.apt.check = check
+    assert world.close() is None and world.store.numbers() == [] and world.held() == set()
+    del world.apt.check
+    assert world.close()
 
 def test_nothing_new_closes_no_set(world):
     world.sat()
@@ -939,7 +961,7 @@ def test_view_has_the_agreed_keys(world):
     alpha, _, number = pair(world)
     alpha.apply(alpha.status())
     view = world.ota.view()
-    assert set(view) == {"targets", "sets", "history", "audit", "notices"}
+    assert set(view) == {"targets", "sets", "history", "audit", "notices", "testing"} and view["testing"] is None
     assert set(view["targets"][0]) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held",
                                        "can_go_back", "health", "reason", "blocked", "last_seen",
                                        "away"}

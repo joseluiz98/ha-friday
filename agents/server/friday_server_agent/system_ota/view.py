@@ -162,4 +162,4 @@ class SystemOtaView:
             history = [{k: e.get(k) for k in ("at", "sat_id", "set", "part", "result", "stage", "error", "trigger")}
                        for e in _once(reversed(self.store.events()))]
             return json.loads(json.dumps({"targets": targets, "sets": sets, "history": history, "audit": audit,
-                                          "notices": self._notices()}))
+                                          "notices": self._notices(), "testing": self.testing}))

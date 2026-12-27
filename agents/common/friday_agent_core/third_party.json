@@ -951,6 +951,144 @@
       "installs": [
         "/opt/friday/agent/friday_server_agent/system_ota/raspberrypi-archive-keyring.asc"
       ]
+    },
+    {
+      "name": "python:3.13-slim-trixie",
+      "target": "server",
+      "kind": "image",
+      "source": "https://hub.docker.com/_/python (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "libportaudio2",
+      "target": "server",
+      "kind": "apt",
+      "source": "Debian trixie (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "libusb-1.0-0",
+      "target": "server",
+      "kind": "apt",
+      "source": "Debian trixie (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "libasound2t64",
+      "target": "server",
+      "kind": "apt",
+      "source": "Debian trixie (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "libsndfile1",
+      "target": "server",
+      "kind": "apt",
+      "source": "Debian trixie (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "pytest",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pytest/ (pinned in agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "pytest-asyncio",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pytest-asyncio/ (pinned in agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "pytest-socket",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pytest-socket/ (pinned in agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "openwakeword/resources/models/melspectrogram.onnx",
+      "target": "server",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx (openWakeWord v0.5.1, Apache-2.0; agents/server/friday_server_agent/system_ota/image/Dockerfile, sha256 checked)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2,
+      "installs": [
+        "/opt/oww/melspectrogram.onnx"
+      ]
+    },
+    {
+      "name": "openwakeword/resources/models/embedding_model.onnx",
+      "target": "server",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx (openWakeWord v0.5.1, Apache-2.0; agents/server/friday_server_agent/system_ota/image/Dockerfile, sha256 checked)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2,
+      "installs": [
+        "/opt/oww/embedding_model.onnx"
+      ]
+    },
+    {
+      "name": "openwakeword",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/openwakeword/ (system_ota/env_scores.py, inside the test container only, with the libraries of a satellite)",
+      "mode": "notice",
+      "test": "the scores of the recordings before and after a change (system_ota/python_tests.py)",
+      "way_back": "the VM does not install it: there is nothing to undo",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "pytest-aiohttp",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pytest-aiohttp/ (pinned in agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
     }
   ]
 }

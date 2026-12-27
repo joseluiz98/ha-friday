@@ -283,6 +283,15 @@ class Orchestrator:
             self.meta[tag] = new
             return new
 
+    def releases_in_use(self) -> dict[str, str]:
+        """tag -> package folder of what the satellites have, for the tests of the System OTA. One that is not there is
+        packed again; when that fails its folder is empty, and the test gives no verdict."""
+        with self.store.lock:
+            tags = {d["installed"] for d in self.store.data["devices"].values() if d.get("installed")}
+        for tag in tags:
+            self._package(tag)
+        return {tag: os.path.join(self.root, "packages", tag) for tag in tags}
+
     def _missing_reason(self, tag: str) -> str:
         return "server_older" if tag in self._older_refused else "package_missing"
 
