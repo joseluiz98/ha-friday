@@ -2,7 +2,7 @@
 // the page's own click listener and only reaches a button that is printed and not disabled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NOW, change, doubted, event, failedAlone, house, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import { NOW, change, doubted, event, failedAlone, house, inProof, noAlpha, notice, second, server, set, stopped, target, view } from "./system-ota-data.mjs";
 
 let Page;
 globalThis.HTMLElement = class {
@@ -410,4 +410,14 @@ test("a library that failed the tests is in no set, and the page still says why"
     assert.match(html(), /data-key="held"/);
   }
   assert.doesNotMatch((await page(house())).html(), /data-key="held"/);
+});
+
+test("a sentence as the error of the server is quoted whole and as text, in its notice and in its row", async () => {
+  const detail = "lanes/server/sets cannot be read: <b>NotADirectoryError</b>";
+  const v = house();
+  v.targets[2] = server({ state: "error", blocked: detail });
+  v.notices = [notice("part_off", { sat_id: null, part: "server", detail })];
+  const { html } = await page(v);
+  assert.equal(html().match(/“lanes\/server\/sets cannot be read: &lt;b&gt;NotADirectoryError&lt;\/b&gt;”/g).length, 2);
+  assert.doesNotMatch(html(), /<b>NotADirectoryError/);
 });
