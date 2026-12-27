@@ -965,7 +965,8 @@ def test_view_has_the_agreed_keys(world):
     alpha, _, number = pair(world)
     alpha.apply(alpha.status())
     view = world.ota.view()
-    assert set(view) == {"targets", "sets", "history", "audit", "notices", "testing"} and view["testing"] is None
+    assert set(view) == {"targets", "sets", "history", "audit", "notices", "testing", "held"}
+    assert view["testing"] is None and view["held"] == []
     assert set(view["targets"][0]) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held",
                                        "can_go_back", "health", "reason", "blocked", "last_seen",
                                        "away"}
