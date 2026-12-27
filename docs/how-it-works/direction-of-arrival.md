@@ -4,7 +4,7 @@ This page tells every part of the satellite that uses the direction of sound (ow
 direction, beam lock, release, room floor during a lock, listen direction, two-beam listening, TV direction and re-aim.
 The room report also has direction data.
 
-Status: v0.5.3 (branches `docs/doa-word-window`, `fix/desk-check-findings`, `fix/morning-voice-failures` and
+Status: after v0.5.3 (branches `docs/doa-word-window`, `fix/desk-check-findings`, `fix/morning-voice-failures` and
 `fix/request-after-the-word`).
 "Beam lock" with no entity is in branch `feat/english-names`. It is not in a release. Last change: 27/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.

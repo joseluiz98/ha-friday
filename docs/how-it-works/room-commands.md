@@ -2,7 +2,7 @@
 
 This page tells how a person in one room controls the satellite of another room, and what a taught routine can hold.
 
-Status: v0.5.2 (branches `feat/room-commands` and `fix/desk-check-findings`).
+Status: after v0.5.2 (branches `feat/room-commands` and `fix/desk-check-findings`).
 The key `do_not_disturb` is in branch `feat/english-names`. It is not in a release. Last change: 27/12/2026.
 Code: `voice_gateway/rooms.py`, `voice_gateway/bot.py`, `voice_gateway/satelite_modo.py`, `voice_gateway/voice_skills.py`.
 The satellite program does not change.

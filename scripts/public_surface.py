@@ -6,8 +6,8 @@ Usage: python3 scripts/public_surface.py [--base vX.Y.Z]   (default base: the hi
 Draft (manifest version = base): docs/release-notes/next.md must name each removed name under "## Breaking changes";
 the number is chosen later. Release (version > base): fails when a name disappeared without a breaking bump and a
 "## Breaking changes" section naming it, or when vX.Y.Z.md lacks "## Behaviour changes" or "## House side".
-An agent's entity that becomes hidden=True counts as removed (s() and _d() calls only). Static reading of the sources: a name built at run time
-is not seen, so the author still has to check."""
+An agent's entity that becomes hidden=True counts as removed (s() and _d() calls only). Static reading of the sources:
+a name built at run time is not seen, so the author still has to check."""
 import argparse
 import ast
 import json

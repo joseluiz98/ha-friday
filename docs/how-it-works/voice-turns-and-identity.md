@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: v0.5.3 (branches `fix/wake-threshold-evidence` and `fix/request-after-the-word`). Last change: 27/12/2026.
+Status: after v0.5.3 (branches `fix/wake-threshold-evidence` and `fix/request-after-the-word`). Last change: 27/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
