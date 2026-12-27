@@ -2,13 +2,19 @@
 # Tests ota/self_update.sh with stub trees, a stub systemctl and a local HTTP server that answers like the agent.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-T=$(mktemp -d); trap 'kill $SRV 2>/dev/null || true; rm -rf "$T"' EXIT
+setsid --wait true || { echo "run it in a Debian container on the VM: it needs setsid --wait"; exit 2; }
+T=$(mktemp -d) && [ -d "$T" ] || exit 2  # every path below starts with it
+trap 'kill $SRV 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/new/agents/server" "$T/old/agents/server" "$T/new/ota" "$T/units"
 cp "$HERE/agent_heal.sh" "$HERE/friday-agent-heal.service" "$T/new/ota"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
 for v in new old; do
   printf '#!/bin/sh\necho "$FRIDAY_VERSION_LINE" > %s/installed\n' "$T" > "$T/$v/agents/server/install.sh"
 done
+# a `sync` of all disks waits for the network shares of the VM too; and MV_FAILS: the rename that ends a good update
+printf '#!/bin/sh\n[ $# -gt 0 ] || echo all >> %s/sync_all\nexec %s "$@"\n' "$T" "$(command -v sync)" > "$T/bin/sync"
+printf '#!/bin/sh\ncase "$MV_FAILS $*" in 1*agent.before*agent.gone) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" > "$T/bin/mv"
+chmod +x "$T/bin/sync" "$T/bin/mv"
 export PATH="$T/bin:$PATH" FRIDAY_SELF_STABLE=1 FRIDAY_AGENT_DIR="$T/agent" FRIDAY_UNITS="$T/units"
 
 # 1) the agent never answers -> the old tree goes back, result rolled_back/health
@@ -63,6 +69,7 @@ cat > "$T/new/agents/server/install.sh" <<'SH'
 D=$FRIDAY_AGENT_DIR
 rm -f "$D/venv/lib/x"; echo "new library" > "$D/venv/lib/x"; echo more > "$D/venv/lib/y"
 [ -z "${PIP_FAILS:-}" ] || exit 1
+[ -z "${GONE:-}" ] || { mkdir "$D.gone"; echo x > "$D.gone/x"; }
 rm -rf "$D/code"; mkdir "$D/code"; echo new > "$D/code/a"; cp "$D/code/a" "$D/code/b"
 echo "new unit" > "$T/unit"; cp "$T/unit" "$FRIDAY_UNITS/friday-server-agent.service"
 SH
@@ -100,9 +107,15 @@ fresh; FRIDAY_SELF_URL=$DOWN update "" 0 && fail "exit 0 on a failed update"
 [ "$(told)" = "failed rollback" ] || fail "a way back that failed was told as good"
 disk 99999999
 
+fresh; GONE=1 FRIDAY_SELF_URL=$UP update "" 10 || fail "exit 1 on a good update"
+[ "$(which_agent) $(told)" = "new installed " ] && no_rest || fail "an agent.gone was in the way: $(which_agent)"
+fresh; MV_FAILS=1 FRIDAY_SELF_URL=$UP update "" 10 && fail "told as installed, and the next boot undoes it"
+[ "$(which_agent) $(told)" = "old rolled_back health" ] && no_rest || fail "a rename that failed: $(which_agent)"
+
 # 6) systemd stops the unit (a shutdown, no memory left): the old agent comes back at once
-fresh; FRIDAY_SELF_URL=$DOWN update "" 60 & sleep 3
-kill -TERM -- -"$(pgrep -f "^bash $HERE/self_update.sh $T/new")"; wait $! && fail "exit 0 after a stop"
+fresh
+FRIDAY_SELF_URL=$DOWN setsid bash "$HERE/self_update.sh" "$T/new" "v0.3.0 b" "$T/old" "v0.2.0 a" "$W/r.json" 60 2>/dev/null &
+sleep 3; kill -TERM -- -$!; wait $! && fail "exit 0 after a stop"
 [ "$(which_agent) $(told)" = "old rolled_back interrupted" ] && no_rest || fail "after a stop: $(which_agent)"
 
 # 7) the power goes away at each command (before it, half done, after it), then the machine starts. And also during
@@ -170,4 +183,6 @@ killed; FRIDAY_SELF_URL=$UP update "" 10 || fail "exit 1 on a good update"
 sweep killed "$DOWN" 0
 # 9) a start of the unit while an update is at work (`systemctl isolate`) changes nothing
 killed; SELF_RUNS=0 boot; [ -d "$W/agent.before" ] || fail "undid an update that is at work"
+[ ! -e "$T/sync_all" ] || fail "a sync of all disks"
+grep -q '^TimeoutStartSec=[0-9]' "$HERE/friday-agent-heal.service" || fail "the agent waits for the heal unit with no end"
 echo "self_update: ok ($cuts cuts)"

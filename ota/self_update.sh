@@ -11,7 +11,7 @@ set -uo pipefail
 NEW=$1 NEW_LINE=$2 OLD=$3 OLD_LINE=$4 RESULT=$5 TIMEOUT=${6:-180}
 URL=${FRIDAY_SELF_URL:-http://127.0.0.1:8801/v1/ota/offer}
 TAG=${NEW_LINE%% *}
-. "$(dirname "$0")/agent_heal.sh"  # D, UNIT, put_back, tell, clean
+. "$(dirname "$0")/agent_heal.sh"  # D, UNIT, flush, put_back, tell, clean
 
 # With no space for it (or no agent yet) the update goes on without the copy, and its way back is the old tree and pip.
 keep_copy() {
@@ -22,8 +22,8 @@ keep_copy() {
   [ "${free:-0}" -gt $((${kb:-0} + 1048576)) ] && cp -a "$D" "$D.tmp" && mkdir "$D.tmp/.update" \
     && echo "$TAG" > "$D.tmp/.update/tag" && echo "$RESULT" > "$D.tmp/.update/result" || return 1
   cp "$UNIT" "$D.tmp/.update/" 2>/dev/null
-  sync
-  mv -T "$D.tmp" "$D.before" && sync  # under this name it is always complete
+  flush "$D"
+  mv -T "$D.tmp" "$D.before" && flush "$D"  # under this name it is always complete
 }
 
 install_tree() { (cd "$1" && FRIDAY_VERSION_LINE="$2" bash agents/server/install.sh); }
@@ -70,7 +70,9 @@ trap 'back interrupted' TERM  # systemd stops this unit: at a shutdown, or when 
 install_tree "$NEW" "$NEW_LINE" || back install
 healthy || back health
 trap '' TERM
-sync
-[ ! -d "$D.before" ] || mv -T "$D.before" "$D.gone"  # from here on a boot keeps the new agent
+flush "$D"
+if [ -d "$D.before" ]; then  # from the rename on a boot keeps the new agent; without it a boot would undo the update
+  rm -rf "$D.gone" && mv -T "$D.before" "$D.gone" || back health
+fi
 tell "$RESULT" "$TAG" installed ""
 clean

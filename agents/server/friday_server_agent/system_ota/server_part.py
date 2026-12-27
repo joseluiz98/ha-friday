@@ -23,7 +23,7 @@ SystemStore), and it is saved before each step:
 | `agent` | a safe moment | step `agent`, and this program is replaced | `step` | installing |
 | `agent` | an OTA changed the libraries, or the files of the set are gone | current, looks again now | `agent` | current |
 | step `agent` | blocked: no space | `agent`, asks again in an hour | `reason` | told once |
-| step `agent` | installed; or anything else | `agent` ends; the libraries are held when it failed | `held` | told when it failed |
+| step `agent` | installed; or anything else | `agent` ends; the libraries are held when it failed | `held` | told when it failed (urgent: the way back too) |
 | in proof | 48 h of health (24 h for a severe set), counted when the agent has its libraries too | current | `proofs` | current |
 | in proof | 10 min of fault with no gap, or `Go back` | `go_back` | `go_back` | waiting |
 | `go_back` of a fault | it works again, or nobody can say (somebody stopped the container) | in proof | `go_back` | in proof |
@@ -115,13 +115,14 @@ class ServerPart:
         self._satellites, self._reminder, self._debian_flaws = satellites_install, next_reminder_at, debian_flaws
         self._clock, self._solve, self._free, self._pinned = clock, solve, free, pinned
         self._build = sb.ServerBuild(store.files, run)
-        self._building = threading.Event()
+        self._building, self._closed = threading.Event(), threading.Event()
         self._s = store.data["devices"].setdefault(ID, {})
         for key, value in _NEW.items():
             self._s.setdefault(key, json.loads(json.dumps(value)))
 
     def close(self) -> None:
-        """The agent stops: a build that runs ends now, and is no try."""
+        """The agent stops: a build that runs ends now, and is no try. The next agent cleans up after it."""
+        self._closed.set()
         self._build.stop.set()
 
     # ---- the slow cycle
@@ -143,6 +144,8 @@ class ServerPart:
         with self.store.lock:
             tries = self._s["tries"]
         self._build.stop.clear()
+        if self._closed.is_set():       # asked after the clear, which can undo the stop of close()
+            return
         self._building.set()
         try:
             os.makedirs(self.store.files, exist_ok=True)
@@ -158,7 +161,8 @@ class ServerPart:
             self._looked(str(err) if isinstance(err, pk.AptError) else type(err).__name__)
         finally:
             shutil.rmtree(self._work, ignore_errors=True)
-            self._build.tidy(self._kept())
+            if not self._closed.is_set():
+                self._build.tidy(self._kept())
             self._building.clear()
 
     @property
@@ -696,7 +700,9 @@ class ServerPart:
             if not self.store.record(number)["tag"]:        # the libraries of the agent were all that it had
                 self._fail(number, error, ())
                 self._leave(number)
-        self._tell(nt.format_system_server_failed(number, f"agente do servidor: {error}"))
+        broken, error = stage == "rollback", f"agente do servidor: {error}"
+        self._tell(nt.format_system_server_broken(number, error) if broken
+                   else nt.format_system_server_failed(number, error), urgent=broken)
 
     # ---- what the owner is told
 

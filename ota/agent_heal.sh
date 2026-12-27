@@ -11,6 +11,9 @@ set -uo pipefail
 D=${FRIDAY_AGENT_DIR:-/opt/friday/agent}
 UNIT=${FRIDAY_UNITS:-/etc/systemd/system}/friday-server-agent.service
 
+# Only the disk of these paths: a `sync` of all disks waits also for a network share that does not answer.
+flush() { sync -f "$@"; }
+
 # by renames only: no network, and no moment with half an agent in the place of the agent
 put_back() {
   [ -d "$D.before" ] || return 1
@@ -31,7 +34,7 @@ unit_back() {
 tell() {
   printf '{"tag": "%s", "result": "%s", "stage": "%s", "at": %s}\n' "$2" "$3" "$4" "$(date +%s)" > "$1.tmp" \
     && sync "$1.tmp" && mv -f "$1.tmp" "$1"
-  sync  # on the disk before the trace of the update goes
+  flush "$(dirname "$1")" "$D"  # on the disk before the trace of the update goes
 }
 
 tell_from() {  # tell_from <.update> <result> <stage>: only with both files, a cut can leave half of it

@@ -426,14 +426,18 @@ def test_the_name_of_a_library_is_no_network_error(house, shop, said, verdict):
 
 
 def test_an_agent_that_stops_ends_the_build(house, shop):
-    """Else the look holds the end of the agent until systemd kills it."""
+    """Else the look holds the end of the agent until systemd kills it. The clean-up can take minutes, so it waits too."""
     shop.publish("codec", "1.1")
     began, start = threading.Event(), house.run
+    house.images["v0.9.0-s2026.01.01"] = house.images["v0.9.0"]
+    after = []
 
     def run(cmd, timeout, stop):
         if cmd[:2] == ["docker", "build"]:
             began.set()
             return sb.run_docker(["sleep", "60"], 60, stop)
+        if began.is_set():
+            after.append(cmd)
         return start(cmd, timeout, stop)
 
     house.part._build._start = run
@@ -443,6 +447,10 @@ def test_an_agent_that_stops_ends_the_build(house, shop):
     house.part.close()
     look.join(20)
     assert not look.is_alive() and house.part._s["tries"] is None and not house.store.numbers()
+    assert not [c for c in after if c[1] in ("images", "rmi", "builder")]
+    builds = len(house.builds)
+    house.part.look(full=True)          # one that starts now does nothing
+    assert len(house.builds) == builds and not [c for c in after if c[1] == "buildx"]
 
 
 @pytest.mark.parametrize("during", ["the build", "the tests of the agent"])
@@ -1192,6 +1200,22 @@ def test_an_agent_with_other_libraries_than_the_set_is_a_failure(house, shop):
     house.renew_agent = lambda lock, number: renew(before, number)
     house.cycle()
     assert list(house.store.data["held"]) == ["agent httpfast"]
+
+
+@pytest.mark.parametrize("stage, back", [("health", True), ("rollback", False)])
+def test_an_agent_that_did_not_come_back_is_not_told_as_back(house, shop, stage, back):
+    shop.publish("httpfast", "1.1")
+    urgent, queue, renew = [], house.queue, house.renew_agent
+    house.queue = lambda text, pushes, urgent_=False, **kw: urgent.append(kw.get("urgent", urgent_)) or queue(text, pushes)
+
+    def fails(lock, number):
+        out = renew(lock, number)
+        house.outcome.update(result="rolled_back" if back else "failed", stage=stage)
+        return out
+
+    house.renew_agent, house.agent_answer = fails, "failed"
+    house.cycle()
+    assert len(house.sent) == 1 and ("como antes" in house.sent[0]) is back and urgent == [not back]
 
 
 def test_go_back_gives_the_agent_its_old_libraries_too(house, shop):
