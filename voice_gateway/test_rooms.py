@@ -271,12 +271,12 @@ class TestSayInRoom(unittest.IsolatedAsyncioTestCase):
     async def test_message_table(self):
         lost = "o recado não tocou"
         table = [
-            ("vou_tocar", True, "o recado está tocando agora"),
-            ("na_fila", True, "o recado toca assim que terminar o que está em curso lá"),
-            ("calado", False, "o não perturbe está ligado lá: o recado não tocou"),
-            ("reenviando", False, "ainda sem confirmação de que o recado tocou; novas tentativas seguem por até 5 minutos"),
-            ("expirado", False, lost),
-            ("erro", False, lost),
+            ("playing", True, "o recado está tocando agora"),
+            ("queued", True, "o recado toca assim que terminar o que está em curso lá"),
+            ("do_not_disturb", False, "o não perturbe está ligado lá: o recado não tocou"),
+            ("retrying", False, "ainda sem confirmação de que o recado tocou; novas tentativas seguem por até 5 minutos"),
+            ("expired", False, lost),
+            ("error", False, lost),
             (ValueError("x"), False, lost),
         ]
         deps = Deps()

@@ -40,6 +40,8 @@ def test_delay_setting_only_on_xvf():
         "number", "XVF3800 delay", 0, 256, 1, "config")
     b = xvf["beam_lock"]
     assert (b["platform"], b["name"], b["category"]) == ("switch", "Beam lock", "config")
+    # engineering values, no entity on the device page; the Advanced step shows them
+    assert d["hidden"] is True and b["hidden"] is True
     for board in ("jabra", "none", None):
         keys = _by_key(board)
         assert "xvf_sys_delay" not in keys and "beam_lock" not in keys, board

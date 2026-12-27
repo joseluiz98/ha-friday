@@ -217,6 +217,36 @@ class TestEndedId(Base):
         self.assertEqual(os.listdir(self.pasta), [])
 
 
+class TestEnglishAnswers(Base):
+    """A gateway with the X-Announcement-Answers: en header gets English words; without it, the Portuguese ones."""
+
+    async def responde(self, resposta, com_cabecalho):
+        def fn(aid, idade_s=0, sync=False):
+            return resposta
+        app = porta_local.criar_app(self.p, lambda: {}, lambda n: None, anuncio_fn=fn, anuncio_dir=self.pasta)
+        cli = TestClient(TestServer(app)); await cli.start_server()
+        try:
+            headers = dict(self.h, **{"X-Announcement-Id": "abcd1234"})
+            if com_cabecalho:
+                headers["X-Announcement-Answers"] = "en"
+            r = await cli.post("/announce", data=WAV, headers=headers)
+            return r.status, await r.json()
+        finally:
+            await cli.close()
+
+    async def test_with_the_header_the_answer_is_in_english(self):
+        for antiga, nova in (("vou_tocar", "playing"), ("na_fila", "queued"), ("calado", "do_not_disturb"),
+                             ("expirado", "expired"), ("pronto", "ready")):
+            self.assertEqual(await self.responde(antiga, True), (200, {"resposta": nova}), antiga)
+
+    async def test_without_the_header_the_answer_stays_in_portuguese(self):
+        for antiga in ("vou_tocar", "na_fila", "calado", "expirado", "pronto"):
+            self.assertEqual(await self.responde(antiga, False), (200, {"resposta": antiga}), antiga)
+
+    async def test_a_word_outside_the_table_passes_as_it_is(self):
+        self.assertEqual(await self.responde("qualquer_coisa", True), (200, {"resposta": "qualquer_coisa"}))
+
+
 class TestSemFuncao(Base):
     com_fn = False
 

@@ -2,9 +2,9 @@
 
 Texto fixo → TTS do Gemini (voz, modelo e ritmo da fonte única `voice_settings.tts`) → WAV 48 kHz estéreo (cache por
 sha256 de voz+modelo+ritmo+texto) → todos os satélites pedidos, em paralelo, no IP do cabo e depois no do Wi-Fi.
-A resposta sai em até 18 s do pedido; quem não respondeu (conexão recusada/prazo/ainda enviando) fica `reenviando` e o bot tenta de novo a cada 15 s por até 300 s.
+A resposta sai em até 18 s do pedido; quem não respondeu (conexão recusada/prazo/ainda enviando) fica `retrying` e o bot tenta de novo a cada 15 s por até 300 s.
 Com dois ou mais satélites de player ligado, campainha + fala saem num stream só (announce_stream.py, spec 2026-12-23
-§7): um anúncio em sincronia por vez, e o satélite que responde `pronto` espera o som pelo stream.
+§7): um anúncio em sincronia por vez, e o satélite que responde `ready` espera o som pelo stream.
 Lógica com IO injetado (deps): roda sem Pipecat e sem rede (test_anuncios.py); quem liga isto ao servidor é o bot.py."""
 import asyncio
 import hashlib
@@ -26,9 +26,12 @@ RETRY_ATE_S = 300.0
 PRIMEIRA_RODADA_S = 18.0  # a resposta sai até aqui (a integração espera 30 s); o que faltar segue em segundo plano
 CACHE_LIMITE = 100
 CACHE_VERSAO = "v2"  # v1 entries hold WAV headers played as audio (click/hiss); never served again
-RESPOSTAS_DA_PI = ("vou_tocar", "na_fila", "calado", "expirado")
-JANELA_INICIO_S = 1.5  # depois do primeiro "pronto", quanto o stream ainda espera pelos outros
-PRONTO_VALE_S = 3.0  # o satélite espera o stream por 4 s: um "pronto" mais velho não entra
+RESPOSTAS_DA_PI = ("playing", "queued", "do_not_disturb", "expired")
+# An old satellite (before the X-Announcement-Answers header) answers in Portuguese: translated in _enviar_uma.
+OLD_ANSWERS = {"vou_tocar": "playing", "na_fila": "queued", "calado": "do_not_disturb", "expirado": "expired",
+               "pronto": "ready"}
+JANELA_INICIO_S = 1.5  # depois do primeiro "ready", quanto o stream ainda espera pelos outros
+PRONTO_VALE_S = 3.0  # o satélite espera o stream por 4 s: um "ready" mais velho não entra
 ESPERA_PRONTO_S = 4.0  # depois disto o satélite desiste do stream e toca o arquivo dele
 MARGEM_LARGADA_S = 0.1  # quando a largada sai no fim do orçamento, a resposta ainda a registra
 ORDEM_MAX_S = 300.0  # quem esperou a vez mais que isto, contado do pedido, expira
@@ -61,7 +64,7 @@ def validar(corpo, satelites: dict) -> tuple[str, list[str]]:
         ids = sorted(satelites)
     elif not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
         raise ValueError("satellites é uma lista de ids")
-    ids = list(dict.fromkeys(ids))  # um id fora do cadastro não cala os outros: responde sem_satelite (anunciar)
+    ids = list(dict.fromkeys(ids))  # um id fora do cadastro não cala os outros: responde unknown_satellite (anunciar)
     if not ids:
         raise ValueError("nenhum satélite cadastrado")
     return texto, ids
@@ -223,22 +226,23 @@ async def _enviar_uma(deps, sid: str, anuncio_id: str, wav: bytes, t0: float, sy
             continue
         tentados.append(ip)
         try:
-            return await deps.enviar(ip, sat["senha"], anuncio_id, wav, max(0, int(deps.agora() - t0)), **extra)
+            r = await deps.enviar(ip, sat["senha"], anuncio_id, wav, max(0, int(deps.agora() - t0)), **extra)
+            return OLD_ANSWERS.get(r, r) if isinstance(r, str) else r  # None still means no answer
         except Exception:
             continue
     return None
 
 
 def _resposta_valida(r) -> str:
-    if r == "pronto":  # esperando o stream: para quem pediu, é o mesmo que vai tocar
-        return "vou_tocar"
-    return r if r in RESPOSTAS_DA_PI or r in ("sem_suporte", "erro") else "erro"
+    if r == "ready":  # esperando o stream: para quem pediu, é o mesmo que vai tocar
+        return "playing"
+    return r if r in RESPOSTAS_DA_PI or r in ("not_supported", "error") else "error"
 
 
 async def _reenviar(deps, sid: str, anuncio_id: str, wav: bytes, t0: float, primeira=None) -> None:
     """Segundo plano de um satélite sem resposta: espera a 1ª tentativa, se ainda corre (estourou o orçamento da 1ª
     rodada), e depois reenvia a cada 15 s até 300 s do início. O resultado final vai para o log."""
-    resposta = "nao_entregue"
+    resposta = "not_delivered"
     try:
         r = await primeira if primeira is not None else None
         if r is not None:
@@ -254,7 +258,7 @@ async def _reenviar(deps, sid: str, anuncio_id: str, wav: bytes, t0: float, prim
                     break
     except Exception as e:
         logging.warning(f"announce: retry for {sid} failed: {e!r}")
-        resposta = "erro"
+        resposta = "error"
     deps.registrar({"tipo": "anuncio_final", "id": anuncio_id, "satelite": sid, "resposta": resposta,
                     "fim_em": round(deps.agora(), 1)})
 
@@ -293,7 +297,7 @@ def _em_segundo_plano(coroutine) -> asyncio.Task:
 
 
 async def _esperar_largada(deps, tarefas: list, algum_pronto: asyncio.Event, prazo: float) -> None:
-    """Até todas as primeiras tentativas acabarem, ou JANELA_INICIO_S depois do primeiro "pronto"; nunca além do
+    """Até todas as primeiras tentativas acabarem, ou JANELA_INICIO_S depois do primeiro "ready"; nunca além do
     `prazo` da 1ª rodada. Não cancela as tentativas."""
     todas = asyncio.create_task(asyncio.wait(tarefas))
     primeiro = asyncio.create_task(algum_pronto.wait())
@@ -349,10 +353,10 @@ async def _primeira_rodada(deps, ids: list[str], anuncio_id: str, wav: bytes, t0
     """Primeira tentativa em todos: (resposta por satélite, campo `sync`). Com plano de stream, quem chama já tem a
     vez, e ela é devolvida aqui dentro, quando o som termina.
 
-    O orçamento é contado desde `inicio` (TTS incluído): passou dele, quem ainda não respondeu vira `reenviando` e a
+    O orçamento é contado desde `inicio` (TTS incluído): passou dele, quem ainda não respondeu vira `retrying` e a
     tentativa em curso continua em segundo plano (não é cancelada: a Pi pode já estar recebendo)."""
     ligados, campainha, motivo = plano
-    prontos: dict[str, float] = {}  # sid -> quando respondeu "pronto"
+    prontos: dict[str, float] = {}  # sid -> quando respondeu "ready"
     algum_pronto = asyncio.Event()
 
     async def uma(sid):
@@ -360,7 +364,7 @@ async def _primeira_rodada(deps, ids: list[str], anuncio_id: str, wav: bytes, t0
             r = await _enviar_uma(deps, sid, anuncio_id, wav, t0, sync=sid in ligados)
         except Exception:
             return None
-        if r == "pronto" and sid in ligados:
+        if r == "ready" and sid in ligados:
             prontos[sid] = deps.agora()
             algum_pronto.set()
         return r
@@ -384,7 +388,7 @@ async def _primeira_rodada(deps, ids: list[str], anuncio_id: str, wav: bytes, t0
     for sid, tarefa in tarefas.items():
         r = tarefa.result() if tarefa.done() else "pendente"
         if r is None or r == "pendente":
-            resultado[sid] = "reenviando"
+            resultado[sid] = "retrying"
             _em_segundo_plano(_reenviar(deps, sid, anuncio_id, wav, t0, None if r is None else tarefa))
         else:
             resultado[sid] = _resposta_valida(r)
@@ -400,7 +404,7 @@ async def _primeira_rodada(deps, ids: list[str], anuncio_id: str, wav: bytes, t0
 
 
 async def _esperar_a_vez(deps, ids: list[str], anuncio_id: str, wav: bytes, t0: float) -> None:
-    """Segundo plano de um anúncio em sincronia que chegou com outro tocando. Quem pediu já recebeu `na_fila`: o que
+    """Segundo plano de um anúncio em sincronia que chegou com outro tocando. Quem pediu já recebeu `queued`: o que
     acontece depois vai para o log."""
     global _na_ordem
     try:
@@ -410,14 +414,14 @@ async def _esperar_a_vez(deps, ids: list[str], anuncio_id: str, wav: bytes, t0: 
         raise
     if deps.agora() - t0 > ORDEM_MAX_S:
         _sair_da_ordem()
-        resultado, sync = {sid: "expirado" for sid in ids}, None
+        resultado, sync = {sid: "expired" for sid in ids}, None
     else:
         plano = _plano(deps, ids)  # os players podem ter mudado durante a espera
         if plano[2] is not None:
             _sair_da_ordem()  # o caminho de hoje não precisa da vez
         resultado, sync = await _primeira_rodada(deps, ids, anuncio_id, wav, t0, time.monotonic(), plano)
     for sid, resposta in resultado.items():
-        if resposta != "reenviando":  # esses o _reenviar registra
+        if resposta != "retrying":  # esses o _reenviar registra
             deps.registrar({"tipo": "anuncio_final", "id": anuncio_id, "satelite": sid, "resposta": resposta,
                             "fim_em": round(deps.agora(), 1)})
     if sync and sync != {"reason": "pending"}:  # a pendente sai do próprio _primeira_rodada
@@ -428,7 +432,7 @@ async def anunciar(corpo, deps) -> dict:
     global _na_ordem
     texto, pedidos = validar(corpo, deps.satelites)  # ValueError → 400, sem TTS
     ids = [i for i in pedidos if i in deps.satelites]
-    sem = {i: "sem_satelite" for i in pedidos if i not in deps.satelites}
+    sem = {i: "unknown_satellite" for i in pedidos if i not in deps.satelites}
     if not ids:
         return {"id": None, "satelites": sem, "cache": None}
     inicio = time.monotonic()
@@ -454,7 +458,7 @@ async def anunciar(corpo, deps) -> dict:
             deps.cache.gravar(k, wav)
         except Exception as e:
             linha.update(tts_erro=type(e).__name__, tts_ms=round((time.monotonic() - t_tts) * 1000),
-                         satelites={sid: "erro" for sid in ids})
+                         satelites={sid: "error" for sid in ids})
             deps.registrar(linha)
             return {"id": anuncio_id, "satelites": {**linha["satelites"], **sem}, "cache": "miss"}
         linha["tts_ms"] = round((time.monotonic() - t_tts) * 1000)
@@ -468,7 +472,7 @@ async def anunciar(corpo, deps) -> dict:
     if em_sincronia and _na_ordem:
         _na_ordem += 1
         _em_segundo_plano(_esperar_a_vez(deps, ids, anuncio_id, wav, t0))
-        resultado = {sid: "na_fila" for sid in ids}
+        resultado = {sid: "queued" for sid in ids}
     else:
         if em_sincronia:
             _na_ordem += 1

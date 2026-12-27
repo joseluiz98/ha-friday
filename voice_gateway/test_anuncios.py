@@ -247,7 +247,7 @@ class TestAnunciar(Base):
     async def test_fluxo_feliz_e_log_de_uso(self):
         self.ok("192.0.2.15"); self.ok("192.0.2.16", "na_fila")
         r = await self.anunciar()
-        self.assertEqual(r["satelites"], {"sat-0a1b2c": "vou_tocar", "sat-0d1e2f": "na_fila"})
+        self.assertEqual(r["satelites"], {"sat-0a1b2c": "playing", "sat-0d1e2f": "queued"})
         self.assertEqual(r["cache"], "miss")
         self.assertRegex(r["id"], r"^[a-z0-9]{8,32}$")
         self.assertEqual(len(self.deps.tts_chamadas), 1)
@@ -263,12 +263,12 @@ class TestAnunciar(Base):
         """Um id que o HA conhece e o satellites.json não (aposentado, renomeado): só ele responde sem_satelite."""
         self.ok("192.0.2.15")
         r = await self.anunciar({"text": "O jantar está pronto", "satellites": ["sat-0a1b2c", "sat-ffffff"]})
-        self.assertEqual(r["satelites"], {"sat-0a1b2c": "vou_tocar", "sat-ffffff": "sem_satelite"})
+        self.assertEqual(r["satelites"], {"sat-0a1b2c": "playing", "sat-ffffff": "unknown_satellite"})
         self.assertEqual(len(self.deps.tts_chamadas), 1)
 
     async def test_so_desconhecidos_nao_chama_o_tts(self):
         r = await self.anunciar({"text": "Oi", "satellites": ["sat-ffffff"]})
-        self.assertEqual(r["satelites"], {"sat-ffffff": "sem_satelite"})
+        self.assertEqual(r["satelites"], {"sat-ffffff": "unknown_satellite"})
         self.assertEqual(self.deps.tts_chamadas, [])
 
     async def test_cache_hit_nao_chama_o_tts(self):
@@ -309,7 +309,7 @@ class TestAnunciar(Base):
     async def test_tts_falha_todos_erro(self):
         self.deps.tts_erro = RuntimeError("boom")
         r = await self.anunciar()
-        self.assertEqual(r["satelites"], {"sat-0a1b2c": "erro", "sat-0d1e2f": "erro"})
+        self.assertEqual(r["satelites"], {"sat-0a1b2c": "error", "sat-0d1e2f": "error"})
         self.assertEqual(self.deps.enviados, [])
         self.assertEqual(self.deps.registros[0]["tts_erro"], "RuntimeError")
 
@@ -340,26 +340,26 @@ class TestAnunciar(Base):
     async def test_tts_estoura_o_prazo(self):
         self.deps.tts_atraso, self.deps.tts_timeout_s = 5, 0.05
         r = await self.anunciar()
-        self.assertEqual(set(r["satelites"].values()), {"erro"})
+        self.assertEqual(set(r["satelites"].values()), {"error"})
 
     async def test_cabo_falha_tenta_o_wifi(self):
         self.ok("192.0.2.8"); self.ok("192.0.2.16")
         r = await self.anunciar()
-        self.assertEqual(r["satelites"]["sat-0a1b2c"], "vou_tocar")
+        self.assertEqual(r["satelites"]["sat-0a1b2c"], "playing")
         self.assertEqual([e[0] for e in self.deps.enviados if e[0] in ("192.0.2.15", "192.0.2.8")],
                          ["192.0.2.15", "192.0.2.8"])
 
-    async def test_404_sem_suporte_e_sem_reenvio(self):
-        self.ok("192.0.2.15", "sem_suporte"); self.ok("192.0.2.16")
+    async def test_404_is_not_supported_and_has_no_retry(self):
+        self.ok("192.0.2.15", "not_supported"); self.ok("192.0.2.16")
         r = await self.anunciar()
-        self.assertEqual(r["satelites"]["sat-0a1b2c"], "sem_suporte")
+        self.assertEqual(r["satelites"]["sat-0a1b2c"], "not_supported")
         self.assertEqual(self.deps.dormidas, [])
         self.assertEqual(len([e for e in self.deps.enviados if e[0] == "192.0.2.15"]), 1)
 
     async def test_resposta_estranha_ou_erro_http_e_erro_final(self):
-        self.ok("192.0.2.15", "erro"); self.ok("192.0.2.16", "qualquer_coisa")
+        self.ok("192.0.2.15", "error"); self.ok("192.0.2.16", "qualquer_coisa")
         r = await self.anunciar()
-        self.assertEqual(set(r["satelites"].values()), {"erro"})
+        self.assertEqual(set(r["satelites"].values()), {"error"})
         self.assertEqual(self.deps.dormidas, [])
 
     async def test_recusa_depois_aceita_na_segunda_tentativa(self):
@@ -367,13 +367,13 @@ class TestAnunciar(Base):
         self.deps.roteiro["192.0.2.8"] = [ConnectionError("w")]
         self.ok("192.0.2.16")
         r = await self.anunciar()
-        self.assertEqual(r["satelites"]["sat-0a1b2c"], "reenviando")
-        self.assertEqual(r["satelites"]["sat-0d1e2f"], "vou_tocar")
+        self.assertEqual(r["satelites"]["sat-0a1b2c"], "retrying")
+        self.assertEqual(r["satelites"]["sat-0d1e2f"], "playing")
         self.assertEqual(self.deps.dormidas, [15])
         final = [l for l in self.deps.registros if l.get("tipo") == "anuncio_final"]
         self.assertEqual(len(final), 1)
         self.assertEqual((final[0]["satelite"], final[0]["resposta"], final[0]["id"]),
-                         ("sat-0a1b2c", "vou_tocar", r["id"]))
+                         ("sat-0a1b2c", "playing", r["id"]))
 
     async def test_idade_vai_em_toda_tentativa_reenvios_incluidos(self):
         """F6: segundos inteiros desde o pedido, em cada tentativa (cabo e Wi-Fi), para a Pi contar os 5 min do pedido."""
@@ -385,20 +385,44 @@ class TestAnunciar(Base):
         self.assertEqual(sala, [0, 0, 15, 15, 30])
         self.assertEqual([i for ip, i in self.deps.idades if ip == "192.0.2.16"], [0])
 
+    async def test_old_and_new_answer_words_give_the_same_english_word(self):
+        """An old satellite (Portuguese) and a new one (English, with the header) change the word, not the result."""
+        casos = (("vou_tocar", "playing"), ("playing", "playing"), ("na_fila", "queued"), ("queued", "queued"),
+                 ("calado", "do_not_disturb"), ("do_not_disturb", "do_not_disturb"),
+                 ("expirado", "expired"), ("expired", "expired"))
+        for vinda, esperada in casos:
+            self.ok("192.0.2.15", vinda)
+            r = await self.anunciar({"text": "O jantar está pronto", "satellites": ["sat-0a1b2c"]})
+            self.assertEqual(r["satelites"], {"sat-0a1b2c": esperada}, vinda)
+
+    async def test_an_unknown_word_gives_error(self):
+        self.ok("192.0.2.15", "tocando"); self.ok("192.0.2.16", "playing_soon")
+        r = await self.anunciar()
+        self.assertEqual(r["satelites"], {"sat-0a1b2c": "error", "sat-0d1e2f": "error"})
+
+    async def test_empty_answer_is_retried(self):
+        """None means no answer: it is not an error, it goes to the resend."""
+        self.deps.roteiro["192.0.2.15"] = [None, "vou_tocar"]
+        self.ok("192.0.2.16")
+        r = await self.anunciar()
+        self.assertEqual(r["satelites"]["sat-0a1b2c"], "retrying")
+        final = [l for l in self.deps.registros if l.get("tipo") == "anuncio_final"]
+        self.assertEqual([l["resposta"] for l in final], ["playing"])
+
     async def test_expirado_da_pi_e_resposta_final(self):
         self.ok("192.0.2.15", "expirado"); self.ok("192.0.2.16")
         r = await self.anunciar()
-        self.assertEqual(r["satelites"]["sat-0a1b2c"], "expirado")
+        self.assertEqual(r["satelites"]["sat-0a1b2c"], "expired")
 
-    async def test_nunca_entrega_vira_nao_entregue_aos_300s(self):
+    async def test_never_delivered_is_logged_after_300_s(self):
         self.ok("192.0.2.16")
         r = await self.anunciar()  # o outro satélite não responde em IP nenhum
-        self.assertEqual(r["satelites"]["sat-0a1b2c"], "reenviando")
+        self.assertEqual(r["satelites"]["sat-0a1b2c"], "retrying")
         self.assertEqual(sum(self.deps.dormidas), 315)
         tentativas = len([e for e in self.deps.enviados if e[0] == "192.0.2.15"])
         self.assertEqual(tentativas, 1 + 20)  # imediata + a cada 15 s até 300 s
         final = [l for l in self.deps.registros if l.get("tipo") == "anuncio_final"]
-        self.assertEqual(final[0]["resposta"], "nao_entregue")
+        self.assertEqual(final[0]["resposta"], "not_delivered")
 
     async def test_responde_dentro_da_primeira_rodada_com_tts_e_envios_lentos(self):
         """G2-b: TTS lento + um satélite lento: a resposta sai no orçamento da 1ª rodada (18 s no real, 0,4 s aqui)
@@ -411,11 +435,11 @@ class TestAnunciar(Base):
         gasto = time.monotonic() - t0
         self.assertLess(gasto, 0.4 + 0.25)
         self.assertGreaterEqual(gasto, 0.35)  # esperou o orçamento, não respondeu antes da hora
-        self.assertEqual(r["satelites"], {"sat-0a1b2c": "reenviando", "sat-0d1e2f": "vou_tocar"})
+        self.assertEqual(r["satelites"], {"sat-0a1b2c": "retrying", "sat-0d1e2f": "playing"})
         self.assertEqual(self.deps.registros[0]["satelites"], r["satelites"])
         await an.aguardar_pendentes()
         final = [l for l in self.deps.registros if l.get("tipo") == "anuncio_final"]
-        self.assertEqual([(l["satelite"], l["resposta"]) for l in final], [("sat-0a1b2c", "vou_tocar")])
+        self.assertEqual([(l["satelite"], l["resposta"]) for l in final], [("sat-0a1b2c", "playing")])
         # a primeira tentativa continuou (não foi cancelada nem repetida com o mesmo id)
         self.assertEqual(len([e for e in self.deps.enviados if e[0] == "192.0.2.15"]), 1)
 
@@ -425,10 +449,10 @@ class TestAnunciar(Base):
         self.deps.roteiro["192.0.2.8"] = [ConnectionError("w")]
         self.ok("192.0.2.16")
         r = await an.anunciar({"text": "Oi"}, self.deps)
-        self.assertEqual(r["satelites"]["sat-0a1b2c"], "reenviando")
+        self.assertEqual(r["satelites"]["sat-0a1b2c"], "retrying")
         await an.aguardar_pendentes()
         final = [l for l in self.deps.registros if l.get("tipo") == "anuncio_final"]
-        self.assertEqual([l["resposta"] for l in final], ["vou_tocar"])
+        self.assertEqual([l["resposta"] for l in final], ["playing"])
         self.assertEqual(self.deps.dormidas, [15])
 
     async def test_tarefas_de_reenvio_ficam_referenciadas(self):
@@ -519,9 +543,16 @@ class TestStream(SyncBase):
     async def test_two_ready_satellites_get_one_stream_with_chime_then_speech(self):
         r = await self.anunciar()
         self.assertEqual(self.stream.plays, [([A, B], CHIME + self.speech())])
-        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "vou_tocar"})
+        self.assertEqual(r["satelites"], {A: "playing", B: "playing"})
         self.assertEqual((self.synced(IP_A), self.synced(IP_B)), ([True], [True]))
         self.assertEqual(self.sync_field(), {"satellites": [A, B], "start_delay_ms": 40})
+
+    async def test_ready_of_a_new_satellite_joins_the_stream_like_pronto(self):
+        self.answers(IP_A, "ready")
+        self.answers(IP_B, "pronto")
+        r = await self.anunciar()
+        self.assertEqual(self.stream.plays, [([A, B], CHIME + self.speech())])
+        self.assertEqual(r["satelites"], {A: "playing", B: "playing"})
 
     async def test_header_goes_only_to_connected_players(self):
         self.deps.satelites[C] = THIRD
@@ -540,7 +571,7 @@ class TestStream(SyncBase):
         gate.set()
         r = await task
         self.assertEqual(self.stream.plays[0][0], [B])
-        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "vou_tocar"})
+        self.assertEqual(r["satelites"], {A: "playing", B: "playing"})
 
     async def test_one_satellite_never_uses_the_header(self):
         self.answers(IP_A, "vou_tocar")
@@ -571,13 +602,13 @@ class TestStream(SyncBase):
         r = await self.anunciar()
         self.assertLess(time.monotonic() - t0, 1.0)
         self.assertEqual(self.stream.plays[0][0], [A])
-        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "na_fila"})
+        self.assertEqual(r["satelites"], {A: "playing", B: "queued"})
 
     async def test_silent_satellite_is_left_out(self):
         self.answers(IP_B, "calado")
         r = await self.anunciar()
         self.assertEqual(self.stream.plays[0][0], [A])
-        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "calado"})
+        self.assertEqual(r["satelites"], {A: "playing", B: "do_not_disturb"})
 
     async def test_slow_satellite_is_left_out_1_5_s_after_the_first_ready(self):
         self.assertEqual(an.JANELA_INICIO_S, 1.5)
@@ -589,7 +620,7 @@ class TestStream(SyncBase):
         self.assertFalse(task.done())
         gate.set()
         r = await task
-        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "vou_tocar"})
+        self.assertEqual(r["satelites"], {A: "playing", B: "playing"})
         self.assertEqual(len(self.stream.plays), 1)
 
     async def test_first_round_budget_ends_before_the_window(self):
@@ -597,7 +628,7 @@ class TestStream(SyncBase):
         gate = self.gate(IP_B)
         r = await self.request()
         self.assertEqual(self.stream.plays[0][0], [A])
-        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "reenviando"})
+        self.assertEqual(r["satelites"], {A: "playing", B: "retrying"})
         gate.set()
         await an.aguardar_pendentes()
 
@@ -606,7 +637,7 @@ class TestStream(SyncBase):
         gates = [self.gate(IP_A), self.gate(IP_B)]
         r = await self.request()
         self.assertEqual(self.sync_field(), {"reason": "nobody_ready"})
-        self.assertEqual(set(r["satelites"].values()), {"reenviando"})
+        self.assertEqual(set(r["satelites"].values()), {"retrying"})
         await until(lambda: not an._ordem.locked())  # the turn does not wait for the slow satellites
         for gate in gates:
             gate.set()
@@ -617,7 +648,7 @@ class TestStream(SyncBase):
         self.answers(IP_B, "vou_tocar")
         r = await self.anunciar()
         self.assertEqual(self.stream.plays[0][0], [A])
-        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "vou_tocar"})
+        self.assertEqual(r["satelites"], {A: "playing", B: "playing"})
 
     async def test_nobody_ready_does_not_play(self):
         self.answers(IP_A, "calado")
@@ -631,7 +662,7 @@ class TestStream(SyncBase):
         self.stream.error = RuntimeError("no player")
         with self.assertLogs(level="WARNING"):
             r = await self.anunciar()
-        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "vou_tocar"})
+        self.assertEqual(r["satelites"], {A: "playing", B: "playing"})
         self.assertEqual(self.sync_field(), {"reason": "stream_error"})
         self.assertFalse(an._ordem.locked())
 
@@ -655,7 +686,7 @@ class TestStream(SyncBase):
         self.deps.wifi = {}
         await self.anunciar()
         self.assertEqual(self.synced(IP_B), [True, False])
-        self.assertEqual([line["resposta"] for line in self.lines("anuncio_final")], ["vou_tocar"])
+        self.assertEqual([line["resposta"] for line in self.lines("anuncio_final")], ["playing"])
 
 
 class TestLateStart(SyncBase):
@@ -719,7 +750,7 @@ class TestAnswerBudget(SyncBase):
         t0 = time.monotonic()
         r = await asyncio.wait_for(self.request(), 1.0)
         self.assertLess(time.monotonic() - t0, 0.6)
-        self.assertEqual(r["satelites"], {A: "vou_tocar", B: "vou_tocar"})
+        self.assertEqual(r["satelites"], {A: "playing", B: "playing"})
         self.assertEqual(self.sync_field(), {"reason": "pending"})
         self.assertTrue(an._ordem.locked())
         go.set()
@@ -742,7 +773,7 @@ class TestOrder(SyncBase):
     async def test_second_announcement_waits_for_the_first(self):
         await self.request("one")
         second = await asyncio.wait_for(self.request("two"), 0.5)
-        self.assertEqual(second["satelites"], {A: "na_fila", B: "na_fila"})
+        self.assertEqual(second["satelites"], {A: "queued", B: "queued"})
         self.assertEqual(len(self.deps.tts_chamadas), 2)  # the speech does not wait
         await asyncio.sleep(0.05)
         self.assertEqual(len(self.deps.enviados), 2)
@@ -750,7 +781,7 @@ class TestOrder(SyncBase):
         self.assertEqual(len(self.deps.enviados), 4)
         self.assertEqual(len(self.stream.plays), 2)
         self.assertEqual([(line["id"], line["satelite"], line["resposta"]) for line in self.lines("anuncio_final")],
-                         [(second["id"], A, "vou_tocar"), (second["id"], B, "vou_tocar")])
+                         [(second["id"], A, "playing"), (second["id"], B, "playing")])
         self.assertEqual([(line["id"], line["sync"]) for line in self.lines("anuncio_sync")],
                          [(second["id"], {"satellites": [A, B], "start_delay_ms": 40})])
         self.assertFalse(an._ordem.locked())
@@ -762,7 +793,7 @@ class TestOrder(SyncBase):
         self.deps.agora_ += 301
         await self.finish_first()
         self.assertEqual(len(self.deps.enviados), 2)
-        self.assertEqual([line["resposta"] for line in self.lines("anuncio_final")], ["expirado", "expirado"])
+        self.assertEqual([line["resposta"] for line in self.lines("anuncio_final")], ["expired", "expired"])
         self.assertFalse(an._ordem.locked())
 
     async def test_age_of_a_waiting_announcement_counts_from_the_request(self):
@@ -787,7 +818,7 @@ class TestOrder(SyncBase):
         await self.request("one")
         self.answers(IP_A, "na_fila")
         r = await an.anunciar({"text": "two", "satellites": [A]}, self.deps)
-        self.assertEqual(r["satelites"], {A: "na_fila"})
+        self.assertEqual(r["satelites"], {A: "queued"})
         self.assertEqual(self.deps.syncs[-1], (IP_A, False))
         await self.finish_first()
 
@@ -841,7 +872,7 @@ class TestOrder(SyncBase):
         self.stream.dones[0].set_result(None)
         await asyncio.sleep(0.05)
         third = await asyncio.wait_for(self.request("three"), 0.1)
-        self.assertEqual(third["satelites"], {A: "na_fila", B: "na_fila"})
+        self.assertEqual(third["satelites"], {A: "queued", B: "queued"})
         await until(lambda: len(self.deps.enviados) > 2)
         self.assertGreaterEqual(time.monotonic() - ended, 0.19)
         await an.aguardar_pendentes()

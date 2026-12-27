@@ -10,10 +10,10 @@ ADDRESS_TIMEOUT_S = 2.5
 
 ARTICLES = frozenset("o a os as no na nos nas do da dos das de em".split())
 MESSAGE_RESULTS = {
-    "vou_tocar": (True, "o recado está tocando agora"),
-    "na_fila": (True, "o recado toca assim que terminar o que está em curso lá"),
-    "calado": (False, "o não perturbe está ligado lá: o recado não tocou"),
-    "reenviando": (False, "ainda sem confirmação de que o recado tocou; novas tentativas seguem por até 5 minutos"),
+    "playing": (True, "o recado está tocando agora"),
+    "queued": (True, "o recado toca assim que terminar o que está em curso lá"),
+    "do_not_disturb": (False, "o não perturbe está ligado lá: o recado não tocou"),
+    "retrying": (False, "ainda sem confirmação de que o recado tocou; novas tentativas seguem por até 5 minutos"),
 }
 NOT_PLAYED = (False, "o recado não tocou")
 NO_ANSWER = "sem resposta de lá: não se sabe se valeu"

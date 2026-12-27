@@ -108,8 +108,10 @@ RETIRED_KEYS = frozenset({
     "memory_index_last_success",
     # 18/11: each satellite reports its own upload (spec 2026-11-18-per-satellite-recordings)
     "wakeword_sync_last_ok",
+    # the XVF3800 values moved to the Advanced step; the memory views sensor showed the arm of a test that had ended
+    "beam_lock", "xvf_sys_delay", "memory_views_mode",
 })
-_RETIRED_WAKEWORD = re.compile(r"^.+_wakeword_.+_(mode|sensitivity)$")
+_RETIRED_WAKEWORD = re.compile(r"^.+_wakeword_.+_(mode|sensitivity|threshold)$")
 
 
 def _remove_retired_entities(hass: HomeAssistant, entry: FridayConfigEntry) -> None:

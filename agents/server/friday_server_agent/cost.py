@@ -1,4 +1,4 @@
-"""Gemini cost sensors in BRL for the server agent.
+"""Model cost sensors in BRL for the server agent.
 
 Reuses the VM's cost instrumentation (spec 2026-10-23, /opt/friday/cost: ledger.read for the
 usage records, pricing.list_cost_usd for the list-price maths) instead of recomputing it.
@@ -37,17 +37,17 @@ def _brl(key, name, **kw):
 
 
 def descriptors() -> list[dict]:
-    out = [_brl("cost_today_brl", "Gemini cost today"),
-           _brl("cost_month_brl", "Gemini cost this month"),
-           _brl("cost_month_projection_brl", "Gemini cost month projection")]
+    out = [_brl("cost_today_brl", "Model cost today"),
+           _brl("cost_month_brl", "Model cost this month"),
+           _brl("cost_month_projection_brl", "Model cost month projection")]
     for src in (*SOURCES, "embeddings"):
-        out.append(_brl(f"cost_today_{src}_brl", f"Gemini cost today ({src})", category="diagnostic"))
+        out.append(_brl(f"cost_today_{src}_brl", f"Model cost today ({src})", category="diagnostic"))
     out.append({"key": "cost_month_over_budget", "platform": "binary_sensor",
-                "name": "Gemini cost over budget", "device_class": "problem"})
+                "name": "Model cost over budget", "device_class": "problem"})
     return out
 
 
-BUDGET_DESCRIPTOR = {"key": "budget_brl", "platform": "number", "name": "Gemini monthly budget",
+BUDGET_DESCRIPTOR = {"key": "budget_brl", "platform": "number", "name": "Monthly model budget",
                      "category": "config", "unit": "BRL", "min": 0, "max": 10000, "step": 10,
                      "mode": "box", "icon": "mdi:cash-lock"}
 

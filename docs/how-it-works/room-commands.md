@@ -2,7 +2,8 @@
 
 This page tells how a person in one room controls the satellite of another room, and what a taught routine can hold.
 
-Status: v0.5.2 (branches `feat/room-commands` and `fix/desk-check-findings`). Last change: 24/12/2026.
+Status: after v0.5.2 (branches `feat/room-commands` and `fix/desk-check-findings`).
+The key `do_not_disturb` is in branch `feat/english-names`. It is not in a release. Last change: 27/12/2026.
 Code: `voice_gateway/rooms.py`, `voice_gateway/bot.py`, `voice_gateway/satelite_modo.py`, `voice_gateway/voice_skills.py`.
 The satellite program does not change.
 Spec: `docs/superpowers/specs/2026-12-22-room-commands-design.md`.
@@ -16,7 +17,7 @@ Spec: `docs/superpowers/specs/2026-12-22-room-commands-design.md`.
 | Room name | The room of a satellite in the satellite registry of the VM. A satellite with no room uses its id. |
 | Local port | The HTTP port of the satellite program. The VM sends commands for another room to it. |
 | Message | A text that F.R.I.D.A.Y. speaks one time in another room (`say_in_room`). |
-| Do not disturb | The setting that stops a satellite from speaking on its own (`nao_perturbe`). |
+| Do not disturb | The setting that stops a satellite from speaking on its own (`do_not_disturb`). |
 | Taught routine | A list of steps that a person taught by voice. |
 
 ## 1. How a room is found

@@ -9,7 +9,7 @@ from custom_components.friday.const import DOMAIN
 from .test_connection import FakeAgent, fast_backoff, hello_msg, wait_for  # noqa: F401
 from .test_set_setting_service import setup
 
-SWITCH = {"key": "ota_alpha_promotion_allowed", "platform": "switch", "name": "Alpha promotion"}
+SWITCH = {"key": "ota_alpha_promotion_allowed", "platform": "switch", "name": "Allow alpha promotion"}
 
 
 def server(got, answer=None):

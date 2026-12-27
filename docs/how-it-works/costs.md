@@ -2,7 +2,8 @@
 
 This page tells where the cost figures come from, how the report divides them, and what Home Assistant shows.
 
-Status: v0.5.2 (branches `fix/cost-split-from-invoice` and `feat/anthropic-cost`). Last change: 24/12/2026.
+Status: after v0.5.2 (branches `fix/cost-split-from-invoice` and `feat/anthropic-cost`).
+The "Model cost" names are in branch `feat/english-names`. It is not in a release. Last change: 27/12/2026.
 Code: `server/cost/official.py`, `server/cost/official_anthropic.py`, `server/cost/cost_report.py`, `server/cost/pricing.py`, `agents/server/friday_server_agent/cost.py`.
 Spec: house document `2026-10-23-gemini-cost-instrumentation-design.md` (not in this repository).
 
@@ -60,7 +61,6 @@ Limits:
 
 - The Admin key can also manage the organization. Give it an expiration date.
 - The cost API was not used with a real key. The tests use answers with the documented format.
-- The sensor names in Home Assistant still say Gemini. Their values include Claude.
 
 ## 3. What you can see
 
