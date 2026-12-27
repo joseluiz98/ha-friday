@@ -7,6 +7,7 @@ Fails when a name disappeared without a breaking bump and a "## Breaking changes
 lack the "## Behaviour changes" or "## House side" section. Static reading of the sources: a name built at run time is
 not seen, so the author still has to check."""
 import argparse
+import ast
 import json
 import re
 import subprocess
@@ -33,6 +34,15 @@ def _reader(ref):
     return paths, lambda p: _git("show", f"{ref}:{p}") if p in have else ""
 
 
+def _setting_names():
+    """NAMES of the working tree's config_names.py, for the base too: the program still reads an old name that has an
+    English one there, so that rename removes nothing."""
+    for node in ast.parse(_reader(None)[1]("satellite/program/config_names.py")).body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "NAMES" for t in node.targets):
+            return ast.literal_eval(node.value)
+    return {}
+
+
 def names(ref=None):
     paths, read = _reader(ref)
     out = set()
@@ -44,8 +54,9 @@ def names(ref=None):
     for p in paths:
         if p.startswith("agents/") and p.endswith(".py") and "test" not in p:
             out |= {f"entity:{n}" for n in re.findall(r'(?:\b(?:s|_d)\(\s*|"key":\s*)"([a-z0-9_]{4,})"', read(p))}
-    out |= {f"setting:{n}" for n in re.findall(r'^\s+"([a-z0-9_]+)":\s*\(\(',
-                                                 read("satellite/program/configuracao.py"), re.M)}
+    english = _setting_names()
+    out |= {f"setting:{english.get(n, n)}" for n in re.findall(r'^\s+"([a-z0-9_]+)":\s*\(\(',
+                                                               read("satellite/program/configuracao.py"), re.M)}
     for p in VOICE_FILES:
         out |= {f"tool:{n}" for n in re.findall(r'\bname="([a-z_]{4,})"', read(p))}
     for block in re.findall(r"^TOOLS\s*=\s*\(([^)]*)\)", read("voice_gateway/lists.py"), re.M):

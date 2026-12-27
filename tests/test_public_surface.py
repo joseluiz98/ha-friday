@@ -22,6 +22,21 @@ class Names(unittest.TestCase):
         with mock.patch.object(ps, "_reader", lambda ref: ([], read)):
             self.assertEqual(tools - ps.names(), set())
 
+    def test_a_renamed_setting_that_keeps_its_old_name_is_not_a_removal(self):
+        def settings(*keys):
+            return "_REGRAS = {\n" + "".join(f'    "{k}": ((int,), 0, 1),\n' for k in keys) + "}\n"
+
+        def reader(ref):
+            files = {"satellite/program/configuracao.py":
+                         settings("wake_threshold") if ref is None else settings("limiar_palavra", "volume_sons"),
+                     "satellite/program/config_names.py": 'NAMES = {"limiar_palavra": "wake_threshold"}\n'
+                         if ref is None else ""}  # the table of the working tree counts for the base too
+            return [], lambda path: files.get(path, "")
+
+        with mock.patch.object(ps, "_reader", reader):
+            removed = ps.names("v0.5.2") - ps.names()
+        self.assertEqual(removed, {"setting:volume_sons"})
+
 
 class Problems(unittest.TestCase):
     def test_patch_with_both_sections_passes(self):
