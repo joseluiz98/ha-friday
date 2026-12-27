@@ -4,11 +4,12 @@ import json
 import os
 
 OUT = os.environ["FRIDAY_REPORT"]
-_passed, _not_passed, _started = set(), set(), []
+_collected, _passed, _not_passed, _started = set(), set(), set(), []
 
 
 def pytest_collectreport(report):
-    (_passed if report.passed else _not_passed).add(report.nodeid)      # a module that does not load has no tests
+    # a module that does not load has no tests; one that loads is not a test that passed
+    (_collected if report.passed else _not_passed).add(report.nodeid)
 
 
 def pytest_runtest_logreport(report):
@@ -22,5 +23,5 @@ def pytest_runtest_logreport(report):
 
 def pytest_sessionfinish(session):
     with open(OUT, "w", encoding="utf-8") as f:
-        json.dump({"complete": len(_started) == session.testscollected, "passed": sorted(_passed - _not_passed),
-                   "not_passed": sorted(_not_passed)}, f)
+        json.dump({"complete": len(_started) == session.testscollected, "collected": sorted(_collected),
+                   "passed": sorted(_passed - _not_passed), "not_passed": sorted(_not_passed)}, f)

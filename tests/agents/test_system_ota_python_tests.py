@@ -116,7 +116,7 @@ class Docker:
             if "/out" in mounts:
                 bad = {*failed, *skipped}
                 with open(os.path.join(mounts["/out"], "report.json"), "w") as f:
-                    json.dump({"complete": True, "not_passed": sorted(bad),
+                    json.dump({"complete": True, "collected": [], "not_passed": sorted(bad),
                                "passed": sorted({*(asked or ["t.py::T::ok"])} - bad)}, f)
             return done(1 if failed else 0, "".join(f"FAILED {t} - boom\n" for t in failed))
         out = {w["word"]: {c: got for c in request["clips"] if (got := self.score(libs, w["word"], c)) is not None}
@@ -482,6 +482,20 @@ def test_a_suite_without_a_test_is_no_verdict(vm):
         vm.check()
 
 
+def test_a_class_whose_tests_all_fail_in_setup_with_both_is_no_verdict(vm):
+    vm.docker.real = True
+    vm.files["satellite/program/test_a.py"] = """
+class TestSound:
+    def setup_method(self):
+        raise OSError("no such device")
+
+    def test_it(self):
+        pass
+"""
+    with pytest.raises(pt.NoVerdict):
+        vm.check()
+
+
 def test_a_release_without_agent_tests_is_no_verdict(vm):
     del vm.files["tests/agents/test_satellite_a.py"]
     with pytest.raises(pt.NoVerdict):
@@ -619,6 +633,19 @@ def test_a_stop_between_two_batches_keeps_the_scores_when_a_new_clip_came(vm):
     vm.paths = lambda sat_id: list(reversed(real(sat_id)))      # the newest first: each batch would be another
     assert vm.check()[1] == {}
     assert vm.docker.finished.count("scores") == 2 * 3
+
+
+@pytest.mark.parametrize("what,before,reason", [("tests", 1, "program tests"), ("scores", 2, "no wake word score")])
+def test_a_stop_in_the_group_search_does_not_repeat_a_time_limit(vm, what, before, reason):
+    """`before`: how many containers of today's libraries answer next to the slow one."""
+    vm.docker.end = lambda step, libs: "slow" if step == what and libs["lib-two"] == "2.0" else None
+    vm.busy = lambda: vm.docker.finished.count(what) == before + 1
+    with pytest.raises(pt.Stopped):
+        vm.check()
+    vm.busy = lambda: False
+    assert vm.check()[1] == {"lib-two": reason}
+    slow = [s for s in vm.docker.steps if s[0] == what and NEW in s and (what == "scores" or s[1] == "program")]
+    assert len(slow) == 1
 
 
 def test_what_a_killed_run_left_goes_away(vm):

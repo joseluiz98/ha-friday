@@ -279,13 +279,15 @@ class Checker:
         failed: list[tuple[dict, str, list[str]]] = []      # what failed with the whole set: the search runs only that
 
         def worse(release: dict, suite: str, libs: dict, ids: list[str]) -> list[str]:
-            found = self._fails(release, suite, libs, ids)
+            key = self._key("fails", release, suite, libs, ids)
+            found = self._verdicts[key][1] if key in self._verdicts else self._fails(release, suite, libs, ids)
             if not found:
                 return []
             before = self._fails(release, suite, old, ids if found == [CRASHED] else found, today=True)
             if before:
                 LOG.info("System OTA python: %d tests of %s do not pass with the libraries of today either, so they "
                          "say nothing", len(before), suite)
+            self._kept(key, lambda: found)      # also "no answer": the old ones have theirs, and it can take hours
             return sorted(set(found) - set(before))
 
         def probe(libs: dict) -> str | None:
@@ -302,6 +304,9 @@ class Checker:
             return None
 
         return probe
+
+    def _key(self, what: str, release: dict, suite: str, libs: dict, ids: list[str]) -> str:
+        return _sha(what, self._image_id(), _file_sha(REPORT_SCRIPT), release["sha"], suite, libs, ids)
 
     def _fails(self, release: dict, suite: str, libs: dict, ids: list[str], today: bool = False) -> list[str]:
         """The tests that pass in none of 1 + AGAIN runs, or [CRASHED] when no run gave an answer. For the libraries of
@@ -347,11 +352,11 @@ class Checker:
             if got.returncode not in _PYTEST_ANSWERS or not report.get("complete"):
                 return None
             passed, not_passed = report["passed"], report["not_passed"]
-            answered = set(ids) <= {*passed, *not_passed} if ids else any("::" in p for p in passed)
+            # a module or a class can be asked for too
+            answered = set(ids) <= {*passed, *not_passed, *report["collected"]} if ids else passed
             return not_passed if answered and (not_passed or got.returncode == 0) else None
 
-        return self._kept(_sha("tests", self._image_id(), _file_sha(REPORT_SCRIPT), release["sha"], suite, libs, ids,
-                               again), step)
+        return self._kept(self._key(f"tests {again}", release, suite, libs, ids), step)
 
     # ---- the wake word scores
 
@@ -397,7 +402,7 @@ class Checker:
                         if today:
                             raise
                         break
-                return None
+                return None if today else {}      # kept: the old ones have their scores, and it can take hours
 
             return self._kept(_sha("scores", self._image_id(), _file_sha(SCORES_SCRIPT), sat_id, libs, inputs, some),
                               step)
@@ -408,7 +413,7 @@ class Checker:
                 part = batch(libs, today, names[i:i + SCORE_BATCH])
                 if not all(map(os.path.isfile, clips)):
                     raise NoVerdict("a recording went away during the test")
-                if part is None:
+                if not part:
                     return None
                 for word, values in found.items():
                     values.update({c: v for c, v in part.get(word, {}).items() if math.isfinite(v)})
