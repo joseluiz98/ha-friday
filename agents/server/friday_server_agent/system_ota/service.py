@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -152,6 +153,16 @@ def _python(lane, root: str, files: str, which, releases, source, busy) -> Syste
     return lane(st.SystemStore(root, files, part="python"), box, flaws, lambda board: [], fetch=limit.download)
 
 
+def _forget_tests() -> None:
+    """The test containers of an agent that was killed run for hours, and an OTA or an image build would not end them."""
+    try:
+        from .python_tests import CONTAINER
+        from .server_build import RUN_NAME
+        subprocess.run(["docker", "rm", "-f", CONTAINER, RUN_NAME], timeout=60, capture_output=True)
+    except (ImportError, OSError, subprocess.SubprocessError) as err:
+        LOG.warning("System OTA: old test containers not removed: %s", type(err).__name__)
+
+
 class Service:
     def __init__(self, make: Callable[[Callable[[], None]], ln.Lanes],
                  push: Callable[[dict], Awaitable] | None = None):
@@ -177,11 +188,15 @@ class Service:
         """One request, in its own threads. TimeoutError: it waited too long (a call that already runs goes on)."""
         return await asyncio.wait_for(self._loop.run_in_executor(self._requests, fn, *args), timeout)
 
+    def stop(self) -> None:
+        """The process ends now: a build of the server ends first, so that it is no try."""
+        if self.system:
+            self.system.close()
+
     def close(self) -> None:
         """Ends the threads, after what runs in them. Not after a change of the server, which can take 20 minutes: a
         change that is cut ends well by itself (server_part.py). A build ends at once."""
-        if self.system:
-            self.system.close()
+        self.stop()
         self._server_pool.shutdown(wait=False, cancel_futures=True)
         if self._later:
             self._later.cancel()
@@ -281,6 +296,7 @@ class Service:
             await asyncio.sleep(TICK_S)
 
     async def run(self) -> None:
+        await self._loop.run_in_executor(self._look_pool, _forget_tests)
         if self.system is None:
             await self._watch()     # only the sensor
         await asyncio.gather(

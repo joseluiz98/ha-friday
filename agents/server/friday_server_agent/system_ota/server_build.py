@@ -136,7 +136,10 @@ class ServerBuild:
     def _run(self, cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
         try:
             if not self.stop.is_set():
-                return self._start(cmd, timeout, self.stop)
+                out = self._start(cmd, timeout, self.stop)
+                # systemd ends the children of the agent with it: a command can fail before the stop is said
+                if not (out.returncode and self.stop.wait(1)):
+                    return out
         except subprocess.TimeoutExpired:
             if not self.stop.is_set():
                 raise

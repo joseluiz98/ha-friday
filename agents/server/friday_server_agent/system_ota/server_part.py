@@ -9,8 +9,8 @@ SystemStore), and it is saved before each step:
 |---|---|---|---|---|
 | current | the daily look finds nothing new | current | `next_look` | current |
 | current, ready | the look finds something new | (builds) | `tries` of these versions | nothing yet |
-| (builds) | the agent stops, or no answer | as before; 3 tries, then held | - | the error, after a day |
-| (builds) | an OTA or an image build begins | the build ends; as before, looks again after it | - | as before |
+| (builds) | no answer, or the machine stops | as before; 3 tries, then held | - | the error, after a day |
+| (builds) | an OTA or an image build begins, or the agent stops | the build ends; as before, looks again after it | - | as before |
 | (builds) | the build or a test fails | current + held: the libraries of the part that failed; Debian only when alone | record, `held` | held, set failed |
 | (builds) | it passes | ready | record, `ready` | waiting, or no satellite in alpha |
 | ready | an OTA brought another release | current, looks again now | `sha`, `changed_at` | current |
@@ -70,6 +70,7 @@ LOG = logging.getLogger("friday_server_agent.system_ota")
 PART = ID = "server"
 EVERY_S = DAY_S - 3600              # one look a day, also when each one starts a little later than the last
 DISK_MIN = 10 * 1024 ** 3
+CLOSE_S = 20
 BLOCKED_S = 3600                    # each try asks Proxmox for a snapshot
 TRIES = 3                           # builds of the same versions that ended without an answer
 STRIKES = 2                         # the same for the change itself, which stops the voice
@@ -126,9 +127,13 @@ class ServerPart:
             self._s.setdefault(key, json.loads(json.dumps(value)))
 
     def close(self) -> None:
-        """The agent stops: a build that runs ends now, and is no try. The next agent cleans up after it."""
+        """The agent stops: a build that runs ends now, and is no try. The next agent cleans up after it. Gives back when
+        the state says so, or after CLOSE_S: systemd does not wait for ever, and a try more is no harm."""
         self._closed.set()
         self._build.stop.set()
+        end = time.monotonic() + CLOSE_S
+        while self._building.is_set() and time.monotonic() < end:
+            time.sleep(0.1)
 
     # ---- the slow cycle
 

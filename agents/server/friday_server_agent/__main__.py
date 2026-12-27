@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import ssl
 import subprocess
 import time
@@ -252,6 +253,22 @@ def make_set_dispatch(orch, state: dict, push_state, ota_state_push, push_log, f
     return set_dispatch
 
 
+def _end() -> None:
+    """As with no handler: at once, whatever the threads do."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def end_on_sigterm(system_ota) -> None:
+    def end() -> None:
+        try:
+            system_ota.stop()
+        finally:
+            _end()
+
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, end)
+
+
 async def learned_loop(gate, outbox, period_s: float = 600, clock=time.time) -> None:
     """Learned voices: one grouping pass per night (01:00-05:59), after the wake rates (same night hours)."""
     from . import learned_voices  # noqa: PLC0415
@@ -378,6 +395,7 @@ async def main() -> None:
         ota_busy=orch.busy, ota_waits=orch.server_waits, installer=installer, releases=orch.releases_in_use,
         source=ota_repo.archive, notifier=notifier, wake=wake),
         push=system_ota_push)
+    end_on_sigterm(system_ota)
 
     async def press_dispatch(cmd: dict) -> dict:
         if cmd.get("key") == "ota_check_now":
