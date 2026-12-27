@@ -667,7 +667,8 @@ export function testingText({ set, since }, t, language) {
 
 // The satellites whose activation words the test did not compare with the ones of before; "" = all were compared.
 export function notComparedText(set, view, t) {
-  const places = [...new Set(list(set.not_compared).map((satId) => placeOf(satId, view, t)))];
+  const here = list(set.not_compared).filter((satId) => list(view?.targets).some((s) => s.sat_id === satId));
+  const places = [...new Set(here.map((satId) => placeOf(satId, view, t)))];
   return places.length ? t("not_compared", { places: places.join(", ") }) : "";
 }
 

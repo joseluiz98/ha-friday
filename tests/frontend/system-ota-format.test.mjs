@@ -752,6 +752,7 @@ test("the test of a set, and the scores that it did not compare", () => {
   assert.match(notComparedText(v.sets[1], v, PT), /Varanda/);
   assert.equal(notComparedText(v.sets[0], v, PT), "");
   assert.equal(notComparedText({ not_compared: [] }, v, PT), "");
+  assert.equal(notComparedText({ not_compared: ["sat-gone"] }, v, PT), "");
 });
 
 test("sets: the newest of each part, what they change in the words of the part", () => {

@@ -116,7 +116,7 @@ const CSS = `
   .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
   .chip { min-height: 40px; padding: 0 16px; border: 1px solid var(--so-line); border-radius: 20px; background: none; }
   .chip[aria-pressed=true] { background: var(--so-tint); border-color: var(--so-accent); font-weight: 600; }
-  .log li { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 0 12px; padding: 10px 16px; }
+  .log li { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 0 12px; padding: 10px 16px; }
   .log .when { color: var(--so-muted); font-size: 13px; line-height: 1.7; font-variant-numeric: tabular-nums; }
   .log .when span { display: block; line-height: 1.35; }
 
