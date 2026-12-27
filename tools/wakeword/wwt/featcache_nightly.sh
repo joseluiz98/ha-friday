@@ -61,7 +61,7 @@ for S in "$IN"/*/; do
       n="amb${d}_$sat"
       [ -s "$C/$n.json" ] && continue
       echo "== $n $(date +%T)"
-      nice -n 19 docker run --rm -v "$C":/fc -v "$A":/a:ro -v "$CODE":/code:ro --entrypoint sh wakeword-trainer:1 \
+      nice -n 19 docker run --rm -e ORT_DISABLE_TELEMETRY=1 -v "$C":/fc -v "$A":/a:ro -v "$CODE":/code:ro --entrypoint sh wakeword-trainer:1 \
         -c "python /code/featcache.py cache /fc $n ambiente /a/ambiente_${d}_*.wav" > "$C/$n.log" 2>&1 \
         || { rm -f "$C/$n".*.npy "$C/$n.json"; falha "satélite $sat, dia $d, ver $C/$n.log"; }
       feitos=$((feitos + 1))

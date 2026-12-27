@@ -4,7 +4,7 @@
 set -euo pipefail
 CODE=$1; GRAV=$2; OUT=$3; MOD=$4; SAT=$5 SINCE=${6:-}
 mkdir -p "$OUT"
-run() { img=$1; shift; docker run --rm --cpus 2 --cpu-shares 256 --memory 6656m --memory-swap 6656m -e PYTHONDONTWRITEBYTECODE=1 -v "$CODE":/code:ro \
+run() { img=$1; shift; docker run --rm -e ORT_DISABLE_TELEMETRY=1 --cpus 2 --cpu-shares 256 --memory 6656m --memory-swap 6656m -e PYTHONDONTWRITEBYTECODE=1 -v "$CODE":/code:ro \
   -v "$GRAV":/g:ro -v "$OUT":/o -v "$MOD":/m:ro -v /var/cache/friday-asr:/models --entrypoint python "$img" /code/scan_missed.py "$@"; }
 # Cada queda (memória) perde só a janela em andamento; queda fora de uma janela é problema de verdade e para.
 transcrever() { until run friday-asr:1 transcribe /g /o ${SINCE:+--since "$SINCE"}; do [ -f "$OUT/em_andamento.json" ] || return 1; done; }

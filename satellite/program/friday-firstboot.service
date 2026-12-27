@@ -7,6 +7,8 @@ After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# onnxruntime >= 1.29 sends telemetry to Microsoft at import; children inherit this
+Environment=ORT_DISABLE_TELEMETRY=1
 WorkingDirectory=/opt/friday/current/program
 ExecStart=/opt/friday/current/venv/bin/python -u /opt/friday/current/program/firstboot.py
 

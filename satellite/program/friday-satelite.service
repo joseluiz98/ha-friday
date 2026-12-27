@@ -11,6 +11,8 @@ User=jose
 OOMScoreAdjust=-500
 # com o cgroup de memória, o padrão do systemd para a unit inteira quando o kernel mata um filho (a voz também)
 OOMPolicy=continue
+# onnxruntime >= 1.29 sends telemetry to Microsoft at import; children inherit this
+Environment=ORT_DISABLE_TELEMETRY=1
 WorkingDirectory=/opt/friday/current/program
 ExecStart=/opt/friday/current/venv/bin/python -u /opt/friday/current/program/friday_satelite.py
 Restart=always
