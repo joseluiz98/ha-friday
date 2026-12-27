@@ -744,6 +744,7 @@ class Satelite:
         estado_antes = self.maestro.estado
         if nome in ("conectou", "turn_protocol"):
             self.maestro.waiting_request = self.proto.oferecida and self.proto.em_carencia()
+        requested = self.proto.request_heard  # before the actions: the stop closes the turn
         acoes = self.maestro.evento(nome, time.monotonic(), valor)
         self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
         for tipo, arg in acoes:
@@ -751,9 +752,9 @@ class Satelite:
         self._stop_fallback = self._fim_verde = False
         if nome in ("fala_comecou", "conectou"):
             self._commit_historico_sem_turnos_pi()
-        if nome == "fim_decidido" and self._word_turn:  # no `fala_comecou` in this turn: its end tells that a request came
-            self._word_turn = False
-            if valor not in (None, "grace_empty"):
+        if nome in ("fim_decidido", "fala_parou") and self._word_turn:
+            self._word_turn = False  # no `fala_comecou` in this turn: its end tells that a request came
+            if requested if nome == "fala_parou" else valor not in (None, "grace_empty"):
                 self._commit_historico()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
             agora = time.monotonic()
@@ -906,7 +907,7 @@ class Satelite:
             self.alto.parar_ja()
             if self.conexao:
                 self.conexao.cortar_fala()
-        elif tipo == "turn_running":  # 26/12: the word is over and the request is still to come: the detector holds the turn
+        elif tipo == "turn_running":  # 26/12: no speech at the connection, the request is still to come: the detector holds the turn
             self.fala_em_andamento = self._word_turn = True
         elif tipo == "cancelar_conversa":
             # Botão vermelho (spec 2026-11-04): para o som na hora, avisa o bot (cancela ferramentas e cérebro) e
@@ -2045,7 +2046,7 @@ class Satelite:
         """Modo antigo (sem turnos da Pi nem sussurro): ninguém manda `speech_started` ao bot, então o primeiro início de
         fala da conversa aberta grava a direção aqui. A fala dela (ou o recado com o microfone fechado) não conta."""
         m = self.maestro
-        if m.pi_turns or m.whisper or m.som_herdado:  # esses modos gravam no `avisar_bot` speech_started
+        if m.pi_turns or m.whisper or m.som_herdado or self._word_turn:  # esses modos gravam em outro ponto
             return
         if (m.estado in ESTADOS_DE_CONVERSA and m._alguem_falando and not m._ela_falando and not m._recado
                 and not m._mic_fechado):
@@ -2274,7 +2275,7 @@ class Satelite:
             df.para_apos = PARA_APOS_CARENCIA
         df.proposta_apos, df.proposta_cada = (PROPOSTA_APOS if modo == "ativo" else None), PROPOSTA_CADA
         decidiu = False
-        if modo != "off":
+        if self.proto.oferecida:  # also after the wait for the server: its answer can still come, and asks what was said
             self.proto.quadro(time.monotonic(), prob_fala >= df.limiar, *self._sala_agora(com_musica))
             if modo == "ativo" and self.proto.aplicar_decisao(df.falando):
                 self._pausa_fim = df.silencio_s  # 22/12: o silêncio que encerrou a fala, lido antes do reset

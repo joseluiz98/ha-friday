@@ -149,6 +149,21 @@ class TestConverte(unittest.TestCase):
         self.assertIn("pipeline com outro passo", str(ctx.exception))
 
 
+class TestMainConvert(unittest.TestCase):
+    """O `convert` é filho da voz (herda -500): ele põe a própria prioridade de memória antes de converter."""
+    def test_convert_yields_memory_before_saving(self):
+        ordem = []
+        with tempfile.TemporaryDirectory() as d:
+            pkl = os.path.join(d, "a.pkl")
+            with open(pkl, "wb") as f:
+                import pickle
+                pickle.dump(("x",), f)
+            with mock.patch.object(vm.process_priority, "yield_memory", side_effect=lambda *a: ordem.append("yield")), \
+                    mock.patch.object(vm, "save", side_effect=lambda m, out: ordem.append("save")):
+                vm.main(["verifier_math.py", "convert", pkl, os.path.join(d, "b.npz")])
+        self.assertEqual(ordem, ["yield", "save"])
+
+
 class TestLinearVerifierSemNumpy(unittest.TestCase):
     def test_guarda_os_valores(self):
         v = vm.LinearVerifier([1, 2], [2, 4], [0.5, -1], 0.25)

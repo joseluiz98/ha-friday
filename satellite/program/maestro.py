@@ -983,9 +983,10 @@ class Maestro:
         # it ended: a flag left over from before the opening must not hold the deadline or stop the turn again
         self.start_replays_ended_speech = not self._alguem_falando  # read before it is cleared
         if self.waiting_request:
-            # 26/12: only the word ended, the request comes next. The start and the stop together ended the turn at the
-            # server before its 3 s for the request (owner, 15/12): she answered the word alone, or nothing. The turn
-            # stays open: the detector goes on as "speaking", and the server or the Pi's own limit ends it.
+            # 26/12: no speech now (the detector does not always take the word alone as speech): the request comes next.
+            # The start and the stop together ended the turn at the server before its 3 s for the request (owner,
+            # 15/12): she answered the word alone, or nothing. The turn stays open: the detector goes on as "speaking",
+            # and the server or the Pi's own limit ends it.
             self._alguem_falando, self._fala_desde = True, agora
             self._detector_falando, self._detector_desde, self._sound_running = True, agora, True
             if self._prazo and self._prazo[0] in ("espera_inicial", "resposta", "resposta_curta"):

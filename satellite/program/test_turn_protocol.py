@@ -811,6 +811,16 @@ class Ligacao(tl.Base):
         self.assertAlmostEqual(fins[0][2], 3.0, delta=0.3)
         self.assertEqual(self.s.maestro._prazo[0], "resposta_curta")
 
+    async def test_a_request_after_the_wait_for_the_server_still_counts_as_said(self):
+        """The server answers after `ACEITE_S`: what was said until then is a request, so the turn is not empty."""
+        self.s._despachar("palavra", {"wake_word": "friday"})
+        self.s._despachar("conectou")
+        self.s.proto._t_conectou -= ACEITE_S + 1  # the wait is over: the mode is "off"
+        self.s.proto._ref -= 1
+        self.assertEqual(self.s._turnos_antes(self.df, 0.9, False)[0], "off")
+        self.s._turnos_antes(self.df, 0.9, False)
+        self.assertFalse(self.s.proto.em_carencia())
+
     async def test_an_old_server_gets_the_stop_of_the_pi(self):
         await self.word_over_at_connect([0.0] * 40, aceitar=False)
         self.assertEqual(self.msgs("end_candidate"), [])

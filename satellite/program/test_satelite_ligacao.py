@@ -2642,7 +2642,7 @@ class TestDoisFeixesLigacao(TestXvf3800):
             self.assertIsNone(s._fim_payload)
 
     async def test_word_over_at_connect_opens_the_turn_and_the_request_still_belongs_to_it(self):
-        """26/12: the word is over at the connection and nothing was said yet: the turn stays open for the request."""
+        """26/12: no speech at the connection and nothing was said yet: the turn stays open for the request."""
         import contextlib, io
         s = self._satelite()
         F.mensagens.clear()
@@ -2718,6 +2718,25 @@ class TestDoisFeixesLigacao(TestXvf3800):
             self.assertEqual(commits, [])  # the word alone
             s.evento("fim_decidido", "model")  # the server ended a turn with a request in it
         self.assertEqual(len(self._history_of(steps)), 1)
+
+    async def test_request_in_the_turn_of_the_word_commits_the_direction_when_the_pi_ends_it(self):
+        """No decision of the server (an old one, or the Pi's own limit): the detector's stop ends the turn."""
+        for said in (True, False):
+            def steps(s, commits):
+                s.evento("palavra", dict(self.PALAVRA))
+                s.evento("conectou")
+                s.proto._falou = said
+                s.evento("fala_parou")
+            self.assertEqual(len(self._history_of(steps)), int(said), said)
+
+    async def test_the_word_alone_without_pi_turns_does_not_commit_the_direction(self):
+        def steps(s, commits):
+            s.cfg["two_beam_listening"] = False
+            s.evento("palavra", dict(self.PALAVRA))
+            s._de_fora("turn_protocol", 1)  # the answer of the server came before `conectou`
+            s.evento("conectou")
+            self.assertTrue(s._word_turn)
+        self.assertEqual(self._history_of(steps), [])
 
     async def test_speech_running_at_connect_commits_the_direction(self):
         def steps(s, commits):

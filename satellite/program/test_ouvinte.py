@@ -267,6 +267,30 @@ class TestOuvinteProcesso(unittest.TestCase):
             self.assertGreater(self.o.rss_mb(), 0.0)
 
 
+class TestPrioridadeDoWorker(unittest.TestCase):
+    """O worker se põe atrás da voz: oom_score_adj 300 (o pai tem -500) e nice +5. Subir não exige privilégio."""
+
+    def setUp(self):
+        self.o = None
+
+    def tearDown(self):
+        if self.o is not None:
+            self.o.parar()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "precisa de /proc")
+    def test_the_worker_has_lower_priority(self):
+        # o pai pode estar em -500 (a voz), 0 (teste) ou 500 (runner de CI); o worker nunca fica abaixo do pai nem
+        # abaixo de 300. A nice do filho clampa em 19, então o teste espera min(19, pai + 5) (teste rodando com nice 19)
+        pai_oom = int(open("/proc/self/oom_score_adj").read())
+        pai_nice = os.getpriority(os.PRIO_PROCESS, 0)
+        self.o = ouvinte.Ouvinte({}, 0.0, fabrica=_fabrica_falsa, vad=_VadFalso())
+        self.assertTrue(_esperar_pronto(self.o))  # o worker põe a prioridade antes de carregar o modelo
+        pid = self.o._p.pid
+        with open(f"/proc/{pid}/oom_score_adj") as f:
+            self.assertEqual(int(f.read()), max(pai_oom, 300))
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, pid), min(19, pai_nice + 5))
+
+
 class TestSemScikitLearn(unittest.TestCase):
     """Tarefa 3: o processo que escuta põe o substituto do verificador ANTES de importar o openwakeword."""
     def test_correr_instala_o_substituto_antes_do_openwakeword(self):

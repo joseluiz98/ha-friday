@@ -13,6 +13,7 @@ import negativos as ng
 import palavras as pw
 import verificador as vf
 import verifier_math as vm
+import process_priority
 
 RAIZ = "/home/jose/vozes"
 MODELO_BASE = pw.MODELO_PRINCIPAL
@@ -25,6 +26,7 @@ def _baixa_prioridade():
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
     except OSError:
         pass
+    process_priority.yield_memory()  # herdou -500 da voz: sem isto, o aprendizado (memória pesada) seria protegido também
 
 
 class Extrator:

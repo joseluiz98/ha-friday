@@ -1,6 +1,6 @@
 <!-- DRAFT opened 26/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #123, #124, #127, #128, #129 and #132.
+     This draft covers #123, #124, #127, #128, #129, #130 and #132.
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and satellites that use less processor time and memory (draft)
 
@@ -22,6 +22,7 @@ This release makes her hear the start of a request on the MK2, wake up better wi
 - **She changes the wake word threshold only when the room data clearly point one way.** A move that is inside the noise of the nightly measure keeps the value, with no notice. (#123)
 - **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. The gain and the level of the audio also run in numpy on the Pi, with the same bytes. (#127, #128)
 - **The listening processes do not load scikit-learn.** The wake word verifier runs from a copy with its weights, read with numpy. The first start after the update converts each verifier once, about 10 s each. The wake decision does not change. Measured on one MK1 satellite (bench): about 70 MB less private memory in each listening process (124 MB before, 54 MB after). (#129)
+- **When memory runs out, the satellite stops the upload or the listening beam before the voice.** The voice program has a low kernel memory score, the listening worker and the voice learning a higher one, and the upload of the recordings the highest. The upload no longer has a 150 MB limit, which had no effect. The listening worker, the second listening process, also runs with a lower processor priority. (#130)
 - **A factory reset deletes the verifiers of all words.** Before, it left the verifiers of the extra words on the card. The reset now deletes every `*_verificador.pkl` in the models folder, their backup copies (`.anterior`, `.bak.*`) and temporary copies, and the copies that load them. (#129)
 
 ## New features
@@ -32,7 +33,7 @@ None.
 
 - **A request said right after "Friday" lost its start on the MK2.** The conversation channel is silent while the board moves its beams, up to 1.2 s after the word. Measured on 433 wake words: 9.8% of the speech in that time was lost, 21% with a beam lock and 32% with music. The other channel lost 0.1%. (#124)
 - **The start of a request could still be weak on the MK2 when the beam moved slowly.** The satellite now uses the other microphone channel for 1.3 s, not 1.0 s, after the conversation opens. In 11 of 212 conversations with speech at that time, the first channel was still more than 10 dB too low. (#132)
-- **She answered "Friday" alone while you said the request.** When the word was over before the connection opened, the satellite closed the first turn at once, so the 3 s for the request did not count. This occurred in 12 of 215 conversations of the MK2 (18/12 to 26/12), and she gave no answer in 6 of them. The turn now stays open for the request. (#132)
+- **She answered "Friday" alone while you said the request.** The speech detector does not always take "Friday" alone as speech. Then the satellite closed the first turn at once, so the 3 s for the request did not count. This occurred in 12 of 215 conversations of the MK2 (18/12 to 26/12), and she gave no answer in 6 of them. The turn now stays open for the request. (#132)
 - **"Friday" was refused with music on the MK2.** The voice verifier gives a low score to a real call with music. In 2.4 h of recorded sound with music, the new rule wakes her for 7 more calls and loses none. (#124)
 - **She said "done" over a wrong song.** The play tool of Home Assistant answers "success" for any song. The script `music_play` tells what plays. (#124)
 - **Two satellites could stay in conversation with the same person.** The one left behind answered the room, and sometimes did the request again. (#124)
@@ -46,10 +47,11 @@ None.
   - The wake word models run in LiteRT. (#127)
   - Gain and level of the audio in numpy. (#128)
   - The wake word verifier runs without scikit-learn. (#129)
-  - The first turn stays open when only the wake word is over at the connection. (#132)
+  - The first turn stays open when nobody speaks at the moment of the connection. (#132)
 - **Voice gateway (VM):** it ends the conversation left open on another satellite, and declares one tool to play music. (#124)
 - **Server agent:** the nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
 - **Satellite agent:** the factory reset deletes the verifier of every word. (#129)
+- **Satellite units:** memory priority of the voice, the agent and the upload. (#130)
 - **Migrations:** none.
 
 ## Known limits
@@ -60,7 +62,8 @@ None.
 - Two persons who talk to two satellites at the same time: the second "Friday" ends the conversation of the first person.
 - The new rule of the wake word with music was proved on 2.4 h of recorded sound. That is not enough to know the rate of false wakes.
 - The certainty rule of the wake word threshold was tested with invented room data. No morning in the house ran it yet. (#123)
-- The MK2 has two listening processes. LiteRT was not measured with both of them. (#127)
+- A real lack of memory was not provoked on a satellite. The kernel order is set, but was not tested on a Pi. (#130)
+- The MK2 has two listening processes. LiteRT, the lighter verifier and the new priorities were not measured with both of them. (#127, #129, #130)
 
 ## House side
 
@@ -89,6 +92,7 @@ After promotion (stable satellites only):
 - feat(satellite): the feature models of the wake word run in LiteRT (#127)
 - perf(satellite): gain and level of the audio in numpy (#128)
 - perf(satellite): the wake word verifier runs without scikit-learn (#129)
-- fix(satellite): the turn stays open for the request when the wake word ends before the connection (#132)
+- fix(satellite): out of memory stops the upload or the beam, not the voice (#130)
+- fix(satellite): the turn stays open for the request when nobody speaks at the connection (#132)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.2...vX.Y.Z

@@ -21,6 +21,14 @@ def setUpModule():
     tv = treino_verificador
 
 
+class TestBaixaPrioridade(unittest.TestCase):
+    """O aprendizado põe a memória atrás da voz (herdou -500), e a thread em nice 19."""
+    def test_baixa_prioridade_yields_memory(self):
+        with mock.patch.object(tv.process_priority, "yield_memory") as cede, mock.patch.object(tv.os, "setpriority"):
+            tv._baixa_prioridade()
+        cede.assert_called_once_with()
+
+
 def tearDownModule():
     sys.modules.pop("treino_verificador", None)
     _dubles.stop()
