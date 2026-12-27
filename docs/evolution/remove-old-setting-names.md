@@ -16,7 +16,8 @@ No rollback must be able to reach such a release when the old names go.
 1. Delete the old names only when no satellite can go back to a release before `0.6.0`.
 2. That program writes only the English names.
 3. It must still read an old name first, before the English name.
-   Reason: a satellite that was rolled back changes only the old name. Without this rule, it gets old values after the next update.
+   Reason: a program before `0.6.0` changes only the old name. A satellite can go from it directly to that release.
+   Without this rule, that satellite gets older values. The port password also has only its old name in the file.
 
 ## Rollback test (required before it ships)
 
@@ -24,9 +25,9 @@ Do the test on the alpha satellite.
 
 1. Change the threshold, mute, do not disturb, the room and the volume.
 2. Update the satellite to the release that deletes the old names.
-3. Go back to the last release, and then update again.
+3. Go back to the last release. Change the threshold and mute there. Then update again.
 
-- Pass: each of the five settings has the same value after each step.
+- Pass: after each step, each of the five settings has the last value that you gave it.
 - Fail: a setting goes back to its default, or gets an older value.
 
 ## History

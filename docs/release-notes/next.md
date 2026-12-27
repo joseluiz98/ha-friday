@@ -64,7 +64,7 @@ None.
 
 - Until Home Assistant restarts with the new integration, you cannot change the threshold, "Beam lock" or "XVF3800 delay" of an updated satellite. (#NNN)
 - With a satellite of an older release, the entities "Beam lock" and "XVF3800 delay" stay on its device page until it updates. (#NNN)
-- Until that restart, the three old entities stay as "unavailable". (#NNN)
+- Until Home Assistant restarts, the three old entities stay as "unavailable". (#NNN)
 - Code variables, log lines and messages between our own parts still have Portuguese names. (#NNN)
 
 ## House side
