@@ -21,6 +21,15 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.m
 | Quick check | `netwatch_quick.py`, started by the timer each minute. With all well, it runs one `nmcli`, one route read and one ping. |
 | Full check | `netwatch.py`: three pings and the recovery ladder. The quick check starts it when something is not at rest. |
 | Network facts | The network sensors of the satellite in Home Assistant: IP address, MAC address, Wi-Fi network and Wi-Fi signal. |
+| Listening process | A process that scores the wake word. A satellite with a listening beam has a second one (`ouvinte.py`). |
+
+The complete work, measured on one Raspberry Pi 3 (bench, 14 real clips, both installed verifiers, complete listening loop):
+
+- The loop went from 65% to 42% of one core.
+- The private memory of the process went from 131 MB to 65 MB.
+- The highest score of the wake word in each clip was the same.
+- With the gain of the listening beam, one 80 ms frame went from 54.8 ms to 34.3 ms.
+- Not measured on a satellite with two listening processes.
 
 ## 1. Feature models in LiteRT
 
@@ -84,6 +93,7 @@ Limits:
 3. At start, the satellite reads the copy of each verifier. If there is no copy, or it does not read, the satellite converts the `.pkl` once. The conversion runs in its own process with `nice`, with a limit of 120 s.
 4. If the conversion or the read fails, the satellite uses the `.pkl` with scikit-learn, as before. It prints `{"verificador_sem_copia": ...}`.
 5. After each read, the satellite deletes the copies that have no `.pkl` in their folder. A hidden `.verificador-*.pkl` (a learning in progress) keeps its copy. It also deletes temporary copies older than one hour.
+6. A verifier file can change with no change of a setting: a second voice learning, or a verifier from the server. Both listening processes then build the wake word again at once (#131).
 
 - The copy is made only from a pipeline of the voice learning: flatten, scaler, logistic regression, classes 0 and 1. Another pipeline is refused.
 - The stub module replaces the openwakeword module before openwakeword loads. The listening processes never call the functions of the voice learning.
@@ -101,6 +111,7 @@ Limits:
 
 - A verifier with no copy (after a failed conversion) is converted when the wake word is built. The satellite does not listen during that time, about 10 s.
 - The first start after the update takes about 10 s more for each verifier.
+- With a listening beam, that first start can pause the beam for 10 minutes, once. The second process also waits for the conversions, with a limit of 60 s. The voice works in that time.
 - The stub covers only the listening processes. The voice learning still imports scikit-learn.
 - Measured on the MK1 only. The MK2 has two listening processes and was not measured.
 
