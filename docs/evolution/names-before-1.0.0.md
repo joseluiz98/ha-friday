@@ -60,6 +60,8 @@ The table is the proposal for the plan. The plan can correct a word, not the rul
 | `endereco_friday`, `agente_url`, `porta_local`, `senha_porta_local` | `gateway_address`, `agent_url`, `local_port`, `local_port_password` |
 | `eco_portao_db`, `xvf_conversa_canal0` | `echo_gate_db`, `xvf_conversation_channel0` |
 
+The port password (`senha_porta_local`) keeps only its old name in the file. An older program would show an English copy in clear after a rollback. The local port still reads `local_port_password`.
+
 Conditions:
 
 1. **A rollback must not lose a setting.** The update keeps no copy of `config.json`, so an older program would find no name that it knows.

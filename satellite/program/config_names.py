@@ -25,6 +25,7 @@ SOUNDS = {"inicio": "start", "fim": "end", "erro": "error", "alarme": "alarm", "
           "aprendizagem_mudar_lugar": "learning_move", "aprendizagem_fala_livre": "learning_free_speech",
           "aprendizagem_fim": "learning_end", "aprendizagem_cancelada": "learning_cancelled"}
 RETIRED = frozenset({"volume_sons"})  # never used by the program
+PASSWORD = "senha_porta_local"  # one name only in the file: see with_english
 _BACK = {v: k for k, v in NAMES.items()}
 
 
@@ -64,8 +65,10 @@ def to_program(data):
 
 
 def with_english(cfg):
-    """`cfg` of the program with each English name next to the old one."""
-    return {**cfg, **{NAMES[k]: _value(k, v, True) for k, v in cfg.items() if k in NAMES}}
+    """`cfg` of the program with each English name next to the old one. The port password is the exception: it has
+    only its old name in the file. A rollback's older program shows every key of the file except its own password,
+    so an English copy would go out in clear. `to_program` still reads the English name (a later release needs it)."""
+    return {**cfg, **{NAMES[k]: _value(k, v, True) for k, v in cfg.items() if k in NAMES and k != PASSWORD}}
 
 
 WORD_LISTS = ("palavras_extras", "extra_wake_words")
@@ -88,7 +91,14 @@ def twice(changes):
     return sorted(found)
 
 
+REFUSED = "chave não alterável: "
+
+
 def message(text):
-    """An error text with the English name of the setting."""
+    """An error text with the English name of the setting: the head ("limiar_palavra: fora de ...") or the name after
+    "chave não alterável: " (validar_mudancas refuses by the old name)."""
+    if text.startswith(REFUSED):
+        name = text[len(REFUSED):]
+        return REFUSED + NAMES.get(name, name)
     head, sep, rest = text.partition(":")
     return NAMES.get(head, head) + sep + rest

@@ -17,6 +17,7 @@ The local port of the satellite (port 8700, `/config`) reads and changes the sam
 The satellite program keeps its old, Portuguese names in its code.
 
 - The satellite writes each renamed key two times in the file: under the English name and under the old name.
+  The port password is the exception (see below).
 - The local port also shows the two names.
 - Reason for the two names: after a rollback, an older program still finds each value (spec 26/12).
 - If the two names have different values in the file, the old name wins. Only an older program causes this.
@@ -25,6 +26,11 @@ The satellite program keeps its old, Portuguese names in its code.
 - The names inside `extra_wake_words` and `sounds` are also English. The modes of a wake word are `active`, `shadow` and `off`.
 - `volume_sons` is gone, because the program never used it. It leaves the file at the next write.
 - A later release deletes the old names (spec 26/12).
+- The port password is the exception: the file holds it under its old name only, `senha_porta_local`.
+  Reason: after a rollback, the older program shows every key of the file except its password. An English copy would go out in clear.
+  The local port still reads and changes it as `local_port_password`.
+- `house.json`, written by the image, keeps the old name `endereco_friday` for now. The agent (`server_watch.py`) and the upload script read it.
+- A request under an old name must also have old names inside it. For example, `palavras_extras` takes `nome` and `modo`, not `name` and `mode`.
 
 The list of all renamed keys is in [names-before-1.0.0.md §2](evolution/names-before-1.0.0.md#2-settings-of-the-satellite-configjson).
 

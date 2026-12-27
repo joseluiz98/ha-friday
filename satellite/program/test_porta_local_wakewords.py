@@ -174,6 +174,13 @@ class TestNomesEmIngles(Base):
         self.assertIn("wake_threshold", (await r.json())["erro"])
         self.assertEqual(open(self.p).read(), antes)
 
+    async def test_put_da_senha_com_nome_ingles_400_e_nome_em_ingles(self):
+        antes = open(self.p).read()
+        r = await self.cli.put("/config", headers=self.h, json={"local_port_password": "x"})
+        self.assertEqual(r.status, 400)
+        self.assertIn("local_port_password", (await r.json())["erro"])
+        self.assertEqual(open(self.p).read(), antes); self.assertEqual(self.mudancas, [])
+
     async def test_put_de_ajuste_retirado_400(self):
         antes = open(self.p).read()
         r = await self.cli.put("/config", headers=self.h, json={"volume_sons": -5})

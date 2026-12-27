@@ -324,12 +324,15 @@ LISTING = ("ExampleNet:802-11-wireless\nfriday-wifi-1700000000:802-11-wireless\n
 
 async def test_reset_level_2_leaves_pairable_without_token(env):
     (env / "etc" / "ha_token").write_text("tok")
+    (env / "etc" / "config.json").write_text(json.dumps({"senha_porta_local": "pw-secret", "comodo": "Sala",
+                                                         "room": "Sala"}))  # room: the English copy of comodo
     p, program, exits, _ = make(env)
     r = await p.factory_reset(2)
     assert r["ok"] is True
     assert (env / "etc" / "pairable").exists() and not (env / "etc" / "ha_token").exists()
     cfg = json.loads((env / "etc" / "config.json").read_text())
     assert cfg["comodo"] is None and cfg["senha_porta_local"] == "pw-secret"
+    assert "room" not in cfg
     assert (env / "etc" / "config.json").stat().st_mode & 0o777 == 0o600
     assert program.calls == [{"acao": "play_phrases", "keys": ["reset_home"]}]
     await p._exit_task

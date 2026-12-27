@@ -26,9 +26,10 @@ class TestFile(unittest.TestCase):
         raw = self.raw()
         self.assertEqual((raw["wake_threshold"], raw["mute"], raw["room"]), (0.42, True, "Oficina"))
         for old, english in n.NAMES.items():
-            if old in self.cfg:
+            if old in self.cfg and old != "senha_porta_local":  # the password has one name only (below)
                 self.assertEqual(raw[old], self.cfg[old], old)
                 self.assertIn(english, raw)
+        self.assertEqual(raw["senha_porta_local"], self.cfg["senha_porta_local"])
         word = raw["extra_wake_words"][0]
         self.assertEqual((word["name"], word["mode"], word["patience"]), ("sexta_feira", "active", 2))
         self.assertEqual(raw["friday_mode"], "active")
@@ -42,8 +43,26 @@ class TestFile(unittest.TestCase):
         self.assertIs(self.load()["mudo"], False)
 
     def test_a_file_with_only_english_names_gives_the_same_settings(self):
-        self.write({k: v for k, v in self.raw().items() if k not in n.NAMES})
+        data = {k: v for k, v in self.raw().items() if k not in n.NAMES}
+        self.write(dict(data, local_port_password=self.cfg["senha_porta_local"]))  # the password, by hand
         self.assertEqual(self.load(), self.cfg)
+
+    def test_the_password_has_no_english_name_in_the_file(self):
+        # a rollback's older program shows every key of the file except its password: an English copy would leak
+        raw = self.raw()
+        self.assertEqual(raw["senha_porta_local"], self.cfg["senha_porta_local"])
+        self.assertNotIn("local_port_password", raw)
+
+    def test_a_file_with_only_the_english_password_loads_it(self):
+        data = {k: v for k, v in self.raw().items() if k != "senha_porta_local"}
+        self.write(dict(data, local_port_password="senha-ingles"))
+        self.assertEqual(self.load()["senha_porta_local"], "senha-ingles")
+
+    def test_a_file_from_this_branch_loses_the_english_password_at_the_next_write(self):
+        self.write(dict(self.raw(), local_port_password="senha-de-uma-build"))
+        c.gravar(self.p, self.load())
+        self.assertNotIn("local_port_password", self.raw())
+        self.assertEqual(self.raw()["senha_porta_local"], self.cfg["senha_porta_local"])
 
     def test_a_file_with_only_old_names_loads(self):  # every satellite on the day of the update
         self.write({k: v for k, v in self.raw().items() if k not in n.NAMES.values()})
@@ -102,6 +121,12 @@ class TestTable(unittest.TestCase):
     def test_message(self):
         self.assertEqual(n.message("limiar_palavra: fora de 0.05..0.99"), "wake_threshold: fora de 0.05..0.99")
         self.assertEqual(n.message("volume: fora de 0..11"), "volume: fora de 0..11")
+
+    def test_a_refused_name_comes_out_in_english(self):
+        self.assertEqual(n.message("chave não alterável: sons"), "chave não alterável: sounds")
+        self.assertEqual(n.message("chave não alterável: senha_porta_local"),
+                         "chave não alterável: local_port_password")
+        self.assertEqual(n.message("chave não alterável: nao_existe"), "chave não alterável: nao_existe")
 
 
 if __name__ == "__main__":
