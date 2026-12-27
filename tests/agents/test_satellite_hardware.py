@@ -1,6 +1,7 @@
 """Hardware/network readings, mute and turn-sounds mapping of the satellite agent."""
 
 import json
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -283,3 +284,185 @@ def test_undervoltage_events_descriptor():
     assert d["undervoltage_events"] == {
         "key": "undervoltage_events", "platform": "sensor", "name": "Undervoltage events",
         "state_class": "total_increasing", "icon": "mdi:flash-alert", "category": "diagnostic"}
+
+
+ROUTE_TEXT = "wlan0\t00000000\t0100A8C0\n"
+FIB_TEXT = ("Main:\n  +-- 0.0.0.0/0 3 0 5\n     |-- 0.0.0.0\n        /0 universe UNICAST\n"
+            "     +-- 192.0.2.0/24 2 0 2\n        |-- 192.0.2.0\n           /24 link UNICAST\n"
+            "        |-- 192.0.2.15\n           /32 host LOCAL\n")
+NET_FILES = dict(FILES, **{hw.ROUTE: ROUTE_TEXT, hw.FIB_TRIE: FIB_TEXT})
+NET_KEYS = {"network_interface", "ip_address", "mac_address", "wifi_ip_address", "wifi_ssid", "wifi_signal"}
+
+
+class CountingRun:
+    """fake_run that counts the nmcli calls; `devices` and `ip` can change between samples. `fail_on` makes the
+    next call whose text contains it time out (once); `hook` runs once, before the first nmcli call."""
+
+    def __init__(self, devices, ip="192.0.2.15/24\n"):
+        self.devices, self.ip, self.nmcli = devices, ip, 0
+        self.fail_on, self.hook = None, None
+
+    def __call__(self, argv):
+        if argv[0] == "nmcli":
+            if self.hook is not None:
+                hook, self.hook = self.hook, None
+                hook()
+            self.nmcli += 1
+        if self.fail_on is not None and self.fail_on in " ".join(argv):
+            self.fail_on = None
+            raise subprocess.TimeoutExpired(argv, 5)
+        if "IP4.ADDRESS" in argv:
+            return self.ip
+        return fake_run(self.devices)(argv)
+
+
+def sample_net(files, run, facts):
+    return hw.sample(read=files.__getitem__, run=run, now=lambda: NOW, statvfs=lambda: ST, network=facts)
+
+
+def test_second_sample_runs_no_nmcli():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    first = sample_net(files, run, facts)
+    after_first = run.nmcli
+    second = sample_net(files, run, facts)
+    assert after_first > 0 and run.nmcli == after_first
+    assert second == first
+
+
+def test_a_new_route_reads_again():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    sample_net(files, run, facts)
+    after_first = run.nmcli
+    sample_net(files, run, facts)  # unchanged: the cache answers
+    assert run.nmcli == after_first
+    files[hw.ROUTE] = "eth0\t00000000\t0100A8C0\n"
+    run.devices = "eth0:ethernet:connected\n"
+    out = sample_net(files, run, facts)
+    assert run.nmcli > after_first and out["network_interface"] == "ethernet"
+
+
+def test_after_ttl_reads_again():
+    clock = [0.0]
+    files, run = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n")
+    facts = hw.NetworkFacts(ttl_s=300, clock=lambda: clock[0])
+    sample_net(files, run, facts)
+    after_first = run.nmcli
+    clock[0] = 299.0
+    sample_net(files, run, facts)
+    assert run.nmcli == after_first
+    clock[0] = 300.0
+    sample_net(files, run, facts)
+    assert run.nmcli > after_first
+
+
+def test_no_connection_is_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("eth0:ethernet:unavailable\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    down = sample_net(files, run, facts)
+    assert "network_interface" not in down
+    run.devices = "wlan0:wifi:connected\n"
+    up = sample_net(files, run, facts)
+    assert up["network_interface"] == "wifi" and up["ip_address"] == "192.0.2.15"
+
+
+def test_signal_is_read_each_time():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    assert sample_net(files, run, facts)["wifi_signal"] == -48
+    after_first = run.nmcli
+    files[hw.WIRELESS] = " wlan0: 0000 70. -55. -256 0 0 0 0 0 0"
+    assert sample_net(files, run, facts)["wifi_signal"] == -55
+    assert run.nmcli == after_first  # the level of the file is read; no nmcli call
+    del files[hw.WIRELESS]  # no usable level: the nmcli reading taken with the cache stands in (80% = -60 dBm)
+    assert sample_net(files, run, facts)["wifi_signal"] == -60
+
+
+def test_a_new_address_in_the_same_subnet_reads_again():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    assert sample_net(files, run, facts)["ip_address"] == "192.0.2.15"
+    after_first = run.nmcli
+    sample_net(files, run, facts)  # unchanged: the cache answers
+    assert run.nmcli == after_first
+    # DHCP gave a new address in the same subnet: the route table is the same, only the local addresses change
+    files[hw.FIB_TRIE] = FIB_TEXT.replace("192.0.2.15", "192.0.2.16")
+    run.ip = "192.0.2.16/24\n"
+    assert sample_net(files, run, facts)["ip_address"] == "192.0.2.16"
+
+
+def test_unreadable_route_reads_each_time():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    del files[hw.ROUTE]
+    sample_net(files, run, facts)
+    after_first = run.nmcli
+    sample_net(files, run, facts)
+    assert run.nmcli > after_first
+    files[hw.ROUTE] = ROUTE_TEXT
+    del files[hw.FIB_TRIE]  # an unreadable fib_trie also reads every time: no old address is kept
+    sample_net(files, run, facts)
+    after_second = run.nmcli
+    sample_net(files, run, facts)
+    assert run.nmcli > after_second
+
+
+def test_get_gives_the_same_keys_as_sample():
+    files = dict(NET_FILES)
+    full = hw.sample(read=files.__getitem__, run=fake_run("wlan0:wifi:connected\n"), now=lambda: NOW,
+                     statvfs=lambda: ST)
+    net = hw.NetworkFacts().get(fake_run("wlan0:wifi:connected\n"), files.__getitem__)
+    assert net == {k: v for k, v in full.items() if k in NET_KEYS}
+
+
+def test_a_reading_missing_its_ip_address_is_returned_but_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("eth0:ethernet:connected\nwlan0:wifi:connected\n"), \
+        hw.NetworkFacts(clock=lambda: 0.0)
+    run.fail_on = "show eth0"  # the one call for ip_address times out
+    first = sample_net(files, run, facts)
+    assert "ip_address" not in first and first["network_interface"] == "ethernet"
+    after_first = run.nmcli
+    second = sample_net(files, run, facts)  # the old value is not merged: the next sample reads again
+    assert run.nmcli > after_first and second["ip_address"] == "192.0.2.15"
+
+
+def test_a_reading_missing_its_wifi_ssid_is_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    run.fail_on = "ACTIVE,SSID"
+    first = sample_net(files, run, facts)
+    assert "wifi_ssid" not in first
+    after_first = run.nmcli
+    assert sample_net(files, run, facts)["wifi_ssid"] == "ExampleNet"
+    assert run.nmcli > after_first
+
+
+def test_a_reading_missing_its_wifi_ip_address_is_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    run.fail_on = "show wlan0"  # the first call for wlan0 is the wifi_ip_address
+    first = sample_net(files, run, facts)
+    assert "wifi_ip_address" not in first
+    after_first = run.nmcli
+    sample_net(files, run, facts)
+    assert run.nmcli > after_first
+
+
+def test_a_second_device_still_connecting_is_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("eth0:ethernet:connected\nwlan0:wifi:connecting\n"), \
+        hw.NetworkFacts(clock=lambda: 0.0)
+    sample_net(files, run, facts)
+    after_first = run.nmcli
+    sample_net(files, run, facts)
+    assert run.nmcli > after_first
+
+
+def test_forget_makes_the_next_sample_read_again():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    first = sample_net(files, run, facts)
+    after_first = run.nmcli
+    facts.forget()  # a Wi-Fi change can keep the address and the route: the key alone would not notice
+    second = sample_net(files, run, facts)
+    assert run.nmcli > after_first and second == first
+
+
+def test_a_forget_during_a_reading_is_not_kept():
+    files, run, facts = dict(NET_FILES), CountingRun("wlan0:wifi:connected\n"), hw.NetworkFacts(clock=lambda: 0.0)
+    run.hook = facts.forget  # the change ends while the reading that started before it is still running
+    sample_net(files, run, facts)
+    after_first = run.nmcli
+    sample_net(files, run, facts)
+    assert run.nmcli > after_first

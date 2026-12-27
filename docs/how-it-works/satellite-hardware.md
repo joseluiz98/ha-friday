@@ -2,9 +2,9 @@
 
 This page tells how the satellite program uses the processor of the Raspberry Pi 3, and what each change does.
 
-Status: code on branches `perf/satellite-light-verifier` and `fix/satellite-memory-priority`, not released. Last change: 26/12/2026.
+Status: code on branches from `feat/litert-feature-models` to `perf/satellite-cheap-checks` (one on top of the other), not released. Last change: 26/12/2026.
 Hardware scope: the MK1 (Jabra) was measured. The MK2 (XMOS XVF3800) was not measured with this change.
-Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/verifier_math.py`, `satellite/program/oww_light.py`.
+Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/verifier_math.py`, `satellite/program/oww_light.py`, `satellite/program/process_priority.py`, `satellite/program/netwatch_quick.py`, `satellite/program/netwatch.py`, `satellite/program/friday-netwatch.service`, `agents/satellite/friday_satellite_agent/hardware.py` (`NetworkFacts`).
 Spec: none. The plan below holds the design.
 Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.md` (Findings section).
 
@@ -18,6 +18,18 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.m
 | Wake engine | The engine that runs the feature models: `litert` or `onnx`. |
 | Verifier copy | The `.npz` file next to a verifier `.pkl`, with its four weight arrays. Named `.verifier-<hash>.npz`. The listening process reads it instead of the `.pkl`. |
 | Stub module | An empty replacement of `openwakeword.custom_verifier_model`, so the listening process does not import scikit-learn (`oww_light.py`). |
+| Quick check | `netwatch_quick.py`, started by the timer each minute. With all well, it runs one `nmcli`, one route read and one ping. |
+| Full check | `netwatch.py`: three pings and the recovery ladder. The quick check starts it when something is not at rest. |
+| Network facts | The network sensors of the satellite in Home Assistant: IP address, MAC address, Wi-Fi network and Wi-Fi signal. |
+| Listening process | A process that scores the wake word. A satellite with a listening beam has a second one (`ouvinte.py`). |
+
+The complete work, measured on one Raspberry Pi 3 (bench, 14 real clips, both installed verifiers, complete listening loop):
+
+- The loop went from 65% to 42% of one core.
+- The private memory of the process went from 131 MB to 65 MB.
+- The highest score of the wake word in each clip was the same.
+- With the gain of the listening beam, one 80 ms frame went from 54.8 ms to 34.3 ms.
+- Not measured on a satellite with two listening processes.
 
 ## 1. Feature models in LiteRT
 
@@ -81,6 +93,7 @@ Limits:
 3. At start, the satellite reads the copy of each verifier. If there is no copy, or it does not read, the satellite converts the `.pkl` once. The conversion runs in its own process with `nice`, with a limit of 120 s.
 4. If the conversion or the read fails, the satellite uses the `.pkl` with scikit-learn, as before. It prints `{"verificador_sem_copia": ...}`.
 5. After each read, the satellite deletes the copies that have no `.pkl` in their folder. A hidden `.verificador-*.pkl` (a learning in progress) keeps its copy. It also deletes temporary copies older than one hour.
+6. A verifier file can change with no change of a setting: a second voice learning, or a verifier from the server. Both listening processes then build the wake word again at once (#131).
 
 - The copy is made only from a pipeline of the voice learning: flatten, scaler, logistic regression, classes 0 and 1. Another pipeline is refused.
 - The stub module replaces the openwakeword module before openwakeword loads. The listening processes never call the functions of the voice learning.
@@ -96,8 +109,9 @@ Measured on one MK1 satellite, 26/12/2026, with copies of both installed verifie
 
 Limits:
 
-- A verifier with no copy (after a failed conversion) is converted when the wake word is built. Without listening, that takes about 10 s.
+- A verifier with no copy (after a failed conversion) is converted when the wake word is built. The satellite does not listen during that time, about 10 s.
 - The first start after the update takes about 10 s more for each verifier.
+- With a listening beam, that first start can pause the beam for 10 minutes, once. The second process also waits for the conversions, with a limit of 60 s. The voice works in that time.
 - The stub covers only the listening processes. The voice learning still imports scikit-learn.
 - Measured on the MK1 only. The MK2 has two listening processes and was not measured.
 
@@ -111,7 +125,7 @@ Limits:
 4. The voice learning and the verifier `convert` command set 300 too. They start from the voice, which would give them -500.
 
 - Child processes of the voice keep -500: `arecord`, `aplay`, the mixer and the status checks. The voice needs them.
-- The music player (Sendspin), which the announcements start, also keeps -500. It was not changed.
+- The player of a synchronized announcement also keeps -500: it speaks for the voice. The music player is a separate service.
 
 Limits:
 
@@ -119,6 +133,47 @@ Limits:
 - The upload unit no longer has `MemoryMax=150M`. That limit had no effect with this kernel.
 - If the kernel stops a conversion for lack of memory, the voice process loads scikit-learn itself until it starts again.
 
-## 5. Open items
+## 5. Network check every minute
+
+**Done.** The timer starts the quick check each minute. The quick check starts the full check only when something is not at rest.
+
+1. The quick check reads the state file of the network recovery. A state that is not at rest starts the full check at once.
+2. The quick check runs three tests, the cheapest first: NetworkManager says `connected`; the default route has a gateway; one ping to the gateway answers.
+3. If all three pass, the quick check prints nothing and stops. It does not write the state file.
+4. Any doubt starts the full check: a missing or unreadable state file, a failing command, a timeout, or an unreadable boot id.
+
+- Why nothing is written: a healthy full check writes only `last_check`. Nothing reads it while `failing_since` is null.
+- The full check is unchanged: three pings, the recovery ladder and its JSON result line.
+
+Measured on the MK1, 4 runs each, 26/12/2026: the full check used 0.76 s of processor time per check, and took 2.8 s. The quick check used 0.32 s, and took 0.3 s.
+
+Before this change, the full check ran every minute on the MK2. It used 1.0 to 1.15 s of CPU per check (1.8% of the CPU, scan of 26/12/2026).
+
+Logs, measured on the Pi: a quiet run leaves no line in the journal. A full check keeps its JSON line.
+
+Limits:
+
+- The MK2 was not measured with the quick check.
+
+## 6. Network sensors read again only on change
+
+**Done.** The agent reads the network sensors again only when they can have changed, and at least every 5 minutes.
+
+1. The agent reads the route table and the local addresses of the Pi. It reads them each time it samples, every 30 s.
+2. If both match the last reading and it is under 5 minutes old, the agent keeps the IP address, MAC address and Wi-Fi network.
+3. The Wi-Fi signal is read each time. If the signal file has no usable level, the last `nmcli` level stands in.
+4. If the route table or the addresses changed, or the cache is old, or no connection was found, the agent runs the `nmcli` calls again.
+
+- A new DHCP address in the same subnet shows at the next sample. Only the local addresses change in that case.
+- A reading with a missing key, or with a second device still connecting, is returned but not kept. The next sample reads again, so a missing value never keeps an old one.
+- A Wi-Fi change ends with a reset of the cache. The next sample reads again, even when the address and the route are the same.
+
+Limits:
+
+- A change that shows neither in the route table nor in the local addresses reaches Home Assistant within 5 minutes.
+- The `nmcli` saving of this cache is not measured.
+
+## 7. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
+2. **`nmcli` saving of the network sensors: not measured.** The quick check CPU is measured (section 5). Branch `perf/satellite-cheap-checks`.
