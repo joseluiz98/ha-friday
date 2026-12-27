@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: after v0.5.2. The certainty rule of §2 is in branch `fix/wake-threshold-evidence`. It is not in a release. Last change: 26/12/2026.
+Status: after v0.5.2. The certainty rule of §2 is in branch `fix/wake-threshold-evidence`. It is not in a release. Last change: 27/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
@@ -138,7 +138,7 @@ Conditions:
 - Judge scores stay in a cache on the VM, per satellite, with the 30-day audio. The first run on a satellite is long
   (MK2: 84 min for 563 fires). The next runs judge only new fires. A run continues on the next night if the night ends first.
 - **Manual threshold:** a value set by hand stops the process for that word. Set it to 0 to release it.
-  The rules (what sets the mark, 2 decimals) are in [satellite-settings.md](../satellite-settings.md#wake-word-threshold-wakeword_name_sensitivity-pi-keys-limiar_palavra-and-limiar_palavra_manual).
+  The rules (what sets the mark, 2 decimals) are in [satellite-settings.md](../satellite-settings.md#wake-word-threshold-wakeword_name_threshold-pi-keys-wake_threshold-and-wake_threshold_manual).
 - The MK2 0.2 is not locked at the v0.5.0 migration.
 - **Notices** (push and Telegram, §4.3). The brake and "not judged" notices come from the VM and go to both. The notice that a threshold changed, and the one for too little room audio, come from the satellite: push only.
   Notice list:

@@ -349,7 +349,7 @@ class TestAnunciar(Base):
         self.assertEqual([e[0] for e in self.deps.enviados if e[0] in ("192.0.2.15", "192.0.2.8")],
                          ["192.0.2.15", "192.0.2.8"])
 
-    async def test_404_sem_suporte_e_sem_reenvio(self):
+    async def test_404_is_not_supported_and_has_no_retry(self):
         self.ok("192.0.2.15", "not_supported"); self.ok("192.0.2.16")
         r = await self.anunciar()
         self.assertEqual(r["satelites"]["sat-0a1b2c"], "not_supported")
@@ -414,7 +414,7 @@ class TestAnunciar(Base):
         r = await self.anunciar()
         self.assertEqual(r["satelites"]["sat-0a1b2c"], "expired")
 
-    async def test_nunca_entrega_vira_nao_entregue_aos_300s(self):
+    async def test_never_delivered_is_logged_after_300_s(self):
         self.ok("192.0.2.16")
         r = await self.anunciar()  # o outro satélite não responde em IP nenhum
         self.assertEqual(r["satelites"]["sat-0a1b2c"], "retrying")

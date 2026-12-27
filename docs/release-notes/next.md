@@ -1,16 +1,33 @@
 <!-- DRAFT opened 26/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #123, #124, #127, #128, #129 and #130.
+     This draft covers #123, #124, #127, #128, #129, #130 and #NNN.
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and satellites that use less processor time and memory (draft)
 
-This release makes her hear the start of a request on the MK2, wake up better with music, and keep only one conversation with each person. The satellites also use less processor time and memory to listen.
+This release makes her hear the start of a request on the MK2, wake up better with music, and keep only one conversation with each person. The satellites also use less processor time and memory to listen. Settings and announcement answers now have English names, so read the breaking changes first.
 
 - On the MK2, a request said right after "Friday" keeps its first words, also with music.
 - "Friday" works better over music on both boards.
-- When you call another satellite, the conversation that you left open ends.
-- She tells you the song that really plays.
+- When you call another satellite, the conversation that you left open ends. She also tells you the song that really plays.
+- Setting names and announcement answers are in English. Check the automations that use them.
 - The satellites listen with less processor time and memory, and the wake word threshold changes only when the room data clearly point one way.
+
+## Breaking changes
+
+- **The wake word threshold has a new setting name.** In `friday.set_setting`, `wakeword_<name>_sensitivity` is now `wakeword_<name>_threshold`. (#NNN)
+  - Change each automation or script that sets the old name.
+  - A satellite of an older release keeps the old name until it updates.
+  - The stored value stays.
+- **`friday.announce` answers in English.** (#NNN)
+  - `vou_tocar` is now `playing`, `na_fila` is now `queued`, and `calado` is now `do_not_disturb`.
+  - `expirado` is now `expired`, `reenviando` is now `retrying`, and `sem_suporte` is now `not_supported`.
+  - `sem_satelite` is now `unknown_satellite`, and `erro` is now `error`.
+  - Change each automation or script that reads these answers. The logbook line shows the new words too.
+- **Three entities are gone.** Home Assistant removes them by itself. (#NNN)
+  - The switch "Beam lock" (`beam_lock`) and the number "XVF3800 delay" (`xvf_sys_delay`) of the MK2 are now settings in "Advanced".
+  - The server sensor "Memory views mode" (`memory_views_mode`) has no replacement. It showed the arm of a test that ended.
+  - Remove them from your dashboards, automations and scripts.
+- **The setting `volume_sons` is gone.** The program never used it. Nothing to do. (#NNN)
 
 ## Behaviour changes
 
@@ -24,6 +41,9 @@ This release makes her hear the start of a request on the MK2, wake up better wi
 - **The listening processes do not load scikit-learn.** The wake word verifier runs from a copy with its weights, read with numpy. The first start after the update converts each verifier once, about 10 s each. The wake decision does not change. Measured on one MK1 satellite (bench): about 70 MB less private memory in each listening process (124 MB before, 54 MB after). (#129)
 - **When memory runs out, the satellite stops the upload or the listening beam before the voice.** The voice program has a low kernel memory score, the listening worker and the voice learning a higher one, and the upload of the recordings the highest. The upload no longer has a 150 MB limit, which had no effect. The listening worker, the second listening process, also runs with a lower processor priority. (#130)
 - **A factory reset deletes the verifiers of all words.** Before, it left the verifiers of the extra words on the card. The reset now deletes every `*_verificador.pkl` in the models folder, their backup copies (`.anterior`, `.bak.*`) and temporary copies, and the copies that load them. (#129)
+- **The settings file and the local port of each satellite show English names.** They keep the old names too, so a rollback finds each value. You have nothing to do. (#NNN)
+- **The cost entities of the server say "Model", not "Gemini".** The values include Claude. The entity ids stay. (#NNN)
+- **The two "Alpha promotion" entities have different names:** "Alpha promotion time" and "Allow alpha promotion". The entity ids stay. (#NNN)
 
 ## New features
 
@@ -45,10 +65,22 @@ None.
   - The wake word models run in LiteRT. (#127)
   - Gain and level of the audio in numpy. (#128)
   - The wake word verifier runs without scikit-learn. (#129)
-- **Voice gateway (VM):** it ends the conversation left open on another satellite, and declares one tool to play music. (#124)
-- **Server agent:** the nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
-- **Satellite agent:** the factory reset deletes the verifier of every word. (#129)
+  - The settings file and the local port use English names and keep the old ones. (#NNN)
+  - It answers an announcement in English when the gateway asks for it. (#NNN)
+- **Satellite agent:**
+  - The factory reset deletes the verifier of every word. (#129)
+  - The wake word threshold has its new setting name, and the two XVF3800 settings have no entity. (#NNN)
+- **Voice gateway (VM):**
+  - It ends the conversation left open on another satellite, and declares one tool to play music. (#124)
+  - It gives announcement answers in English, also with a satellite of an older release. (#NNN)
+- **Server agent:**
+  - The nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
+  - New names for the cost and alpha promotion entities, and no memory views sensor. (#NNN)
+- **Integration:**
+  - It removes the three old entities, and shows the XVF3800 settings in "Advanced". (#NNN)
+  - It accepts the old and the new name of the wake word threshold. (#NNN)
 - **Satellite units:** memory priority of the voice, the agent and the upload. (#130)
+- **Repository tooling:** the release-number check does not count a renamed setting that keeps its old name. (#NNN)
 - **Migrations:** none.
 
 ## Known limits
@@ -61,12 +93,17 @@ None.
 - The certainty rule of the wake word threshold was tested with invented room data. No morning in the house ran it yet. (#123)
 - A real lack of memory was not provoked on a satellite. The kernel order is set, but was not tested on a Pi. (#130)
 - The MK2 has two listening processes. LiteRT, the lighter verifier and the new priorities were not measured with both of them. (#127, #129, #130)
+- Until Home Assistant restarts with the new integration, you cannot change the threshold, "Beam lock" or "XVF3800 delay" of an updated satellite. (#NNN)
+- With a satellite of an older release, the entities "Beam lock" and "XVF3800 delay" stay on its device page until it updates. (#NNN)
+- Code variables, log lines and messages between our own parts still have Portuguese names. (#NNN)
 
 ## House side
 
 - tool media_player__search_media: no taught routine uses it. (#124)
 - tool media_player__play_media: no taught routine uses it. (#124)
 - Done: the script `music_play` of the house answers `artist_matches` since 26/12. It is a house package, not in this release. (#124)
+- Done: no automation, script or dashboard of the house uses the changed names (checked 27/12/2026). (#NNN)
+- Done: she has no taught rule, memory or routine about them (`scripts/what_she_knows.sh`, 27/12/2026). (#NNN)
 
 ## Promotion gate (stable)
 
@@ -76,6 +113,9 @@ None.
 - [ ] **One tool for music.** Ask for three songs with the artist. Pass: the record of each conversation has `script__music_play` and no `media_player__play_media`, and she tells the song that plays.
 - [ ] **The wake word threshold holds.** Read the morning of an alpha satellite after the first night with the new server. Pass: the line `wake_threshold` of the VM decision log has the shares in `support`, and the Pi applies a new value only when the shares on that side of its value add up to 0.9 or more (else its journal says that the difference is inside the noise).
 - [ ] **The feature models run in LiteRT.** Pass: the satellite log has `{"wake_engine": "litert"}` after each start, no line `{"wake_engine": "onnx"}` in the 48 h, no `overrun` line in the same log, and the wake word answers as before in the same rooms. A satellite with a listening beam has two listening processes: both must print `litert`.
+- [ ] **The settings stay after the update.** Before the update of an alpha satellite, save the answer of `GET /config` (port 8700). Update it, then say "Friday". Pass: it wakes, and `GET /config` shows the same threshold, mute, do not disturb, room and volume as before.
+- [ ] **The settings stay after a rollback.** On the alpha satellite, go back to the last version. Pass: `GET /config` shows the same threshold, mute, do not disturb, room and volume.
+- [ ] **Announcement answers.** With all satellites idle and do not disturb off, call `friday.announce` with no `device_id`. Pass: the answer of the action has `playing` for each satellite.
 
 After promotion (stable satellites only):
 
@@ -89,5 +129,6 @@ After promotion (stable satellites only):
 - perf(satellite): gain and level of the audio in numpy (#128)
 - perf(satellite): the wake word verifier runs without scikit-learn (#129)
 - fix(satellite): out of memory stops the upload or the beam, not the voice (#130)
+- feat!: English names for the satellite settings, two XVF3800 entities and the announcement answers (#NNN)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.2...vX.Y.Z

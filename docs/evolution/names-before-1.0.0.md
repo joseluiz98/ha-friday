@@ -1,6 +1,8 @@
 # Names and removals before 1.0.0
 
-**Status:** decided (owner, 26/12/2026). Not in the code yet. Planned for `0.6.0`.
+**Status:** decided (owner, 26/12/2026). Planned for `0.6.0`, not in a release yet.
+Done in the code (27/12): settings (§1, §2), entities (§1), screen names (§5) and announcement answers (§1).
+Planned: voice tools (§3), after a measurement.
 Plan: `docs/superpowers/plans/2026-12-26-english-names.md`.
 
 The rule of the owner (26/12): **names are always in English.** The project moves to it step by step.
@@ -18,6 +20,8 @@ It comes after v0.5.2 and after the pull requests that are open in the same file
 
 ## 1. Entities, settings and answers
 
+**Done in the code.**
+
 | # | Today | Change | Reason |
 |---|---|---|---|
 | N1 | Setting `wakeword_<name>_sensitivity` (`friday.set_setting`) | `wakeword_<name>_threshold` | The name says the opposite. A higher value makes the satellite **less** easy to wake. The screen already says "threshold". |
@@ -30,6 +34,8 @@ It comes after v0.5.2 and after the pull requests that are open in the same file
 For N2, the gateway asks for the English answers with a header, and it also understands the old ones. Thus each side works with an older one.
 
 ## 2. Settings of the satellite (`config.json`)
+
+**Done in the code.** The rule of the two names is in [satellite-settings.md](../satellite-settings.md#names-of-the-pi-keys-english-and-old).
 
 The Portuguese names change in the file and in the local port. The program does it when it reads and writes the file, so the owner has no step.
 Names that are in English already stay. The code of the program keeps its own names for now (§4).
@@ -66,6 +72,8 @@ Conditions:
 
 ## 3. Voice tools
 
+**Planned.**
+
 13 of the 27 voice tools have Portuguese names. They change too (owner, 26/12). The names of their parameters change with them.
 
 | Today | New name |
@@ -101,6 +109,8 @@ The name of a tool is part of what the model reads. A new name can change which 
 | Names inside the code (variables, modules, log lines), and the messages between our own parts | They are not public. They change step by step, with the work on each file. |
 
 ## 5. Names on the screen
+
+**Done in the code.**
 
 These are not breaking changes. The entity id comes from the key, not from the name on the screen. They come in the same release.
 Part C of the [final test](../final-test-1.0.0.md) can add more.

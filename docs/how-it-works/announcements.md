@@ -3,7 +3,7 @@
 This page tells how an announcement for the house plays on the satellites.
 It covers the request, the speech, the common stream, the own file, the rules, the trust and the logs.
 
-Status: v0.5.2 (branch `feat/synced-announcements`). Last change: 24/12/2026.
+Status: v0.5.2 (branches `feat/synced-announcements` and `feat/english-names`). Last change: 27/12/2026.
 Code: `custom_components/friday/services.py`, `agents/server/friday_server_agent/announce.py`,
 `voice_gateway/anuncios.py`, `voice_gateway/announce_stream.py`, `voice_gateway/bot.py`, `voice_gateway/install.sh`,
 `satellite/program/announce_player.py`, `satellite/program/friday_satelite.py`, `satellite/program/maestro.py`,
@@ -21,7 +21,7 @@ Specs: `docs/superpowers/specs/2026-11-20-satellite-announcements-design.md`,
 | Stream | Chime and speech as one sound that the gateway sends to two or more players at the same instant. |
 | Own file | The playback by the satellite itself: its local chime, then its copy of the speech file. |
 | Player | The announcement player: a second Sendspin program on each satellite. It is not the music player. |
-| Ready | The answer `pronto` of a satellite: it is free and it waits for the stream. |
+| Ready | The answer `ready` of a satellite: it is free and it waits for the stream. |
 
 ## 1. Who speaks and how to ask
 
@@ -32,19 +32,22 @@ Specs: `docs/superpowers/specs/2026-11-20-satellite-announcements-design.md`,
 3. Read the answer of the action. It has one value for each satellite.
 
 The integration sends the request to the server agent, and the agent sends it to the gateway.
-The action writes one line in the logbook of Home Assistant.
+The action writes one line in the logbook of Home Assistant. That line shows the answer word of each satellite.
 A message to another room by voice uses the same path for one satellite: [room-commands.md](room-commands.md#6-message-to-another-room).
 
 | Answer | Meaning |
 |---|---|
-| `vou_tocar` | The satellite plays now. A ready satellite also has this answer. |
-| `na_fila` | The satellite plays later. It is busy, or another announcement plays first. |
-| `calado` | Do not disturb is on. The satellite does not play it. |
-| `expirado` | The request is older than 5 minutes. The satellite does not play it. |
-| `reenviando` | No answer yet. The gateway sends it again every 15 s, for up to 5 minutes. |
-| `sem_suporte` | The program of the satellite has no announcements. |
-| `sem_satelite` | The gateway does not know the satellite. |
-| `erro` | The speech or the satellite failed. |
+| `playing` | The satellite plays now. A ready satellite also has this answer. |
+| `queued` | The satellite plays later. It is busy, or another announcement plays first. |
+| `do_not_disturb` | Do not disturb is on. The satellite does not play it. |
+| `expired` | The request is older than 5 minutes. The satellite does not play it. |
+| `retrying` | No answer yet. The gateway sends it again every 15 s, for up to 5 minutes. |
+| `not_supported` | The program of the satellite has no announcements. |
+| `unknown_satellite` | The gateway does not know the satellite. |
+| `error` | The speech or the satellite failed. |
+
+The words are in English (owner, 26/12). The gateway asks each satellite for them with the header `X-Announcement-Answers: en`.
+A satellite gives the old words to a gateway with no header. The gateway also understands the old words of an older satellite.
 
 The gateway answers within 18 s of the request. It tries the cable address first, then the Wi-Fi address.
 
@@ -54,7 +57,7 @@ The gateway answers within 18 s of the request. It tries the cable address first
 
 - The gateway keeps each speech file. The same text with the same voice, model and pace uses the kept file.
 - The cache holds 100 files. The file that was not used for the longest time goes first.
-- The speech has a limit of 15 s. After a failure, each satellite has the answer `erro`.
+- The speech has a limit of 15 s. After a failure, each satellite has the answer `error`.
 - Each satellite gets the speech file, also when the stream carries the sound. The file is the fallback.
 
 ## 3. Stream or own file
@@ -88,7 +91,7 @@ The stream has the chime of the gateway. The installer of the gateway takes it f
 
 | Situation | Result |
 |---|---|
-| A satellite is in a conversation, an alarm or a delivery | It answers `na_fila`. The free satellites play now. It plays its own file when it is free, within 5 minutes of the request (owner, 23/12). |
+| A satellite is in a conversation, an alarm or a delivery | It answers `queued`. The free satellites play now. It plays its own file when it is free, within 5 minutes of the request (owner, 23/12). |
 | Do not disturb on one satellite | That satellite is silent. The others play. |
 | Wake word during the announcement | The announcement stops in that room and the conversation opens. It does not come back. The other rooms continue. A muted satellite ignores the word. |
 | Button during the announcement | The announcement stops in that room. No conversation opens. |
@@ -99,8 +102,8 @@ The stream has the chime of the gateway. The installer of the gateway takes it f
 | No start within 4 s of the ready answer | The satellite plays its own file. |
 | The stream stops before its end | The satellite goes back to rest. It does not repeat. |
 | The player does not report the end | After chime, speech and 5 s more, the satellite stops the player for 5 s and goes back to rest. |
-| A second announcement for two or more players, while a stream plays | The gateway answers `na_fila` at once. It sends the second one 1 s after the first ends. After 5 minutes from the request, it expires. |
-| The same announcement arrives again after it ended, or was cut, silenced or expired | The satellite does not play it again and does not keep its file. It answers `na_fila`, or `calado` for a silenced one. |
+| A second announcement for two or more players, while a stream plays | The gateway answers `queued` at once. It sends the second one 1 s after the first ends. After 5 minutes from the request, it expires. |
+| The same announcement arrives again after it ended, or was cut, silenced or expired | The satellite does not play it again and does not keep its file. It answers `queued`, or `do_not_disturb` for a silenced one. |
 | A satellite answers ready after the start | It waits 4 s and plays its own file. |
 | A satellite answers after the 18 s | A first send that still runs keeps its mark. A later retry has no mark, and the satellite plays at once. |
 | A satellite has no player (older program, or a player that does not run) | It gets the request without the mark and plays its own file at once. |
@@ -150,7 +153,7 @@ The stream has the chime of the gateway. The installer of the gateway takes it f
 | `sync` with `satellites` | The satellites of the stream, `start_delay_ms`, and `late` for those that answered ready more than 4 s before the start. |
 | `sync` with `reason` | Why there is no stream (next table). |
 | Gateway `entrega:` with `"tipo": "anuncio_sync"` | The `sync` field of an announcement that waited or started late. |
-| Gateway `entrega:` with `"tipo": "anuncio_final"` | The last answer of a satellite after a retry or a wait. |
+| Gateway `entrega:` with `"tipo": "anuncio_final"` | The last answer of a satellite after a retry or a wait. It is `not_delivered` when no answer came in time. |
 | Gateway `announce:` | The server or the chime cannot be used, or a stream failed. |
 | Satellite `{"anuncio": id, "audio": "stream"}` | The satellite played the stream. |
 | Satellite `{"anuncio": id, "audio": "file"}` | The satellite played its own file. |
