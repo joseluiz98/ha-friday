@@ -2,7 +2,7 @@
 
 This page tells when a satellite shows its error light, what the light looks like, and when it goes off.
 
-Status: v0.5.2 (branch `feat/system-ota-packages`). Last change: 24/12/2026.
+Status: v0.5.3 (branch `feat/system-ota-python-server`). Last change: 27/12/2026.
 Code: `satellite/program/ring.py`, `agents/satellite/friday_satellite_agent/server_watch.py`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-error-light`,
 `agents/satellite/friday-system-apply`.
@@ -15,7 +15,7 @@ Spec: `docs/superpowers/specs/2026-12-23-system-ota-design.md` §12.
 | Error light | The light of a fault that stays. It is not the short light of an error sound. |
 | Program | The satellite program. It draws the light of the satellite. |
 | Agent | The second service of the satellite. It tells the program about faults that the program cannot see. |
-| System OTA | The automatic update of the operating system packages of a satellite. |
+| System OTA | The automatic update of the software of others on a satellite: system packages and Python libraries. |
 | Independent light | A small script, `friday-error-light`, that draws the light when the program does not answer. |
 
 ## 1. Causes
