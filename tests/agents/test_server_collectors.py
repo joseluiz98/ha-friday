@@ -332,7 +332,7 @@ def test_alpha_promotion_descriptor():
     caps = {d["key"]: d for d in c.capabilities(proxmox=True)}
     d = caps["ota_alpha_promotion"]
     assert d["platform"] == "sensor" and d["device_class"] == "timestamp" and d["icon"] == "mdi:timer-sand"
-    assert d["category"] == "diagnostic" and d["name"] == "Alpha promotion"
+    assert d["category"] == "diagnostic" and d["name"] == "Alpha promotion time"
     assert caps["ota_waiting_server"]["category"] == "diagnostic"  # same shape as its neighbour
 
 
@@ -370,9 +370,15 @@ def test_ota_state_carries_the_alpha_promotion():
 def test_descriptor_alpha_promotion_switch():
     caps = {d["key"]: d for d in c.capabilities(proxmox=True)}
     d = caps["ota_alpha_promotion_allowed"]
-    assert d["name"] == "Alpha promotion" and d["platform"] == "switch" and d["category"] == "config"
+    assert d["name"] == "Allow alpha promotion" and d["platform"] == "switch" and d["category"] == "config"
     assert d["icon"] == "mdi:rocket-launch"
     assert caps["ota_alpha_promotion"]["platform"] == "sensor"  # the clock sensor keeps the same name, as a sensor
+
+
+def test_server_names_do_not_say_gemini():
+    # The server also talks to other model providers; its names say "model", not the provider.
+    names = [d["name"] for d in c.capabilities(proxmox=True)]
+    assert names and not [n for n in names if n.lower().startswith("gemini")]
 
 
 def test_snapshot_available_descriptor():

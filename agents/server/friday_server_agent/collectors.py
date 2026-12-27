@@ -325,8 +325,8 @@ def capabilities(proxmox: bool) -> list[dict]:
         s("image_latest", "Provisioning image", icon="mdi:sd", **diag),
         s("ota_waiting_server", "Satellites waiting for the server", icon="mdi:timer-sand", **diag),
         s("snapshot_ready", "Snapshot available", platform="binary_sensor", icon="mdi:backup-restore", **diag),
-        s("ota_alpha_promotion", "Alpha promotion", device_class="timestamp", icon="mdi:timer-sand", **diag),
-        s("ota_alpha_promotion_allowed", "Alpha promotion", platform="switch", category="config",
+        s("ota_alpha_promotion", "Alpha promotion time", device_class="timestamp", icon="mdi:timer-sand", **diag),
+        s("ota_alpha_promotion_allowed", "Allow alpha promotion", platform="switch", category="config",
           icon="mdi:rocket-launch"),
         s("system_ota_status", "System OTA status", icon="mdi:package-up", **diag),
     ]

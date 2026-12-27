@@ -274,7 +274,7 @@
     },
     "set_alpha_promotion": {
       "name": "Set alpha promotion",
-      "description": "Blocks or allows the promotion of an alpha release to stable once its soak ends. A block survives restarts; allowing again clears only the manual block, never a failure the soak recorded on its own. Without a version it acts on the alpha shown by the Alpha promotion sensor.",
+      "description": "Blocks or allows the promotion of an alpha release to stable once its soak ends. A block survives restarts; allowing again clears only the manual block, never a failure the soak recorded on its own. Without a version it acts on the alpha shown by the Alpha promotion time sensor.",
       "fields": {
         "tag": {
           "name": "Version",
