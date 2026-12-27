@@ -755,6 +755,18 @@
       "installs": ["/opt/friday/current/venv/lib/python3.13/site-packages/openwakeword/resources/models/melspectrogram.onnx"]
     },
     {
+      "name": "openwakeword/resources/models/melspectrogram.tflite",
+      "target": "satellite",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.tflite (openWakeWord v0.5.1, Apache-2.0)",
+      "mode": "notice",
+      "test": "satellite log after the start: the wake_engine line says litert (the OTA health check also passes on onnx)",
+      "way_back": "the program keeps onnx when LiteRT does not load it; previous release folder with its venv (friday-ota-apply rollback)",
+      "board": null,
+      "stage": 2,
+      "installs": ["/opt/friday/current/venv/lib/python3.13/site-packages/openwakeword/resources/models/melspectrogram.tflite"]
+    },
+    {
       "name": "openwakeword/resources/models/embedding_model.onnx",
       "target": "satellite",
       "kind": "file",
@@ -765,6 +777,18 @@
       "board": null,
       "stage": 2,
       "installs": ["/opt/friday/current/venv/lib/python3.13/site-packages/openwakeword/resources/models/embedding_model.onnx"]
+    },
+    {
+      "name": "openwakeword/resources/models/embedding_model.tflite",
+      "target": "satellite",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.tflite (openWakeWord v0.5.1, Apache-2.0)",
+      "mode": "notice",
+      "test": "satellite log after the start: the wake_engine line says litert (the OTA health check also passes on onnx)",
+      "way_back": "the program keeps onnx when LiteRT does not load it; previous release folder with its venv (friday-ota-apply rollback)",
+      "board": null,
+      "stage": 2,
+      "installs": ["/opt/friday/current/venv/lib/python3.13/site-packages/openwakeword/resources/models/embedding_model.tflite"]
     },
     {
       "name": "openwakeword/resources/models/silero_vad.onnx",
