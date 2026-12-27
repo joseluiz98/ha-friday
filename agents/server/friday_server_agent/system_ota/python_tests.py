@@ -35,6 +35,7 @@ from .. import wake_rates
 from ..ota.repo import RepoError
 from . import packages as pk
 from . import proof as pr
+from . import server_build as sb
 from .packages import NoVerdict, Stopped
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -171,15 +172,16 @@ class Checker:
     def __init__(self, folder: str, releases: Callable[[], dict[str, str]],
                  clips: Callable[[str], list[str]] = newest_clips, *, plan: Callable[..., pk.Plan],
                  source: Callable[[str, list], bytes], busy: Callable[[], bool],
-                 models: Callable[[str], list[Word]] = wake_words, run=run_until):
+                 models: Callable[[str], list[Word]] = wake_words, run=run_until,
+                 free: Callable[[], tuple[int, int]] = sb.free):
         """`folder`: <files>/lanes/python. `releases()`: tag -> folder of the satellite package (meta.json,
         satellite.tar.gz), for the releases in use. `plan(snap, set_dir)`: what the satellite installs of this set, by
         the code that makes the offer (PythonBox.plan). `source(sha, paths)`: a tar from the clone of the repository.
-        `busy()`: an OTA installation or an image build runs."""
+        `busy()`: an OTA installation or an image build runs. `free()`: as for the image of the server."""
         self.root = os.path.abspath(folder)
         self.envs = os.path.join(self.root, "envs")
         self._releases, self._clips, self._models = releases, clips, models
-        self._plan, self._source, self._busy, self._run = plan, source, busy, run
+        self._plan, self._source, self._busy, self._run, self._free = plan, source, busy, run, free
         self._verdicts: dict[str, list] = {}
         self._job = ""                                            # the folder of the check that runs now
         self._wheels: dict[tuple, dict[str, str]] = {}            # (library, version) -> {file name: path}
@@ -486,6 +488,8 @@ class Checker:
     def _docker(self, args: list[str]) -> subprocess.CompletedProcess:
         self._remove()          # of an agent that was killed
         self._go_on()
+        if self._free()[1] < sb.MEMORY_MIN:
+            raise NoVerdict(sb.NO_MEMORY)
         self._build()
         self._go_on()           # a build takes minutes
         try:

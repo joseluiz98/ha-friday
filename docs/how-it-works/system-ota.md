@@ -80,6 +80,7 @@ Plans: `docs/superpowers/plans/2026-12-23-system-ota-stage-1.md` and `2026-12-24
 Before a satellite gets a set, the VM tests it in emulated arm64 containers with no network:
 
 1. It runs the program tests and the satellite agent tests of each release that a satellite has now.
+   A satellite that the VM did not see for 7 days does not count.
 2. It scores recordings of each satellite with the old libraries and with the new ones.
 3. It compares the two scores of each activation word.
 
@@ -90,6 +91,7 @@ Before a satellite gets a set, the VM tests it in emulated arm64 containers with
 - The VM holds the libraries that fail. The next look closes a set without them.
 - With no answer from the tests, no set opens. After a day, the page shows a source error.
 - The tests can take hours. They stop for an OTA installation or an image build, and continue later.
+- A test starts only with 3 GB of free memory. With less, the tests continue at a later look.
 
 Limits:
 

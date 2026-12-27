@@ -24,6 +24,7 @@ OLD = {"lib-one": "1.0", "lib-two": "1.0"}
 NEW = {"lib-one": "2.0", "lib-two": "2.0"}
 CLIP = "clip-{}.wav"
 BAD = "t.py::T::a"
+GB = 1024 ** 3
 PASSES = "def test_ok():\n    pass\n"
 LIBS = """
 import json, logging, os, unittest
@@ -149,6 +150,7 @@ class Vm:
         self.clips = 30
         self.thresholds = {"friday": 0.5}
         self.busy = lambda: False
+        self.memory = lambda: 4 * GB
         self.rec = record()
         self.files = {"satellite/program/test_a.py": PASSES, "tests/agents/test_satellite_a.py": PASSES}
         self.set_dir = str(tmp_path / "sets" / "2026.01.05")
@@ -208,7 +210,7 @@ class Vm:
     def checker(self):
         return pt.Checker(str(self.root / "lane"), lambda: {t: self.release(t) for t in self.tags}, self.paths,
                           plan=self.plan, models=self.models, source=self.source, busy=lambda: self.busy(),
-                          run=self.docker)
+                          run=self.docker, free=lambda: (30 * GB, self.memory()))
 
     def check(self, rec=None, snaps=None):
         self.rec = rec = rec or record()
@@ -241,6 +243,20 @@ def test_the_base_image_is_built_again_only_when_its_dockerfile_changes(vm):
     vm.docker.label = "another"
     vm.check(record({"lib-two": "2.0"}))
     assert len([c for c in vm.docker.commands if "build" in c]) == 2
+
+
+def test_no_container_starts_with_less_than_3_gb_of_memory(vm):
+    """The VM has no swap: what the kernel then ends can be the voice. The steps that have an answer stay."""
+    vm.memory = lambda: 3 * GB - 1
+    with pytest.raises(pt.NoVerdict, match="less than 3 GB"):
+        vm.check()
+    assert not [c for c in vm.docker.commands if "run" in c or "build" in c]
+    vm.memory = lambda: 2 * GB if "tests" in vm.docker.finished else 3 * GB      # another job began meanwhile
+    with pytest.raises(pt.NoVerdict, match="less than 3 GB"):
+        vm.check()
+    assert vm.docker.finished == ["tests"]
+    vm.memory = lambda: 3 * GB
+    assert vm.check()[1] == {} and vm.docker.finished.count("tests") == 2        # the program and the agent
 
 
 def test_a_difference_over_the_limit_holds_the_set(vm):

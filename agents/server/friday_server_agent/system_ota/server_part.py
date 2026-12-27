@@ -69,7 +69,6 @@ LOG = logging.getLogger("friday_server_agent.system_ota")
 PART = ID = "server"
 EVERY_S = DAY_S - 3600              # one look a day, also when each one starts a little later than the last
 DISK_MIN = 10 * 1024 ** 3
-MEMORY_MIN = 3 * 1024 ** 3          # the build may use 2 GB, and the VM has no swap
 BLOCKED_S = 3600                    # each try asks Proxmox for a snapshot
 TRIES = 3                           # builds of the same versions that ended without an answer
 STRIKES = 2                         # the same for the change itself, which stops the voice
@@ -242,8 +241,8 @@ class ServerPart:
         disk, memory = self._free()
         if disk < DISK_MIN:
             raise pk.AptError("disk: less than 10 GB free on the VM")
-        if memory < MEMORY_MIN:
-            raise pk.AptError("memory: less than 3 GB free on the VM")
+        if memory < sb.MEMORY_MIN:
+            raise pk.AptError(sb.NO_MEMORY)
         shutil.rmtree(self._work, ignore_errors=True)
         os.makedirs(self._work)
         tree, image = self.installer.release_tree(os.path.join(self._work, "tree")), f"friday:{running['tag']}"
