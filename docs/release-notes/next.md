@@ -1,6 +1,6 @@
 <!-- DRAFT opened 26/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #123, #124 and #127.
+     This draft covers #123, #124, #127 and #128.
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and satellites that use less processor time (draft)
 
@@ -20,7 +20,7 @@ This release makes her hear the start of a request on the MK2, wake up better wi
 - **On the MK1, a call with a low score that the voice verifier accepts now wakes her with music too.** The rule that it had with music stays. (#124)
 - **She plays music with one tool only.** The voice no longer sees `media_player__search_media` and `media_player__play_media` when the house has the script `music_play`. Taught routines keep them. (#124)
 - **She changes the wake word threshold only when the room data clearly point one way.** A move that is inside the noise of the nightly measure keeps the value, with no notice. (#123)
-- **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. (#127)
+- **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. The gain and the level of the audio also run in numpy on the Pi, with the same bytes. (#127, #128)
 
 ## New features
 
@@ -40,6 +40,7 @@ None.
   - The wake word rule with music has two ways to pass. (#124)
   - The wake word threshold changes only when the room data clearly point one way. (#123)
   - The wake word models run in LiteRT. (#127)
+  - Gain and level of the audio in numpy. (#128)
 - **Voice gateway (VM):** it ends the conversation left open on another satellite, and declares one tool to play music. (#124)
 - **Server agent:** the nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
 - **Migrations:** none.
@@ -78,5 +79,6 @@ After promotion (stable satellites only):
 - fix(wake-word): change the threshold only when the room data clearly point one way (#123)
 - fix: requests lost right after the wake word and with music, two satellites in one conversation, and a wrong song told as done (#124)
 - feat(satellite): the feature models of the wake word run in LiteRT (#127)
+- perf(satellite): gain and level of the audio in numpy (#128)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.2...vX.Y.Z

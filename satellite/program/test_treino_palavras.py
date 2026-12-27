@@ -3,6 +3,8 @@ substituídos por dublês e o extrator por um falso. cd satellite/program && pyt
 import json, os, sys, tempfile, unittest
 from unittest import mock
 
+import pcm_math  # noqa: F401 - the real module, bound before setUpModule puts fakes in sys.modules
+
 PESADOS = ("numpy", "scipy", "scipy.io", "scipy.io.wavfile", "threadpoolctl", "openwakeword", "openwakeword.model",
            "openwakeword.vad", "openwakeword.custom_verifier_model")
 tv = None

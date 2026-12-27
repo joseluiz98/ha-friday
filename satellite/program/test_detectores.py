@@ -265,6 +265,11 @@ class TestPortaoDeEco(unittest.TestCase):
         from detectores import rms_dbfs
         self.assertAlmostEqual(rms_dbfs(self.pcm(16384)), -6.02, places=1)
 
+    def test_rms_dbfs_ignora_o_byte_sobrando(self):
+        from detectores import rms_dbfs
+        pcm = self.pcm(16384)
+        self.assertEqual(rms_dbfs(pcm + b"\x01"), rms_dbfs(pcm))
+
     def test_medidor_resumo_e_zera(self):
         from detectores import MedidorEco
         m = MedidorEco()
