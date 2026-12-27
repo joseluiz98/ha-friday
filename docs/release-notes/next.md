@@ -1,6 +1,6 @@
 <!-- DRAFT opened 26/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #123, #124 and #127 to #132.
+     This draft covers #123, #124, #127 to #132, and #N (System OTA files).
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and satellites that use less processor time and memory (draft)
 
@@ -42,6 +42,7 @@ None.
 - **She answered "Friday" alone while you said the request.** The speech detector does not always take "Friday" alone as speech. Then the satellite closed the first turn at once, so the 3 s for the request did not count. This occurred in 12 of 215 conversations of the MK2 (18/12 to 26/12), and she gave no answer in 6 of them. The turn now stays open for the request. (#132)
 - **"Friday" was refused with music on the MK2.** The voice verifier gives a low score to a real call with music. In 2.4 h of recorded sound with music, the new rule wakes her for 7 more calls and loses none. (#124)
 - **She said "done" over a wrong song.** The play tool of Home Assistant answers "success" for any song. The script `music_play` tells what plays. (#124)
+- **A satellite could stop at a set of system updates that the server had already deleted.** When the newest set stopped counting for one satellite (it failed there, you stopped it, or the satellite went back from it), the server chose the set before it, but the files of that set were gone. The satellite got no update and no message until a new package came out. The server now keeps the files of that set too. If the files of the newest set are lost, for example after a backup is restored, the server closes its changes again in a new set, which needs a new proof. It does not do this for a set that you stopped or went back from. `Promote` refuses a set with no files. (#N)
 - **Two satellites could stay in conversation with the same person.** The one left behind answered the room, and sometimes did the request again. (#124)
 
 ## Changes by area
@@ -55,7 +56,9 @@ None.
   - The wake word verifier runs without scikit-learn. (#129)
   - The first turn stays open when nobody speaks at the moment of the connection. (#132)
 - **Voice gateway (VM):** it ends the conversation left open on another satellite, and declares one tool to play music. (#124)
-- **Server agent:** the nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
+- **Server agent:**
+  - The nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
+  - The System OTA keeps the files of each set that a satellite can still get. (#N)
 - **Satellite agent:** the factory reset deletes the verifier of every word. (#129)
 - **Satellite units:** memory priority of the voice, the agent and the upload. (#130)
 - **Satellite program and agent:** cheap network checks. (#131)
@@ -106,5 +109,6 @@ After promotion (stable satellites only):
 - fix(satellite): out of memory stops the upload or the beam, not the voice (#130)
 - perf(satellite): cheap network checks (#131)
 - fix(satellite): the turn stays open for the request when nobody speaks at the connection (#132)
+- fix(server): a satellite is never sent to a system set whose files are gone (#N)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.2...vX.Y.Z

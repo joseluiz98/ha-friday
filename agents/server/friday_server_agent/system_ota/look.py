@@ -203,7 +203,9 @@ class SystemOtaLook:
             numbers, proofs = self.store.numbers(), self._proofs()
             newest = next((n for n in reversed(numbers) if not proofs[n].failed), None)
             known = self.store.record(newest)["index"] if newest else {}
-            if newest and (self._names_of(newest) & set(self._cannot_repack()) or not self._has_files(newest)):
+            unwanted = newest and (newest in self.store.data["held_sets"] or proofs[newest].stopped)
+            if newest and (self._names_of(newest) & set(self._cannot_repack())
+                           or not self._has_files(newest) and not unwanted):   # the owner's no is for a new number too
                 known = {}         # a satellite cannot install this set: the rest of it closes again
             tries = self._tries()
             if any(s not in devices for _, testers in tries for s in testers):

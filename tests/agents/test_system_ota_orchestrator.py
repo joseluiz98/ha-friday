@@ -848,6 +848,43 @@ def test_a_set_that_lost_its_files_closes_again(world):
     assert offer["set"] == again and names(offer) == ["libthing1", "tool"]
 
 
+@pytest.mark.parametrize("action", ["go_back", "stop"])
+def test_a_set_that_the_owner_does_not_want_does_not_close_again(world, action):
+    """With a new number, the alpha would get it at once, and stable after its proof."""
+    alpha, stable, number = pair(world)
+    before = dict(alpha.installed)
+    alpha.apply(alpha.status())
+    assert world.ota.action(action, number, "sat-alpha") == {"ok": True}
+    if action == "go_back":
+        assert alpha.status()["action"] == "go_back"
+        alpha.go_back(before, None)
+        alpha.status()
+    lose_files(world, number)
+    assert world.close() is None
+    assert alpha.status()["action"] == stable.status()["action"] == "none"
+    world.newer(libthing1="2.0")                     # it waited for something new
+    assert world.close() not in (None, number)
+
+
+def test_a_set_without_its_files_cannot_be_promoted(world):
+    """No satellite could get it, so its doubts and holds must stay."""
+    alpha, _, number = pair(world)
+    alpha.status()
+    alpha.report("went_back", number, "x")
+    alpha.status()
+    world.now += 8 * DAY_S                           # nobody is left to clear the doubt
+    lose_files(world, number)
+    assert world.ota.action("promote", number) == {"ok": False, "error": "failed"}
+    world.newer(libthing1="2.0")
+    world.sat("sat-stable", "stable")
+    good = world.close()
+    assert world.ota.view()["sets"][0]["can_promote"]
+    lose_files(world, good)
+    assert not world.ota.view()["sets"][0]["can_promote"]
+    assert world.ota.action("promote", good) == {"ok": False, "error": "failed"}
+    assert not world.store.data["proofs"][good]["promoted"]
+
+
 @pytest.mark.parametrize("opened", [True, False])
 def test_a_try_that_lost_its_files_closes_again(world, opened):
     alpha, _, number = pair(world, tool="2.0", libthing1="2.0")
