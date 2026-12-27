@@ -21,6 +21,7 @@ Settings, entities and announcement answers now have English names. Read the bre
   - `vou_tocar` is now `playing`, `na_fila` is now `queued`, and `calado` is now `do_not_disturb`.
   - `expirado` is now `expired`, `reenviando` is now `retrying`, and `sem_suporte` is now `not_supported`.
   - `sem_satelite` is now `unknown_satellite`, and `erro` is now `error`.
+  - In the answer of the action, the key `satelites` is now `satellites`.
   - Change each automation or script that reads these answers. The logbook line shows the new words too.
 - **Three entities are gone.** Home Assistant removes them by itself. (#NNN)
   - The switch "Beam lock" (`beam_lock`) and the number "XVF3800 delay" (`xvf_sys_delay`) of the MK2 are now settings in "Advanced".
@@ -63,6 +64,7 @@ None.
 
 - Until Home Assistant restarts with the new integration, you cannot change the threshold, "Beam lock" or "XVF3800 delay" of an updated satellite. (#NNN)
 - With a satellite of an older release, the entities "Beam lock" and "XVF3800 delay" stay on its device page until it updates. (#NNN)
+- Until that restart, the three old entities stay as "unavailable". (#NNN)
 - Code variables, log lines and messages between our own parts still have Portuguese names. (#NNN)
 
 ## House side
@@ -75,6 +77,7 @@ None.
 - [ ] **The settings stay after the update.** Before the update of an alpha satellite, save the answer of `GET /config` (port 8700). Update it, then say "Friday". Pass: it wakes, and `GET /config` shows the same threshold, mute, do not disturb, room and volume as before.
 - [ ] **The settings stay after a rollback.** On the alpha satellite, go back to the last version. Pass: `GET /config` shows the same threshold, mute, do not disturb, room and volume.
 - [ ] **Announcement answers.** With all satellites idle and do not disturb off, call `friday.announce` with no `device_id`. Pass: the answer of the action has `playing` for each satellite.
+- [ ] **The old entities are gone.** Update the server and a MK2, then restart Home Assistant. Pass: the device pages have no "Beam lock", "XVF3800 delay" or "Memory views mode", and no entity of them is "unavailable". "Repairs" has no new notice. "Advanced" of the MK2 shows "Beam lock", "XVF3800 delay" and the threshold. (#NNN)
 
 ## All changes
 

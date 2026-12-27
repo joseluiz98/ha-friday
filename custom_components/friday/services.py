@@ -270,6 +270,8 @@ async def _announce(call: ServiceCall) -> dict:
         async_log_entry(hass, "F.R.I.D.A.Y.", f"Announcement failed: {code}", DOMAIN)
         raise ServiceValidationError(f"The announcement failed ({code}).")
     answers = data.get("satelites") or {}
+    # the agent and the gateway keep their key; the answer of the action is public, so it is in English
+    data = {**{k: v for k, v in data.items() if k != "satelites"}, "satellites": answers}
     names = ", ".join(_device_name(hass, sid) for sid in ids)
     detail = ", ".join(f"{_device_name(hass, sid)} {answer}" for sid, answer in answers.items())
     async_log_entry(hass, "F.R.I.D.A.Y.", f"Announcement sent to {names}" + (f": {detail}" if detail else ""), DOMAIN)

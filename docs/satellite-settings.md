@@ -25,10 +25,10 @@ The satellite program keeps its old, Portuguese names in its code.
 - The local port accepts a change under one name, old or English. It refuses a request that gives one setting under the two names.
 - The names inside `extra_wake_words` and `sounds` are also English. The modes of a wake word are `active`, `shadow` and `off`.
 - `volume_sons` is gone, because the program never used it. It leaves the file at the next write.
-- A later release deletes the old names (spec 26/12).
+- A later release deletes the old names ([remove-old-setting-names.md](evolution/remove-old-setting-names.md)).
 - The port password is the exception: the file holds it under its old name only, `senha_porta_local`.
   Reason: after a rollback, the older program shows every key of the file except its password. An English copy would go out in clear.
-  The local port still reads and changes it as `local_port_password`.
+  The program also understands `local_port_password` in the file. The local port never shows or changes the password.
 - `house.json`, written by the image, keeps the old name `endereco_friday` for now. The agent (`server_watch.py`) and the upload script read it.
 - A request under an old name must also have old names inside it. For example, `palavras_extras` takes `nome` and `modo`, not `name` and `mode`.
 

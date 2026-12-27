@@ -30,7 +30,7 @@ Specs: `docs/superpowers/specs/2026-11-20-satellite-announcements-design.md`,
 
 1. Give `message`: a text of 1 to 500 characters.
 2. To select satellites, give `device_id`. Without it, all satellites speak.
-3. Read the answer of the action. It has one value for each satellite.
+3. Read the answer of the action. Its key `satellites` has one value for each satellite.
 
 The integration sends the request to the server agent, and the agent sends it to the gateway.
 The action writes one line in the logbook of Home Assistant. That line shows the answer word of each satellite.

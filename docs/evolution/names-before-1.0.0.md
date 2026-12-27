@@ -31,6 +31,9 @@ It comes after v0.5.2 and after the pull requests that are open in the same file
 | N5 | Sensor `memory_views_mode` on the server | Remove | It showed the arm of a test that ended on 11/11. The value is always `on`. |
 | N6 | Setting `volume_sons` on the satellites | Remove. The key leaves the file at the next write. | The program never used it. |
 
+For N2, the key of the answer of the action also changes: `satelites` is now `satellites`.
+The agent and the gateway keep their key.
+
 For N2, the gateway asks for the English answers with a header, and it also understands the old ones. Thus each side works with an older one.
 
 ## 2. Settings of the satellite (`config.json`)
@@ -60,7 +63,7 @@ The table is the proposal for the plan. The plan can correct a word, not the rul
 | `endereco_friday`, `agente_url`, `porta_local`, `senha_porta_local` | `gateway_address`, `agent_url`, `local_port`, `local_port_password` |
 | `eco_portao_db`, `xvf_conversa_canal0` | `echo_gate_db`, `xvf_conversation_channel0` |
 
-The port password (`senha_porta_local`) keeps only its old name in the file. An older program would show an English copy in clear after a rollback. The local port still reads `local_port_password`.
+The port password (`senha_porta_local`) keeps only its old name in the file. An older program would show an English copy in clear after a rollback. The program also understands `local_port_password` in the file. The local port never shows or changes the password.
 
 Conditions:
 

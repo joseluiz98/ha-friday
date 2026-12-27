@@ -132,7 +132,16 @@ async def test_response_is_the_bot_answer(hass):
     agents = [("server", agent("server", "srv")), ("satellite", agent("satellite", "sat1"))]
     entry = await setup(hass, agents)
     sat_device(hass, entry, "s1", "sat1")
-    assert await announce(hass, message="Oi") == BOT
+    assert await announce(hass, message="Oi") == {"id": "a1", "satellites": BOT["satelites"], "cache": "miss"}
+    await finish(hass, entry, agents)
+
+
+async def test_response_has_satellites_when_the_agent_gives_none(hass):
+    agents = [("server", agent("server", "srv", answer={"ok": True, "data": {"id": None, "cache": None}})),
+              ("satellite", agent("satellite", "sat1"))]
+    entry = await setup(hass, agents)
+    sat_device(hass, entry, "s1", "sat1")
+    assert await announce(hass, message="Oi") == {"id": None, "satellites": {}, "cache": None}
     await finish(hass, entry, agents)
 
 

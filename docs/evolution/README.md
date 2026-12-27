@@ -13,5 +13,6 @@ Ideas that the owner deferred, or that need a test before they ship. A decided c
 | Owner decisions open after v0.5.0 (night pass cost, labelling page pool, music after an alarm ramp, audio after the wake word) | Each item needs an owner decision. | Open (owner, 18/12) | [open-decisions-after-v0.5.0.md](open-decisions-after-v0.5.0.md) |
 | Names and removals before 1.0.0, all in English | The settings, entities, screen names and announcement answers are in the code. The voice tools need a measurement. | Decided for `0.6.0` (owner, 26/12) | [names-before-1.0.0.md](names-before-1.0.0.md) |
 | Equalizer on the satellite | It needs the final speaker of the MK2 and a live test. | Deferred, not in 1.0.0 (owner, 26/12) | [satellite-equalizer.md](satellite-equalizer.md) |
+| Delete the old Portuguese setting names from `config.json` | A rollback must not reach a release before `0.6.0`. Those releases know only the old names. | Decided (spec 26/12) | [remove-old-setting-names.md](remove-old-setting-names.md) |
 
 Rule: a new deferred idea gets a row here and its own document in this folder, in the same PR.
