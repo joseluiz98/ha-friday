@@ -122,8 +122,8 @@ still hears the wake words. If the installed packages change after that, it make
 After this work, the satellite asks the server again before it starts. A new reminder or a stop thus counts.
 If a reboot cuts this work, the satellite tries again later, with longer waits.
 
-Measured on the MK2 (26/12, its first set, 54 files): the download took less than 1 minute, the preparation 49 minutes
-and the installation 6 minutes. The preparation is long because the satellite packs each old version again.
+Measured on the MK2 (26/12, first set, 54 files): download under 1 minute, preparation 49 minutes,
+installation 6 minutes. The preparation is long because the satellite packs each old version again.
 She works as usual during it.
 
 Limit: during the preparation, the satellite sends no System OTA status. The proof does not count that time.
