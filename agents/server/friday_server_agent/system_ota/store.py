@@ -24,6 +24,10 @@ EVENTS_READ = 256 * 1024            # the end of the file, enough for that many 
 LOG = logging.getLogger("friday_server_agent.system_ota")
 
 
+class Unreadable(OSError):
+    """The folder of the sets of one part is damaged. The text names it: the other parts read it too, for their numbers."""
+
+
 def _empty() -> dict:
     return {"devices": {}, "proofs": {}, "held_sets": [], "held": {}, "cannot_repack": {}, "search": None,
             "source_errors": {}, "debian": None, "debian_at": 0, "told": [], "pushes": []}
@@ -79,8 +83,17 @@ class SystemStore:
                 names = os.listdir(os.path.join(self.root, "sets"))
             except FileNotFoundError:
                 names = []
-            self._numbers = sorted((n[:-5] for n in names if n.endswith(".json")), key=number_key)
+            except OSError as err:
+                raise self._unreadable(err) from err
+            try:
+                self._numbers = sorted((n[:-5] for n in names if n.endswith(".json")), key=number_key)
+            except ValueError as err:       # a file that is no set
+                raise self._unreadable(err) from err
         return list(self._numbers)
+
+    def _unreadable(self, err: Exception) -> Unreadable:
+        folder = "sets" if self.part == PARTS[0] else f"lanes/{self.part}/sets"
+        return Unreadable(f"{folder} cannot be read: {type(err).__name__}")
 
     def record(self, number: str) -> dict:
         if number not in self._records:
