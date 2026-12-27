@@ -35,6 +35,7 @@ _CANNOT = ("blocked", "plan_failed", "auto_off")   # the last answer to a satell
 
 _NEW_DEVICE = {
     "channel": "stable", "set": None, "previous": None, "can_back": False, "board": None, "model": None,
+    "says_back": True,        # its last status; `can_back` is what the results of its installations say
     "said": HEALTHY,          # the health as the satellite says it; `health` is what this part hears (lanes.py)
     "sick": None,             # {since, told}: its last health, voice off apart, was a fault (lanes.py)
     "health": HEALTHY, "installing": False, "last_seen": 0, "sha": None, "snapshot_sha": None, "unbound": False,
@@ -446,13 +447,18 @@ class SystemOtaRules:
         d["fault_since"] = d["fault_since"] or now
         if now - d["fault_since"] < FAULT_S:
             return
-        if d["can_back"]:
+        if self._has_way_back(d):
             d["fault_since"] = None
             self._go_back(d, "fault", d["health"])
             self.store.event(sat_id=sat_id, set=d["set"], result="fault", error=d["health"], trigger="fault")
         else:
             d["broken"] = d["broken"] or d["set"]
             self._tell_failure(sat_id, d["set"], broken=True)
+
+    @staticmethod
+    def _has_way_back(d: dict) -> bool:
+        """An OTA that goes back gives the satellite its way back again, so the two are kept apart."""
+        return d["can_back"] and d["says_back"]
 
     def _is_back(self, d: dict) -> None:
         """The satellite left the set. One step only: it has no way back from where it is now."""
