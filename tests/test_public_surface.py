@@ -1,5 +1,9 @@
 """scripts/public_surface.py: the release number and the notes follow docs/releasing.md."""
+import contextlib
 import importlib.util
+import io
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -65,6 +69,58 @@ class Problems(unittest.TestCase):
     def test_after_1_0_only_major_is_breaking(self):
         self.assertFalse(ps.is_breaking_bump((1, 2, 0), (1, 3, 0)))
         self.assertTrue(ps.is_breaking_bump((1, 2, 0), (2, 0, 0)))
+
+
+class Draft(unittest.TestCase):
+    """main() on a tree of its own: the manifest version decides which notes file counts."""
+
+    def run_main(self, version, files, removed=("entity:sensor.old_one",)):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "custom_components" / "friday").mkdir(parents=True)
+            (root / "custom_components" / "friday" / "manifest.json").write_text(json.dumps({"version": version}))
+            (root / "docs" / "release-notes").mkdir(parents=True)
+            for name, text in files.items():
+                (root / "docs" / "release-notes" / name).write_text(text, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(ps, "ROOT", root), \
+                    mock.patch.object(ps, "names", lambda ref=None: set(removed) if ref else set()), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = ps.main(["--base", "v0.5.2"])
+        return code, out.getvalue(), err.getvalue()
+
+    NAMED = "## Breaking changes\n- `old_one` is gone.\n\n" + OK
+    LINE = "draft: the next release needs a breaking number"
+
+    def test_a_removal_that_the_draft_names_passes(self):
+        code, out, _ = self.run_main("0.5.2", {"next.md": self.NAMED})
+        self.assertEqual(code, 0)
+        self.assertIn(self.LINE, out)
+
+    def test_a_removal_that_the_draft_does_not_name_fails(self):
+        code, _, err = self.run_main("0.5.2", {"next.md": "## Breaking changes\n- something.\n\n" + OK})
+        self.assertEqual(code, 1)
+        self.assertIn("name it under Breaking changes in docs/release-notes/next.md", err)
+
+    def test_a_removal_with_no_draft_fails(self):
+        code, _, err = self.run_main("0.5.2", {"v0.5.2.md": self.NAMED})  # the released notes do not count
+        self.assertEqual(code, 1)
+        self.assertIn("entity:sensor.old_one", err)
+
+    def test_a_tool_without_a_taught_routine_needs_no_breaking_number(self):
+        notes = "## House side\ntool old_tool: no taught routine uses it\n"
+        code, out, _ = self.run_main("0.5.2", {"next.md": notes}, removed=("tool:old_tool",))
+        self.assertEqual(code, 0)
+        self.assertNotIn(self.LINE, out)
+
+    def test_a_release_with_a_patch_number_still_fails(self):
+        code, _, _ = self.run_main("0.5.3", {"v0.5.3.md": self.NAMED, "next.md": self.NAMED})
+        self.assertEqual(code, 1)
+
+    def test_a_release_with_the_breaking_number_passes(self):
+        code, out, _ = self.run_main("0.6.0", {"v0.6.0.md": self.NAMED})
+        self.assertEqual(code, 0)
+        self.assertNotIn(self.LINE, out)
 
 
 if __name__ == "__main__":

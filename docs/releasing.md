@@ -102,7 +102,8 @@ The notes of the next release are written as the changes arrive (owner, 24/12):
 
 - **Each PR that changes the product adds its text to `docs/release-notes/next.md`**, in the sections above, with
   `(#N)`. It does not choose a version: the title stays `X.Y.Z` and the draft comment stays. When the file does not
-  exist (the first PR after a release), the PR creates it. The description of the PR does not repeat this text. A PR
+  exist (the first PR after a release), the PR creates it. Until the number is chosen, a PR that removes a name
+  names it under `## Breaking changes` there, and `scripts/public_surface.py` accepts it. The description of the PR does not repeat this text. A PR
   with nothing for the notes writes `No release note: <reason>` in its description.
 - **The last PR of the release gives the number.** It chooses the version from all the changes in the file, bumps
   `custom_components/friday/manifest.json`, renames `next.md` to `vX.Y.Z.md`, replaces each `X.Y.Z`, removes the draft

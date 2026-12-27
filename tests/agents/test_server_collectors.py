@@ -372,7 +372,7 @@ def test_descriptor_alpha_promotion_switch():
     d = caps["ota_alpha_promotion_allowed"]
     assert d["name"] == "Allow alpha promotion" and d["platform"] == "switch" and d["category"] == "config"
     assert d["icon"] == "mdi:rocket-launch"
-    assert caps["ota_alpha_promotion"]["platform"] == "sensor"  # the clock sensor keeps the same name, as a sensor
+    assert caps["ota_alpha_promotion"]["platform"] == "sensor"  # the time of the promotion stays a sensor
 
 
 def test_server_names_do_not_say_gemini():
