@@ -122,6 +122,13 @@ still hears the wake words. If the installed packages change after that, it make
 After this work, the satellite asks the server again before it starts. A new reminder or a stop thus counts.
 If a reboot cuts this work, the satellite tries again later, with longer waits.
 
+Measured on the MK2 (26/12, its first set, 54 files): the download took less than 1 minute, the preparation 49 minutes
+and the installation 6 minutes. The preparation is long because the satellite packs each old version again.
+She works as usual during it.
+
+Limit: during the preparation, the satellite sends no System OTA status. The proof does not count that time.
+A `Go back` or a new state shows only after it.
+
 Limit for each day:
 
 - A satellite installs at most 2 sets in any 24 hours (owner). The system packages and the Python libraries share it.
@@ -355,7 +362,6 @@ After 1 hour, these reboots can occur again, also when the installation did not 
 ## 10. Open items
 
 1. **Not proved on a real board or server.** No real installation of stage 2 has a result yet.
-   The time of an installation on a Pi 3 is not measured.
 2. **A package installed by hand from another source.** If it replaced a Debian package, Debian does not take it back.
    It changes only when Debian has a newer version.
 3. **Reminders.** `Install` and `Go back` do not wait for a reminder or alarm of the next hour.
