@@ -737,6 +737,9 @@ test("the server is never called a satellite, in any state", () => {
   const failedLook = satelliteText(server({ state: "waiting", reason: "ota", blocked: "disk: less than 10 GB free on the VM" }), view(), PT);
   assert.match(failedLook.lines[0].text, /última busca .* Pouco espaço livre/);
   assert.match(failedLook.lines[1].text, /vai primeiro/);
+  // the title says that nothing goes on by itself: the row must not say the opposite
+  const stuck = satelliteText(server({ state: "error", blocked: "disk: less than 10 GB free on the VM" }), view(), PT);
+  assert.deepEqual(stuck.lines.map((l) => l.text), ["Pouco espaço livre no servidor."]);
 });
 
 test("the questions and answers about the server speak of the server", () => {

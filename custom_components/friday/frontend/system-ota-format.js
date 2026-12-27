@@ -743,7 +743,7 @@ const wordOf = (state, proof, t) => (proof && ["in_proof", "waits_proof"].includ
 // What one part says, without what is of the whole satellite.
 function partLines(target, t) {
   const lines = [];
-  if (target.blocked && isServer(target)) lines.push(`${t("look_failed")} ${faultText(target.blocked, t)}`, whyText(target, t));
+  if (target.blocked && isServer(target)) lines.push(`${target.state === "error" ? "" : t("look_failed")} ${faultText(target.blocked, t)}`.trim(), whyText(target, t));
   else if (target.blocked) lines.push(blockedText(target.blocked, t), goesBack(target) ? whyText(target, t) : "");
   else lines.push(whyText(target, t));
   if (list(target.held).length) lines.push(heldText(target.held, t));
