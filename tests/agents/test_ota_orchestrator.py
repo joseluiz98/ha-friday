@@ -29,6 +29,7 @@ class World:
         # releases of the OTA era unless a test says otherwise ({} = every release is pre-OTA)
         self.manifests = {r.release.sha: man() for r in releases} if manifests is None else manifests
         self.built, self.pushed, self.now, self.rebuilds = [], [], 1000.0, []
+        self.urgent = []
         self.repo_calls, self.repo_down, self.build_fails, self.gate = [], False, False, None
         # what `git diff <agent sha> <release sha>` lists; None = the diff cannot be computed
         self.changed, self.diffs, self.own_sha = ["server-agent/code.py"], [], "a" * 40
@@ -60,8 +61,9 @@ class World:
                 return list(world.changed)
 
         class Notifier:
-            def queue(self, text, pushes):
+            def queue(self, text, pushes, urgent=False):
                 world.pushed.append(text)
+                world.urgent += [text] if urgent else []
 
             def flush(self, pushes):
                 return 0
@@ -1320,6 +1322,13 @@ def test_failed_way_back_says_the_alpha_left(tmp_path):
     w = _withdraw_world(tmp_path)
     w.orch._server_result(_server_failure(result="failed", stage="rollback"))
     assert len(w.pushed) == 1 and "pode estar fora do ar" in w.pushed[0] and "saiu do canal alpha" in w.pushed[0]
+    assert w.urgent == w.pushed         # it does not wait for the morning
+
+
+def test_a_failure_with_the_server_up_is_not_urgent(tmp_path):
+    w = _withdraw_world(tmp_path)
+    w.orch._server_result(_server_failure())
+    assert len(w.pushed) == 1 and not w.urgent
 
 
 def test_server_rollback_of_a_stable_release_says_nothing_about_alpha(tmp_path):

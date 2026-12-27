@@ -485,7 +485,7 @@ class Orchestrator:
                                                 last_error=error[:200]).to_dict()
                 # a broken way back is the strongest evidence against promotion
                 left = info is not None and info.release.prerelease and self._withdraw(tag, now)
-                self.notifier.queue(nt.format_rollback_failed(tag, error, left), self.store.data["pushes"])
+                self.notifier.queue(nt.format_rollback_failed(tag, error, left), self.store.data["pushes"], urgent=True)
             elif result in ("rolled_back", "failed"):
                 a = retry.Attempts.from_dict(so["attempts"]) if so.get("attempts") else None
                 if a is None or a.version != tag:

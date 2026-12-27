@@ -8,6 +8,7 @@ is swallowed here: Telegram is extra, the push must go out anyway.
 Kinds that reach Telegram are the ones the VM itself puts in its outbox, the learned voices (Task 13) included.
 Notices that the satellites emit on their own (`wake_threshold_changed`, `wake_threshold_no_room_audio`,
 `voice_gate_switched`) go from the satellite to Home Assistant and never pass through the VM: push only.
+`update_urgent` is in the outbox because Telegram did not take it, and it waits for Telegram in its own queue.
 """
 
 from __future__ import annotations

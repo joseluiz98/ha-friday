@@ -19,6 +19,7 @@ This release lets the System OTA keep the libraries of the satellites and the so
 - **A press of `Install` is for the set that was offered then.** A newer set needs a new press. (#N)
 - **After a release that changes the voice container, the server waits 24 hours before a normal change.** A severe fix and `Install` do not wait. (#N)
 - **A satellite checks its network after a set of system packages.** With no link, or with an interface missing, it goes back. With our router off and other Wi-Fi networks in range, the set stays. (#N)
+- **An urgent message about an update reaches your phone also when the voice container is down.** Telegram needs that container, so before, "the server can be down" could not arrive. Home Assistant now sends it when Telegram cannot. The message of a release whose way back failed also stops waiting for the morning. (#N)
 - **A change of the network programs now restarts the satellite (reboot).** (#N)
 - **The server image takes only fixed versions.** Before, each build took the newest `pip` and `setuptools` of that moment, and `summarize` came with libraries of no fixed version. A build now also upgrades the Debian packages of the base image. She acts the same. (#N)
 - **The backup of the essential files also keeps the state of the Python and server parts of the System OTA.** (#N)

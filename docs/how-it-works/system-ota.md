@@ -364,10 +364,12 @@ After 1 hour, these reboots can occur again, also when the installation did not 
 - With the VM off, no new installation starts. A satellite that installs finishes alone and reports later.
 - A source that fails for 24 hours shows a notice on the page.
 - A part that does not start, or that has an error, shows a notice. The other parts continue.
-- A server update that fails sends a message. Telegram sends an urgent one when the server can be down.
+- A server update that fails sends a message. It is urgent when the server can be down.
 - When server updates wait for 3 days, or versions are held for 14 days, Telegram tells it one time.
 - A severe set for the server with no alpha satellite sends a message.
 - Telegram speaks from 07:30 to 22:00, and names the room. Urgent messages do not wait.
+- Telegram needs the voice container. If it cannot send an urgent message, Home Assistant sends it to your phone.
+  Telegram then sends it later. The OTA does the same.
 
 ## 10. Open items
 

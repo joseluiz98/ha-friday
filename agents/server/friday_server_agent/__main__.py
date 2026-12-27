@@ -253,6 +253,13 @@ def make_set_dispatch(orch, state: dict, push_state, ota_state_push, push_log, f
     return set_dispatch
 
 
+def by_notice(notices: Outbox):
+    """`unsent` of the updates' notifier: a notice of the phone, which needs no voice container. It is called in the
+    threads of the updates."""
+    loop = asyncio.get_running_loop()
+    return lambda text: loop.call_soon_threadsafe(notices.add, "update_urgent", {"text": text})
+
+
 def _end() -> None:
     """As with no handler: at once, whatever the threads do."""
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -318,7 +325,8 @@ async def main() -> None:
         LOG.error("OTA: vault module unavailable: %s", type(err).__name__)
         vault = None
     chat = os.environ.get("FRIDAY_TELEGRAM_CHAT", "")
-    notifier = otanotify.notifier_for(chat)
+    notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
+    notifier = otanotify.notifier_for(chat, unsent=by_notice(notices))
     ota_repo = otarepo.VmRepo()
     try:  # snapshot-only token (spec §16); without it a heavy server update fails before changing anything
         snapshots = otapve.ProxmoxSnapshots(PVE, os.environ["FRIDAY_VMID"], otapve.load_token()) if PVE else None
@@ -362,7 +370,6 @@ async def main() -> None:
         speaker_gate.warm()
 
     asyncio.get_running_loop().run_in_executor(None, _gate_start)  # M2: o modelo carrega na partida
-    notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
     kick = ota_kick.kick
 
     async def other_set(cmd: dict) -> dict:
