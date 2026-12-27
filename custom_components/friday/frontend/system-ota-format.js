@@ -244,6 +244,7 @@ export const TEXTS = {
     "event.failed_test": "Set {set} did not pass the tests, and did not go to the server", "event.failed.server": "Set {set} did not work on the server",
     "event.failed_back": "{place} could not go back from set {set}",
     "event.installed_agent": "The control program of the server got set {set}",
+    "event.agent_back": "The control program of the server went back from set {set}",
     "event.fault": "{place} had a fault with set {set}", "event.freed": "Set {set} was not the cause of the fault of {place}",
     "event.install_requested": "You asked {place} to install now", "event.promote": "You promoted set {set}",
     "event.stop": "You stopped the promotion of set {set}", "event.resume": "You resumed the promotion of set {set}",
@@ -497,6 +498,7 @@ export const TEXTS = {
     "event.failed_test": "O conjunto {set} não passou nos testes e não foi para o servidor", "event.failed.server": "O conjunto {set} não funcionou no servidor",
     "event.failed_back": "{place} não conseguiu voltar atrás do conjunto {set}",
     "event.installed_agent": "O programa de controle do servidor recebeu o conjunto {set}",
+    "event.agent_back": "O programa de controle do servidor voltou atrás do conjunto {set}",
     "event.fault": "{place} teve um problema com o conjunto {set}", "event.freed": "O conjunto {set} não era a causa do problema de {place}",
     "event.install_requested": "Você pediu para {place} instalar já", "event.promote": "Você promoveu o conjunto {set}",
     "event.stop": "Você parou a promoção do conjunto {set}", "event.resume": "Você retomou a promoção do conjunto {set}",
@@ -997,6 +999,7 @@ export function eventText(event, view, t) {
   const { result, stage, trigger } = event;
   const key = result === "closed" && trigger === "search" ? "closed_search"
     : result === "installed" && stage === "bootstrap" ? "installed_tool"
+    : isServer(event) && stage === "agent_back" ? (result === "installed" ? "agent_back" : "failed_back")
     : isServer(event) && result === "failed" && stage === "test" ? "failed_test"
     : isServer(event) && result === "failed" && ["owner", "fault"].includes(trigger) ? "failed_back"
     : isServer(event) && result === "installed" && stage === "agent" ? "installed_agent" : result;

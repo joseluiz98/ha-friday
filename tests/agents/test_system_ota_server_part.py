@@ -1270,6 +1270,23 @@ def test_go_back_gives_the_agent_its_old_libraries_too(house, shop):
     assert house.look() is None
 
 
+@pytest.mark.parametrize(("answer", "told"), [("installed", "installed"), ("rolled_back", "went_back"), ("failed", "failed")])
+def test_the_old_libraries_of_the_agent_are_no_installation_of_the_set(house, shop, answer, told):
+    """The history must tell the way back of the agent from the set that comes in."""
+    shop.publish("httpfast", "1.1")
+    number = house.cycle()
+    agent_restarts(house)
+    house.part.action("go_back")
+    house.agent_answer, held = answer, {}
+    house.later(120)
+    held.update(house.store.data["held"])
+    agent_restarts(house)
+    agent = [(e["set"], e["result"]) for e in house.part.view()["history"] if e["stage"] == "agent_back"]
+    assert agent == [(number, told)] and house.part._s["agent"] is None
+    assert [e["result"] for e in house.part.view()["history"] if e["stage"] == "agent"] == ["installed"]     # it came in
+    assert house.store.data["held"] == held                 # nothing more is held for it
+
+
 # ---- the page
 
 def test_the_page_shows_the_server_as_a_lane(house, shop):

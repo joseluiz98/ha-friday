@@ -708,10 +708,11 @@ class ServerPart:
             agent["strikes"] += 1
             return
         s["agent"] = None
+        place = "agent" if agent["file"] == "agent.lock" else "agent_back"      # the old libraries are no installation
         if result == "installed":
-            self._event(number, "installed", "agent")
+            self._event(number, "installed", place)
             return
-        self._event(number, "failed" if result == "failed" else "went_back", "agent", error)
+        self._event(number, "failed" if result == "failed" else "went_back", place, error)
         if agent["file"] == "agent.lock":
             self._hold(number, error, ("agent",))
             if not self.store.record(number)["tag"]:        # the libraries of the agent were all that it had
