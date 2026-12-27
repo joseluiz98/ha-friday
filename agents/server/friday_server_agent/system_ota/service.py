@@ -36,10 +36,11 @@ WAKE_DELAY_S = 180      # a satellite sends its new package list with its next s
 ANSWER_S = 8            # a satellite gets an answer, or a 503, in less than 10 s
 
 
-def build(*, auto_install, next_reminder_at, room_of, ota_busy, notifier, wake, root: str = st.ROOT,
+def build(*, auto_install, next_reminder_at, room_of, ota_busy, releases, source, notifier, wake, root: str = st.ROOT,
           files: str = st.FILES, which=shutil.which) -> ln.Lanes:
     """Raises when this machine cannot run the part `packages` (a tool is missing, a folder cannot be made, the state is
-    not usable). Another part that cannot start is left out, and the page says it."""
+    not usable). Another part that cannot start is left out, and the page says it. `releases()` and `source` are for the
+    tests of the Python sets (python_tests.Checker)."""
     for tool in TOOLS:
         if not which(tool):
             raise OSError(f"{tool} is missing")
@@ -61,7 +62,7 @@ def build(*, auto_install, next_reminder_at, room_of, ota_busy, notifier, wake, 
         Flaws(web.fetch_page, os.path.join(files, "flaws"), versions.compare),
         lambda board: third_party.required_packages(third_party.load(), board))
     try:
-        lanes["python"] = _python(lane, root, files, which)
+        lanes["python"] = _python(lane, root, files, which, releases, source, lambda: ota_busy(None))
     except Exception as err:  # noqa: BLE001 - the packages go on without it
         LOG.error("System OTA: the Python part did not start: %s: %s", type(err).__name__, err)
         off["python"] = _OUR_PATH.sub("(file)", f"{type(err).__name__}: {err}")[:200]
@@ -78,22 +79,24 @@ def build(*, auto_install, next_reminder_at, room_of, ota_busy, notifier, wake, 
     return ln.Lanes(lanes, off, watched)
 
 
-def _python(lane, root: str, files: str, which) -> SystemOta:
+def _python(lane, root: str, files: str, which, releases, source, busy) -> SystemOta:
     """The part of the Python libraries of the satellites. Imported here: what it lacks stops only this part."""
     from . import pypi
     from .python_box import PythonBox
+    from .python_tests import Checker
 
     uv = os.path.join(os.path.dirname(sys.executable), "uv")      # in the venv of the agent, not in PATH
     if not which(uv):
         raise OSError("uv is missing")
     limit = pypi.Limit(web.fetch_page, web.download)
     flaws = pypi.PythonFlaws(limit.fetch, os.path.join(files, "flaws"))
+    checker = Checker(os.path.join(files, "lanes", "python"), releases, source=source, busy=busy,
+                      plan=lambda snap, set_dir: box.plan(snap, set_dir, set(), []))
     box = PythonBox(
         os.path.join(files, "python"), pypi.Index(limit.fetch, os.path.join(files, "pypi")), flaws,
         lambda: {i["name"] for i in third_party.load()
                  if i["kind"] == "pip" and i["target"] == "satellite" and i["mode"] != "auto"},
-        checker=None,      # the tests of a closed set (python_tests.py) come in here
-        run=limit.run, limit=limit)
+        checker=checker.check, run=limit.run, limit=limit)
     return lane(st.SystemStore(root, files, part="python"), box, flaws, lambda board: [], fetch=limit.download)
 
 

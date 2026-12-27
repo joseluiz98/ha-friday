@@ -35,6 +35,7 @@ from .. import wake_rates
 from ..ota.repo import RepoError
 from . import packages as pk
 from . import proof as pr
+from .packages import NoVerdict, Stopped
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
 
@@ -65,14 +66,6 @@ CRASHED = "(crashed)"
 _PIP_REFUSES = "No matching distribution found"     # no wheel of the set is for this machine
 _PYTEST_ANSWERS = (0, 1, 5)                 # 5: each module that was asked for skipped itself
 _DOCKER_FAILED = (125, 126, 127, 137)       # docker itself, or the memory limit: nothing about the libraries
-
-
-class NoVerdict(pk.AptError):
-    """A test that could not be run to its end. It runs again at a later look."""
-
-
-class Stopped(NoVerdict):
-    """An OTA installation or an image build goes first."""
 
 
 class TimeLimit(NoVerdict):

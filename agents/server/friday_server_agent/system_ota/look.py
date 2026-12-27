@@ -14,7 +14,6 @@ from ..ota import notify as nt
 from . import packages as pk
 from . import proof as pr
 from . import suspects
-from .python_tests import Stopped
 from .rules import NO_WAY_BACK
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -259,7 +258,7 @@ class SystemOtaLook:
         try:
             bad = self.box.check(record, self.store.set_dir(record["number"]), snaps)
         except pk.AptError as err:
-            if isinstance(err, Stopped):
+            if isinstance(err, pk.Stopped):
                 self._wake()
             else:
                 for sat_errors in errors.values():

@@ -6,6 +6,7 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -31,11 +32,13 @@ from friday_server_agent.system_ota import pypi  # noqa: E402
 from friday_server_agent.system_ota.python_box import PythonBox  # noqa: E402
 from friday_server_agent.system_ota.store import SystemStore  # noqa: E402
 from friday_server_agent.system_ota import packages as pk  # noqa: E402
+from friday_server_agent.system_ota import python_tests as pt  # noqa: E402
 from friday_server_agent.system_ota import service as sv  # noqa: E402
 
 from tests.agents.test_ota_orchestrator import SAT, World as OtaWorld, rel  # noqa: E402
 from tests.agents.local_pypi import LocalPyPI  # noqa: E402
 from tests.agents.test_system_ota_orchestrator import NOON, STEP, Sat, World, content  # noqa: E402
+from tests.agents.test_system_ota_python_tests import Snap, Vm, record  # noqa: E402
 
 ALPHA, OTHER = "sat-0000a1", "sat-0000b2"
 TOKENS = {ALPHA: "tok-alpha", OTHER: "tok-other"}
@@ -501,7 +504,8 @@ def test_a_look_says_when_it_was_skipped(world):
 
 def parts(tmp_path, **kw):
     return {"auto_install": lambda: True, "next_reminder_at": lambda: None, "room_of": lambda s: None,
-            "ota_busy": lambda s=None: False, "notifier": None, "wake": lambda: None, "root": str(tmp_path / "state"),
+            "ota_busy": lambda s=None: False, "releases": dict, "source": lambda sha, paths: b"",
+            "notifier": None, "wake": lambda: None, "root": str(tmp_path / "state"),
             "files": str(tmp_path / "files"), "which": lambda tool: f"/usr/bin/{tool}", **kw}
 
 
@@ -517,6 +521,27 @@ def test_build_gives_the_real_parts(tmp_path):
     assert system.flaws._compare is sv.versions.compare
     assert system._required("xvf3800") == third_party.required_packages(third_party.load(), "xvf3800")
     assert system.overall() == "current"
+
+
+def test_the_python_part_tests_its_sets_and_a_busy_house_ends_the_test(tmp_path, monkeypatch):
+    (tmp_path / "vm").mkdir()
+    vm, calls = Vm(tmp_path / "vm"), tmp_path / "calls"
+    docker = tmp_path / "bin" / "docker"
+    docker.parent.mkdir()
+    docker.write_text(f"""#!/bin/sh
+echo "$1 $2" >> {calls}
+case $1 in image) echo {pt._file_sha(pt.DOCKERFILE)};; run) exec sleep 60;; esac
+""")
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{docker.parent}:{os.environ['PATH']}")
+    busy = lambda sat_id: sat_id is None and calls.exists() and "run" in calls.read_text()   # noqa: E731
+    box = sv.build(**parts(tmp_path, ota_busy=busy, releases=lambda: {"v1.0.0": vm.release("v1.0.0")},
+                           source=vm.source)).lanes["python"].box
+    monkeypatch.setattr(box, "plan", lambda snap, set_dir, held, required: vm.plan(snap, set_dir))
+    with pytest.raises(pk.Stopped):
+        box.check(record(), vm.set_dir, {ALPHA: Snap()})
+    assert calls.read_text().split("\n")[-3:] == ["run --rm", "rm -f", ""]
+    assert (tmp_path / "files" / "lanes" / "python" / "envs").is_dir()
 
 
 @pytest.mark.parametrize("missing", ["apt-get", "dpkg", "systemd-run"])
@@ -736,6 +761,12 @@ def test_a_stopped_ota_is_not_busy(tmp_path, stopped):
     if stopped != "held":       # the button starts it again
         w.orch.install(SAT)
         assert w.orch.busy(SAT) is True
+
+
+def test_the_releases_in_use_are_what_the_satellites_have(tmp_path):
+    w = ota_world(tmp_path)
+    w.store.device(SAT)["installed"] = "v0.3.0"
+    assert w.orch.releases_in_use() == {"v0.3.0": os.path.join(w.orch.root, "packages", "v0.3.0")}
 
 
 def test_busy_while_the_server_changes(tmp_path):
