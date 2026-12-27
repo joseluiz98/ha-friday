@@ -12,7 +12,10 @@ her voice: the start sound plays exactly over the bridge.
 
 Pure logic, no clock and no I/O. The asyncio loop writes, the capture thread reads and picks."""
 
-BRIDGE_S = 1.0   # from the beam command, which goes out 0.3 s or more after the word
+# From the beam command, which goes out 0.3 s or more after the word. 26/12, 419 wake words, speech with channel 0 more than
+# 10 dB below channel 1: 36% of the frames from 0.5 to 0.95 s after the word. At 1.0 s the bridge ended with channel 0
+# still down in 11 of the 212 conversations with speech there (14% of the frames at 1.36 s with a beam lock).
+BRIDGE_S = 1.3
 FRAME_S = 0.08
 VOICE_TAIL_S = 0.5  # her voice can still sound this long after the last write (the buffer of aplay holds 0.4 s)
 

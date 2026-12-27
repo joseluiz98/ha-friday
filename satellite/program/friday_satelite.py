@@ -214,6 +214,7 @@ class Satelite:
         # 21/11: pausa depois da fala dela com o microfone fechado: o áudio é guardado na conexão (não vai ao Gemini). Não
         # reaproveita `microfone_aberto`: com ele a inferência da palavra é pulada, e a palavra tem de ser ouvida na pausa.
         self.guardando_pausa = False
+        self._word_turn = False  # 26/12: the turn went on after the word alone (`turn_running`); no request known in it yet
         self.canal = conversation_channel.ConversationChannel()  # 26/12: canal do XVF que vai à voz, quadro a quadro
         self.conversa_sussurrada = False
         self.fala_em_andamento = False
@@ -741,6 +742,9 @@ class Satelite:
             self._fim_verde = valor == "green"  # the green button's end: no 1.5 s of silence behind it (spec parte 4)
             self._fechar_fala()  # 22/12: sem mensagem para ela, a fala fecha aqui
         estado_antes = self.maestro.estado
+        if nome in ("conectou", "turn_protocol"):
+            self.maestro.waiting_request = self.proto.oferecida and self.proto.em_carencia()
+        requested = self.proto.request_heard  # before the actions: the stop closes the turn
         acoes = self.maestro.evento(nome, time.monotonic(), valor)
         self._atualizar_retencao()  # before the actions: no light of this event may reach a button-muted Jabra
         for tipo, arg in acoes:
@@ -748,6 +752,10 @@ class Satelite:
         self._stop_fallback = self._fim_verde = False
         if nome in ("fala_comecou", "conectou"):
             self._commit_historico_sem_turnos_pi()
+        if nome in ("fim_decidido", "fala_parou") and self._word_turn:
+            self._word_turn = False  # no `fala_comecou` in this turn: its end tells that a request came
+            if requested if nome == "fala_parou" else valor not in (None, "grace_empty"):
+                self._commit_historico()
         if palavra_corta:  # the word cut her answer inside a two-beam conversation: beam A goes to who said it
             agora = time.monotonic()
             em = self._instante_da_palavra(valor, agora)
@@ -850,6 +858,7 @@ class Satelite:
             if self._claim_id and arg is not None:  # spec 2026-11-16: o bot cruza a conversa com o aviso da disputa
                 arg = dict(arg, claim_id=self._claim_id)
             self.proto.zerar()
+            self._word_turn = False
             if oferece:
                 self.proto.oferecer()
                 como = (self.maestro._abertura or {}).get("como_abriu")
@@ -898,6 +907,8 @@ class Satelite:
             self.alto.parar_ja()
             if self.conexao:
                 self.conexao.cortar_fala()
+        elif tipo == "turn_running":  # 26/12: no speech at the connection, the request is still to come: the detector holds the turn
+            self.fala_em_andamento = self._word_turn = True
         elif tipo == "cancelar_conversa":
             # Botão vermelho (spec 2026-11-04): para o som na hora, avisa o bot (cancela ferramentas e cérebro) e
             # fecha a conexão depois de 0,3 s, para a mensagem sair. O `desconectar` seguinte não encontra conexão.
@@ -1908,6 +1919,16 @@ class Satelite:
         if self.ouvinte is not None and mudancas:  # palavra nova: o worker recarrega o modelo se a chave mudou
             self.ouvinte.atualizar_cfg(novo)
 
+    def _model_key(self, known):
+        """The key of the wake word model for this config. When it is not `known` (a new threshold, or a new verifier
+        file at the same path), the listening beam worker gets the config too: a change of the file alone does not pass
+        through `_escuta_config`."""
+        key = palavra_modelo.chave(self.cfg)
+        ov = self.ouvinte  # read once: the loop thread can set it to None
+        if key != known and ov is not None:
+            ov.atualizar_cfg(self.cfg)  # never blocks; the same key twice rebuilds nothing
+        return key
+
     def _emitir_avisos(self, eventos):
         for ev in eventos:
             if self.cfg.get("comodo"):  # o aviso leva o cômodo só quando o programa já o conhece
@@ -2035,7 +2056,7 @@ class Satelite:
         """Modo antigo (sem turnos da Pi nem sussurro): ninguém manda `speech_started` ao bot, então o primeiro início de
         fala da conversa aberta grava a direção aqui. A fala dela (ou o recado com o microfone fechado) não conta."""
         m = self.maestro
-        if m.pi_turns or m.whisper or m.som_herdado:  # esses modos gravam no `avisar_bot` speech_started
+        if m.pi_turns or m.whisper or m.som_herdado or self._word_turn:  # esses modos gravam em outro ponto
             return
         if (m.estado in ESTADOS_DE_CONVERSA and m._alguem_falando and not m._ela_falando and not m._recado
                 and not m._mic_fechado):
@@ -2264,7 +2285,7 @@ class Satelite:
             df.para_apos = PARA_APOS_CARENCIA
         df.proposta_apos, df.proposta_cada = (PROPOSTA_APOS if modo == "ativo" else None), PROPOSTA_CADA
         decidiu = False
-        if modo != "off":
+        if self.proto.oferecida:  # also after the wait for the server: its answer can still come, and asks what was said
             self.proto.quadro(time.monotonic(), prob_fala >= df.limiar, *self._sala_agora(com_musica))
             if modo == "ativo" and self.proto.aplicar_decisao(df.falando):
                 self._pausa_fim = df.silencio_s  # 22/12: o silêncio que encerrou a fala, lido antes do reset
@@ -2558,8 +2579,9 @@ class Satelite:
             limiar_voz_q = music_wake.voice_threshold(self.cfg, com_musica)
             dp.limiar, dp.limiar_voz = self.cfg["limiar_palavra"], limiar_voz_q
             dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())
-            if palavra_modelo.chave(self.cfg) != chave_modelo:  # D13: cadastro aprovado ou PUT /config
-                chave_modelo = palavra_modelo.chave(self.cfg)
+            chave_nova = self._model_key(chave_modelo)
+            if chave_nova != chave_modelo:  # D13: cadastro aprovado ou PUT /config
+                chave_modelo = chave_nova
                 palavra, com_verificador = palavra_modelo.criar(Model, self.cfg, aviso)
                 self._modelo_palavra, dets_extras = palavra, self._detectores_extras(palavra)
                 espiao, ep_verif = palavra_modelo.espiar(palavra), EpisodioVerificador()

@@ -118,6 +118,12 @@ class ProtocoloTurnos:
                 return self._aberto_por in ("wake", "green")
             return self._marca is not None
 
+    @property
+    def request_heard(self) -> bool:
+        """Something was said after the word or the button in the turn that is open now."""
+        with self._l:
+            return self.aberto and self._falou
+
     def parada(self):
         """Dados do `speech_stopped` que a Pi manda por conta própria; fecha o turno. None = não há turno aberto."""
         with self._l:
