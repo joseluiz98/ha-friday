@@ -2,7 +2,7 @@
 
 This page tells how music plays on a satellite: the Music Assistant player, its fixed identity, its settings, and the audio path to the speaker.
 
-Status: after v0.5.2 (branch `feat/satellite-music-identity`). The changes of 26/12 in §5 are in branch `fix/morning-voice-failures`. Last change: 26/12/2026.
+Status: v0.5.3 (branches `feat/satellite-music-identity` and `fix/morning-voice-failures`). Last change: 27/12/2026.
 Code: `custom_components/friday/music_link.py`, `custom_components/friday/music_settings.py`, `satellite/program/firstboot.py`,
 `satellite/migrations/0010_music_id.sh`, `satellite/sendspin/sendspin-cli.conf`, `satellite/audio/jabra.conf`, `satellite/audio/xvf3800.conf`,
 `satellite/program/ducking.py`, `satellite/program/music_wake.py`, `voice_gateway/music_state.py`.
@@ -95,7 +95,7 @@ The voice plays, moves and stops music with Home Assistant scripts. These script
 - If the house has `music_play`, the voice does not get the search tool and the play tool of Home Assistant.
   Reason: they answer "success" also when another song plays, and she then says that it is done. Taught routines can still use them.
 
-**Done in the code.** The wake word tolerates music on all satellites. Until v0.5.1 the rule was off on the XVF3800.
+**Done in the code.** The wake word tolerates music on all satellites. Until v0.5.2 the rule was off on the XVF3800.
 
 - Every 3 s the satellite asks Sendspin if music plays. An answer older than 15 s counts as "not playing".
 - While music plays, and for 5 s after, a wake word passes in one of two ways:
