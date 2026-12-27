@@ -3638,6 +3638,21 @@ class TestLimiarDiario(Base):
         self.assertEqual(r[0]["acao"], "enviar")
         self.assertEqual(self.s.cfg["limiar_palavra"], 0.5)
 
+    async def test_mudanca_dentro_do_ruido_resolve_o_dia_so_com_a_medida_de_hoje(self):
+        """26/12: kept value = no change and no notice; like "same value", only tonight's result closes the day."""
+        def ruido(**k):
+            r = self._resposta(0.3, **k)
+            r["proposal"]["support"] = {"0.3": 0.6, "0.5": 0.4}
+            return r
+        self.respostas[:] = [ruido(computed_at=self.DE_ONTEM)]
+        r = self.s._limiar_diario_passo(self.MANHA)
+        self.assertEqual([(d["acao"], d["motivo"]) for d in r], [("nada", fs.vfmod.MOTIVO_RUIDO)])
+        self.assertFalse(os.path.exists(self.estado))
+        self.respostas[:] = [ruido()]
+        self.s._limiar_diario_passo(self.MANHA.replace(minute=45))
+        self.assertEqual(self._estado_gravado(), {"friday": "2026-12-20"})
+        self.assertEqual((self.s.cfg["limiar_palavra"], self.avisos, self.muda), (0.5, [], []))
+
     async def test_resultado_de_ontem_com_o_mesmo_valor_nao_resolve_o_dia(self):
         """A VM pode terminar a medida desta madrugada depois das 06:15: até lá ela guarda a de ontem."""
         self.s.cfg["limiar_palavra"] = 0.3

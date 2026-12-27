@@ -1,15 +1,16 @@
 <!-- DRAFT opened 26/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #124.
+     This draft covers #123, #124 and #127.
      Delete this comment and the "(draft)" mark at publish. -->
-# F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and one conversation per person (draft)
+# F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and satellites that use less processor time (draft)
 
-This release makes her hear the start of a request on the MK2, wake up better with music, and keep only one conversation with each person.
+This release makes her hear the start of a request on the MK2, wake up better with music, and keep only one conversation with each person. The satellites also use less processor time to listen.
 
 - On the MK2, a request said right after "Friday" keeps its first words, also with music.
 - "Friday" works better over music on both boards.
 - When you call another satellite, the conversation that you left open ends.
 - She tells you the song that really plays.
+- The satellites listen with less processor time, and the wake word threshold changes only when the room data clearly point one way.
 
 ## Behaviour changes
 
@@ -18,6 +19,8 @@ This release makes her hear the start of a request on the MK2, wake up better wi
 - **`Wake word tolerant to music` is now on by default on the MK2.** With music on the satellite, "Friday" with a high score opens the conversation without the voice verifier. A value that you set by hand stays. (#124)
 - **On the MK1, a call with a low score that the voice verifier accepts now wakes her with music too.** The rule that it had with music stays. (#124)
 - **She plays music with one tool only.** The voice no longer sees `media_player__search_media` and `media_player__play_media` when the house has the script `music_play`. Taught routines keep them. (#124)
+- **She changes the wake word threshold only when the room data clearly point one way.** A move that is inside the noise of the nightly measure keeps the value, with no notice. (#123)
+- **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. (#127)
 
 ## New features
 
@@ -32,8 +35,13 @@ None.
 
 ## Changes by area
 
-- **Satellite program:** it selects the microphone channel of the conversation for each frame, and writes the journal line `conversation_channel`. The wake word rule with music has two ways to pass. (#124)
+- **Satellite program:**
+  - It selects the microphone channel of the conversation for each frame, and writes the journal line `conversation_channel`. (#124)
+  - The wake word rule with music has two ways to pass. (#124)
+  - The wake word threshold changes only when the room data clearly point one way. (#123)
+  - The wake word models run in LiteRT. (#127)
 - **Voice gateway (VM):** it ends the conversation left open on another satellite, and declares one tool to play music. (#124)
+- **Server agent:** the nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
 - **Migrations:** none.
 
 ## Known limits
@@ -43,6 +51,8 @@ None.
 - The nightly measure of the wake word threshold does not count false wakes that skip the voice verifier with music.
 - Two persons who talk to two satellites at the same time: the second "Friday" ends the conversation of the first person.
 - The new rule of the wake word with music was proved on 2.4 h of recorded sound. That is not enough to know the rate of false wakes.
+- The certainty rule of the wake word threshold was tested with invented room data. No morning in the house ran it yet. (#123)
+- The MK2 has two listening processes. LiteRT was not measured with both of them. (#127)
 
 ## House side
 
@@ -56,6 +66,8 @@ None.
 - [ ] **"Friday" with music on the MK2.** Say it 10 times over music on that satellite. Pass: 9 or more wake at the first try. Then let music play for 5 h in total with nobody calling. Pass: one false wake or none, in the lines `"music_relaxed": true` of `eventos_palavra.ndjson`.
 - [ ] **One person, one conversation.** Open a conversation on one satellite, say nothing, and call the other one. Pass: the first one goes back to idle without a sound in about 2 s, and only the second one answers. Repeat it with a question that needs the brain on the first one. Pass: its answer is spoken.
 - [ ] **One tool for music.** Ask for three songs with the artist. Pass: the record of each conversation has `script__music_play` and no `media_player__play_media`, and she tells the song that plays.
+- [ ] **The wake word threshold holds.** Read the morning of an alpha satellite after the first night with the new server. Pass: the line `wake_threshold` of the VM decision log has the shares in `support`, and the Pi applies a new value only when the shares on that side of its value add up to 0.9 or more (else its journal says that the difference is inside the noise).
+- [ ] **The feature models run in LiteRT.** Pass: the satellite log has `{"wake_engine": "litert"}` after each start, no line `{"wake_engine": "onnx"}` in the 48 h, no `overrun` line in the same log, and the wake word answers as before in the same rooms. A satellite with a listening beam has two listening processes: both must print `litert`.
 
 After promotion (stable satellites only):
 
@@ -63,6 +75,8 @@ After promotion (stable satellites only):
 
 ## All changes
 
+- fix(wake-word): change the threshold only when the room data clearly point one way (#123)
 - fix: requests lost right after the wake word and with music, two satellites in one conversation, and a wrong song told as done (#124)
+- feat(satellite): the feature models of the wake word run in LiteRT (#127)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.2...vX.Y.Z
