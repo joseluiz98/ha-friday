@@ -23,6 +23,7 @@ SystemStore), and it is saved before each step:
 | `agent` | a safe moment | step `agent`, and this program is replaced | `step` | installing |
 | `agent` | an OTA changed the libraries, or the files of the set are gone | current, looks again now | `agent` | current |
 | step `agent` | blocked: no space | `agent`, asks again in an hour | `reason` | told once |
+| step `agent` | the libraries did not install, the first time | `agent`, again in an hour | `strikes` | waiting |
 | step `agent` | installed; or anything else | `agent` ends; the libraries are held when it failed | `held` | told when it failed (urgent: the way back too) |
 | in proof | 48 h of health (24 h for a severe set), counted when the agent has its libraries too | current | `proofs` | current |
 | in proof | 10 min of fault with no gap, or `Go back` | `go_back` | `go_back` | waiting |
@@ -703,8 +704,11 @@ class ServerPart:
         s, number, agent = self._s, step["number"], self._s["agent"]
         if result == "installed" and self.installer.agent_lock() != step["lock"]:
             result, error = "failed", "the agent does not have the new libraries"
-        if cut and agent["strikes"] + 1 < STRIKES:
+        # they were tested, so `install` can be PyPI that did not answer: again in an hour, and the second time counts
+        if (cut or stage == "install") and agent["strikes"] + 1 < STRIKES:
             agent["strikes"] += 1
+            if not cut:
+                s["retry_at"] = self._clock() + BLOCKED_S
             return
         s["agent"] = None
         place = "agent" if agent["file"] == "agent.lock" else "agent_back"      # the old libraries are no installation

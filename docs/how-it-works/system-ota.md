@@ -266,6 +266,7 @@ The version rules of §3 apply to the two library lists: the 7 days, the fixes a
 **The change.** The server agent makes a snapshot, starts the new image and checks its health.
 If the check fails, the previous image starts again. If that also fails, the snapshot of the VM is restored.
 Then the server agent changes its own libraries, and goes back to the old ones if it cannot run.
+If the new libraries do not install, it tries one more time after an hour.
 These libraries are part of the same set. They go in also when you turned off automatic updates after the image.
 
 **Proof.** The server is its own tester: 48 hours of healthy time, or 24 hours for a severe set.

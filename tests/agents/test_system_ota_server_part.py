@@ -1285,6 +1285,28 @@ def test_an_agent_that_did_not_come_back_is_not_told_as_back(house, shop, stage,
     assert len(house.sent) == 1 and ("como antes" in house.sent[0]) is back and urgent == [not back]
 
 
+@pytest.mark.parametrize("again", ["installed", "rolled_back"])
+def test_libraries_of_the_agent_that_do_not_install_are_tried_again(house, shop, again):
+    """They were tested, so it can be that PyPI did not answer. That passes in an hour, and a second time counts."""
+    shop.publish("httpfast", "1.1")
+    renew = house.renew_agent
+
+    def no_answer(lock, number):
+        out = renew(lock, number)
+        if house.outcome["result"] == "rolled_back":
+            house.outcome["stage"] = "install"
+        return out
+
+    house.renew_agent, house.agent_answer = no_answer, "rolled_back"
+    house.cycle()
+    assert len(house.renewals) == 1 and not house.store.data["held"] and not house.sent
+    house.agent_answer = again
+    house.later(HOUR + 120)
+    assert len(house.renewals) == 2 and house.part._s["agent"] is None
+    assert list(house.store.data["held"]) == ([] if again == "installed" else ["agent httpfast"])
+    assert len(house.sent) == (again != "installed")
+
+
 def test_go_back_gives_the_agent_its_old_libraries_too(house, shop):
     before = house.lock
     shop.publish("httpfast", "1.1")
