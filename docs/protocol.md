@@ -228,13 +228,17 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
 
 ## System OTA
 
-Operating system packages of the satellites (spec `docs/superpowers/specs/2026-12-23-system-ota-design.md`). It is
+The software of others on the satellites and the server (spec `docs/superpowers/specs/2026-12-23-system-ota-design.md`;
+what it does is in [system-ota.md](how-it-works/system-ota.md)). It is
 apart from the software update (`/v1/ota/*`), which does not change. The routes are on both ports of the server agent;
 a satellite uses the HTTPS port and the pinned certificate of the OTA. Field names, limits and value checks are in
 `agents/common/friday_agent_core/system_ota.py`.
 
 The clock of a satellite is never read: every time on the wire is a number of seconds from now. A set number is
-`YYYY.MM.DD` or `YYYY.MM.DD.n`.
+`YYYY.MM.DD` or `YYYY.MM.DD.n`, one series for all parts.
+
+A satellite has two parts: `packages` and `python`. An absent part name means `packages`. The server is the part
+`server` of the page, with no satellite route.
 
 ### Satellite routes
 
@@ -243,37 +247,49 @@ The bearer is the satellite's OTA token, and it must belong to the `sat_id` of t
 | Route | Body | Answer |
 |---|---|---|
 | `POST /v1/system/status` | status (JSON) | offer (JSON) |
-| `PUT /v1/system/packages?sat_id=` | package list: gzip JSON, at most 4 MB (`413`) | `{"ok": true}` |
+| `PUT /v1/system/packages?sat_id=&part=` | list of the part: gzip JSON, at most 4 MB (`413`) | `{"ok": true}` |
 | `GET /v1/system/file/{sha256}?sat_id=` | | the file; `404` when it is not part of the offer to this satellite |
 | `POST /v1/system/report` | report (JSON) | `{"ok": true}`; `"duplicate": true` for an id that already came |
 
-A bad body is `400`. `503` means "ask again later": the System OTA did not start, or it did not answer in 8 s. The
-satellite keeps a report until it gets `200`.
+A bad body is `400`, also an unknown `part` of a list, or a part that did not start (`{"error":"part"}`). `503` means
+"ask again later": the System OTA did not start, or it did not answer in 8 s. `500` for a report means that this part
+cannot take it now. The satellite keeps a report until it gets `200`. After a `400` or a `500`, the later reports of
+that part wait, and the reports of the other part go on. A report of a part that did not start gets `200` and is dropped.
 
 **Status**, every 2 minutes:
 
 ```json
 {"sat_id":"sat-0a1b2c","channel":"alpha","set":null,"packages_sha256":"<64 hex>","board":"xvf3800",
- "model":"Raspberry Pi 3","health":"ok","installing":false,"booted_at_boot_id":"<id>","install_requested":true}
+ "model":"Raspberry Pi 3","health":"ok","installing":false,"booted_at_boot_id":"<id>","install_requested":true,
+ "parts":{"python":{"set":null,"sha256":"<64 hex>","can_back":false}}}
 ```
 
+The fields `set` and `packages_sha256` are of the part `packages`. `parts.python` is there while the satellite has the
+Python helper: the set in use, the hash of the library list, and if a way back exists.
+
 `health` is `ok`, `voice_off` or a text that names the fault. `install_requested` is there only after the owner pressed
-Install on the satellite's entity.
+Install on the satellite's entity. It is for the set that is offered at that moment.
 
 **Offer:**
 
 ```json
-{"action":"install","set":"2027.01.06.1","kind":"set",
+{"action":"install","part":"packages","set":"2027.01.06.1","kind":"set",
  "install":[{"name":"tool","version":"2.0","sha256":"<64 hex>","size":1234,"url":"/v1/system/file/<sha256>?sat_id=sat-0a1b2c"}],
  "remove":[],"reboot":false,"manual":false,"not_before":0,"reason":"","latest":"2027.01.06.1",
- "notes":[{"name":"tool","old":"1.0","new":"2.0","security":false}]}
+ "notes":[{"name":"tool","old":"1.0","new":"2.0","security":false}],"send":[]}
 ```
+
+`part` is the part of this offer: one offer at a time. `send` names the parts whose list the VM needs now. An item of a
+`python` offer also has `filename`, the name of the wheel.
 
 `action` is `none`, `install` or `go_back`; `kind` is `set` or `bootstrap` (only the tool for the way back). `old` is
 empty for a package that the satellite does not have. `reason` says why the action is `none`: `send_packages` (send the
 list, then ask again), `installing`, `voice_off`, `up_to_date`, `changed` (ask again), `ota`, `plan_failed`, `blocked`,
-`daily_limit`, `refused`, `auto_off`, `unhealthy`. With a `go_back` it is `owner` or `fault`. With an `install` it is
+`daily_limit`, `refused`, `auto_off`, `unhealthy`, `busy` (the other part installs or goes back). With a `go_back` it is `owner` or `fault`. With an `install` it is
 empty, or `reminder` when `not_before` waits for one.
+
+**List of the part `python`** (the gzip JSON, only when the VM asks):
+`{"schema":1,"python":"3.13","platform":"aarch64","packages":{"name":"version"}}`.
 
 **Package list** (the gzip JSON): `status` and `extended_states` (the dpkg and apt files), `sources` (file name to
 text, without the `user:password@` of an address), `keyrings` (path to base64), `files` (names in the folders of our own files that no package owns).
@@ -285,21 +301,46 @@ text, without the `user:password@` of an address), `keyrings` (path to base64), 
  "stage":"health","error":""}
 ```
 
-`result` is `installed`, `went_back`, `failed` or `refused` (nothing changed; each refused try is reported). `refused` at
+`part` is `packages` or `python`. `result` is `installed`, `went_back`, `failed` or `refused` (nothing changed; each refused try is reported). `refused` at
 stage `back` with the error `cannot repack NAME` means that the installed version of this package has no way back: the
 server holds NAME (`held[].reason` is `no_way_back` in the view) and closes a set without it. NAME is tried again after
 7 days, and at once when a newer version fixes a severe flaw.
+
+**A satellite of v0.5.3** sends no `parts`, so it gets only `packages` offers. It ignores `part` and `send`, and asks
+with `send_packages` as before.
 
 ### Page routes (Home Assistant)
 
 The bearer is the agent token.
 
-- `GET /v1/system/view`: `{"targets":[...],"sets":[...],"history":[...],"audit":{...},"notices":[...]}`
-  (`system_ota/view.py`). States are keys; the page has the texts.
-- `POST /v1/system/action` `{"action":"promote|stop|resume|go_back","set":"<number>","sat_id":"<for go_back>"}`:
-  `200` with `{"ok":true}`, or with `{"ok":false,"error":...}` for a refusal: `unknown_set`, `failed`, `stopped`,
-  `cannot_go_back`, `installing`. `400` only for a request that is not one of these: `unknown_action`, `bad_request`.
+- `GET /v1/system/view`: `{"targets":[...],"sets":[...],"history":[...],"audit":{...},"notices":[...],
+  "behind":[...],"testing":[...],"held":[...]}` (`system_ota/view.py`, `lanes.py`). States are keys; the page has the texts.
+  - `targets`: one for each satellite, and one for the server (`sat_id` `"server"`, `room` null). The fields are of
+    the part in the worst state. `parts` has, for each part: `part`, `set`, `state`, `proof`, `held`, `can_go_back`,
+    `reason`, `blocked`.
+  - `sets`, `history` and `notices` lines have `part`, except the notice `new_version`.
+  - `held`: `[{"part":"<part>","name":"<name>","version":"<version>","since":<epoch>,"reason":"<text>"}]`, what is held
+    and is in none of the `sets`, for example a library that failed the tests. The server never has lines here.
+  - `history`: `result` `installed` with `stage` `bootstrap` means that only the tool for the way back came.
+  - `sets[].state` of the server is `waiting` also for a set that went back and is not guilty: it goes in again.
+  - `sets[].not_compared`: ids of the satellites where the test could not compare each activation word (`python`).
+  - `sets[].changes[].where` (`server`): `image`, `gateway` or `agent`.
+  - `behind`: `[{"part":"python","name":"<library>","reason":"<text>"}]`, the libraries that keep an old version.
+  - `testing`: `[{"set":"<number>","since":<epoch>,"part":"python"}]` while the VM tests a set.
+  - `notices[].kind` of the parts: `part_off` (`detail` = the name of an error, or a sentence), `held_by_fault`
+    (`detail` = the sets) and
+    `new_version` (`sat_id` null, `detail` = program and version).
+- `POST /v1/system/action` `{"action":"promote|stop|resume|go_back","set":"<number>","sat_id":"<for go_back>",
+  "part":"<optional>"}`: without `part`, the set number or `sat_id` `"server"` says it. `200` with `{"ok":true}`, or
+  with `{"ok":false,"error":...}` for a refusal: `unknown_set`, `failed`, `stopped`, `cannot_go_back`, `installing`,
+  `unknown_part`. `400`: `unknown_action`, `bad_request`.
 
-The server agent also has the sensor `system_ota_status` (the worst state of all satellites: `error`, `held`,
-`no_alpha`, `waiting`, `in_proof`, `current`; `error` too when the System OTA itself fails, or when two looks in a
-row can read the sources of no satellite). The button `Check for updates` also reads the package sources again.
+The server agent also has the sensor `system_ota_status` (the worst state of all satellites and of the server: `error`,
+`held`, `no_alpha`, `waiting`, `in_proof`, `current`; `error` too when the System OTA itself fails, or when two looks in
+a row can read the sources of no satellite or of the server). The button `Check for updates` also reads the sources
+again.
+
+The server agent also declares the `update` entity `system` (name `System`), with the keys of the
+[platform `update`](#platform-update) and `notes` (`name`, `old`, `new`, `security`). `installed` and `latest` are set
+numbers; `installed` is `base` when the image has no set. Its Install sends the command `ota_install` with
+`key=system`, and the answer can be `nothing_to_install` or `unavailable`.

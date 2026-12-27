@@ -330,6 +330,10 @@ def test_first_offer_is_a_bootstrap_when_dpkg_repack_is_missing(world):
     assert world.store.data["devices"]["sat-alpha"]["history"] == []
     normal = alpha.status()
     assert normal["kind"] == "set" and names(normal) == ["tool"]
+    alpha.apply(normal)
+    # the page must not say two times that the same set was installed
+    assert [(e["set"], e["stage"]) for e in world.ota.view()["history"] if e["result"] == "installed"] == [
+        (number, "health"), (number, "bootstrap")]
 
 
 def test_first_offer_brings_the_other_missing_packages_with_the_normal_set(world):
@@ -961,13 +965,14 @@ def test_view_has_the_agreed_keys(world):
     alpha, _, number = pair(world)
     alpha.apply(alpha.status())
     view = world.ota.view()
-    assert set(view) == {"targets", "sets", "history", "audit", "notices", "testing"} and view["testing"] is None
+    assert set(view) == {"targets", "sets", "history", "audit", "notices", "testing", "held"}
+    assert view["testing"] is None and view["held"] == []
     assert set(view["targets"][0]) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held",
                                        "can_go_back", "health", "reason", "blocked", "last_seen",
                                        "away"}
     assert view["targets"][0]["proof"] == {"done_s": 0, "total_s": 48 * HOUR}
     assert set(view["sets"][0]) == {"number", "closed_at", "state", "severe", "changes", "waiting", "blocked", "held",
-                                    "stopped_by", "can_promote"}
+                                    "stopped_by", "can_promote", "not_compared"}
     assert view["sets"][0]["changes"] == [{"name": "tool", "old": "1.0", "new": "2.0", "security": True, "cves": []}]
     assert set(view["audit"]["sat-alpha"]) == {"undeclared", "by_hand", "missing"}
     assert set(view["history"][0]) == {"at", "sat_id", "set", "part", "result", "stage", "error", "trigger"}

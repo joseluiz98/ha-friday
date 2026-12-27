@@ -4,26 +4,82 @@
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: the System OTA also updates the Python libraries and the server (draft)
 
+This release lets the System OTA keep the libraries of the satellites and the software of the server up to date, with a test and a proof before each change. It is a heavy release: the server container is built again.
+
+- The satellites now get new Python libraries, after the server tested them.
+- The server updates its own base system and libraries, one change a day at most, and goes back when the change fails.
+- The `System OTA` page shows each part apart, and the server has its own `System` entity with `Install`.
+- After a change of system packages, a satellite that lost its network goes back by itself.
+- Every version that goes into the server image is now fixed.
+
 ## Behaviour changes
 
-None.
+- **With `Automatic updates` on, the libraries of the satellites and the software of the server change by themselves.** An alpha satellite must exist, or you press `Promote`. To stop it, turn the switch off. (#N)
+- **A satellite installs at most 2 sets in 24 hours, system packages and libraries together.** A severe set does not wait. (#N)
+- **A press of `Install` is for the set that was offered then.** A newer set needs a new press. (#N)
+- **After a release that changes the voice container, the server waits 24 hours before a normal change.** A severe fix and `Install` do not wait. (#N)
+- **A satellite checks its network after a set of system packages.** With no link, or with an interface missing, it goes back. With our router off and other Wi-Fi networks in range, the set stays. (#N)
+- **A change of the network programs now restarts the satellite (reboot).** (#N)
+- **The server image takes only fixed versions.** Before, each build took the newest `pip` and `setuptools` of that moment, and `summarize` came with libraries of no fixed version. A build now also upgrades the Debian packages of the base image. She acts the same. (#N)
+- **The backup of the essential files also keeps the state of the Python and server parts of the System OTA.** (#N)
 
 ## New features
 
-None.
+- **Python libraries in the System OTA.** The server chooses the versions, with a wait of 7 days, and only a fix of a known flaw does not wait. Before a satellite gets a set, the server runs the program tests and compares the activation word scores on recordings of that satellite. (#N)
+- **The server in the System OTA.** A new base image, its Debian packages, and the libraries of the voice gateway and of the server agent, built and tested on the VM. It goes in after a snapshot, with a proof of 48 hours and a `Go back`. (#N)
+  - The server has a `System` update entity, with `Install`.
+- **The `System OTA` page shows the parts and the server.** Each satellite shows its system packages and its Python libraries apart, each with its own state, proof and `Go back`. The page tells when the server tests new libraries, which libraries keep their version and why, and what waits for you. (#N)
+- **A notice when the music player has a new version.** It is not installed by itself. (#N)
 
 ## Fixes
 
 - **A satellite could stop at a set of system updates that the server had already deleted.** When the newest set stopped counting for one satellite (it failed there, you stopped it, or the satellite went back from it), the server chose the set before it, but the files of that set were gone. The satellite got no update and no message until a new package came out. The server now keeps the files of that set too. If the files of the newest set are lost, for example after a backup is restored, the server closes its changes again in a new set, which needs a new proof. It does not do this for a set that you stopped or went back from. `Promote` refuses a set with no files. (#N)
 - **The satellites' voice library could send data to Microsoft.** onnxruntime 1.30.0, on the satellites since v0.2.0, could send a device id and usage events. The update turns this off and removes the files that it left. The server has it off too. (#N)
+- **A power cut during an update of the server agent could leave it half installed.** The way back now uses a copy of the agent from before, with its libraries. It works with no internet, and it runs at the next start after a cut. (#N)
 
 ## Changes by area
 
-- **Server agent:** the System OTA keeps the files of each set that a satellite can still get. (#N)
+- **Satellite agent:**
+  - It installs and goes back from Python library sets. (#N)
+  - It checks the network after a set of system packages. (#N)
+- **Server agent:**
+  - The System OTA has the parts for the Python libraries and for the server. (#N)
+  - It keeps the files of each set that a satellite can still get. (#N)
+  - An update of the agent that fails or is cut goes back by itself. (#N)
+- **Integration:** the `System OTA` page shows the parts and the server, and the server has a `System` update entity. (#N)
+- **Image:** the server image has only fixed versions. (#N)
+- **Packaging:** the backup of the essential files takes the new state folders; `scripts/refresh_locks.py` refreshes the lock files, and Dependabot reads the fixed ones. (#N)
+- **Migrations:** `0012` turns off the telemetry of the voice library on the satellites and removes its files. (#N)
+
+## Known limits
+
+- The network check of a satellite sees a link, not traffic: a set that breaks only addresses or names (DHCP, DNS) passes.
+- With our router off and no other Wi-Fi in range, a good set goes back.
+- While the server tests Python libraries, no new set of system packages closes, for hours.
+- A set with a proof that hurts an alpha satellite with other hardware has no way back by itself, and sends no message.
+- A change of the server can cut an answer on Telegram or a scheduled job of the brain. Only a voice conversation, and a request of the voice to the brain, hold it.
+- A severe fix that is only for the server agent waits up to 48 hours while an image is in proof.
+- A set with only server agent libraries has no automatic way back on a fault.
+- A power cut right after the change of the libraries on a satellite can remove the previous way back.
+- An OTA with a new lock file of libraries removes the library set of a satellite until the set comes again.
+- A satellite can install an older library set while a new one is tested.
+- When you turn off `Automatic updates` after a new image went in, the server agent still gets its libraries.
+- While a satellite prepares a set of system packages (49 minutes for the first set on the MK2), it sends no System OTA status. The proof does not count that time, and a `Go back` or a new state shows only after it.
+- No real board or server proved the Python and server updates yet.
 
 ## House side
 
-None.
+- Build the images `wakeword-trainer:1` and `friday-asr:1` again on the VM, so that they have the telemetry off. Not done.
+
+## Promotion gate (stable)
+
+- [ ] **Before the pre-release: a way back.** Pass: `binary_sensor.friday_server_snapshot_ready` is on, and the last `vzdump` of the VM on the Proxmox host is less than 26 h old.
+- [ ] **A Python set on an alpha satellite.** Read the `System OTA` page. Pass: it shows that the set was tested, the satellite installs it in a quiet moment, its state is healthy, and "Friday" answers as before.
+- [ ] **A set of system packages with the network check.** Pass: an alpha satellite installs a set and does not go back, and its journal shows no `no network link`.
+- [ ] **One change and one `Go back` of the server, by hand, with the owner there.** When the page shows a server set, press `Install` on the `System` entity of the server, then `Go back` on the page. Pass: she talks after each step, and the page shows the previous set after the `Go back`.
+- [ ] **A satellite of the previous version.** Pass: a stable satellite that did not update yet shows on the page with one row, and it still gets system package sets.
+- [ ] **The telemetry is gone.** After the update, look in the home folder of the program on an alpha satellite. Pass: there is no `.cache/Microsoft/DeveloperTools` folder, also after a restart.
+- [ ] **The backup.** After the nightly copy, list the newest `friday-essentials` file. Pass: it has `state/system-ota/lanes/python/state.json` and `state/system-ota/lanes/server/state.json`.
 
 ## All changes
 

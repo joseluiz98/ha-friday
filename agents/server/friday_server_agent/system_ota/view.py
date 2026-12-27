@@ -156,10 +156,16 @@ class SystemOtaView:
                     "number": n, "closed_at": record["closed_at"], "state": state, "severe": record["severe"],
                     "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
                     "stopped_by": paused.get(n), "can_promote": self._no_promote(n, proofs, paused) is None,
+                    # the satellites where the test could not compare each activation word with today's
+                    "not_compared": sorted({w["sat_id"] for w in record.get("scores", []) if "not_compared" in w}),
                     "held": [{"name": name, **{k: held[name][k] for k in ("version", "since", "reason")}}
                              for name in sorted(self._names_of(n) & set(held)
                                                 | (alone if n == numbers[-1] else set()))]})
+            # what failed the tests got into no set, so no set tells why it is held
+            told = {name for n in numbers[-SETS_SHOWN:] for name in self._names_of(n)} | (alone if numbers else set())
+            left = [{"name": name, **{k: held[name][k] for k in ("version", "since", "reason")}}
+                    for name in sorted(set(held) - told)]
             history = [{k: e.get(k) for k in ("at", "sat_id", "set", "part", "result", "stage", "error", "trigger")}
                        for e in _once(reversed(self.store.events()))]
             return json.loads(json.dumps({"targets": targets, "sets": sets, "history": history, "audit": audit,
-                                          "notices": self._notices(), "testing": self.testing}))
+                                          "notices": self._notices(), "testing": self.testing, "held": left}))

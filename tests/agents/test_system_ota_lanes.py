@@ -908,8 +908,8 @@ def test_the_view_has_one_target_for_each_satellite(house):
     new = house.release("python")
     house.sats["alpha"].status()
     view = house.ota.view()
-    assert set(view) == {"targets", "sets", "history", "audit", "notices", "behind", "testing"}
-    assert view["testing"] == []
+    assert set(view) == {"targets", "sets", "history", "audit", "notices", "behind", "testing", "held"}
+    assert view["testing"] == [] == view["held"]
     assert [t["sat_id"] for t in view["targets"]] == ["sat-alpha", "sat-stable"]
     target = view["targets"][0]
     assert set(target) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held", "can_go_back",
@@ -935,6 +935,53 @@ def test_the_page_tells_that_a_set_is_tested(house):
     number = house.release("python")
     assert seen == [([{"set": number, "since": house.now, "part": "python"}], number)]
     assert house.ota.view()["testing"] == []
+
+
+def test_the_page_tells_where_the_scores_were_not_compared(house):
+    """One name for each satellite, whatever the number of words, and none for one where all were compared."""
+    house.installs("alpha", "packages", at=0)
+
+    def check(record, set_dir, snaps):
+        record["scores"] = [{"sat_id": "sat-b", "word": "one", "not_compared": "few clips"},
+                            {"sat_id": "sat-b", "word": "two", "not_compared": "no wake word model on the VM"},
+                            {"sat_id": "sat-a", "not_compared": "few clips"},
+                            {"sat_id": "sat-c", "word": "one", "worst": 0.001, "changed": 0}]
+        return {}
+    house.lanes["python"].box.check = check
+    number = house.release("python")
+    found = {s["number"]: s["not_compared"] for s in house.ota.view()["sets"]}
+    assert found.pop(number) == ["sat-a", "sat-b"]
+    assert set(map(tuple, found.values())) == {()}        # the packages have no scores
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_the_page_tells_why_a_library_that_failed_the_tests_is_held(house, first):
+    """Its set was never closed, so no set of the view can say it. `first`: there is no set at all."""
+    if not first:
+        house.release("python")
+    house.lanes["python"].box.check = lambda record, set_dir, snaps: {"lib-two": "program tests"}
+    house.box.upstream["lib-two"] = "2.0"
+    house.ota.look()
+    view = house.ota.view()
+    assert view["held"] == [{"part": "python", "name": "lib-two", "version": "2.0", "since": house.now, "reason": "program tests"}]
+    assert len([s for s in view["sets"] if s["part"] == "python"]) == (0 if first else 1)
+    assert "lib-two" not in [h["name"] for s in view["sets"] for h in s["held"]]
+    house.lanes["python"].box.check = lambda record, set_dir, snaps: {}
+    house.box.upstream["lib-two"] = "3.0"
+    house.ota.look()
+    assert house.ota.view()["held"] == []
+
+
+def test_a_held_package_of_a_set_is_told_there_only(house):
+    house.installs("alpha", "packages", at=0)
+    house.fault("alpha", at=0)
+    offer = house.sats["alpha"].status()
+    house.sats["alpha"].undo("packages")
+    house.sats["alpha"].tell("went_back", offer["set"], "packages")
+    house.sats["alpha"].health = "ok"
+    house.sats["alpha"].status()
+    view = house.ota.view()
+    assert [h["name"] for s in view["sets"] for h in s["held"]] == ["tool"] and view["held"] == []
 
 
 def test_an_older_set_is_offered_while_a_new_one_is_tested(house):

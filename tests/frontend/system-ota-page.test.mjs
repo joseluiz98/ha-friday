@@ -2,7 +2,7 @@
 // the page's own click listener and only reaches a button that is printed and not disabled.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NOW, change, doubted, event, failedAlone, inProof, noAlpha, notice, second, set, stopped, target, view } from "./system-ota-data.mjs";
+import { NOW, change, doubted, event, failedAlone, house, inProof, noAlpha, notice, second, server, set, stopped, target, view } from "./system-ota-data.mjs";
 
 let Page;
 globalThis.HTMLElement = class {
@@ -365,3 +365,59 @@ for (const language of ["en", "pt-BR"]) {
     });
   }
 }
+
+for (const language of ["en", "pt-BR"]) {
+  test(`a house with all parts: nothing is missing, and each way back is of its part (${language})`, async () => {
+    const p = await page(house(), { language });
+    assert.ok(!/undefined|\[object|NaN|null/.test(p.html()));
+    assert.doesNotMatch(p.text(), /\w+_\w+/);                      // no raw key
+    assert.equal(p.html().match(/class="part"/g).length, 4);        // two satellites, two parts
+    const part = language === "en" ? "Python libraries" : "Bibliotecas Python";
+    assert.ok(p.html().match(/<section>[\s\S]*?<\/section>/g).filter((s) => s.includes(part)).length >= 3);    // rows, sets, history
+    assert.deepEqual(p.buttons("ask").filter((b) => b.includes("go_back")).map((b) => /data-set="([^"]+)" data-sat="([^"]+)"/.exec(b).slice(1)),
+      [["2027.01.07", "sat-aaaaaa"], ["2027.01.02", "sat-bbbbbb"], ["2027.01.07.1", "server"]]);
+    p.press("ask", p.buttons("ask").findIndex((b) => b.includes('data-set="2027.01.07" data-sat')));
+    assert.equal(p.html().match(/class="ask"/g).length, 1);         // the question opens in the place of its own button
+    p.press("run");
+    await settle();
+    assert.deepEqual(p.box.sent, [{ type: "friday/system_ota/action", action: "go_back", set: "2027.01.07", sat_id: "sat-aaaaaa" }]);
+  });
+}
+
+test("two proofs have two rails, each with its name", async () => {
+  const v = house();
+  v.targets.splice(1, 1);
+  const { html, text } = await page({ ...v, notices: [] });
+  assert.equal(html().match(/class="rail"/g).length, 2);
+  assert.match(text(), /Bibliotecas Python, Oficina 20 de 48 h/);
+  assert.match(text(), /Servidor 9 de 24 h/);
+});
+
+test("new data keep the place on the page", async () => {
+  const p = await page(house());
+  p.el.scrollTop = 900;
+  p.box.data = { ...house(), testing: [] };
+  await p.el._load();
+  assert.doesNotMatch(p.text(), /testa as bibliotecas do conjunto/);
+  assert.equal(p.el.scrollTop, 900);
+});
+
+test("a library that failed the tests is in no set, and the page still says why", async () => {
+  const held = [{ part: "python", name: "math-lib", version: "2.0", since: NOW, reason: "program tests" }];
+  for (const sets of [house().sets, []]) {          // also when the first set of all failed
+    const { text, html } = await page({ ...house(), sets, held });
+    assert.match(text(), /math-lib 2\.0 está retido desde .* não passou nos testes, e ninguém recebeu/);
+    assert.match(html(), /data-key="held"/);
+  }
+  assert.doesNotMatch((await page(house())).html(), /data-key="held"/);
+});
+
+test("a sentence as the error of the server is quoted whole and as text, in its notice and in its row", async () => {
+  const detail = "lanes/server/sets cannot be read: <b>NotADirectoryError</b>";
+  const v = house();
+  v.targets[2] = server({ state: "error", blocked: detail });
+  v.notices = [notice("part_off", { sat_id: null, part: "server", detail })];
+  const { html } = await page(v);
+  assert.equal(html().match(/“lanes\/server\/sets cannot be read: &lt;b&gt;NotADirectoryError&lt;\/b&gt;”/g).length, 2);
+  assert.doesNotMatch(html(), /<b>NotADirectoryError/);
+});
