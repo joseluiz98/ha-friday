@@ -281,12 +281,17 @@ def test_a_new_library_becomes_an_image_and_goes_in(house, shop):
 
 @pytest.mark.parametrize("what", ["base", "apt"])
 def test_a_new_base_or_a_debian_package_is_a_change(house, what):
+    house.idle = False              # ready, and not in service yet: the entity offers it
     if what == "base":
         house.base = "sha256:" + "2" * 64
     else:
         house.apt = {"libssl3": "3.1"}
-    number = house.cycle()
-    assert len(house.builds) == 1 and house.part._s["set"] == number
+    house.cycle()
+    assert [n["where"] for n in house.part.entity()["notes"]] == ["image"]
+    house.idle = True
+    house.later(120)
+    number = house.part._s["set"]
+    assert len(house.builds) == 1 and number
     assert f"BASE=node:24-trixie-slim@{house.base}" in house.builds[0]
     house.now += DAY_S
     assert house.look() is None and len(house.builds) == 1       # the new image has it

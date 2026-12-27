@@ -913,4 +913,4 @@ class ServerPart:
             changes = self.store.record(ready)["changes"] if offered else []
             return {"installed": current, "latest": ready if offered else current,
                     "in_progress": bool(s["step"]), "title": "System", "release_url": None, "summary": None,
-                    "notes": [{k: c[k] for k in ("name", "old", "new", "security")} for c in changes]}
+                    "notes": [{k: c[k] for k in ("name", "old", "new", "security", "where")} for c in changes]}
