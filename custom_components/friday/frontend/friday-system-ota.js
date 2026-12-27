@@ -1,16 +1,19 @@
 import {
-  TEXTS, actionMessage, actionsOfSet, askText, changesSummary, channelText, dateText, errorText, eventText, faultText, heldPackageText,
-  list, noticeText, ownRisk, placeOf, proofCells, proofText, resultText, satelliteText, setStateText, splitChanges, stillOffered, verdict,
+  TEXTS, actionMessage, actionsOfSet, askText, behindText, changeText, changesSummary, channelText, dateText, errorText, eventText, faultText,
+  heldPackageText, isServer, leftOutText, list, notComparedText, noticesOf, ownRisk, partText, placeOf, proofCells, proofText, resultText,
+  satelliteText, setStateText, showAllText, splitChanges, splitSets, stillOffered, testingText, verdict,
 } from "./system-ota-format.js";
 import { translator } from "./i18n.js";
 import { isCompact, showMenuButton } from "./labels-format.js";
 
 // "System OTA": admin-only page of the F.R.I.D.A.Y. integration. It shows and controls the automatic updates of the
-// operating system packages of the satellites. The server has the rules; the page shows its view and sends four actions.
+// system packages and Python libraries of the satellites, and of the server. The server has the rules; the page shows its
+// view and sends four actions.
 //
 // Design, in 5 lines:
 // 1. The first thing is one plain sentence: is all current, and does something wait for you. Its button is right there.
-// 2. The one memorable thing is the proof rail: a cell for each healthy hour (48, or 24), filled as the hours pass.
+// 2. The one memorable thing is the proof rail: a cell for each healthy hour (48, or 24), filled as the hours pass. Each
+//    part in proof has its own rail.
 // 3. All the rest is quiet: satellites, set and history are rows on plain surfaces, in the order in which a person asks.
 // 4. A question opens in the place of its button and tells the price first; the answer stays at the bottom, in reach.
 // 5. Only Home Assistant theme variables, the system font and inline SVG; a state has a shape and a word, not only a colour.
@@ -63,6 +66,8 @@ const CSS = `
   .rail i { flex: 1; min-width: 1px; border-radius: 2px; background: color-mix(in srgb, var(--primary-text-color) 14%, transparent); }
   .rail i.on { background: var(--so-accent); }
   .proof b { display: block; margin-top: 8px; font-size: 17px; font-variant-numeric: tabular-nums; }
+  .proof .hours { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; margin: 6px 0 14px; }
+  .proof .hours b { margin: 0; font-size: 15px; }
   .small { color: var(--so-muted); font-size: 13px; }
 
   /* tones: the shape of the mark says the same as its colour */
@@ -83,6 +88,10 @@ const CSS = `
   .head h3 { margin-right: auto; font-size: 16px; font-weight: 600; }
   .row p, .set p { margin-top: 2px; }
   .state { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .part { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--so-line); }
+  .part h4 { margin: 0 auto 0 0; font-size: 15px; font-weight: 600; }
+  .part .state { display: inline-flex; align-items: center; gap: 6px; }
+  .part .state svg { color: var(--tone); }
   .ask { margin-top: 14px; padding: 14px 16px; border: 2px solid var(--so-you); border-radius: 12px; background: var(--so-surface); outline: 0; }
 
   /* ---- a set ---- */
@@ -97,16 +106,19 @@ const CSS = `
   .pk .ver { grid-column: 1 / -1; color: var(--so-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
   .sec { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; }
   .sec svg { color: var(--so-ok); }
+  .set > .small + p { margin-top: 2px; }
   summary { min-height: 48px; padding: 12px 16px; cursor: pointer; }
   summary::marker { color: var(--so-muted); }
   summary .state { float: right; font-weight: 400; color: var(--so-muted); font-size: 13px; line-height: 1.65; }
+  summary .of { display: block; padding-left: 18px; }
 
   /* ---- history ---- */
   .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
   .chip { min-height: 40px; padding: 0 16px; border: 1px solid var(--so-line); border-radius: 20px; background: none; }
   .chip[aria-pressed=true] { background: var(--so-tint); border-color: var(--so-accent); font-weight: 600; }
   .log li { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 0 12px; padding: 10px 16px; }
-  .log time { color: var(--so-muted); font-size: 13px; line-height: 1.7; font-variant-numeric: tabular-nums; }
+  .log .when { color: var(--so-muted); font-size: 13px; line-height: 1.7; font-variant-numeric: tabular-nums; }
+  .log .when span { display: block; line-height: 1.35; }
 
   /* ---- the answer to an action: always in sight ---- */
   .note { position: sticky; bottom: 0; z-index: 2; background: var(--so-surface); border-top: 1px solid var(--so-line);
@@ -123,6 +135,7 @@ const CSS = `
   .compact .verdict h2 { font-size: 25px; }
   .compact .proof, .compact .verdict .btns, .compact .verdict .ask, .compact .verdict .also { grid-column: 1 / -1; }
   .compact .log li { grid-template-columns: minmax(0, 1fr); }
+  .compact .log .when { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
   .compact .note { padding-left: 16px; padding-right: 16px; }
 `;
 
@@ -295,8 +308,12 @@ class FridaySystemOta extends HTMLElement {
         <p>${esc(errorText(this._error, t))} ${esc(when)}</p></div>
         <div class="btns" style="grid-column: 2"><button class="ghost" data-do="retry">${esc(t("retry"))}</button></div></div>`;
     }
-    const proof = v.proof ? `<div class="proof"><div class="rail" aria-hidden="true">${proofCells(v.proof).map((on) =>
-      (on ? '<i class="on"></i>' : "<i></i>")).join("")}</div><b>${esc(proofText(v.proof, t))}</b><span class="small">${esc(t("proof_left"))}</span></div>` : "";
+    const rail = (proof) => `<div class="rail" aria-hidden="true">${proofCells(proof).map((on) => (on ? '<i class="on"></i>' : "<i></i>")).join("")}</div>`;
+    const [first, ...others] = v.proofs;
+    const proof = !first ? "" : others.length
+      ? `<div class="proof">${v.proofs.map((p) => `${rail(p.proof)}<div class="hours"><span>${esc(p.label)}</span><b>${esc(proofText(p.proof, t))}</b></div>`).join("")}</div>`
+      : `<div class="proof">${rail(first.proof)}<b>${esc(proofText(first.proof, t))}</b><span class="small">${esc(t(isServer(first.unit)
+        ? "proof_left.server" : "proof_left"))}</span></div>`;
     // Promote of a set that failed is a choice, not what the page recommends
     const risky = list(this._view.sets).some((s) => s.number === v.action?.set && ownRisk(s));
     const more = v.more.map((m, i) => `<div class="also"><b>${esc(m.title)}</b><p>${esc(m.body)}</p>${m.action
@@ -307,8 +324,7 @@ class FridaySystemOta extends HTMLElement {
 
   _noticesHtml() {
     const t = this._t;
-    const items = list(this._view.notices).map((n) => ({ ...noticeText(n, this._view, t), since: dateText(n.since, this._hass?.language) }))
-      .sort((a, b) => b.needsYou - a.needsYou);
+    const items = noticesOf(this._view, t, this._hass?.language);
     if (!items.length) return "";
     return `<section><h2>${esc(t("notices"))}</h2><ul class="sheet">${items.map((n) => `<li class="row" data-tone="${n.needsYou ? "you" : "idle"}">
       ${mark(n.needsYou ? "you" : "idle", 24)}<div><p>${esc(n.text)}</p>${n.detail ? `<p>${esc(n.detail)}</p>` : ""}<p>${n.needsYou ? `<b>${esc(n.what)}</b>` : esc(n.what)}</p>
@@ -317,20 +333,30 @@ class FridaySystemOta extends HTMLElement {
 
   _satelliteHtml(s) {
     const t = this._t;
-    const { tone, word, lines } = satelliteText(s, this._view, t, this._hass?.language);
+    const { tone, word, lines, parts } = satelliteText(s, this._view, t, this._hass?.language);
     const place = placeOf(s.sat_id, this._view, t);
+    const server = isServer(s);
     const device = s.name && s.name !== place && s.name !== s.sat_id ? `${s.name}, ` : "";
-    return `<li class="row" data-tone="${tone}">${mark(tone, 24)}<div><div class="head"><h3>${esc(place)}</h3><span class="state">${esc(word)}</span></div>
-      <p class="small">${esc(device)}${esc(channelText(s.channel, t))}</p>
-      <p>${esc(s.set ? t("has_set", { set: s.set }) : t("has_no_set"))}</p>${lines.map((l) => `<p>${l.strong ? `<b>${esc(l.text)}</b>` : esc(l.text)}</p>`).join("")}
-      ${s.can_go_back && s.set ? this._actions([{ action: "go_back", set: s.set, sat_id: s.sat_id }], `sat:${s.sat_id}`) : ""}</div></li>`;
+    // what a part has, why it waits, and its own way back
+    const body = (p, at) => `<p>${esc(p.set ? t("has_set", { set: p.set }) : t(server ? "has_no_set.server" : "has_no_set"))}</p>${this._linesHtml(p.lines)}
+      ${p.can_go_back && p.set ? this._actions([{ action: "go_back", set: p.set, sat_id: s.sat_id }], at) : ""}`;
+    return `<li class="row" data-tone="${tone}">${mark(tone, 24)}<div><div class="head"><h3>${esc(place)}</h3>${word ? `<span class="state">${esc(word)}</span>` : ""}</div>
+      ${server ? "" : `<p class="small">${esc(device)}${esc(channelText(s.channel, t))}</p>`}
+      ${parts.length ? this._linesHtml(lines) + parts.map((p) => `<div class="part" data-tone="${p.tone}"><div class="head"><h4>${esc(partText(p.part, t))}</h4>${p.word
+        ? `<span class="state">${mark(p.tone, 16)}${esc(p.word)}</span>` : ""}</div>${body(p, `sat:${s.sat_id}:${p.part}`)}</div>`).join("")
+        : body({ ...s, lines }, `sat:${s.sat_id}`)}</div></li>`;
+  }
+
+  _linesHtml(lines) {
+    return lines.map((l) => `<p>${l.strong ? `<b>${esc(l.text)}</b>` : esc(l.text)}</p>`).join("");
   }
 
   _changeHtml(c) {
     const t = this._t;
     const flaws = list(c.cves).length;
-    return `<li><b>${esc(c.name)}</b>${c.security ? `<span class="sec">${svg(16, SHIELD)}${esc(t("security"))}</span>` : "<span></span>"}
-      <span class="ver">${c.old ? `${esc(c.old)} → ${esc(c.new)}` : `${esc(c.new)} (${esc(t("new_package"))})`}${flaws
+    const { name, version } = changeText(c, t);
+    return `<li><b>${esc(name)}</b>${c.security ? `<span class="sec">${svg(16, SHIELD)}${esc(t("security"))}</span>` : "<span></span>"}
+      <span class="ver">${esc(version)}${flaws
         ? `, <span title="${esc(list(c.cves).join(" "))}">${esc(t(flaws === 1 ? "fixes_one" : "fixes_many", { n: flaws }))}</span>` : ""}</span></li>`;
   }
 
@@ -343,28 +369,32 @@ class FridaySystemOta extends HTMLElement {
     const extra = [
       ...(s.severe ? [`<b>${esc(t("severe"))}</b>`] : []),
       ...(ownRisk(s) ? [esc(t(ownRisk(s)))] : []),
-      ...list(s.held).map((h) => esc(heldPackageText(h, t, language))),
-      ...list(s.blocked).map((b) => `${esc(t("left_out", { name: b.name }))} ${esc(faultText(b.reason, t))}`),
+      ...[notComparedText(s, this._view, t)].filter(Boolean).map(esc),
+      ...list(s.held).map((h) => esc(heldPackageText(h, t, language, s.part))),
+      ...list(s.blocked).map((b) => esc(leftOutText(b, s.part, t))),
     ];
     const actions = actionsOfSet(s).filter((a) => a !== skip).map((action) => ({ action, set: s.number }));
     const closed = dateText(s.closed_at, language);
-    return `${closed ? `<p class="small">${esc(t("closed_at", { when: closed }))}</p>` : ""}<p>${esc(changesSummary(s.changes, t))}</p>
+    return `${closed ? `<p class="small">${esc(t("closed_at", { when: closed }))}</p>` : ""}<p>${esc(changesSummary(s, t))}</p>
       ${extra.map((x) => `<p class="extra">${x}</p>`).join("")}${this._actions(actions, `set:${s.number}`)}
       ${first.length ? `<ul class="pk">${[...first, ...(open ? rest : [])].map((c) => this._changeHtml(c)).join("")}</ul>` : ""}
-      ${rest.length ? `<button class="link" data-do="more" data-key="${esc(key)}" aria-expanded="${open}">${esc(t(open ? "show_less" : "show_all",
-        { n: first.length + rest.length }))}</button>` : ""}`;
+      ${rest.length ? `<button class="link" data-do="more" data-key="${esc(key)}" aria-expanded="${open}">${esc(open ? t("show_less")
+        : showAllText(first.length + rest.length, s.part, t))}</button>` : ""}`;
   }
 
   _setsHtml(v) {
     const t = this._t;
-    const [newest, ...older] = list(this._view.sets);
-    if (!newest) return `<section><h2>${esc(t("newest"))}</h2><div class="sheet"><div class="set"><b>${esc(t("no_sets"))}</b><p>${esc(t("no_sets_body"))}</p></div></div></section>`;
+    const { newest, older } = splitSets(this._view);
+    const tests = list(this._view.testing).map((one) => `<div class="row" data-tone="proof">${mark("proof", 24)}<p>${esc(testingText(one, t, this._hass?.language))}</p></div>`).join("");
+    if (!newest.length) return `<section><h2>${esc(t("newest"))}</h2><div class="sheet">${tests || `<div class="set"><b>${esc(t("no_sets"))}</b><p>${esc(t("no_sets_body"))}</p></div>`}</div></section>`;
     // a button that is at the top is not repeated here
     const skip = (s) => [v, ...v.more].find((m) => m.action?.set === s.number)?.action.action;
-    return `<section><h2>${esc(t("newest"))}</h2><div class="sheet"><div class="set"><div class="head"><h3 class="number">${esc(newest.number)}</h3>
-        <span class="state">${esc(setStateText(newest, t))}</span></div>${this._setBodyHtml(newest, skip(newest))}</div></div></section>
+    const of = (s) => (s.part ? esc(partText(s.part, t)) : "");
+    return `<section><h2>${esc(t(newest.length > 1 ? "newest_many" : "newest"))}</h2><div class="sheet">${tests}${newest.map((s) => `<div class="set"><div class="head"><h3 class="number">${esc(s.number)}</h3>
+        <span class="state">${esc(setStateText(s, t))}</span></div>${s.part ? `<p><b>${of(s)}</b></p>` : ""}${this._setBodyHtml(s, skip(s))}</div>`).join("")}</div></section>
       ${older.length ? `<section><h2>${esc(t("older"))}</h2><div class="sheet">${older.map((s) => this._detailsHtml(`older:${s.number}`,
-        `${esc(s.number)} <span class="state">${esc(setStateText(s, t))}</span>`, `<div class="set" style="padding-top: 0">${this._setBodyHtml(s, skip(s))}</div>`)).join("")}</div></section>` : ""}`;
+        `${esc(s.number)} <span class="state">${esc(setStateText(s, t))}</span>${s.part ? `<span class="small of">${of(s)}</span>` : ""}`,
+        `<div class="set" style="padding-top: 0">${this._setBodyHtml(s, skip(s))}</div>`)).join("")}</div></section>` : ""}`;
   }
 
   _detailsHtml(key, title, body) {
@@ -380,7 +410,9 @@ class FridaySystemOta extends HTMLElement {
       chip(s.sat_id, placeOf(s.sat_id, this._view, t))).join("")}</div>` : "";
     const events = this._filter ? all.filter((e) => e.sat_id === this._filter) : all;
     const shown = this._open.has("history") ? events : events.slice(0, HISTORY_SHORT);
-    const rows = shown.map((e) => `<li><time>${esc(dateText(e.at, this._hass?.language))}</time><div>${esc(eventText(e, this._view, t))}
+    const parts = new Set(all.map((e) => e.part)).size > 1;     // with one part its name says nothing
+    const rows = shown.map((e) => `<li><div class="when"><time>${esc(dateText(e.at, this._hass?.language))}</time>${parts
+      ? `<span>${esc(partText(e.part, t))}</span>` : ""}</div><div>${esc(eventText(e, this._view, t))}
       ${e.error ? `<p class="small">${esc(faultText(e.error, t))}</p>` : ""}</div></li>`).join("");
     return `<section><h2>${esc(t("history"))}</h2>${chips}<ul class="sheet log">${rows || `<li>${esc(t("no_history"))}</li>`}</ul>
       ${events.length > shown.length ? `<button class="link" data-do="more" data-key="history">${esc(t("show_older"))}</button>` : ""}</section>`;
@@ -392,6 +424,11 @@ class FridaySystemOta extends HTMLElement {
       .filter((kind) => list(found?.[kind]).length).map((kind) => this._detailsHtml(`audit:${satId}:${kind}`,
         `${esc(placeOf(satId, this._view, t))}: ${esc(t(`audit.${kind}`))} <span class="state">${list(found[kind]).length}</span>`,
         `<div class="set" style="padding-top: 0"><p>${esc(t(`audit.${kind}.body`))}</p><p class="small">${esc(list(found[kind]).join(", "))}</p></div>`)));
+    const behind = list(this._view.behind);
+    if (behind.length) {
+      parts.push(this._detailsHtml("behind", `${esc(t("behind"))} <span class="state">${behind.length}</span>`,
+        `<ul class="set" style="padding-top: 0">${behind.map((b) => `<li class="extra">${esc(behindText(b, t))}</li>`).join("")}</ul>`));
+    }
     if (!parts.length) return "";
     return `<section><h2>${esc(t("audit"))}</h2><p class="small" style="margin-bottom: 8px">${esc(t("audit_body"))}</p><div class="sheet">${parts.join("")}</div></section>`;
   }
@@ -402,7 +439,7 @@ class FridaySystemOta extends HTMLElement {
     if (!this._view) return this._error ? this._verdictHtml() : `<p class="small" style="padding: 28px 0" role="status">${esc(t("loading"))}</p>`;
     const v = verdict(this._view, t, this._hass?.language);
     const sats = list(this._view.targets);
-    const satellites = sats.length ? `<section><h2>${esc(t("satellites"))}</h2><ul class="sheet">${sats.map((s) => this._satelliteHtml(s)).join("")}</ul></section>` : "";
+    const satellites = sats.length ? `<section><h2>${esc(t(sats.some(isServer) ? "satellites_server" : "satellites"))}</h2><ul class="sheet">${sats.map((s) => this._satelliteHtml(s)).join("")}</ul></section>` : "";
     const left = this._noticesHtml() + satellites;
     return `${this._verdictHtml(v)}<div class="cols">${this._compact
       ? `<div>${left}${this._setsHtml(v)}${this._historyHtml()}${this._auditHtml()}</div>`
