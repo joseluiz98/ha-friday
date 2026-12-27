@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import subprocess
+import shutil
 import sys
 import tempfile
 import threading
@@ -44,6 +45,7 @@ WAIT_S = 7 * 24 * 3600      # harmful packages on PyPI are usually found in days
 INDEX_TTL_S = 3600          # one look asks many times
 UV_TIMEOUT_S = 600
 LOOK_MAX_S = 20 * 60         # all the sources and uv of one look
+UV_CACHE_MAX = 1024 ** 3    # uv never removes by itself
 
 _NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
@@ -139,6 +141,13 @@ class Limit:
     def run(self, cmd: list[str], timeout: float):
         left = self._left()
         return self._run(cmd, timeout if left is None else max(1.0, min(timeout, left)))
+
+
+def trim(cache: str) -> None:
+    """A cache of uv that does not grow for ever."""
+    size = sum(os.lstat(os.path.join(at, name)).st_size for at, _, names in os.walk(cache) for name in names)
+    if size > UV_CACHE_MAX:
+        shutil.rmtree(cache, ignore_errors=True)
 
 
 def exceptions(path: str | Path = EXCEPTIONS) -> dict:

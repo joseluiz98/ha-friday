@@ -5,6 +5,8 @@ the daily limit, one offer at a time for each satellite, which part a fault is o
 A satellite says one thing about its health and one about an installation. The lane that it is about hears it. For the
 others the satellite is like one with the voice switched off: no proof, and no fault.
 
+The server (server_part.py) is no lane: it has one target and its own rules. Its numbers, its look and its page are here.
+
 A fault has one owner at a time, but any set there can be the cause. So from its start until its verdict, or until the
 satellite is well again, no unproven set that this alpha has gets proof, from any alpha: others() says `fault`, and
 rules.py holds the proofs.
@@ -26,6 +28,7 @@ from .view import STATES
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
 MAIN = PARTS[0]        # the part of stage 1: a satellite always has it, and it hears what is of nobody
+SERVER = "server"       # the part, and the sat_id of its only target
 _IN_PART = ("part", "set", "state", "proof", "held", "can_go_back", "reason", "blocked")
 
 
@@ -67,18 +70,27 @@ def _weight(offer: dict) -> int:
 
 class Lanes:
     def __init__(self, lanes: dict[str, SystemOta], off: dict[str, str] | None = None, watched=None,
-                 clock=time.time):
+                 clock=time.time, server=None):
         """`packages` is always there. Make it before any thread uses a lane, with the lanes in the order of PARTS and
         with `taken` and `others` of this module, bound to the same dict. `off`: part -> why it did not start.
-        `watched`: the releases that are only told (watched.Watched)."""
-        self.lanes, self.watched, self.off = lanes, watched, off or {}
-        self._off = [{"kind": "part_off", "sat_id": None, "detail": why, "since": clock(), "part": part}
-                     for part, why in self.off.items()]
+        `watched`: the releases that are only told (watched.Watched). `server`: server_part.ServerPart. Nothing of it is
+        called with the lock of the lanes held: its callbacks take that lock, and the one of the OTA."""
+        self.lanes, self.watched, self.off, self.server = lanes, watched, off or {}, server
+        self._clock = clock
+        self._off = [self._part_off(part, why, clock()) for part, why in self.off.items()]
+        self._broke: dict[str, dict] = {}       # the cycle of the server that raises now -> its notice
+        # The server looks before the Python part, whose tests take hours: a severe fix must not wait for them. All looks
+        # are in one thread, so two sets never get one number, whatever the order.
+        self._looks = {MAIN: lanes[MAIN], **({SERVER: server} if server else {}), **lanes}
         self._lock = lanes[MAIN].store.lock
         self._looking = threading.Lock()                 # two looks could give one number to two sets
         for lane in lanes.values():
             lane.store.lock = self._lock                 # a lane reads the state of the others: two locks could block
             lane._planning = lanes[MAIN]._planning       # one plan at a time: the other request thread stays free
+
+    @staticmethod
+    def _part_off(part: str, why: str, since: float) -> dict:
+        return {"kind": "part_off", "sat_id": None, "detail": why, "since": since, "part": part}
 
     # ---- what a satellite sends
 
@@ -169,7 +181,10 @@ class Lanes:
     # ---- the owner
 
     def action(self, name: str, set_number: str | None, sat_id: str | None = None, part: str | None = None) -> dict:
-        """Without `part`, the number says it."""
+        """Without `part`, the number says it, or the target."""
+        server = self.server
+        if server and (part == SERVER or part is None and (sat_id == SERVER or set_number in server.store.numbers())):
+            return server.action(name, set_number)
         with self._lock:
             part = part or next((p for p, lane in self.lanes.items() if set_number in lane.store.numbers()), MAIN)
             if part not in self.lanes:
@@ -182,13 +197,26 @@ class Lanes:
             return self.lanes[part].action(name, set_number, sat_id)
 
     def overall(self) -> str:
-        return min((self._safe(part, lane.overall, default="error") for part, lane in self.lanes.items()),
-                   key=STATES.index)
+        states = [self._safe(part, lane.overall, default="error") for part, lane in self._looks.items()]
+        return "error" if self._broke else min(states, key=STATES.index)
+
+    def _server_view(self) -> dict:
+        """A cycle that raises can leave an old state there that looks good."""
+        view = self._safe(SERVER, self.server.view) or self.server.view_damaged()
+        if self._broke:
+            view["targets"] = [{**target, "state": "error"} for target in view["targets"]]
+        return view
+
+    def entity(self) -> dict | None:
+        """The `System` entity of the server; None when it cannot say it."""
+        return self._safe(SERVER, self.server.entity)
 
     def view(self) -> dict:
         """The page: the shape of one lane. A target shows its part in the worst state, and each one in `parts`."""
         with self._lock:
             views = {part: self._safe(part, lane.view) or lane.view_damaged() for part, lane in self.lanes.items()}
+        if self.server:
+            views[SERVER] = self._server_view()
         found: dict[str, list[dict]] = {}
         audit: dict[str, dict] = {}
         for part, view in views.items():
@@ -205,7 +233,7 @@ class Lanes:
         def joined(what: str) -> list[dict]:
             return [{**line, "part": part} for part, view in views.items() for line in view[what]]
 
-        told = self._off + (self.watched.notices() if self.watched else [])
+        told = self._off + list(self._broke.values()) + (self.watched.notices() if self.watched else [])
         behind = [{**line, "part": part} for part, lane in self.lanes.items()
                   for line in getattr(lane.box, "blocked", list)()]
         with self._lock:
@@ -213,7 +241,8 @@ class Lanes:
         return {"targets": targets, "audit": audit, "notices": joined("notices") + told, "behind": behind,
                 "sets": sorted(joined("sets"), key=lambda s: number_key(s["number"]), reverse=True),
                 "history": sorted(joined("history"), key=lambda e: e["at"], reverse=True)[:EVENTS_SHOWN],
-                "testing": [{**view["testing"], "part": part} for part, view in views.items() if view["testing"]]}
+                "testing": [{**view["testing"], "part": part} for part, view in views.items()
+                            if view.get("testing")]}
 
     def _held_by_fault(self) -> list[dict]:
         """A notice for each part with sets that wait for more than a day, because an alpha had a fault and nobody knows
@@ -244,15 +273,19 @@ class Lanes:
 
     # ---- the cycles
 
-    def _each(self, call) -> list:
-        """One lane after the other. A failure of one does not stop the others, and is raised at the end."""
+    def _each(self, parts: dict, cycle: str, *args) -> list:
+        """One part after the other. A failure of one does not stop the others, and is raised at the end."""
         out, failed = [], None
-        for part, lane in self.lanes.items():
+        for part, lane in parts.items():
             try:
-                out.append(call(lane))
+                out.append(getattr(lane, cycle)(*args))
+                if part == SERVER:
+                    self._broke.pop(cycle, None)
             except Exception as err:  # noqa: BLE001
                 LOG.warning("System OTA %s: cycle failed: %s", part, type(err).__name__)
                 failed = failed or err
+                if part == SERVER and cycle not in self._broke:
+                    self._broke = {**self._broke, cycle: self._part_off(SERVER, type(err).__name__, self._clock())}
         if failed:
             raise failed
         return out
@@ -260,7 +293,7 @@ class Lanes:
     def look(self, full: bool = False) -> bool:
         with self._looking:
             try:
-                return all(self._each(lambda lane: lane.look(full)))
+                return False not in self._each(self._looks, "look", full)     # the server says nothing: it looks daily
             finally:
                 self._look_watched()
 
@@ -273,12 +306,20 @@ class Lanes:
 
     def watch(self) -> None:
         self._safe(MAIN, self._tell_held)       # first: watch() of a lane saves this and sends the message
-        self._each(lambda lane: lane.watch())
+        self._each(self.lanes, "watch")
+
+    def watch_server(self) -> None:
+        """In a thread of its own: a change of the server takes 20 minutes."""
+        self._each({SERVER: self.server}, "watch")
+
+    def close(self) -> None:
+        if self.server:
+            self.server.close()
 
     @property
     def blind(self) -> bool:
-        return any(lane.blind for lane in self.lanes.values())
+        return any(lane.blind for lane in self._looks.values())
 
     @property
     def damaged(self) -> bool:
-        return any(lane.store.damaged for lane in self.lanes.values())
+        return any(lane.store.damaged for lane in self._looks.values())

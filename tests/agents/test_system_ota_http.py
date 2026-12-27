@@ -504,7 +504,7 @@ def test_a_look_says_when_it_was_skipped(world):
 
 def parts(tmp_path, **kw):
     return {"auto_install": lambda: True, "next_reminder_at": lambda: None, "room_of": lambda s: None,
-            "ota_busy": lambda s=None: False, "releases": dict, "source": lambda sha, paths: b"",
+            "ota_busy": lambda s=None: False, "ota_waits": lambda: False, "installer": None, "releases": dict, "source": lambda sha, paths: b"",
             "notifier": None, "wake": lambda: None, "root": str(tmp_path / "state"),
             "files": str(tmp_path / "files"), "which": lambda tool: f"/usr/bin/{tool}", **kw}
 
@@ -557,10 +557,10 @@ def without_uv(tool):
 def test_a_lane_that_cannot_start_leaves_the_others(tmp_path, caplog):
     system = sv.build(**parts(tmp_path, which=without_uv))
     assert list(system.lanes) == ["packages"] and "uv is missing" in caplog.text
-    notice, = system.view()["notices"]
-    assert (notice["kind"], notice["part"], notice["detail"]) == ("part_off", "python", "OSError: uv is missing")
+    assert [(n["kind"], n["part"], n["detail"]) for n in system.view()["notices"]] == [
+        ("part_off", part, "OSError: uv is missing") for part in ("python", "server")]
     assert system.overall() == "current" and not system.damaged and not system.blind
-    assert list(system.off) == ["python"]
+    assert list(system.off) == ["python", "server"]
 
 
 async def test_a_part_that_did_not_start_shows_error(tmp_path):
@@ -568,8 +568,9 @@ async def test_a_part_that_did_not_start_shows_error(tmp_path):
     assert svc.system is not None and svc.status_value() == "error"
 
 
-def test_a_part_that_is_off_keeps_its_set_numbers(tmp_path):
-    store = SystemStore(str(tmp_path / "state"), str(tmp_path / "files"), part="python")
+@pytest.mark.parametrize("part", ["python", "server"])
+def test_a_part_that_is_off_keeps_its_set_numbers(tmp_path, part):
+    store = SystemStore(str(tmp_path / "state"), str(tmp_path / "files"), part=part)
     store.write_record({"number": "2026.11.10.1"})
     system = sv.build(**parts(tmp_path, which=without_uv))
     assert system.lanes["packages"]._taken() == ["2026.11.10.1"]

@@ -1,6 +1,8 @@
 # The base of the tests of a Python set (python_tests.py): everything that is not one of the libraries under test.
 # The test containers have no network, so it is here. It is built again when this file changes.
 FROM python:3.13-slim-trixie
+# onnxruntime >= 1.29 starts an uploader of telemetry at import
+ENV ORT_DISABLE_TELEMETRY=1
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl libportaudio2 libusb-1.0-0 libasound2t64 libsndfile1 \
     && rm -rf /var/lib/apt/lists/*
