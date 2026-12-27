@@ -1301,7 +1301,9 @@ def test_libraries_of_the_agent_that_do_not_install_are_tried_again(house, shop,
     house.cycle()
     assert len(house.renewals) == 1 and not house.store.data["held"] and not house.sent
     house.agent_answer = again
-    house.later(HOUR + 120)
+    house.later(1800)
+    assert len(house.renewals) == 1
+    house.later(HOUR)
     assert len(house.renewals) == 2 and house.part._s["agent"] is None
     assert list(house.store.data["held"]) == ([] if again == "installed" else ["agent httpfast"])
     assert len(house.sent) == (again != "installed")
