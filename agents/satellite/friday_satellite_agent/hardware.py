@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 
 from friday_agent_core.cpu import CpuUsage, parse_loadavg
@@ -25,9 +26,12 @@ UPTIME = "/proc/uptime"
 LOADAVG = "/proc/loadavg"
 STAT = "/proc/stat"
 WIRELESS = "/proc/net/wireless"
+ROUTE = "/proc/net/route"
+FIB_TRIE = "/proc/net/fib_trie"
 MEMINFO = "/proc/meminfo"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 UNDERVOLTAGE_STATE = os.path.expanduser("~/.friday-agent/undervoltage.json")
+NET_TTL_S = 300  # the cached network keys are read again at least this often
 IFACE_TYPES = {"ethernet": "ethernet", "wifi": "wifi"}
 
 
@@ -213,9 +217,117 @@ class UndervoltageCounter:
         return count
 
 
+def _attempt(out: dict, key: str, fn) -> None:
+    try:
+        value = fn()
+    except Exception:  # noqa: BLE001 - one broken source never blocks the others
+        return
+    if value is not None:
+        out[key] = value
+
+
+def _wifi_signal(run, read, dev: str, wireless: bool) -> int | None:
+    """The level of /proc/net/wireless (when `wireless`), else the nmcli percent as dBm."""
+    if wireless:
+        dbm = parse_signal_dbm(read(WIRELESS), dev)
+        if dbm is not None:
+            return dbm
+    for line in run(["nmcli", "-t", "-f", "ACTIVE,SIGNAL", "device", "wifi"]).splitlines():
+        p = _split(line)
+        if len(p) >= 2 and p[0] == "yes":
+            return dbm_from_percent(p[1])
+    return None
+
+
+def _network(run, read, *, wireless: bool) -> tuple[str | None, dict, bool]:
+    """The network keys of one reading, the monitored device (None when there is no connection), and whether the
+    reading is complete: an absent key would keep its old value in Home Assistant, so an incomplete one is not kept."""
+    out: dict = {}
+    devices = parse_devices(run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"]))
+    found = main_interface(devices)
+    if found is None:
+        return None, out, False
+    dev, kind = found
+    wlan = next((d for d, t, st in devices if t == "wifi" and st == "connected"), None)
+    if wlan is not None:  # the doorbell's fallback when the cable does not answer (spec 2026-10-12 D9)
+        _attempt(out, "wifi_ip_address",
+                 lambda: run(["nmcli", "-g", "IP4.ADDRESS", "device", "show", wlan]).split("/")[0].strip() or None)
+    out["network_interface"] = kind
+    _attempt(out, "ip_address",
+             lambda: run(["nmcli", "-g", "IP4.ADDRESS", "device", "show", dev]).split("/")[0].strip() or None)
+    _attempt(out, "mac_address", lambda: run(["nmcli", "-g", "GENERAL.HWADDR", "device", "show", dev])
+             .strip().replace("\\:", ":") or None)
+    if kind == "wifi":
+        def ssid():
+            for line in run(["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi"]).splitlines():
+                p = _split(line)
+                if len(p) >= 2 and p[0] == "yes":
+                    return p[1]
+        _attempt(out, "wifi_ssid", ssid)
+        _attempt(out, "wifi_signal", lambda: _wifi_signal(run, read, dev, wireless))
+    connecting = any(t in ("ethernet", "wifi") and st.startswith("connecting") for _, t, st in devices)
+    complete = ("ip_address" in out and "mac_address" in out and (wlan is None or "wifi_ip_address" in out)
+                and (kind != "wifi" or "wifi_ssid" in out) and not connecting)
+    return dev, out, complete
+
+
+def _local_addresses(fib: str) -> tuple[str, ...]:
+    """The addresses of this Pi in /proc/net/fib_trie: a `|-- <ip>` line followed by `/32 host LOCAL`."""
+    out, ip = [], None
+    for line in fib.splitlines():
+        s = line.strip()
+        if ip is not None and "/32 host LOCAL" in s:
+            out.append(ip)
+        ip = s[4:] if s.startswith("|-- ") else None
+    return tuple(out)
+
+
+def _network_key(read):
+    """What the network keys depend on: the route table and the local addresses. None: unreadable, read each time."""
+    try:
+        return read(ROUTE), _local_addresses(read(FIB_TRIE))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class NetworkFacts:
+    """The network keys of `sample`, read again only when they may have changed. A reading costs up to 6 nmcli
+    calls on a Pi with Wi-Fi; the route table and the local addresses say when they are out of date. The wireless
+    level is read each time, and the nmcli level is only the fallback. One instance per run; `get` runs one at a time."""
+
+    def __init__(self, ttl_s: float = NET_TTL_S, clock=time.monotonic) -> None:
+        self._ttl, self._clock = ttl_s, clock
+        self._key, self._dev, self._net, self._at = None, None, {}, 0.0
+        self._gen = 0  # forget() bumps it: a reading that started before it is returned but not kept
+
+    def forget(self) -> None:
+        """The Wi-Fi change ended: the next sample reads again, even when the route and the addresses are the same."""
+        self._gen += 1
+        self._key = None
+
+    def get(self, run, read) -> dict:
+        key, now = _network_key(read), self._clock()
+        if self._dev is None or key is None or key != self._key or now - self._at >= self._ttl:
+            gen = self._gen
+            dev, net, complete = _network(run, read, wireless=False)
+            keep = complete and key is not None and gen == self._gen
+            self._key, self._dev, self._net, self._at = (key if keep else None), dev, net, now
+        if self._dev is None:
+            return {}  # no connection is not kept: the next sample reads again
+        out = dict(self._net)
+        if out.get("network_interface") == "wifi":
+            try:
+                dbm = parse_signal_dbm(read(WIRELESS), self._dev)
+            except Exception:  # noqa: BLE001
+                dbm = None
+            if dbm is not None:
+                out["wifi_signal"] = dbm
+        return out
+
+
 def sample(read=_read_file, run=_run, now=lambda: datetime.now(timezone.utc), with_network=True,
            statvfs=lambda: os.statvfs("/"), *, cpu: CpuUsage | None = None,
-           undervoltage: UndervoltageCounter | None = None) -> dict:
+           undervoltage: UndervoltageCounter | None = None, network: NetworkFacts | None = None) -> dict:
     """One reading. A missing source simply leaves its key out (the entity stays at its last value).
 
     `cpu` keeps the previous /proc/stat sample between calls; without it (or on the first call) there is no
@@ -224,12 +336,7 @@ def sample(read=_read_file, run=_run, now=lambda: datetime.now(timezone.utc), wi
     out: dict = {}
 
     def attempt(key, fn):
-        try:
-            value = fn()
-        except Exception:  # noqa: BLE001 - one broken source never blocks the others
-            return
-        if value is not None:
-            out[key] = value
+        _attempt(out, key, fn)
 
     attempt("cpu_temperature", lambda: parse_cpu_temperature(read(THERMAL)))
     if cpu is not None:
@@ -261,35 +368,10 @@ def sample(read=_read_file, run=_run, now=lambda: datetime.now(timezone.utc), wi
         attempt("undervoltage_events", undervoltage.sample)
     if not with_network:
         return out
-    devices = parse_devices(run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"]))
-    found = main_interface(devices)
-    if found is None:
-        return out
-    dev, kind = found
-    wlan = next((d for d, t, st in devices if t == "wifi" and st == "connected"), None)
-    if wlan is not None:  # the doorbell's fallback when the cable does not answer (spec 2026-10-12 D9)
-        attempt("wifi_ip_address",
-                lambda: run(["nmcli", "-g", "IP4.ADDRESS", "device", "show", wlan]).split("/")[0].strip() or None)
-    out["network_interface"] = kind
-    attempt("ip_address", lambda: run(["nmcli", "-g", "IP4.ADDRESS", "device", "show", dev]).split("/")[0].strip() or None)
-    attempt("mac_address", lambda: run(["nmcli", "-g", "GENERAL.HWADDR", "device", "show", dev])
-            .strip().replace("\\:", ":") or None)
-    if kind == "wifi":
-        def ssid():
-            for line in run(["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi"]).splitlines():
-                p = _split(line)
-                if len(p) >= 2 and p[0] == "yes":
-                    return p[1]
-        attempt("wifi_ssid", ssid)
-        def signal():
-            dbm = parse_signal_dbm(read(WIRELESS), dev)
-            if dbm is not None:
-                return dbm
-            for line in run(["nmcli", "-t", "-f", "ACTIVE,SIGNAL", "device", "wifi"]).splitlines():
-                p = _split(line)
-                if len(p) >= 2 and p[0] == "yes":
-                    return dbm_from_percent(p[1])
-        attempt("wifi_signal", signal)
+    if network is not None:
+        out.update(network.get(run, read))
+    else:
+        out.update(_network(run, read, wireless=True)[1])
     return out
 
 

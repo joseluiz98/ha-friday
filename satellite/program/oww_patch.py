@@ -11,6 +11,9 @@ upstream code: same features, more CPU.
    every reset starts from a copy of the features `__init__` already computed, kept per instance (`__init__` is wrapped
    to save them; without a saved value the first reset computes them once).
 
+3. `_get_embeddings` (plan 2026-12-26, Task 3): the windows go to the model one at a time. The batch of 41 windows of
+   4 s kept about 26 MB in the onnxruntime arena. The results are the same.
+
 Only 0.6.0 is patched. Another version (or no library) warns and changes nothing; a method that cannot be replaced is
 named in a warning and does not stop the others. Never raises."""
 import functools
@@ -81,7 +84,28 @@ def _replace_reset(cls):
     cls.reset = _reset_with_saved_features
 
 
-PATCHES = (("_streaming_melspectrogram", _replace_melspectrogram), ("__init__", _wrap_init), ("reset", _replace_reset))
+def _get_embeddings_uma_a_uma(self, x, window_size=76, step_size=8, **kwargs):
+    """Mesmo resultado de openwakeword 0.6.0 `AudioFeatures._get_embeddings`, uma janela por chamada ao modelo. O lote
+    de 41 janelas de 4 s fazia o onnxruntime guardar ~26 MB de memória (arena) que não voltava. Uma janela sai (96,),
+    como no upstream; várias, (n, 96)."""
+    import numpy as np  # imported here: this module loads without numpy
+
+    spec = self._get_melspectrogram(x, **kwargs)
+    janelas = [spec[i:i + window_size] for i in range(0, spec.shape[0], step_size)
+               if len(spec[i:i + window_size]) == window_size]
+    if not janelas:  # sem janela o upstream também manda o lote vazio ao modelo
+        return self.embedding_model_predict(np.expand_dims(np.array(janelas), axis=-1).astype(np.float32))
+    saidas = [self.embedding_model_predict(np.expand_dims(np.array([j]), axis=-1).astype(np.float32)) for j in janelas]
+    return saidas[0] if len(saidas) == 1 else np.stack([np.asarray(s).reshape(-1) for s in saidas])
+
+
+def _replace_get_embeddings(cls):
+    cls._get_embeddings  # a class without it is not the one we know: warn instead of adding it
+    cls._get_embeddings = _get_embeddings_uma_a_uma
+
+
+PATCHES = (("_streaming_melspectrogram", _replace_melspectrogram), ("__init__", _wrap_init), ("reset", _replace_reset),
+           ("_get_embeddings", _replace_get_embeddings))
 
 
 def aplicar(classe=None, versao=None, avisar=print):

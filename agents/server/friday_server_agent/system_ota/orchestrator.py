@@ -50,13 +50,15 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         an OTA is ready or installing for this satellite or the server changes (a stopped OTA is not busy),
         `ota_busy(None)` True while an OTA installation or an image build runs; `wake()` asks for a look() soon.
         With more than one part (lanes.py): `taken()` the numbers of all sets; `others(sat_id)` the installations of the
-        other parts there (`history`), and if one of them has an offer or installs now (`busy`)."""
+        other parts there (`history`), if one of them has an offer or installs now (`busy`), and if the satellite has a
+        fault that can be of any part (`fault`)."""
         self.store, self.box, self.flaws, self.notifier = store, box, flaws, notifier
         self._auto, self._reminder, self._room = auto_install, next_reminder_at, room_of
         self._required, self._busy, self._clock = required_for, ota_busy, clock
         self._fetch, self._page, self._wake = fetch, page, wake
         self._taken = taken or store.numbers
-        self._others = others or (lambda sat_id: {"history": [], "busy": False})
+        self._others = others or (lambda sat_id: {"history": [], "busy": False, "fault": False})
+        self.deaf: set[str] = set()              # satellites whose last status raised here (lanes.py)
         self._started = clock()
         self._work, self._sending = threading.Lock(), threading.Lock()
         self._planning = threading.Lock()        # one plan at a time: the other request thread stays free
@@ -134,7 +136,8 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         with self.store.lock:
             d = self.store.data["devices"].get(sat_id)
             if d and d["last_seen"]:
-                d.update(last_seen=0, installing=False, offer_open=False, go_back=None, silence=None)
+                d.update(last_seen=0, installing=False, offer_open=False, go_back=None, silence=None, sick=None,
+                         broken=None)
                 self.store.save()
 
     # ---- the offer

@@ -36,6 +36,7 @@ _CANNOT = ("blocked", "plan_failed", "auto_off")   # the last answer to a satell
 _NEW_DEVICE = {
     "channel": "stable", "set": None, "previous": None, "can_back": False, "board": None, "model": None,
     "said": HEALTHY,          # the health as the satellite says it; `health` is what this part hears (lanes.py)
+    "sick": None,             # {since, told}: its last health, voice off apart, was a fault (lanes.py)
     "health": HEALTHY, "installing": False, "last_seen": 0, "sha": None, "snapshot_sha": None, "unbound": False,
     "stale": False, "has_repack": True, "audit": None, "history": [], "installed_count": 0, "installed_at": 0,
     "held_sets": [], "offered": None, "earlier": [], "no_change": None, "go_back": None, "fault_since": None,
@@ -123,6 +124,20 @@ class SystemOtaRules:
             return False
         return any(self._lacks(sat_id, c["name"], c["new"]) for c in self.store.record(number)["changes"])
 
+    def unproven_there(self, sat_id: str) -> list[str]:
+        """The sets without a proof that this satellite runs, whole or in part (also as a newer version). A set has the
+        older changes that another satellite lacks: a version of a set with a proof does not count."""
+        proofs, installed = self._proofs(), self._installed(sat_id) or {}
+        good = {v for n, p in proofs.items() if pr.proven(p) and not p.failed for v in self._versions_of(n)}
+
+        def runs(name: str, version: str) -> bool:
+            has = installed.get(name)
+            return has is not None and not self.box.newer(version, has) and not good & {(name, version), (name, has)}
+
+        mine = self._device(sat_id)["set"]
+        return [n for n, p in proofs.items() if not p.failed and not pr.proven(p)
+                and (n == mine or any(runs(*v) for v in self._versions_of(n)))]
+
     # ---- the sets
 
     def _judging(self) -> set[str]:
@@ -144,6 +159,10 @@ class SystemOtaRules:
         if number not in proofs:
             proofs[number] = asdict(pr.Proof(severe=self.store.record(number)["severe"]))
         proofs[number].update(changes)
+
+    def _has_files(self, number: str) -> bool:
+        """An old set lost them in _clean(), and `files` is not in the backup."""
+        return os.path.isdir(self.store.set_dir(number))
 
     def _names_of(self, number: str) -> set[str]:
         return {c["name"] for c in self.store.record(number)["changes"]}
@@ -170,8 +189,8 @@ class SystemOtaRules:
             n for n, p in proofs.items() if not p.promoted and bad & self._versions_of(n)}
 
     def _target(self, sat_id: str, d: dict, numbers: list[str]) -> str | None:
-        """The set this satellite should move to: above the one it has, allowed on its channel, and with a change for
-        it."""
+        """The set this satellite should move to: above the one it has, allowed on its channel, with its files, and with
+        a change for it."""
         proofs = self._proofs()
         held = set(d["held_sets"]) | (self._barred(proofs) if d["channel"] == "stable"
                                       else set(self.store.data["held_sets"]))
@@ -179,7 +198,8 @@ class SystemOtaRules:
         mine = {name for name, note in self._cannot_repack().items() if note["sat"] == sat_id}
         if mine and any(not proofs[n].failed and not mine & self._names_of(n) for n in ahead):
             ahead = [n for n in ahead if not mine & self._names_of(n)]     # it would refuse the others again
-        while (n := pr.target_for(d["channel"], ahead, proofs, held)) and not self._changes_here(sat_id, n):
+        while (n := pr.target_for(d["channel"], ahead, proofs, held)) and not (
+                self._changes_here(sat_id, n) and self._has_files(n)):
             ahead = ahead[:ahead.index(n)]
         return n
 
@@ -336,13 +356,12 @@ class SystemOtaRules:
     def _no_promote(self, number: str, proofs: dict[str, pr.Proof], paused: dict[str, str]) -> str | None:
         """Why the owner cannot promote this set now, or None. One that failed can be promoted only when every
         satellite that doubts it is gone or is not alpha any more: then nobody is left to clear it."""
-        if number in self.store.data["held_sets"]:       # the owner went back from it: it waits for a newer one
-            return "failed"
+        if number in self.store.data["held_sets"] or not self._has_files(number):
+            return "failed"      # the owner went back from it, or nobody can get it: it waits for a newer one
         if proofs[number].failed:
             keys = {f"{name} {version}" for name, version in self._versions_of(number)}
             doubters = [d for d in self.store.data["devices"].values() if keys & set(d["doubts"])]
-            if not doubters or number in self._judging() or not os.path.isdir(self.store.set_dir(number)) \
-                    or not all(self._gone(d) for d in doubters):
+            if not doubters or number in self._judging() or not all(self._gone(d) for d in doubters):
                 return "failed"
         return "stopped" if number in paused else None
 
@@ -360,10 +379,13 @@ class SystemOtaRules:
 
     def _prove(self, d: dict) -> None:
         """Counts the time of every set that an alpha proves. An alpha proves the set it has, and each set that has no
-        change left for it: one that it has through a newer set, or one that is only for other satellites."""
+        change left for it: one that it has through a newer set, or one that is only for other satellites. With more
+        than one part, no alpha proves what another alpha with a fault has: it may be the cause."""
         if d["channel"] != "alpha":
             return
         now = self._clock()
+        held = {n for s, a in self._seen().items() if a["channel"] == "alpha" and self._others(s)["fault"]
+                for n in self.unproven_there(s)}
         testers = [(s, a) for s, a in self.store.data["devices"].items()
                    if a["channel"] == "alpha" and a["health"] == HEALTHY and not a["installing"]
                    and now - a["last_seen"] <= PROOF_GAP_S]
@@ -371,7 +393,7 @@ class SystemOtaRules:
             if proof.failed or pr.proven(proof):
                 continue
             ok = any(a["set"] == n or a["snapshot_sha"] and not a["stale"] and not self._changes_here(s, n)
-                     for s, a in testers)
+                     for s, a in testers) and n not in held
             if ok or proof.last_ok_at is not None:
                 self._set_proof(n, **asdict(pr.tick(proof, ok, now)))
 

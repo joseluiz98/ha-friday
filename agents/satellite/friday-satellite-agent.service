@@ -5,6 +5,8 @@ Wants=network-online.target
 
 [Service]
 User=jose
+# sem memória, o agente cai antes da voz (200); a voz (-500) fica viva
+OOMScoreAdjust=200
 WorkingDirectory=/opt/friday/current/agent
 Environment=PYTHONPATH=/opt/friday/current/agent
 ExecStart=/opt/friday/current/venv/bin/python -m friday_satellite_agent

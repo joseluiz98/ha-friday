@@ -221,8 +221,8 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
   - *Room report.* `floor_dbfs` = highest 20th-percentile noise floor sampled per frame since the word/turn start;
     `offbeam_db` = loudest of the two beams other than the locked one (10·log10 of the XVF energy; `null` without a
     fresh two-beam read, so always `null` on the MK1 and in conversations without the two-beam lock); `music` = the
-    Sendspin poll said it was playing (that poll runs only where the music-tolerant wake word is enabled, the Jabra by
-    default; elsewhere `music` is always false).
+    Sendspin poll said it was playing (that poll runs only where the music-tolerant wake word is enabled, all satellites
+    by default; elsewhere `music` is always false).
 - **Model switch and log line.** The switch file on the VM and the gateway log line of each end are in
   [voice-turns-and-identity.md](how-it-works/voice-turns-and-identity.md#1-end-of-turn) (§1 and §6).
 

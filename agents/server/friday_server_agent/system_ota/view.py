@@ -110,6 +110,15 @@ class SystemOtaView:
             add("search_stuck", None, ", ".join(sorted(suspects.names(search))), search["since"])
         return out
 
+    def view_damaged(self) -> dict:
+        """The page of a part that cannot show itself (lanes.py): each satellite with an error, from its record only."""
+        return {"sets": [], "history": [], "audit": {}, "notices": [], "targets": [{
+            "sat_id": sat_id, "name": satellite_names.name_by_user(sat_id) or sat_id, "room": self._room(sat_id),
+            "channel": d["channel"], "set": d["set"], "state": "error", "proof": None, "held": [], "can_go_back": False,
+            "health": d["said"], "reason": None, "last_seen": d["last_seen"],
+            "away": self._clock() - d["last_seen"] > AWAY_S, "blocked": None}
+            for sat_id, d in sorted(self._seen().items())]}
+
     def view(self) -> dict:
         with self.store.lock:
             data, numbers, proofs = self.store.data, self.store.numbers(), self._proofs()

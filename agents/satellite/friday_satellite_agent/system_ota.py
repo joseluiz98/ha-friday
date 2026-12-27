@@ -300,16 +300,19 @@ class SystemOtaClient:
                   "result": result, "stage": stage[:200], "error": error[:200]})
 
     async def _flush(self) -> None:
-        q = self.data.get("unsent") or []
+        q, stuck = self.data.get("unsent") or [], set()
         for report in list(q):
+            if report["part"] in stuck:  # the reports of one part arrive in their order
+                continue
             url, bearer, fp = self._request("/v1/system/report")
             try:
                 await self.ota.http.post_json(url, report, bearer, fp)
             except Exception as err:  # noqa: BLE001 - kept on the card and sent again
                 LOG.warning("System OTA report %s failed: %s", report.get("result"), type(err).__name__)
                 await self._check_401(err)
-                # a server from before this part refuses it: it waits for a newer one, the others go on
-                if report["part"] != PARTS[0] and isinstance(err, ota.Failure) and err.error == "http 400":
+                # a server from before this part refuses it (400), or the part is damaged there (500): the others go on
+                if isinstance(err, ota.Failure) and err.error in ("http 400", "http 500"):
+                    stuck.add(report["part"])
                     continue
                 return
             q.remove(report)

@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import re
+import shutil
 import threading
 from zoneinfo import ZoneInfo
 
@@ -804,6 +805,112 @@ def test_cleaning_keeps_installed_previous_and_in_proof(world):
     assert kept == set(numbers[1:])          # previous, installed, in proof
     files = {hashlib.sha256(content("tool", v)).hexdigest() + ".deb" for v in ("3.0", "4.0", "5.0")}
     assert set(os.listdir(world.store.pool)) == files
+
+
+def two_proven_sets(world):
+    """An alpha proved both sets. Stable was away and has none of them."""
+    alpha, stable = world.sat(), world.sat("sat-stable", "stable")
+    world.newer(tool="2.0")
+    first = world.close()
+    world.newer(libthing1="2.0")
+    second = world.close()
+    alpha.apply(alpha.status())
+    world.pass_time(49 * HOUR, alpha, stable)
+    world.ota.look()
+    assert stable.status()["set"] == second
+    return alpha, stable, first, second
+
+
+def lose_files(world, *numbers):
+    for number in numbers:
+        shutil.rmtree(world.store.set_dir(number))
+    world.ota._plans.clear()
+
+
+def test_the_set_below_the_target_keeps_its_files(world):
+    """The owner stops the newest set: the satellite gets the one before it."""
+    _, stable, first, second = two_proven_sets(world)
+    world.ota.action("stop", second)
+    offer = stable.status()
+    assert (offer["action"], offer["set"]) == ("install", first)
+
+
+def test_a_set_without_its_files_is_no_target(world):
+    _, stable, first, second = two_proven_sets(world)
+    lose_files(world, first)
+    world.ota.action("stop", second)
+    assert stable.status()["reason"] == "up_to_date"
+    assert world.ota.overall() == "held"
+
+
+def test_a_set_that_lost_its_files_closes_again(world):
+    alpha, stable, first, second = two_proven_sets(world)
+    lose_files(world, first, second)
+    assert stable.status()["action"] == "none" and world.ota.overall() == "in_proof"
+    again = world.close()
+    assert again not in (None, first, second) and world.close() is None
+    world.pass_time(49 * HOUR, alpha, stable)
+    offer = stable.status()
+    assert offer["set"] == again and names(offer) == ["libthing1", "tool"]
+
+
+@pytest.mark.parametrize("action", ["go_back", "stop"])
+def test_a_set_that_the_owner_does_not_want_does_not_close_again(world, action):
+    """With a new number, the alpha would get it at once, and stable after its proof."""
+    alpha, stable, number = pair(world)
+    before = dict(alpha.installed)
+    alpha.apply(alpha.status())
+    assert world.ota.action(action, number, "sat-alpha") == {"ok": True}
+    if action == "go_back":
+        assert alpha.status()["action"] == "go_back"
+        alpha.go_back(before, None)
+        alpha.status()
+    lose_files(world, number)
+    assert world.close() is None
+    assert alpha.status()["action"] == stable.status()["action"] == "none"
+    world.newer(libthing1="2.0")                     # it waited for something new
+    assert world.close() not in (None, number)
+
+
+def test_a_set_without_its_files_cannot_be_promoted(world):
+    """No satellite could get it, so its doubts and holds must stay."""
+    alpha, _, number = pair(world)
+    alpha.status()
+    alpha.report("went_back", number, "x")
+    alpha.status()
+    world.now += 8 * DAY_S                           # nobody is left to clear the doubt
+    lose_files(world, number)
+    assert world.ota.action("promote", number) == {"ok": False, "error": "failed"}
+    world.newer(libthing1="2.0")
+    world.sat("sat-stable", "stable")
+    good = world.close()
+    assert world.ota.view()["sets"][0]["can_promote"]
+    lose_files(world, good)
+    assert not world.ota.view()["sets"][0]["can_promote"]
+    assert world.ota.action("promote", good) == {"ok": False, "error": "failed"}
+    assert not world.store.data["proofs"][good]["promoted"]
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_a_try_that_lost_its_files_closes_again(world, opened):
+    alpha, _, number = pair(world, tool="2.0", libthing1="2.0")
+    alpha.status()
+    alpha.report("went_back", number, "x")
+    alpha.status()
+    first = world.close()
+    group = names(alpha.status())
+    if not opened:                       # the alpha cannot try it now, so the try waits in the queue
+        alpha.health = "no network"
+        alpha.status()
+        world.ota.look()
+        assert world.store.data["search"]["set"] is None
+        alpha.health = "ok"
+    lose_files(world, first)
+    assert alpha.status()["action"] == "none"
+    again = world.close()
+    assert again not in (None, number, first)
+    offer = alpha.status()
+    assert offer["set"] == again and names(offer) == group
 
 
 def test_set_records_stay_for_ever(world):

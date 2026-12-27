@@ -154,8 +154,8 @@ class SystemOtaLook:
         if not search:
             return []
         if search["set"]:
-            testers = None if search["set"] in self.store.data["held_sets"] else self._testers(
-                [n for n in search["group"] if self._doubt(n)])
+            lost = search["set"] in self.store.data["held_sets"] or not self._has_files(search["set"])
+            testers = None if lost else self._testers([n for n in search["group"] if self._doubt(n)])
             if testers:
                 return [(search["group"], testers)]
             suspects.reopen(search)
@@ -200,7 +200,9 @@ class SystemOtaLook:
             numbers, proofs = self.store.numbers(), self._proofs()
             newest = next((n for n in reversed(numbers) if not proofs[n].failed), None)
             known = self.store.record(newest)["index"] if newest else {}
-            if newest and self._names_of(newest) & set(self._cannot_repack()):
+            unwanted = newest and (newest in self.store.data["held_sets"] or proofs[newest].stopped)
+            if newest and (self._names_of(newest) & set(self._cannot_repack())
+                           or not self._has_files(newest) and not unwanted):   # the owner's no is for a new number too
                 known = {}         # a satellite cannot install this set: the rest of it closes again
             tries = self._tries()
             if any(s not in devices for _, testers in tries for s in testers):
@@ -242,7 +244,7 @@ class SystemOtaLook:
             return
         if not union() or group and not open_try and not set(group) & {c.name for c in union()}:
             return               # every satellite has the group: the healthy time of its testers is the try
-        record = self._freeze(union(), snaps, errors, numbers)
+        record = self._freeze(union(), snaps, errors)
         if record and not self._open(mark, group, wanted, record["number"], record):
             shutil.rmtree(self.store.set_dir(record["number"]), ignore_errors=True)
             self._wake()
@@ -255,7 +257,7 @@ class SystemOtaLook:
 
     def _is_try(self, number: str | None, group: list[str], suspected: set[str]) -> bool:
         with self.store.lock:
-            if not number or number in self.store.data["held_sets"]:
+            if not number or number in self.store.data["held_sets"] or not self._has_files(number):
                 return False
             changes = {c["name"]: c["new"] for c in self.store.record(number)["changes"]}
             return suspected & set(changes) == set(group) and all(changes[n] == self._doubt(n) for n in group)
@@ -286,7 +288,7 @@ class SystemOtaLook:
     def _read_flaws(self, union, snaps) -> None:
         self.flaws.refresh({c.source for c in union}.union(*map(self.box.sources_of, snaps.values())))
 
-    def _freeze(self, union, snaps, errors, numbers) -> dict | None:
+    def _freeze(self, union, snaps, errors) -> dict | None:
         """Downloads the files and writes the frozen index. Gives the record of the set, or None."""
         now = self._clock()
         number = next_number(date.fromtimestamp(now), self._taken())
@@ -355,14 +357,17 @@ class SystemOtaLook:
             self.store.save()
 
     def _clean(self) -> None:
-        """Keeps the files of what each satellite has, had or is offered (also one that is away), and of the sets from
-        the newest one that stable can have now."""
+        """Keeps the files of what each satellite has, had or is offered (also one that is away), of the set that it gets
+        when that one fails there or is stopped, and of the sets from the newest one that stable can have now."""
         with self.store.lock:
             numbers, proofs = self.store.numbers(), self._proofs()
             barred = self._barred(proofs)
             keep = set()
             for sat_id, d in self.store.data["devices"].items():
-                keep |= {d["set"], d["previous"], self._target(sat_id, d, numbers), (d["offered"] or {}).get("set")}
+                target = self._target(sat_id, d, numbers)
+                keep |= {d["set"], d["previous"], target, (d["offered"] or {}).get("set")}
+                if target:
+                    keep.add(self._target(sat_id, d, numbers[:numbers.index(target)]))
             doubted = {key for d in self.store.data["devices"].values() for key in d["doubts"]}
             keep |= {n for n in numbers[-SETS_SHOWN:]     # the owner may promote it when nobody can clear it
                      if any(f"{name} {version}" in doubted for name, version in self._versions_of(n))}

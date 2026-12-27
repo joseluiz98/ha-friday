@@ -1,7 +1,8 @@
 """Detectores puros do satélite: transformam pontuações e áudio em eventos (testes: test_detectores.py)."""
-import array
 import math
 import threading
+
+import pcm_math
 
 
 class DetectorPalavra:
@@ -78,7 +79,7 @@ class EpisodioVerificador:
             self._ep = ep
             return None
         ep, self._ep = self._ep, None
-        if ep and not ep["disparou"]:
+        if ep and not (ep["disparou"] or disparou):  # 26/12: com música a nota base acorda no quadro que fecha o episódio
             return {"nota": round(ep["nota"], 2), "voz": round(ep["voz"], 2)}
         return None
 
@@ -616,14 +617,10 @@ def trecho_do_episodio(contexto, quadros, antes=25):
 # ---- spec 2026-11-04: portão de eco (a fala dela voltando pelo microfone), desligado por padrão
 def rms_dbfs(pcm: bytes) -> float:
     """Nível RMS de PCM int16 em dBFS (0 = fundo de escala); -120.0 para silêncio digital."""
-    a = array.array("h")
-    a.frombytes(pcm[:len(pcm) - (len(pcm) % 2)])
-    if not a:
+    media = pcm_math.mean_square(pcm[:len(pcm) - (len(pcm) % 2)])  # byte sobrando: ignorado, como antes
+    if media == 0:  # vazio ou silêncio digital
         return -120.0
-    soma = sum(x * x for x in a)
-    if soma == 0:
-        return -120.0
-    return 20 * math.log10(math.sqrt(soma / len(a)) / 32768.0)
+    return 20 * math.log10(math.sqrt(media) / 32768.0)
 
 
 def portao_eco(pcm: bytes, ela_falando: bool, limiar_db) -> bytes:

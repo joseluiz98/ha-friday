@@ -10,5 +10,6 @@ ExecStart=/home/jose/satelite-sync/sync_recordings.sh
 Nice=19
 IOSchedulingClass=idle
 CPUQuota=50%
-MemoryMax=150M
+# sem memória, o envio noturno das gravações morre primeiro (800); o limite de memória antigo não tinha efeito
+OOMScoreAdjust=800
 TimeoutStartSec=2h
