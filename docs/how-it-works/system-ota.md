@@ -100,6 +100,10 @@ Limits:
 - While the tests run, no new set of system packages closes, and `Check for updates` waits.
 - A satellite can install an older set during the tests. The new set was then tested with its list from before.
 - A satellite that is away when a set closes has no test of its own list.
+- If the changes make more than 6 groups, the VM does not look for the bad library. One bad library then holds them all.
+  The first set has about 30 libraries, so this can occur there.
+- The VM image that teaches the wake words keeps its older libraries. The VM opens the WakeSense files of the satellites
+  with them. Before you teach a word again, check that this image opens such a file.
 
 On the satellite, the helper makes a second library folder and exchanges the two folders in one step.
 
@@ -267,6 +271,7 @@ The version rules of §3 apply to the two library lists: the 7 days, the fixes a
 
 **The change.** The server agent makes a snapshot, starts the new image and checks its health.
 If the check fails, the previous image starts again. If that also fails, the snapshot of the VM is restored.
+A restored snapshot loses the conversations and recordings made after it, about 20 minutes or more.
 Then the server agent changes its own libraries, and goes back to the old ones if it cannot run.
 If the new libraries do not install, it tries one more time after an hour.
 These libraries are part of the same set. They go in also when you turned off automatic updates after the image.
@@ -383,12 +388,16 @@ After 1 hour, these reboots can occur again, also when the installation did not 
    makes the set guilty, and the VM looks for a guilty package that does not exist.
 5. **Server that goes back to an older release.** The satellites keep the `update waiting` light.
    `Install` does nothing until the server is new again.
-6. **Satellite that goes back to v0.5.1.** The timers of `apt` stay off, and no System OTA runs.
+   When it goes back to v0.5.3, `lanes/` stays there with its files (gigabytes).
+   A new set can then get a number that a Python or server set has.
+6. **Satellite and server that both go back to v0.5.3.** A Python report that was not sent can hold the later reports of
+   that satellite, until 19 more reports take its place.
+7. **Satellite that goes back to v0.5.1.** The timers of `apt` stay off, and no System OTA runs.
    A link of the service `friday-system-recover` stays. It does no harm.
-7. **Network that fails during an installation.** A satellite with no network for 15 minutes makes the set guilty.
+8. **Network that fails during an installation.** A satellite with no network for 15 minutes makes the set guilty.
    This is the count of the VM. The check of the satellite (§6) does not change it.
    Telegram sends the urgent message, also when the satellite works.
-8. **File capabilities.** A way back loses a file capability that a person set by hand.
-9. **Root certificates.** A new `ca-certificates` can turn off old root certificates. A way back does not turn them on again.
-10. **A proved set and other hardware.** A set with a proof that hurts an alpha with other hardware has no way back
+9. **File capabilities.** A way back loses a file capability that a person set by hand.
+10. **Root certificates.** A new `ca-certificates` can turn off old root certificates. A way back does not turn them on again.
+11. **A proved set and other hardware.** A set with a proof that hurts an alpha with other hardware has no way back
     by itself, and sends no message.
