@@ -1,16 +1,16 @@
 <!-- DRAFT opened 26/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #123, #124, #127, #128 and #132.
+     This draft covers #123, #124, #127, #128, #129 and #132.
      Delete this comment and the "(draft)" mark at publish. -->
-# F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and satellites that use less processor time (draft)
+# F.R.I.D.A.Y. X.Y.Z: requests heard from the first word, and satellites that use less processor time and memory (draft)
 
-This release makes her hear the start of a request on the MK2, wake up better with music, and keep only one conversation with each person. The satellites also use less processor time to listen.
+This release makes her hear the start of a request on the MK2, wake up better with music, and keep only one conversation with each person. The satellites also use less processor time and memory to listen.
 
 - On the MK2, a request said right after "Friday" keeps its first words, also with music. She also waits for the request when you make a short pause.
 - "Friday" works better over music on both boards.
 - When you call another satellite, the conversation that you left open ends.
 - She tells you the song that really plays.
-- The satellites listen with less processor time, and the wake word threshold changes only when the room data clearly point one way.
+- The satellites listen with less processor time and memory, and the wake word threshold changes only when the room data clearly point one way.
 
 ## Behaviour changes
 
@@ -21,6 +21,8 @@ This release makes her hear the start of a request on the MK2, wake up better wi
 - **She plays music with one tool only.** The voice no longer sees `media_player__search_media` and `media_player__play_media` when the house has the script `music_play`. Taught routines keep them. (#124)
 - **She changes the wake word threshold only when the room data clearly point one way.** A move that is inside the noise of the nightly measure keeps the value, with no notice. (#123)
 - **The wake word runs its feature models in LiteRT on the satellites.** The decision of the wake word does not change. If LiteRT cannot load or gives other numbers, the satellite keeps the old way, and it prints one line. The gain and the level of the audio also run in numpy on the Pi, with the same bytes. (#127, #128)
+- **The listening processes do not load scikit-learn.** The wake word verifier runs from a copy with its weights, read with numpy. The first start after the update converts each verifier once, about 10 s each. The wake decision does not change. Measured on one MK1 satellite (bench): about 70 MB less private memory in each listening process (124 MB before, 54 MB after). (#129)
+- **A factory reset deletes the verifiers of all words.** Before, it left the verifiers of the extra words on the card. The reset now deletes every `*_verificador.pkl` in the models folder, their backup copies (`.anterior`, `.bak.*`) and temporary copies, and the copies that load them. (#129)
 
 ## New features
 
@@ -43,9 +45,11 @@ None.
   - The wake word threshold changes only when the room data clearly point one way. (#123)
   - The wake word models run in LiteRT. (#127)
   - Gain and level of the audio in numpy. (#128)
+  - The wake word verifier runs without scikit-learn. (#129)
   - The first turn stays open when only the wake word is over at the connection. (#132)
 - **Voice gateway (VM):** it ends the conversation left open on another satellite, and declares one tool to play music. (#124)
 - **Server agent:** the nightly wake word measure says how firmly the data support the threshold that it proposes. (#123)
+- **Satellite agent:** the factory reset deletes the verifier of every word. (#129)
 - **Migrations:** none.
 
 ## Known limits
@@ -84,6 +88,7 @@ After promotion (stable satellites only):
 - fix: requests lost right after the wake word and with music, two satellites in one conversation, and a wrong song told as done (#124)
 - feat(satellite): the feature models of the wake word run in LiteRT (#127)
 - perf(satellite): gain and level of the audio in numpy (#128)
+- perf(satellite): the wake word verifier runs without scikit-learn (#129)
 - fix(satellite): the turn stays open for the request when the wake word ends before the connection (#132)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.2...vX.Y.Z

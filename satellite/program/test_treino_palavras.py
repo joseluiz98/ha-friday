@@ -1,6 +1,6 @@
 """O treino por palavra (spec 2026-11-23-voice-learning-extra-words) sem openWakeWord: os módulos pesados são
 substituídos por dublês e o extrator por um falso. cd satellite/program && python3 -m unittest test_treino_palavras -v"""
-import json, os, sys, tempfile, unittest
+import io, json, os, sys, tempfile, unittest
 from unittest import mock
 
 import pcm_math  # noqa: F401 - the real module, bound before setUpModule puts fakes in sys.modules
@@ -81,6 +81,47 @@ class TestClipesPorPalavra(unittest.TestCase):
             json.dump([{"nome": "tentativa_01", "ini": 0, "fim": 10}], f)
         self.assertEqual(len([c for c in self.clipes("friday") if c["cat"] == "nova"]), 1)
         self.assertEqual(len([c for c in self.clipes("sexta_feira") if c["cat"] == "nova"]), 0)
+
+
+class TestCopiaDoVerificador(unittest.TestCase):
+    """Tarefa 3: o treino grava a cópia sem scikit-learn do modelo final, para o processo que escuta não converter.
+    Uma falha dessa cópia vai ao stderr e não tira o aprendizado (a saída padrão é lida pelo programa)."""
+    def _executar(self, d, save):
+        vazio = {"origem": "x", "proprio_s": 0, "baseline_s": 0, "acervo_s": 0, "total_s": 0, "clipes": []}
+        with mock.patch.object(tv.ng, "carregar_rotulos", return_value={}), \
+                mock.patch.object(tv.ng, "escolher", return_value=vazio), \
+                mock.patch.object(tv.ng, "veredito", return_value=None), \
+                mock.patch.object(tv, "clipes", return_value=[{"cat": "nova", "base": [0.9]}]), \
+                mock.patch.object(tv, "Extrator"), \
+                mock.patch.object(tv.vf, "ouviu_mal", return_value=0), \
+                mock.patch.object(tv.vf, "avaliar", return_value={}), \
+                mock.patch.object(tv.vf, "tabela_para_json", return_value={}), \
+                mock.patch.object(tv, "treinar", return_value={"modelo": "final"}), \
+                mock.patch.object(tv.vm, "save", side_effect=save):
+            return tv.executar("ident", "nome", None, 0.5, [], saida_dir=d)
+
+    def test_grava_a_copia_do_pkl_final_depois_de_fechar_o_arquivo(self):
+        import verifier_math
+        gravados = []
+        with tempfile.TemporaryDirectory() as d:
+            def save(pipeline, npz):  # o .pkl já está no disco quando a cópia é pedida
+                gravados.append((pipeline, os.path.basename(npz), [n for n in os.listdir(d) if n.endswith(".pkl")]))
+            r = self._executar(d, save)
+            tmp = r["modelo_tmp"]
+            self.assertEqual(gravados, [({"modelo": "final"}, os.path.basename(verifier_math.converted_path(tmp)),
+                                         [os.path.basename(tmp)])])
+
+    def test_falha_da_copia_nao_tira_o_aprendizado(self):
+        import contextlib
+        erro = io.StringIO()
+
+        def save(pipeline, npz):
+            raise ValueError("pipeline com outro passo")
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(erro):
+            r = self._executar(d, save)
+            self.assertTrue(os.path.exists(r["modelo_tmp"]))
+        self.assertIn("pipeline com outro passo", erro.getvalue())
+        self.assertNotIn("aprovado", r)
 
 
 if __name__ == "__main__":
