@@ -18,12 +18,14 @@ RUN : "set ${SYSTEM_SET}" \
       python3 python3-venv ca-certificates curl git jq openssl socat tini \
  && rm -rf /var/lib/apt/lists/*
 
-# OpenClaw e mcporter: versões exatas em package.json + package-lock.json (o Dependabot lê esses dois; ele não enxerga
-# versão dentro de um RUN). Instalados em /opt/oc, com links em /usr/local/bin.
+# OpenClaw, mcporter e o summarize (CLI da skill bundled summarize: resumo de link, vídeo e PDF, com a GEMINI_API_KEY do
+# gateway): versões exatas, com tudo o que cada um pede, em package.json + package-lock.json (o Dependabot lê esses dois;
+# ele não enxerga versão dentro de um RUN). Instalados em /opt/oc, com links em /usr/local/bin.
 COPY package.json package-lock.json /opt/oc/
 RUN cd /opt/oc && npm ci --omit=dev --no-audit --no-fund && npm cache clean --force \
  && ln -s /opt/oc/node_modules/.bin/openclaw /usr/local/bin/openclaw \
- && ln -s /opt/oc/node_modules/.bin/mcporter /usr/local/bin/mcporter
+ && ln -s /opt/oc/node_modules/.bin/mcporter /usr/local/bin/mcporter \
+ && ln -s /opt/oc/node_modules/.bin/summarize /usr/local/bin/summarize
 
 # The voice gateway venv installs under voice_gateway/requirements.lock (pip -c: every transitive version is pinned, so a
 # rebuild cannot float google-genai, aiortc, websockets or protobuf). server/image/install.sh copies the lock into this
@@ -32,11 +34,15 @@ RUN cd /opt/oc && npm ci --omit=dev --no-audit --no-fund && npm cache clean --fo
 # the livekit-local-inference wheel (numpy is its only dependency), fetched here at build time (pinned in the lock). The
 # second RUN loads it once while the network is still there, so a missing or broken model fails the build, not a call.
 # requirements-ota.txt holds the pins of the ota items (pipecat among them), which only a release moves.
+# The System OTA builds this with nobody there, so no install here takes "the newest" (scripts/check_third_party.py).
+# requirements-build.txt pins pip itself (that of Debian refuses the lock of a system set, which has hashes) and what builds
+# a library that has only source; without --no-build-isolation pip would fetch the newest setuptools for it.
 COPY requirements.lock /opt/pc-requirements.lock
 COPY requirements-ota.txt /opt/pc-requirements-ota.txt
+COPY requirements-build.txt /opt/pc-requirements-build.txt
 RUN python3 -m venv /opt/pc \
- && /opt/pc/bin/pip install --upgrade pip \
- && /opt/pc/bin/pip install -c /opt/pc-requirements.lock -r /opt/pc-requirements-ota.txt
+ && /opt/pc/bin/pip install --require-hashes -r /opt/pc-requirements-build.txt \
+ && /opt/pc/bin/pip install -c /opt/pc-requirements.lock -r /opt/pc-requirements-ota.txt --no-build-isolation
 # The gateway runs on Python 3.13 (Debian trixie). A base change that brings another Python fails here, not at a call.
 RUN /opt/pc/bin/python -c "import sys; assert sys.version_info[:2] == (3, 13)"
 RUN /opt/pc/bin/python -c "from livekit.local_inference import EOT, init_eot; init_eot(); EOT()"
@@ -52,11 +58,6 @@ RUN : "set ${SYSTEM_SET}" \
 # SSH para o HAOS e o LXC media: o OpenSSH lê o known_hosts de /root (pasta do usuário), não do $HOME.
 RUN printf 'Host *\n  UserKnownHostsFile /srv/friday/home/.ssh/known_hosts\n  IdentityFile /srv/friday/secrets/haos_ssh\n' \
       > /etc/ssh/ssh_config.d/friday.conf
-
-# summarize (21/10): CLI da skill bundled summarize (resumo de link, vídeo e PDF), com a GEMINI_API_KEY do gateway.
-# Versão fixada com semanas de idade (cadeia de suprimentos); camada própria para o rebuild não refazer as anteriores.
-RUN npm install -g --no-audit --no-fund @steipete/summarize@0.25.1 \
- && npm cache clean --force
 
 COPY run.sh /run.sh
 COPY gateway_loop.sh /gateway_loop.sh

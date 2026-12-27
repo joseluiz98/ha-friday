@@ -956,6 +956,18 @@ class Orchestrator:
                 return True
             return self.store.auto_install and retry.may_try(self.store.attempts(sat_id), tag, self._clock())
 
+    def server_waits(self) -> bool:
+        """An OTA of the server that will start by itself or that the owner asked for: the System OTA goes after it. One
+        that is stopped (exhausted, automatic updates off) does not count, as in `busy`."""
+        with self.store.lock:
+            so = self.store.data["server_ota"]
+            tag = self.target(ch.server_channel([d["channel"] for d in self.store.data["devices"].values()]))
+            if not tag or not _newer(tag, so.get("installed_tag")):
+                return False
+            a = retry.Attempts.from_dict(so["attempts"]) if so.get("attempts") else None
+            return bool(so.get("install_requested")) or (
+                self.store.auto_install and retry.may_try(a, tag, self._clock()))
+
     def server_entity(self) -> dict:
         """State of the server's `update` entity (integration `update` platform, plan Task 17)."""
         with self.store.lock:

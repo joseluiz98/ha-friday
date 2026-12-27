@@ -640,6 +640,28 @@
       "stage": 2
     },
     {
+      "name": "pip",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pip/ (server/image/requirements-build.txt)",
+      "mode": "ota",
+      "test": "image build; pip check of the image of a system set (system_ota/server_build.py)",
+      "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "setuptools",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/setuptools/ (server/image/requirements-build.txt)",
+      "mode": "ota",
+      "test": "image build (it builds docopt, which has only source)",
+      "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
+      "board": null,
+      "stage": 2
+    },
+    {
       "name": "openclaw",
       "target": "server",
       "kind": "npm",
@@ -665,9 +687,9 @@
       "name": "@steipete/summarize",
       "target": "server",
       "kind": "npm",
-      "source": "https://www.npmjs.com/package/@steipete/summarize (server/image/Dockerfile)",
-      "mode": "auto",
-      "test": "image build only",
+      "source": "https://www.npmjs.com/package/@steipete/summarize (server/image/package.json)",
+      "mode": "ota",
+      "test": "server/image/test_openclaw_pin.sh (exact pin); image build",
       "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
       "board": null,
       "stage": 2

@@ -6,7 +6,8 @@ The inventory is agents/common/friday_agent_core/third_party.json. What the chec
 - pip: also every library that satellite/, agents/ or voice_gateway/ import and that is not ours or standard;
 - image: the `FROM` images of Dockerfiles (an ARG of the file is read as its default);
 - download: the URLs that curl, wget or `git clone` bring to the disk or to a program;
-- vault: the entries of vault/manifest.json whose source is a public address or says "upstream".
+- vault: the entries of vault/manifest.json whose source is a public address or says "upstream";
+- the image that the System OTA builds alone (UNATTENDED): each pip and npm install names exact versions.
 A declaration covers its own target only. Test folders and tools/ are out. Declared items must be complete, and an
 apt, pip, npm or image item must be used (not firmware and not stage 3: nothing installs those yet).
 A word that the check cannot read (a variable) is a problem by itself.
@@ -53,6 +54,8 @@ REQUIREMENTS_RE = re.compile(r"^requirements[\w.-]*\.txt$")
 
 # Libraries that are run as programs, so no import shows them: (name, target) -> the file that runs it.
 RUN_AS_PROGRAM = {("uv", "server"): "agents/server/friday_server_agent/system_ota/pypi.py"}
+# The System OTA builds this image with nobody there, so nothing in it is "the newest" of that moment.
+UNATTENDED = "server/image/Dockerfile"
 PYTHON_EXCEPTIONS = "agents/common/friday_agent_core/python_exceptions.json"
 
 APT_RE = re.compile(r"\bapt(?:-get)?(?:\s+-o\s+\S+|\s+-\S+)*\s+install\b(.*)")
@@ -62,6 +65,7 @@ NPM_RE = re.compile(r"\bnpm(?:\s+-{1,2}[\w-]+)*\s+(?:install|i|add)\b(.*)")
 VALUE_OPTIONS = {"-o", "-t", "-r", "-c", "-f", "-i", "-C", "--requirement", "--constraint", "--find-links",
                  "--index-url", "--extra-index-url", "--target", "--prefix", "--registry", "--timeout", "--retries",
                  "--cache-dir", "--omit", "--include"}
+COMMANDS_RE = re.compile(r"&&|\|\||;")
 END_RE = re.compile(r"&&|\|\||;|\||(?:^|\s)(?:\d?>|<|#)")
 FROM_RE = re.compile(r"^FROM\s+(\S+)")
 ARG_RE = re.compile(r"^ARG\s+(\w+)=(\S+)")
@@ -206,7 +210,7 @@ def installed(root: Path, regex, read_name, unreadable: list[str]) -> dict[tuple
     uses: dict[tuple, list[str]] = {}
     variable = image_list_variable(root)
     for rel, number, line in _commands(root):
-        for m in regex.finditer(line):
+        for m in (m for command in COMMANDS_RE.split(line) for m in regex.finditer(command)):
             for word in _words(m.group(1)):
                 if variable and word == f"${variable}" and rel.as_posix() == IMAGE_SCRIPT:
                     continue  # the one known list: its names are the inventory itself
@@ -220,6 +224,24 @@ def installed(root: Path, regex, read_name, unreadable: list[str]) -> dict[tuple
                 else:
                     unreadable.append(f"{rel}:{number}: cannot read '{word}' in an install command: name the package")
     return uses
+
+
+def floating(root: Path) -> list[str]:
+    """What the build of UNATTENDED would choose by itself. apt is out: a new package is what that build is for."""
+    problems = []
+    for rel, number, line in _commands(root):
+        if rel.as_posix() != UNATTENDED:
+            continue
+        if re.search(r"\bnpm(?:\s+-{1,2}[\w-]+)*\s+(?:install|i|add)\b", line):
+            problems.append(f"{rel}:{number}: npm install chooses versions: use package.json, its lock and `npm ci`")
+        for command in COMMANDS_RE.split(line):
+            for m in PIP_RE.finditer(command):
+                loose = [w for w in _words(m.group(1)) if "==" not in w and not w.endswith((".lock", ".txt"))]
+                problems += [f"{rel}:{number}: pip install of '{w}' has no exact version" for w in loose]
+                if not re.search(r"--(?:no-build-isolation|require-hashes)\b", command):
+                    problems.append(f"{rel}:{number}: pip fetches the newest build tools for a source package: "
+                                    "use --no-build-isolation")
+    return problems
 
 
 def apt_uses(root: Path) -> dict[str, list[str]]:
@@ -396,7 +418,7 @@ def check(root: Path) -> list[str]:
         return [f"{INVENTORY} is not valid JSON: {exc}"]
     if doc.get("schema") != 1 or not isinstance(doc.get("items"), list):
         return [INVENTORY + " must be {\"schema\": 1, \"items\": [...]}"]
-    problems = _check_items(doc["items"]) + _check_exceptions(root)
+    problems = _check_items(doc["items"]) + _check_exceptions(root) + floating(root)
     items = [it for it in doc["items"] if isinstance(it, dict)]
 
     def keys(kind, name=lambda it: it.get("name")):

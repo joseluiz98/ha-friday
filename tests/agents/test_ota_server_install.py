@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,7 @@ class World:
         self.cmds, self.now, self.self_running = [], 1_000_000.0, False
         self.logs, self.compose_hangs, self.fail_rollback = "pronto: abra\n", False, False
         self.release_label, self.set_label, self.broken = "", "", set()  # broken: images that never become ready
+        self.status, self.gone, self.foreign = "running", set(), set()  # images that are gone, or of another release
         self.paths = {"root": str(tmp / "ota"), "activity": str(tmp / "activity.json"),
                       "image_dir": str(tmp / "image"), "workspace": str(tmp / "ws"),
                       "status_url": "http://status", "evidence": str(tmp / "evidence"),
@@ -159,8 +161,15 @@ class World:
         if cmd[:2] == ["systemctl", "is-active"] and "friday-ota-self" in cmd:
             return subprocess.CompletedProcess(cmd, 0 if self.self_running else 3, "", "")
         if cmd[:2] == ["docker", "inspect"]:
+            if cmd[2] == "friday" and "friday.set" in cmd[-1]:
+                return subprocess.CompletedProcess(cmd, 0, "|".join(
+                    (self.status, self.image, self.release_label, self.label or "", self.set_label)) + "\n", "")
             if cmd[2] == "friday":
                 return subprocess.CompletedProcess(cmd, 0, self.image + "\n", "")
+            if cmd[2] in self.gone:
+                return subprocess.CompletedProcess(cmd, 1, "", "No such object")
+            if cmd[2] in self.foreign:
+                return subprocess.CompletedProcess(cmd, 0, f"{NEW}\n", "")
             if "friday.set" in cmd[-1]:
                 return subprocess.CompletedProcess(cmd, 0, self.set_label + "\n", "")
             if "friday.release" in cmd[-1]:
@@ -544,14 +553,16 @@ class PowerCut(BaseException):
     """Not an Exception: nothing in the installer may catch it, as nothing survives a power cut."""
 
 
-@pytest.mark.parametrize("step", ["snapshot", "switch", "health", "rolling_back"])
+def cut(*a, **kw):
+    raise PowerCut
+
+
+@pytest.mark.parametrize("step", ["snapshot", "switch", "health", "end", "rolling_back"])
 def test_a_power_cut_in_each_step_of_the_switch(tmp_path, step):
+    """Also a restart of the agent: when the new image runs and is healthy, nobody undoes it."""
     w = system_world(tmp_path)
     if step == "rolling_back":
         w.broken = {f"friday:{SET}"}
-
-    def cut(*a, **kw):
-        raise PowerCut
 
     inst = w.inst
     original = inst._compose_up
@@ -561,6 +572,8 @@ def test_a_power_cut_in_each_step_of_the_switch(tmp_path, step):
         inst._compose_up = cut
     elif step == "health":
         inst.healthy = cut
+    elif step == "end":              # healthy, and nobody saved it
+        inst._end_system_run = cut
     else:
         inst._compose_up = lambda tag, recreate=False: cut() if recreate else original(tag)
     with pytest.raises(PowerCut):
@@ -570,10 +583,31 @@ def test_a_power_cut_in_each_step_of_the_switch(tmp_path, step):
     rebooted(w, json.loads(Path(w.store.path).read_text()))
     w.snaps.__dict__.pop("create", None)
     assert w.inst.recover() is None
-    got = w.inst.system_result()
-    assert got["result"] == "rolled_back" and got["stage"] == ("health" if step == "rolling_back" else "interrupted")
-    assert w.image == "friday:v0.1.0" and "run" not in w.store.data["server_ota"]
+    got, good = w.inst.system_result(), step in ("health", "end")
+    assert (got["result"], got["stage"], got["number"]) == (("installed", "", "3") if good else (
+        "rolled_back", "health" if step == "rolling_back" else "interrupted", "3"))
+    assert w.image == (f"friday:{SET}" if good else "friday:v0.1.0") and "run" not in w.store.data["server_ota"]
     assert "rollback" not in [c[0] for c in w.snaps.calls]
+    assert len(ups(w)) == {"snapshot": 0, "switch": 1, "rolling_back": 2}.get(step, 1)       # no restart for nothing
+
+
+@pytest.mark.parametrize("trouble", ["it does not work", "it stops the machine"])
+def test_after_a_cut_the_new_image_gets_one_more_look(tmp_path, trouble):
+    w = system_world(tmp_path)
+    w.inst.healthy = cut
+    with pytest.raises(PowerCut):
+        w.inst.switch_image(SET, "3")
+    rebooted(w, json.loads(Path(w.store.path).read_text()))
+    if trouble == "it stops the machine":
+        with pytest.raises(PowerCut):
+            w.inst.recover()
+        rebooted(w, json.loads(Path(w.store.path).read_text()))
+        w.inst._live = threading.Lock()
+    else:
+        w.broken = {f"friday:{SET}"}
+    del w.inst.healthy
+    assert w.inst.recover() is None
+    assert w.image == "friday:v0.1.0" and w.inst.system_result()["stage"] == "interrupted"
 
 
 def test_recover_recreates_the_previous_container_so_that_its_health_is_new(tmp_path):
@@ -711,6 +745,34 @@ def test_a_renewal_that_went_back_with_other_libraries_is_a_failure(tmp_path, le
     Path(w.paths["root"], "self.json").write_text('{"tag": "v0.1.0", "result": "rolled_back", "stage": "health"}')
     w.inst.absorb_self_result()
     assert w.inst.system_result()["result"] == "failed"
+
+
+def test_a_renewal_that_went_back_to_an_agent_with_no_copy_of_its_lock_is_a_way_back(tmp_path):
+    """The whole folder goes back, so what was not there before is not there now."""
+    w = World(tmp_path)
+    w.inst.renew_agent(LOCK, "3")
+    Path(w.paths["root"], "self.json").write_text('{"tag": "v0.1.0", "result": "rolled_back", "stage": "health"}')
+    w.inst.absorb_self_result()
+    assert w.inst.system_result()["result"] == "rolled_back"
+
+
+def test_a_power_cut_in_an_agent_update_takes_the_release_back(tmp_path):
+    w = World(tmp_path, changed=["voice_gateway/bot.py", "agents/server/x.py"])
+    assert w.inst.apply("v0.3.0", NEW, MANIFEST)["result"] == "handed_off"
+    Path(w.paths["root"], "self.json").write_text('{"tag": "v0.3.0", "result": "rolled_back", "stage": "interrupted"}')
+    assert w.inst.recover() is None  # what the boot left is the answer
+    assert w.inst.absorb_self_result()["stage"] == "interrupted"
+    assert w.installs()[-1] == ("voice-gateway", f"v0.1.0 {OLD}") and not w.inst.pending()
+
+
+def test_a_boot_that_undoes_an_update_of_long_ago_is_no_news(tmp_path):
+    """The script was killed, `recover` told it, and only days later a boot found the copy: no release failed now."""
+    w = World(tmp_path, changed=["agents/server/x.py"])
+    w.inst.apply("v0.3.0", NEW, MANIFEST)
+    assert w.inst.recover()["result"] == "rolled_back"
+    left = Path(w.paths["root"], "self.json")
+    left.write_text('{"tag": "v0.3.0", "result": "rolled_back", "stage": "interrupted"}')
+    assert w.inst.recover() is None and w.inst.absorb_self_result() is None and not left.exists()
 
 
 # ---- one run at a time: the OTA polls in its own thread
@@ -890,6 +952,131 @@ def test_an_ota_goes_back_to_an_image_of_a_set(tmp_path):
     assert out["result"] == "rolled_back" and w.image == f"friday:{SET}"
 
 
+
+
+# ---- what the server part asks (server_part.py)
+
+def test_an_image_that_is_gone_or_of_another_release_is_not_switched(tmp_path):
+    w = system_world(tmp_path)
+    w.gone = {f"friday:{SET}"}
+    assert w.inst.switch_image(SET, "3") == {"result": "blocked", "stage": "image", "error": "the image is gone"}
+    w.gone, w.foreign = set(), {f"friday:{SET}"}      # an OTA came between the build and this moment
+    assert w.inst.switch_image(SET, "3")["stage"] == "release"
+    assert not ups(w) and not w.snaps.calls and w.inst.recover() is None
+
+
+def test_a_container_that_is_down_goes_back_without_a_snapshot(tmp_path):
+    w = system_world(tmp_path)
+    w.image, w.broken = f"friday:{SET}", {f"friday:{SET}"}
+    w.snaps.readiness_value = prx.Readiness(False, "missing_privileges", ())
+    assert w.inst.switch_image("v0.1.0", "3", manual=True)["result"] == "blocked"     # only a way back may do this
+    assert w.inst.switch_image("v0.1.0", "3", manual=True, back=True)["result"] == "installed"
+    assert w.image == "friday:v0.1.0" and not w.snaps.calls and len(ups(w)) == 1
+
+
+def test_a_way_back_that_does_not_help_never_uses_the_snapshot(tmp_path):
+    w = system_world(tmp_path)
+    w.image, w.broken = f"friday:{SET}", {f"friday:{SET}", "friday:v0.1.0"}
+    out = w.inst.switch_image("v0.1.0", "3", manual=True, back=True)
+    assert (out["result"], out["stage"]) == ("failed", "health")
+    assert w.image == "friday:v0.1.0" and not w.snaps.calls and "run" not in w.store.data["server_ota"]
+
+
+def test_a_cut_in_the_way_back_of_a_dead_container_ends_on_the_same_image(tmp_path):
+    w = system_world(tmp_path)
+    w.image, w.broken = f"friday:{SET}", {f"friday:{SET}"}
+    seen = []
+    healthy = w.inst.healthy
+
+    def cut(*args):
+        seen.append(json.loads(Path(w.store.path).read_text()))
+        return healthy(*args)
+
+    w.inst.healthy = cut
+    w.inst.switch_image("v0.1.0", "3", manual=True, back=True)
+    rebooted(w, seen[0])
+    w.inst.recover()
+    out = w.inst.system_result()
+    assert (out["result"], out["stage"]) == ("rolled_back", "interrupted")
+    assert w.image == "friday:v0.1.0" and not w.snaps.calls
+
+
+def test_a_way_back_from_a_container_that_works_is_as_safe_as_a_change(tmp_path):
+    w = system_world(tmp_path)
+    w.image, w.broken = f"friday:{SET}", {"friday:v0.1.0"}
+    assert w.inst.switch_image("v0.1.0", "3", manual=True, back=True)["result"] == "rolled_back"
+    assert w.image == f"friday:{SET}" and w.snaps.calls[1][0] == "create"
+
+
+def test_what_the_container_says_about_itself(tmp_path):
+    w = World(tmp_path)
+    w.release_label, w.set_label = "v0.1.0", "2026.01.02"
+    assert w.inst.container() == {"status": "running", "tag": "v0.1.0", "release": "v0.1.0", "sha": OLD,
+                                  "set": "2026.01.02"}
+    w.release_label, w.set_label = "", ""
+    assert w.inst.container()["release"] == "v0.1.0" and w.inst.container()["set"] is None
+    w.inst._run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "docker is away")
+    assert w.inst.container() is None
+
+
+def test_health_is_a_fault_only_when_somebody_can_say(tmp_path):
+    w = World(tmp_path)
+    assert w.inst.health() is True
+    w.ready = False
+    assert w.inst.health() is False
+    w.status = "exited"                       # stopped by hand: docker starts it again after any other end
+    assert w.inst.health() is None
+    w.status, w.ready = "running", True
+    w.now += 91                               # the voice program writes its activity every 20 s
+    assert w.inst.health() is False
+    w.write_activity()
+    w.inst._http = lambda *a, **kw: (0, None)       # the status port is another program
+    assert w.inst.health() is None
+    w.inst._http = w.http
+    w.store.data["server_ota"]["run"] = {"tag": "v0.2.0"}
+    assert w.inst.pending() and w.inst.health() is None
+
+
+def test_the_tree_of_the_release_that_runs(tmp_path):
+    w = World(tmp_path)
+    w.inst.release_tree(str(tmp_path / "tree"))
+    assert (tmp_path / "tree" / "agents" / "server" / "requirements.lock").exists()
+    asked = []
+    w.inst.repo.archive = lambda sha, paths: asked.append(sha) or _tar()
+    Path(w.paths["version:voice-gateway"]).write_text(f"v0.2.0 {NEW}\n")     # a release that left the image alone
+    w.inst.release_tree(str(tmp_path / "gateway"), "voice-gateway")
+    w.inst.release_tree(str(tmp_path / "image"))
+    assert asked == [NEW, OLD]
+
+
+def test_the_recipe_that_an_old_release_borrows_stays_the_newest_one(tmp_path):
+    """The System OTA reads the tree of a release that can be older than the last OTA."""
+    w = World(tmp_path)
+    saved = Path(w.paths["root"], "components.sh")
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text("the newest recipe\n")
+    w.inst.release_tree(str(tmp_path / "tree"))
+    w.inst.renew_agent(LOCK, "3")
+    assert saved.read_text() == "the newest recipe\n"
+    assert (tmp_path / "tree" / "ota" / "components.sh").read_text() != "the newest recipe\n"
+
+
+def test_a_renewal_with_no_space_for_the_way_back_does_not_start(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    monkeypatch.setattr(si.shutil, "disk_usage", lambda path: type("U", (), {"free": si.AGENT_FREE - 1}))
+    out = w.inst.renew_agent(LOCK, "3")
+    assert (out["result"], out["stage"]) == ("blocked", "disk") and not w.inst.pending()
+    assert not [c for c in w.cmds if c[0] == "systemd-run"]
+
+
+def test_a_live_run_keeps_its_snapshot(tmp_path):
+    w = system_world(tmp_path)
+    w.snaps.prune = lambda keep_s: ["friday-ota-old"]
+    assert w.inst.prune_snapshots() == ["friday-ota-old"]
+    seen = []
+    healthy = w.inst.healthy
+    w.inst.healthy = lambda *args: seen.append(w.inst.prune_snapshots()) or healthy(*args)
+    assert w.inst.switch_image(SET, "3")["result"] == "installed" and seen == [[]]
 
 
 # ---- the orchestrator drives the installer toward the server channel's target
@@ -1336,3 +1523,23 @@ def test_the_update_entity_shows_only_an_ota_in_progress(tmp_path, kind, shown):
     w = _orch(tmp_path, [rel("v0.3.0")])
     w.store.data["server_ota"]["run"] = {"tag": "v0.3.0", "stage": "switch", **({"kind": kind} if kind else {})}
     assert w.orch.server_entity()["in_progress"] is shown
+
+
+def test_an_ota_that_waits_for_the_server_goes_before_a_system_set(tmp_path):
+    w = _orch(tmp_path, [rel("v0.3.0")], results=[{"result": "deferred", "stage": "heavy_idle"}] * 9)
+    w.orch.poll()
+    assert w.orch.server_waits()
+    known = dict(w.orch._manifests)
+    w.orch._manifests = dict.fromkeys(known)        # it cannot be installed: it would stop the System OTA for ever
+    assert not w.orch.server_waits()
+    w.orch._manifests = known
+    w.orch.set_auto(False)
+    assert not w.orch.server_waits()          # nobody asked for it: it would stop the System OTA for ever
+    w.orch.install_server()
+    assert w.orch.server_waits()
+    w.store.data["server_ota"].update(install_requested=False, installed_tag="v0.3.0")
+    w.orch.set_auto(True)
+    assert not w.orch.server_waits()
+    w.store.data["server_ota"].update(
+        installed_tag="v0.2.0", attempts={"version": "v0.3.0", "failures": 5, "exhausted": True})
+    assert not w.orch.server_waits()
