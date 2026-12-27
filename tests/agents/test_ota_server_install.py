@@ -747,6 +747,34 @@ def test_a_renewal_that_went_back_with_other_libraries_is_a_failure(tmp_path, le
     assert w.inst.system_result()["result"] == "failed"
 
 
+def test_a_renewal_that_went_back_to_an_agent_with_no_copy_of_its_lock_is_a_way_back(tmp_path):
+    """The whole folder goes back, so what was not there before is not there now."""
+    w = World(tmp_path)
+    w.inst.renew_agent(LOCK, "3")
+    Path(w.paths["root"], "self.json").write_text('{"tag": "v0.1.0", "result": "rolled_back", "stage": "health"}')
+    w.inst.absorb_self_result()
+    assert w.inst.system_result()["result"] == "rolled_back"
+
+
+def test_a_power_cut_in_an_agent_update_takes_the_release_back(tmp_path):
+    w = World(tmp_path, changed=["voice_gateway/bot.py", "agents/server/x.py"])
+    assert w.inst.apply("v0.3.0", NEW, MANIFEST)["result"] == "handed_off"
+    Path(w.paths["root"], "self.json").write_text('{"tag": "v0.3.0", "result": "rolled_back", "stage": "interrupted"}')
+    assert w.inst.recover() is None  # what the boot left is the answer
+    assert w.inst.absorb_self_result()["stage"] == "interrupted"
+    assert w.installs()[-1] == ("voice-gateway", f"v0.1.0 {OLD}") and not w.inst.pending()
+
+
+def test_a_boot_that_undoes_an_update_of_long_ago_is_no_news(tmp_path):
+    """The script was killed, `recover` told it, and only days later a boot found the copy: no release failed now."""
+    w = World(tmp_path, changed=["agents/server/x.py"])
+    w.inst.apply("v0.3.0", NEW, MANIFEST)
+    assert w.inst.recover()["result"] == "rolled_back"
+    left = Path(w.paths["root"], "self.json")
+    left.write_text('{"tag": "v0.3.0", "result": "rolled_back", "stage": "interrupted"}')
+    assert w.inst.recover() is None and w.inst.absorb_self_result() is None and not left.exists()
+
+
 # ---- one run at a time: the OTA polls in its own thread
 
 def intruders(w, seen):

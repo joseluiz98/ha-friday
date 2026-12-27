@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 D=${FRIDAY_AGENT_DIR:-/opt/friday/agent}
 S=${FRIDAY_SECRETS_DIR:-/srv/friday/secrets}
+# by hand, after an update that was killed: first its way back, or the next boot would do it over this install
+[ ! -f "$D-heal.sh" ] || bash "$D-heal.sh"  # does nothing while self_update.sh runs this
 mkdir -p "$D" "$S"
 python3 -c "import ensurepip" 2>/dev/null || apt-get install -y -qq python3-venv
 [ -x "$D/venv/bin/pip" ] || python3 -m venv --clear "$D/venv"

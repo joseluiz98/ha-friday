@@ -261,3 +261,32 @@ def test_the_lock_copy_is_written_only_after_pip(tmp_path):
     _run("agents/server/install.sh", env)
     lock = (ROOT / "agents" / "server" / "requirements.lock").read_bytes()
     assert mark.read_bytes() == lock
+
+
+def test_an_install_by_hand_ends_an_update_that_was_killed(tmp_path):
+    """Else the next boot finds the copy of that update and puts it over what was installed by hand."""
+    agent, bin_dir = tmp_path / "agent", tmp_path / "bin"
+    bin_dir.mkdir()
+    update = tmp_path / "agent.before" / ".update"
+    update.mkdir(parents=True)
+    (update / "tag").write_text("v0.0.0\n")
+    (update / "result").write_text(f"{tmp_path}/self.json\n")
+    (tmp_path / "agent.before" / "venv" / "bin").mkdir(parents=True)
+    (agent / "venv").mkdir(parents=True)  # half of the new one
+    stubs = {bin_dir / "python3": '#!/bin/sh\n[ "$2" = "import ensurepip" ]\n',
+             bin_dir / "systemctl": "#!/bin/sh\nexit ${SELF_RUNS:-3}\n",
+             tmp_path / "agent.before" / "venv" / "bin" / "python": "#!/bin/sh\necho token\n",
+             tmp_path / "agent.before" / "venv" / "bin" / "pip": "#!/bin/sh\nexit 0\n"}
+    for path, text in stubs.items():
+        path.write_text(text)
+        path.chmod(0o755)
+    shutil.copy(ROOT / "ota" / "agent_heal.sh", tmp_path / "agent-heal.sh")
+    env = {"FRIDAY_AGENT_DIR": str(agent), "FRIDAY_SECRETS_DIR": str(tmp_path / "secrets"), "FRIDAY_VERSION_LINE": LINE,
+           "FRIDAY_UNITS": str(tmp_path), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    _run("agents/server/install.sh", {**env, "SELF_RUNS": "0"})
+    assert (tmp_path / "agent.before").exists()  # self_update.sh is at work: the copy is its own
+    shutil.rmtree(agent)
+    (agent / "venv").mkdir(parents=True)
+    _run("agents/server/install.sh", env)
+    assert not (tmp_path / "agent.before").exists() and (agent / "friday_agent_core" / "INSTALLED_LOCK").exists()
+    assert json.loads((tmp_path / "self.json").read_text())["stage"] == "interrupted"

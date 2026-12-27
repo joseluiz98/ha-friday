@@ -1,0 +1,10 @@
+[Unit]
+Description=F.R.I.D.A.Y. Server agent: undo an update that a power cut stopped
+Before=friday-server-agent.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/friday/agent-heal.sh
+
+[Install]
+WantedBy=multi-user.target

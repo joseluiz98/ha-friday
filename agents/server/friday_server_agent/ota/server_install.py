@@ -9,7 +9,8 @@ really installed (read from the FRIDAY_VERSION files and the image label, not fr
   (`FRIDAY_IMAGE_TAG` in `/opt/friday/image/.env`), health; a failure restores the snapshot (the VM reboots), or, when
   Proxmox refuses, switches back to the previous image;
 - `integration` is never installed here: its target is published for HA (HACS installs it, Tasks 17/18);
-- `server-agent` goes last and is replaced from outside the process (`systemd-run` + `ota/self_update.sh`).
+- `server-agent` goes last and is replaced from outside the process (`systemd-run` + `ota/self_update.sh`). It goes back
+  from a copy of its whole folder, also at the next boot after a power cut (`ota/agent_heal.sh`).
 
 The System OTA (spec 2026-12-23 §9) uses the same run, marked `kind: "system"`: `switch_image` (a new image of the same
 release) and `renew_agent` (other libraries for the agent). No database migrates, so a failed image goes back to the
@@ -935,7 +936,8 @@ class ServerInstaller:
                 with open(os.path.join(old_dir, lock), "wb") as f:
                     f.write(installed)
             with open(os.path.join(old_dir, lock), "rb") as f:
-                way_back = hashlib.sha256(f.read()).hexdigest()
+                # the agent of before has this lock; or no copy of it, as now
+                way_back = sorted({hashlib.sha256(f.read()).hexdigest(), self.agent_lock()})
             self._save_run({"tag": tag, "kind": "system", "number": number, "done": [], "component": "server-agent",
                             "stage": "handoff", "switched": False, "lock_before": way_back})
             try:
@@ -981,10 +983,12 @@ class ServerInstaller:
             os.remove(result)
         except OSError:
             pass
+        if run is None and out.get("stage") == "interrupted":
+            return None  # a boot put back the agent of an update that was killed long ago: `recover` told it then
         if run and run.get("kind") == "system":
             end = out.get("result") if out.get("result") in ("installed", "failed") else "rolled_back"
             error = ""
-            if end == "rolled_back" and self.agent_lock() != run.get("lock_before"):
+            if end == "rolled_back" and self.agent_lock() not in run.get("lock_before", []):
                 end, error = "failed", "the agent does not have the libraries it had"
             self._end_system_run(self._system_outcome(run, {"result": end, "stage": str(out.get("stage") or ""),
                                                             "error": error}))

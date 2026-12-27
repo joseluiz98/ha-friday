@@ -3,24 +3,28 @@
 #   systemd-run --unit friday-ota-self --collect bash ota/self_update.sh <new_tree> <new_line> <old_tree> <old_line> \
 #     <result_file> <timeout_s>
 # It installs the new tree (which restarts friday-server-agent), waits until the agent answers on :8801 (the OTA route
-# answers 401 without a token), and reinstalls the old tree when it does not. The old tree finds the libraries of before,
-# from a copy, so its pip has nothing to download: the way back works with no network. The outcome goes to <result_file>
-# as JSON for whichever agent comes up; nothing here prints a secret.
+# answers 401 without a token), and puts the old agent back when it does not. That is a whole copy of the agent folder
+# from before (code, libraries, unit file), so the way back works with no network and after a power cut: agent_heal.sh
+# says how, and does it at the next boot. The outcome goes to <result_file> as JSON for whichever agent comes up; nothing
+# here prints a secret.
 set -uo pipefail
 NEW=$1 NEW_LINE=$2 OLD=$3 OLD_LINE=$4 RESULT=$5 TIMEOUT=${6:-180}
 URL=${FRIDAY_SELF_URL:-http://127.0.0.1:8801/v1/ota/offer}
 TAG=${NEW_LINE%% *}
-VENV=${FRIDAY_AGENT_DIR:-/opt/friday/agent}/venv
+. "$(dirname "$0")/agent_heal.sh"  # D, UNIT, put_back, tell, clean
 
-# With no space for it (or no venv yet) the update goes on without the copy, and its way back needs the network.
-keep_venv() {
+# With no space for it (or no agent yet) the update goes on without the copy, and its way back is the old tree and pip.
+keep_copy() {
   local kb free
-  rm -rf "$VENV.before"
-  kb=$(du -sk "$VENV" 2>/dev/null | cut -f1); free=$(df -Pk "$VENV" 2>/dev/null | awk 'NR==2 {print $4}')
-  if [ "${free:-0}" -gt $((${kb:-0} + 1048576)) ]; then cp -a "$VENV" "$VENV.before" || rm -rf "$VENV.before"; fi
+  cp "$NEW/ota/agent_heal.sh" "$D-heal.sh" && cp "$NEW/ota/friday-agent-heal.service" "$(dirname "$UNIT")/" \
+    && systemctl daemon-reload && systemctl enable -q friday-agent-heal
+  kb=$(du -sk "$D" 2>/dev/null | cut -f1); free=$(df -Pk "$D" 2>/dev/null | awk 'NR==2 {print $4}')
+  [ "${free:-0}" -gt $((${kb:-0} + 1048576)) ] && cp -a "$D" "$D.tmp" && mkdir "$D.tmp/.update" \
+    && echo "$TAG" > "$D.tmp/.update/tag" && echo "$RESULT" > "$D.tmp/.update/result" || return 1
+  cp "$UNIT" "$D.tmp/.update/" 2>/dev/null
+  sync
+  mv -T "$D.tmp" "$D.before" && sync  # under this name it is always complete
 }
-
-venv_back() { [ ! -d "$VENV.before" ] || { rm -rf "$VENV" && mv -T "$VENV.before" "$VENV"; }; }
 
 install_tree() { (cd "$1" && FRIDAY_VERSION_LINE="$2" bash agents/server/install.sh); }
 
@@ -49,19 +53,24 @@ healthy() {
   return 1
 }
 
-write() {
-  printf '{"tag": "%s", "result": "%s", "stage": "%s", "at": %s}\n' "$TAG" "$1" "$2" "$(date +%s)" > "$RESULT.tmp" \
-    && mv -f "$RESULT.tmp" "$RESULT"
+# back <stage>: the way back, which nobody stops
+back() {
+  trap '' TERM
+  if put_back; then systemctl restart friday-server-agent; tell "$RESULT" "$TAG" rolled_back "$1"
+  elif install_tree "$OLD" "$OLD_LINE"; then tell "$RESULT" "$TAG" rolled_back "$1"
+  else tell "$RESULT" "$TAG" failed rollback; fi
+  clean
+  exit 1
 }
 
-keep_venv
-if install_tree "$NEW" "$NEW_LINE"; then
-  if healthy; then rm -rf "$VENV.before"; write installed ""; exit 0; fi
-  stage=health
-else
-  stage=install
-fi
-venv_back
-install_tree "$OLD" "$OLD_LINE" || true
-write rolled_back "$stage"
-exit 1
+put_back  # of an update that somebody killed: that copy is the good one, and the agent told already that no result came
+clean
+keep_copy || rm -rf "$D.tmp"
+trap 'back interrupted' TERM  # systemd stops this unit: at a shutdown, or when a step used all the memory
+install_tree "$NEW" "$NEW_LINE" || back install
+healthy || back health
+trap '' TERM
+sync
+[ ! -d "$D.before" ] || mv -T "$D.before" "$D.gone"  # from here on a boot keeps the new agent
+tell "$RESULT" "$TAG" installed ""
+clean
