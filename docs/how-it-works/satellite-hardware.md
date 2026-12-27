@@ -2,7 +2,7 @@
 
 This page tells how the satellite program uses the processor of the Raspberry Pi 3, and what each change does.
 
-Status: code on branches from `feat/litert-feature-models` to `perf/satellite-cheap-checks` (one on top of the other), not released. Last change: 26/12/2026.
+Status: v0.5.3 (branches from `feat/litert-feature-models` to `perf/satellite-cheap-checks`). Last change: 27/12/2026.
 Hardware scope: the MK1 (Jabra) was measured. The MK2 (XMOS XVF3800) was not measured with this change.
 Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/verifier_math.py`, `satellite/program/oww_light.py`, `satellite/program/process_priority.py`, `satellite/program/netwatch_quick.py`, `satellite/program/netwatch.py`, `satellite/program/friday-netwatch.service`, `agents/satellite/friday_satellite_agent/hardware.py` (`NetworkFacts`).
 Spec: none. The plan below holds the design.
@@ -176,4 +176,4 @@ Limits:
 ## 7. Open items
 
 1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
-2. **`nmcli` saving of the network sensors: not measured.** The quick check CPU is measured (section 5). Branch `perf/satellite-cheap-checks`.
+2. **`nmcli` saving of the network sensors: not measured.** The quick check CPU is measured (section 5).

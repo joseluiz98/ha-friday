@@ -4,9 +4,9 @@ This page tells every part of the satellite that uses the direction of sound (ow
 direction, beam lock, release, room floor during a lock, listen direction, two-beam listening, TV direction and re-aim.
 The room report also has direction data.
 
-Status: after v0.5.2 (branches `docs/doa-word-window` and `fix/desk-check-findings`).
-§2.2 is in branch `fix/morning-voice-failures`. It is not in a release.
-Last change: 26/12/2026.
+Status: v0.5.3 (branches `docs/doa-word-window`, `fix/desk-check-findings`, `fix/morning-voice-failures` and
+`fix/request-after-the-word`).
+Last change: 27/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.
 Code: `satellite/program/doa.py`, `satellite/program/friday_satelite.py`, `satellite/program/xvf_link.py`,
 `satellite/program/feixe_escuta.py`, `satellite/program/room_floor.py`, `satellite/program/conversation_channel.py`.
@@ -28,7 +28,7 @@ and [docs/research/2026-12-22-doa-word-window/](../research/2026-12-22-doa-word-
 | Beam lock | The board keeps a fixed beam on one direction. The conversation audio comes from that beam. |
 | Channel 0 | The conference output of the board: echo suppression and automatic gain. |
 | Channel 1 | The ASR output of the board: no suppression and no automatic gain. The wake word and the speech detector use it. |
-| Bridge | The first 1.0 s after the satellite moves the beams in a conversation. §2.2. |
+| Bridge | The first 1.3 s after the satellite moves the beams in a conversation. §2.2. |
 | Release | The end of a beam lock. The board goes back to its factory auto-select. §2 and §5. |
 | Caller | The enrolled person that the first turn of the conversation identified. See [voice document §3.2](voice-turns-and-identity.md#32-identity-of-the-caller). |
 | Confirmed turn | A turn of the caller that the server confirms with `caller_voice`. The satellite releases the beam only for a confirmed turn. §5. |
