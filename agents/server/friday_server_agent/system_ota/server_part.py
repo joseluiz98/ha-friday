@@ -62,6 +62,7 @@ from . import proof as pr
 from . import pypi
 from . import server_build as sb
 from .look import _OUR_PATH, SETS_SHOWN
+from .store import Unreadable
 from .view import SOURCE_ERROR_AFTER_S, _once
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -166,7 +167,7 @@ class ServerPart:
                 self._s.update(tries=tries, next_look=0)
                 self.store.save()
         except Exception as err:  # noqa: BLE001 - whatever it was, the next try is hours away and not a minute
-            self._looked(str(err) if isinstance(err, pk.AptError) else type(err).__name__)
+            self._looked(str(err) if isinstance(err, (pk.AptError, Unreadable)) else type(err).__name__)
         finally:
             shutil.rmtree(self._work, ignore_errors=True)
             if not self._closed.is_set():

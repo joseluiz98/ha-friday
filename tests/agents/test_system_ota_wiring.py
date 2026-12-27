@@ -236,6 +236,41 @@ async def test_a_server_part_that_raises_is_told_and_the_satellites_go_on(wired)
 
 
 def test_a_look_of_the_server_that_raises_does_not_stop_the_others(tmp_path, monkeypatch):
+def test_a_damaged_folder_of_sets_is_named_where_it_is(tmp_path):
+    """All parts ask it for their numbers, so an error with no name would be of the part that asked."""
+    running = {"status": "running", "tag": "v0.9.0", "release": "v0.9.0", "sha": "a" * 40, "set": None}
+    built = sv.build(**parts(tmp_path, notifier=SimpleNamespace(flush=lambda pushes: None), installer=SimpleNamespace(
+        system_result=lambda: None, pending=lambda: False, container=lambda: running, health=lambda: True)))
+    built.watched = None
+    folder = tmp_path / "state" / "lanes" / "server" / "sets"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("a file")
+    said = "lanes/server/sets cannot be read: NotADirectoryError"
+    for lane in built.lanes.values():
+        with pytest.raises(OSError, match=said):
+            lane._taken()
+    with pytest.raises(OSError):
+        built.watch_server()
+    notice, = built.view()["notices"]
+    assert (notice["kind"], notice["part"], notice["detail"]) == ("part_off", "server", said)
+    folder.unlink()
+    folder.mkdir()
+    (folder / "copy.json").write_text("{}")
+    with pytest.raises(OSError, match="lanes/server/sets cannot be read: ValueError"):
+        built.lanes["packages"]._taken()
+
+
+def test_a_damaged_folder_of_another_part_is_named_in_the_look_of_the_server(wired, shop):  # noqa: F811
+    shop.publish("codec", "1.1")
+    wired.world.store.write_record({"number": "2026.11.10"})
+    folder = wired.world.tmp / "state" / "sets"
+    (folder / "2026.11.10.json").unlink()
+    folder.rmdir()
+    folder.write_text("a file")
+    wired.part.look()
+    assert wired.part.target()["blocked"] == "sets cannot be read: NotADirectoryError"
+
+
     built, looked = sv.build(**parts(tmp_path)), []
     built.watched = None
     for part, lane in built.lanes.items():

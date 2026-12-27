@@ -23,7 +23,7 @@ from friday_agent_core.system_ota import DAY_S, PARTS, number_key, parse_report,
 from ..ota import notify as nt
 from .orchestrator import SystemOta
 from .rules import HEALTHY, VOICE_OFF
-from .store import EVENTS_SHOWN
+from .store import EVENTS_SHOWN, Unreadable
 from .view import STATES
 
 LOG = logging.getLogger("friday_server_agent.system_ota")
@@ -282,10 +282,11 @@ class Lanes:
                 if part == SERVER:
                     self._broke.pop(cycle, None)
             except Exception as err:  # noqa: BLE001
-                LOG.warning("System OTA %s: cycle failed: %s", part, type(err).__name__)
+                why = str(err) if isinstance(err, Unreadable) else type(err).__name__
+                LOG.warning("System OTA %s: cycle failed: %s", part, why)
                 failed = failed or err
                 if part == SERVER and cycle not in self._broke:
-                    self._broke = {**self._broke, cycle: self._part_off(SERVER, type(err).__name__, self._clock())}
+                    self._broke = {**self._broke, cycle: self._part_off(SERVER, why, self._clock())}
         if failed:
             raise failed
         return out
