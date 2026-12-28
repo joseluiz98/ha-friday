@@ -382,6 +382,8 @@ class TestOferta(unittest.TestCase):
 
     def test_body_carries_it_only_when_offered(self):
         self.assertEqual(cfgmod.dados_conexao("sat-1", {}, None, turn_proposals=True)["turn_proposals"], 1)
+        self.assertEqual(cfgmod.dados_conexao("sat-1", {}, None, turn_proposals=True)["wait_sentences"], 1)
+        self.assertNotIn("wait_sentences", cfgmod.dados_conexao("sat-1", {}))
         self.assertNotIn("turn_proposals", cfgmod.dados_conexao("sat-1", {}, {"wake_word": "friday"}))
         self.assertNotIn("turn_proposals", cfgmod.dados_conexao("sat-1", {}))
 

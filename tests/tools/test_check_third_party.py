@@ -307,7 +307,7 @@ class RealInventoryTests(unittest.TestCase):
         line = re.search(r'"import (spake2[^"]*)"', text).group(1)
         imported = {m.strip() for m in line.split(",")}
         module = {"pyusb": "usb", "libusb-package": "libusb_package",
-                  "ai-edge-litert": "ai_edge_litert.interpreter"}
+                  "ai-edge-litert": "ai_edge_litert.interpreter", "webrtc-noise-gain": "webrtc_noise_gain"}
         for (name, target), it in self.items.items():
             if it["kind"] == "pip" and target == "satellite" and "verify_image" in it["test"]:
                 self.assertIn(module.get(name, name), imported)

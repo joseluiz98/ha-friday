@@ -159,6 +159,8 @@ Keep the volume of the player itself at 100. A notification in Home Assistant te
 **What it does.** While she speaks, listens or plays a sound, the satellite lowers the music to `ducking_level` percent.
 It changes the `Music` control, not the volume.
 `ducking_restore` seconds after the last sound, the music goes back to 100%.
+During a long wait for an answer, the music also goes back:
+[voice turns and identity §1.3](how-it-works/voice-turns-and-identity.md#13-sentences-while-the-brain-works).
 - `ducking_level`: 1 to 50%, default 15, the same on every board.
 - `ducking_restore`: 0 to 10 s, default 1 s.
 

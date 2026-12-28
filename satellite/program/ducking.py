@@ -17,10 +17,11 @@ def sendspin_playing(status_text: str) -> bool:
     return any(linha.strip() == "state: playing" for linha in (status_text or "").splitlines())
 
 
-def should_duck(maestro_state: str, last_output, now: float, output_grace_s: float = 0.5) -> bool:
+def should_duck(maestro_state: str, last_output, now: float, output_grace_s: float = 0.5, quiet_wait: bool = False) -> bool:
     """Abaixa enquanto o maestro não está parado (conversa, alarme, cadastro...) e por `output_grace_s` depois de
-    qualquer saída do programa (sons, recado, bipe de volume), mesmo fora de conversa."""
-    if maestro_state != "parada":
+    qualquer saída do programa (sons, recado, bipe de volume), mesmo fora de conversa. `quiet_wait` (28/12, dono): na
+    espera de uma resposta longa ninguém fala nem é ouvido, e a música volta (`Maestro.quiet_wait`)."""
+    if maestro_state != "parada" and not quiet_wait:
         return True
     return last_output is not None and (now - last_output) < output_grace_s
 
