@@ -67,12 +67,14 @@ class TestVoiceSettings(unittest.TestCase):
         # the Live model setting (settings file) never leaks into the TTS model
         self.assertEqual(vs.tts({"model": "models/gemini-3.9-live"}, {})["model"], vs.TTS_MODELO_PADRAO)
 
-    def test_tts_texto_applies_the_pace_by_prefix(self):
-        # ruling 20/11: google-genai 2.34.0 has no pace field (SpeechMetadata = speaker, style), so a prefix carries it
-        self.assertEqual(vs.tts_texto("Oi", "normal"), "Oi")
-        self.assertEqual(vs.tts_texto("Oi", "slow"), "Fale devagar: Oi")
-        self.assertEqual(vs.tts_texto("Oi", "fast"), "Fale rápido: Oi")
-        self.assertEqual(vs.tts_texto("Oi", "warp"), "Oi")
+    def test_tts_style_carries_the_pace(self):
+        # Gemini 3.8 TTS reads the text word for word: the pace goes in speech_metadata.style, never in the text
+        self.assertIsNone(vs.tts_style("normal"))
+        self.assertEqual(vs.tts_style("slow"), "speaking slowly")
+        self.assertEqual(vs.tts_style("fast"), "speaking rapidly")
+        self.assertIsNone(vs.tts_style("warp"))
+        self.assertEqual(vs.tts_style("normal", "whispers"), "whispers")
+        self.assertEqual(vs.tts_style("fast", "whispers"), "whispers, speaking rapidly")
 
     def test_only_voice_settings_reads_the_tts_env(self):
         base = os.path.dirname(os.path.abspath(__file__))

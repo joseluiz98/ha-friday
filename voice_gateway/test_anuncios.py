@@ -212,6 +212,23 @@ class TestFalarUnwrapsWav(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pcm, amostras)
         self.assertNotIn(b"RIFF", pcm)
 
+    @unittest.skipUnless(__import__("importlib").util.find_spec("pipecat"), "falar() imports whisper_mode (pipecat)")
+    async def test_rate_goes_in_the_style_and_never_in_the_text(self):
+        part = types.SimpleNamespace(inline_data=types.SimpleNamespace(data=b"\x01\x00" * 10, mime_type="audio/L16;rate=24000"))
+        resp = types.SimpleNamespace(candidates=[types.SimpleNamespace(content=types.SimpleNamespace(parts=[part]))],
+                                     usage_metadata=None)
+        calls = []
+
+        async def gerar(**kw):
+            calls.append(kw["contents"].parts[0])
+            return resp
+
+        client = types.SimpleNamespace(aio=types.SimpleNamespace(models=types.SimpleNamespace(generate_content=gerar)))
+        for rate, style in (("normal", None), ("slow", "speaking slowly"), ("fast", "speaking rapidly")):
+            await an.falar(client, vs.tts({"speaking_rate": rate}, ambiente={}), "oi")
+            self.assertEqual(calls[-1].text, "oi")
+            self.assertEqual(getattr(calls[-1].speech_metadata, "style", None), style)
+
 
 class TestCache(unittest.TestCase):
     def test_gravar_ler_e_limite(self):
@@ -278,6 +295,21 @@ class TestAnunciar(Base):
         self.assertEqual(r2["cache"], "hit")
         self.assertEqual(len(self.deps.tts_chamadas), 1)
         self.assertEqual(len(self.deps.usos), 1)
+
+    async def test_deleted_cache_file_is_made_again_on_demand(self):
+        self.ok("192.0.2.15"); self.ok("192.0.2.16")
+        with tempfile.TemporaryDirectory() as t:
+            self.deps.cache = an.Cache(os.path.join(t, "c"))
+            await self.anunciar()
+            self.assertEqual((await self.anunciar())["cache"], "hit")
+            (name,) = os.listdir(self.deps.cache.pasta)
+            os.unlink(os.path.join(self.deps.cache.pasta, name))
+            r = await self.anunciar()
+            self.assertEqual(r["cache"], "miss")
+            self.assertEqual(set(r["satelites"].values()), {"playing"})
+            self.assertEqual(len(self.deps.tts_chamadas), 2)
+            self.assertEqual(os.listdir(self.deps.cache.pasta), [name])  # same key, new audio
+            self.assertEqual((await self.anunciar())["cache"], "hit")
 
     async def test_mudar_ritmo_ou_voz_erra_o_cache_e_o_tts_recebe_os_valores(self):
         self.ok("192.0.2.15"); self.ok("192.0.2.16")

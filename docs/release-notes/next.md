@@ -1,6 +1,6 @@
 <!-- DRAFT opened 27/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #134.
+     This draft covers #134 and #136.
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: public names in English (draft)
 
@@ -41,7 +41,7 @@ None.
 
 ## Fixes
 
-None.
+- **She does not say "Fale rápido" or "Fale devagar" any more.** With the speaking rate set to fast or slow, she said it before each announcement, each notice of a named timer and each sentence of a whispered reply. (#136)
 
 ## Changes by area
 
@@ -52,6 +52,7 @@ None.
   - The wake word threshold has its new setting name, and the two XVF3800 settings have no entity. (#134)
 - **Voice gateway (VM):**
   - It gives announcement answers in English, also with a satellite of an older release. (#134)
+  - The speaking rate goes to the speech model in the style field, not in the text. (#136)
 - **Server agent:**
   - New names for the cost and alpha promotion entities, and no memory views sensor. (#134)
 - **Integration:**
@@ -71,6 +72,7 @@ None.
 
 - Done: no automation, script or dashboard of the house uses the changed names (checked 27/12/2026). (#134)
 - Done: she has no taught rule, memory or routine about them (`scripts/what_she_knows.sh`, 27/12/2026). (#134)
+- After the server update, delete the speech files that hold the spoken instruction, in `/srv/friday/state/announce-cache` on the VM. They are the files made with the fast rate, from 26/12/2026 22:59 to the update. The gateway makes each one again when it needs it. (#136)
 
 ## Promotion gate (stable)
 
@@ -78,9 +80,11 @@ None.
 - [ ] **The settings stay after a rollback.** On the alpha satellite, go back to the last version. Pass: `GET /config` shows the same threshold, mute, do not disturb, room and volume.
 - [ ] **Announcement answers.** With all satellites idle and do not disturb off, call `friday.announce` with no `device_id`. Pass: the answer of the action has `playing` for each satellite.
 - [ ] **The old entities are gone.** Update the server and a MK2, then restart Home Assistant. Pass: the device pages have no "Beam lock", "XVF3800 delay" or "Memory views mode", and no entity of them is "unavailable". "Repairs" has no new notice. "Advanced" of the MK2 shows "Beam lock", "XVF3800 delay" and the threshold. (#134)
+- [ ] **No spoken instruction.** Set the speaking rate to fast. Send an announcement, and ask something in a whisper. Pass: you hear only the announcement and the answer, at a fast pace, with no "Fale rápido". (#136)
 
 ## All changes
 
 - feat!: English names for the satellite settings, two XVF3800 entities and the announcement answers (#134)
+- fix: the speaking rate is not spoken in announcements, timer notices and whispered replies (#136)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.3...vX.Y.Z
