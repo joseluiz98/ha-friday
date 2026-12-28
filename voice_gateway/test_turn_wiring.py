@@ -253,7 +253,7 @@ class TestBotWiring(unittest.TestCase):
     def test_the_gate_and_the_session_know_about_each_other(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py"), encoding="utf-8") as f:
             bot = f.read()
-        self.assertIn("on_empty=lambda t: portao.turno_vazio(t) if portao else None", bot)
+        self.assertIn("on_empty=_turno_sem_pedido", bot)
         self.assertIn("aberto_pela_palavra=lambda t: bool(sessao_turnos and sessao_turnos.opened_by_wake(t))", bot)
         self.assertIn("sessao_turnos.final_room(portao.turno_do_primeiro)", bot)
 

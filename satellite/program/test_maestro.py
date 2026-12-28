@@ -212,6 +212,33 @@ class TestCorte(Base):
         self.assertEqual(tipos(acoes), ["som:fim", "luz:parada", "cortar"])  # no Jabra quem retém a luz é o anel
         self.assertEqual(self.m.estado, "cortada")
 
+    def test_sentences_while_the_brain_works_keep_the_conversation(self):
+        """28/12: she speaks at 5 s and at 30 s with the request still pending; the answer comes at 62 s."""
+        for only_word in (True, False):
+            m = Maestro(Ajustes(only_wake_word_interrupts=only_word))
+            closed = []
+
+            def ev(name, t, value=None):
+                closed.extend(a for a in m.evento(name, t, value) if a[0] in ("desconectar", "registrar"))
+
+            def until(t0, t1):
+                for i in range(int(t0 * 10), int(t1 * 10)):
+                    ev("tique", i / 10)
+            ev("palavra", 0.0), ev("conectou", 1.0), ev("fala_comecou", 1.2), ev("fala_parou", 3.0)
+            ev("cerebro_pendente", 3.5, 1)
+            until(3.6, 8.5)
+            ev("ela_comecou", 8.5), until(8.6, 10.5), ev("ela_parou", 10.5)
+            until(10.6, 33.5)
+            ev("ela_comecou", 33.5), until(33.6, 35.5), ev("ela_parou", 35.5)
+            until(35.6, 65.0)
+            self.assertEqual(closed, [], only_word)
+            ev("cerebro_pendente", 65.0, 0), until(65.1, 66.0)
+            ev("ela_comecou", 66.0), until(66.1, 72.0)
+            self.assertEqual(closed, [], only_word)
+            self.assertNotEqual(m.estado, "parada")
+            ev("ela_parou", 72.0), until(72.1, 100.0)
+            self.assertEqual(m.estado, "parada", only_word)
+
     def test_corte_com_cerebro_pendente_aguarda(self):
         self.abrir_e_conectar()
         self.m.evento("cerebro_pendente", 1.5, 1)

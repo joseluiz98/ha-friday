@@ -73,6 +73,8 @@ import something_new as sn
 import rooms
 from arbitration import Arbiter, load_offsets
 import one_conversation as oc
+import cut_request
+import brain_wait
 import takeover as to
 import voice_gate as vg
 import whisper_mode as wm
@@ -1205,6 +1207,19 @@ class SegurarFalaDepoisDoVolume(FrameProcessor):
                 await self.push_frame(q, d)
         await self.push_frame(frame, direction)
 
+    async def dizer(self, texto: str, pcm: bytes):
+        """28/12: fala pronta (brain_wait.py), com a mesma sequência de quadros de uma fala dela. Sai daqui para a frente:
+        o portão julga só o que o modelo diz."""
+        baixo = FrameDirection.DOWNSTREAM
+        await self.push_frame(_quadros.TTSStartedFrame(), baixo)
+        fala = TTSTextFrame(texto, aggregated_by="sentence")
+        fala.append_to_context = False
+        await self.push_frame(fala, baixo)
+        for i in range(0, len(pcm), brain_wait.CHUNK_BYTES):
+            await self.push_frame(_quadros.TTSAudioRawFrame(audio=pcm[i:i + brain_wait.CHUNK_BYTES],
+                                                            sample_rate=brain_wait.RATE, num_channels=1), baixo)
+        await self.push_frame(TTSStoppedFrame(), baixo)
+
 
 class SeguraAudioAteGemini(FrameProcessor):
     """Segura o áudio de entrada até o Gemini Live ficar pronto (ver retencao.py): sem isso a pré-gravação
@@ -1402,9 +1417,10 @@ class SinaisDoSatelite(BaseObserver):
     """Spec 2026-10-15 §4.1 e §4.2: avisa a Pi das ferramentas da voz em andamento (a espera curta não corre
     enquanto uma ação do HA roda) e de um turno que foi só agradecimento (a Pi fecha quando ela termina de falar)."""
 
-    def __init__(self, avisar, contador):
+    def __init__(self, avisar, contador, recusou=lambda: False):
         super().__init__()
         self._avisar = avisar
+        self._recusou = recusou  # 28/12: a tool of this turn was refused (cut request): she asks, the Pi keeps listening
         self._contador, self._fim = contador, sm.FimPorAgradecimento()
         self._casa = sm.TurnoDeCasa()
 
@@ -1430,7 +1446,7 @@ class SinaisDoSatelite(BaseObserver):
                 if agradeceu:
                     logger.info("agradecimento: a Pi fecha a conversa depois da fala dela")
                     await self._avisar(sm.MSG_ENCERRAR_AGRADECIMENTO)
-                elif casa:
+                elif casa and not self._recusou():
                     logger.info("comando da casa: a Pi fecha a conversa depois da fala dela")
                     await self._avisar(sm.MSG_ENCERRAR_COMANDO_CASA)
         except Exception:
@@ -1641,6 +1657,8 @@ async def bot(runner_args: RunnerArguments):
     takeover_session = to.Session(sessao)  # 08/12: substituída por outro satélite = nada entra, roda ou é falado
     if mcp is not None:  # vale para as ferramentas do HA chamadas pelo modelo e para os passos do run_skill
         mcp._call_tool_text = takeover_session.mcp_call(mcp._call_tool_text)
+    pedido_cortado = cut_request.CutRequest()  # 28/12: um pedido que chegou pela metade não aciona nada
+    takeover_session.refuse = pedido_cortado.refuse
     estado = sp.EstadoDaConversa()
 
     def pessoa_falando() -> bool:  # without Pi turns there is no such fact: False, and nothing waits
@@ -1657,6 +1675,7 @@ async def bot(runner_args: RunnerArguments):
     _mensagem_original = llm._handle_server_message
 
     async def _mensagem_vigiada(message):
+        pedido_cortado.heard(cut_request.piece_of(message))
         message = corte.filter(message)
         if message is None:
             return
@@ -1784,6 +1803,31 @@ async def bot(runner_args: RunnerArguments):
         estado.pendentes += 1
         _manter(cancelamento.track(asyncio.create_task(entregar(tarefa, pedido))))
 
+    async def audio_da_espera(texto):
+        async def gerar(ajustes, frase):
+            pcm, uso = await an.falar(_cliente_tts_anuncio(), ajustes, frase)
+            try:
+                ul.append_voice(datetime.now(timezone.utc), f"anuncio:wait-{sessao}", 1, None, ajustes["model"], uso)
+            except Exception:
+                logger.exception("espera do cérebro: falha ao gravar o uso")
+            return pcm
+        return await brain_wait.audio_of(texto, vs_cfg.tts(cfg_voz), ANNOUNCE_CACHE, gerar)
+
+    async def dizer_na_espera(texto, pcm):
+        logger.info(f"cérebro [{sessao}] ainda trabalhando: {texto!r}")
+        await saida_da_fala.dizer(texto, pcm)
+
+    async def acompanhar_espera(tarefa):
+        try:
+            await brain_wait.accompany(
+                tarefa, audio=audio_da_espera, say=dizer_na_espera,
+                quiet=lambda: not estado.voz_falando and not pessoa_falando(),
+                muted=lambda: (not estado.aberta or takeover_session.superseded or cancelamento.cancelled
+                               or nao_perturbe[0] or pelo_telegram.vai_pelo_telegram(tarefa)),
+                last_spoke=lambda: estado.voz_parou_em)
+        except Exception:
+            logger.exception("espera do cérebro: falha no aviso")
+
     async def cerebro_desta_sessao(params: FunctionCallParams):
         pedido = params.arguments.get("pedido", "")
         logger.info(f"cérebro [{sessao}] <- {pedido!r}")
@@ -1792,6 +1836,8 @@ async def bot(runner_args: RunnerArguments):
         pelo_telegram.acompanhar(tarefa)
         na_janela[0] += 1
         await avisar_pendentes()
+        if eh_satelite and not sussurro:  # 28/12: a luz só avisa quem olha para ela
+            _manter(asyncio.create_task(acompanhar_espera(tarefa)))
         try:
             pronta, resposta = await sp.esperar_com_janela(
                 tarefa, sm.janela_do_cerebro(eh_satelite, JANELA_SECS, JANELA_SATELITE_SECS))
@@ -2272,12 +2318,17 @@ async def bot(runner_args: RunnerArguments):
             sem_resposta.stopped(time.monotonic(), None)
             _manter(asyncio.create_task(_vigiar_sem_resposta()))
 
+    def _turno_sem_pedido(turn_id):
+        pedido_cortado.turn_ended(nothing_seen=True)
+        if portao:
+            portao.turno_vazio(turn_id)
+
     modelo_ligado = model_mode() if turn_cfg.in_scope else False
     sessao_turnos = tsn.TurnSession(model=TURN_MODEL if TURN_MODEL_READY[0] else None, model_on=modelo_ligado,
                                     audio=audio_do_turno, stopped=turnos_pi.stopped, tell_pi=avisar_pi,
                                     sessao=sessao, after_end=_depois_do_fim,
                                     reset_gate=lambda: portao.reset_turn() if portao else _vazio(),
-                                    on_empty=lambda t: portao.turno_vazio(t) if portao else None) \
+                                    on_empty=_turno_sem_pedido) \
         if turn_cfg.in_scope else None
     if sessao_turnos:
         logger.info(f"turn protocol [{sessao}] sat={satelite_id} model={'on' if modelo_ligado else 'off'}"
@@ -2331,6 +2382,8 @@ async def bot(runner_args: RunnerArguments):
     async def avisar_gemini(texto: str):
         await worker.queue_frames([InputTextRawFrame(text=texto)])
 
+    saida_da_fala = SegurarFalaDepoisDoVolume(portao_fala, sessao, ao_decidir=portao_decidiu)
+
     pipeline = Pipeline(
         [
             transport.input(),
@@ -2343,7 +2396,7 @@ async def bot(runner_args: RunnerArguments):
             *([portao] if portao else []),
             to.DropSupersededInput(takeover_session),
             llm,
-            SegurarFalaDepoisDoVolume(portao_fala, sessao, ao_decidir=portao_decidiu),
+            saida_da_fala,
             *([voz_sussurrada] if voz_sussurrada else []),
             to.DropSupersededOutput(takeover_session),
             transport.output(),
@@ -2361,7 +2414,7 @@ async def bot(runner_args: RunnerArguments):
                    SomethingNewObserver(teller, lambda ids: _manter(asyncio.create_task(_note_told(ids))),
                                         lambda: takeover_session.superseded)]
                   + ([EntregaObserver(entrega.id)] if entrega else [])
-                  + ([SinaisDoSatelite(avisar_pi, contador_pi)] if eh_satelite else [])
+                  + ([SinaisDoSatelite(avisar_pi, contador_pi, lambda: bool(pedido_cortado.refused))] if eh_satelite else [])
                   + ([DeferredVolumeObserver(deferred_volume, apply_deferred_volume_later)] if eh_satelite else [])
                   + [PromessaObserver(sessao, contador_pi if eh_satelite else None, avisar_pi, avisar_gemini,
                                       lambda: na_janela[0] + estado.pendentes > 0)],
@@ -2401,7 +2454,10 @@ async def bot(runner_args: RunnerArguments):
                 if closed:
                     GRAVADOR.enviar(closed)
                 if sessao_turnos:
+                    turno_antes = sessao_turnos.current_turn
                     await sessao_turnos.on_message("speech_started", msg.data)
+                    if sessao_turnos.current_turn != turno_antes:
+                        pedido_cortado.turn_started()
                 await turnos_pi.started()
             elif msg.type in ("end_candidate", "speech_resumed") and sessao_turnos:
                 await sessao_turnos.on_message(msg.type, msg.data)
