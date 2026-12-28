@@ -726,7 +726,12 @@ class Maestro:
             return []  # resto de uma conexão já descartada (revisão final I1)
         if nome == "model_ready":
             if e in (CONECTANDO, OUVINDO, CORTADA, AGUARDANDO):
-                self._model_ready = bool(valor)
+                late, self._model_ready = bool(valor) and not self._model_ready, bool(valor)
+                # connected only after the person stopped: her time to answer starts now
+                if late and self._prazo and self._prazo[0] in ("resposta", "resposta_curta"):
+                    if self._prazo[0] == "resposta_curta":
+                        self._silence_ref = ("resposta_curta", agora)
+                    self._prazo = self._reply_deadline(agora)
             return []
         if nome == "resposta_completa":  # 21/11: Gemini completed the turn; only open conversations care
             if e not in ABERTO:
@@ -1183,7 +1188,11 @@ class Maestro:
         if motivo == "resposta_curta":  # D1/D3
             return [] if self._alguem_falando and not dropped else self._close_unanswered(agora, "calada")
         if motivo == "espera_inicial":
-            return [] if self._alguem_falando else self._fechar(agora, "sem_fala")
+            if self._alguem_falando:
+                return []
+            if self._da_conversa("palavra") or self._da_conversa("botao"):
+                return self._fechar(agora, "sem_fala")
+            return self._close_unanswered(agora, "sem_fala")  # opened by the Pi (reminder, timer): she had to speak
         if motivo == "continuacao":
             if self._alguem_falando and not dropped:
                 return []

@@ -297,6 +297,8 @@ async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
         in_use = any(other != sat_id and isinstance(c, dict) and c.get("player") == found[0]
                      for other, c in catalogs.items())
         entity_id = _adopt(hass, found[0], area, rename=not (swapped or in_use))
+        if swapped or in_use:
+            await ms.async_forget(hass, sat_id)
         await _record(hass, sat_id, entity_id)
         _LOGGER.info("Satellite %s plays music on %s", sat_id, entity_id)
         result = await _try_sync(hass, entry, sat_id) or ms.SyncResult()
@@ -304,6 +306,10 @@ async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
             await _name_player(hass, entity_id, area)
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Satellite %s: its music player was not named", sat_id)
+        if swapped:  # the player left behind was moved to this room: it goes back to the room of its satellite
+            for other, c in catalogs.items():
+                if other != sat_id and isinstance(c, dict) and c.get("player") == current:
+                    await async_follow_area(hass, entry, other)
         _notify(hass, sat_id, _link_notice(entity_id, result))
         return "linked"
 
@@ -399,13 +405,19 @@ def async_setup(hass: HomeAssistant, entry) -> None:
         _ensure_subscription()
         _task(async_link_all(hass, entry), "pass")
 
+    async def _connected(sat_id: str) -> None:
+        await async_link(hass, entry, sat_id)
+        for other in _satellite_ids(hass, entry):  # one of them may hold the player of the satellite that came back
+            if other != sat_id:
+                await _safely(async_link(hass, entry, other), other)
+
     def _on_connection(connection):
         @callback
         def _on_up(up: bool) -> None:
             hello = connection.hello
             if up and hello is not None and hello.device.get("kind") == DEVICE_KIND_SATELLITE:
                 _ensure_subscription()
-                _task(async_link(hass, entry, hello.device.get("id")), "connected")
+                _task(_connected(hello.device.get("id")), "connected")
         return _on_up
 
     for connection in entry.runtime_data.values():

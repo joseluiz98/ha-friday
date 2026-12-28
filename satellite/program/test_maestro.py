@@ -219,6 +219,19 @@ class TestModelUnreachable(Base):
         self.m.evento("cerebro_pendente", 13.0, 0)
         self.assertEqual(self.end(40.0), ("model_unreachable", "som:erro"))
 
+    def test_a_late_connection_still_gives_her_the_time_to_answer(self):
+        self.ask(False)
+        self.m.evento("model_ready", 10.5, True)
+        self.assertEqual(self.m.evento("tique", 11.1), [])
+        self.assertEqual(self.m.estado, "ouvindo")
+        self.assertEqual(self.end(18.6), ("calada", "som:fim"))
+
+    def test_a_reminder_she_cannot_speak_is_an_error(self):
+        self.m.campainha("e1", 0.0)
+        self.m.evento("model_ready", 0.5, False)
+        self.m.evento("conectou", 1.0)
+        self.assertEqual(self.end(30.0), ("model_unreachable", "som:erro"))
+
     def test_a_verdict_that_comes_after_the_limit_is_an_error_too(self):
         self.ask(False)
         self.m.evento("fala_comecou", 4.0)  # the room goes on talking: only the verdict of the gate closes

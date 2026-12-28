@@ -1058,6 +1058,7 @@ class TestModelReady(unittest.TestCase):
         i = source.index("sm.watch_model_ready(")
         self.assertIn("if eh_satelite:", source[i - 200:i])
         self.assertIn("aquecimento.append(", source[i - 60:i])
+        self.assertIn('getattr(llm, "_consecutive_failures", 0) < 3', source[i:i + 400])
         self.assertIn("for tarefa in aquecimento:\n            tarefa.cancel()", source)
 
 

@@ -88,13 +88,16 @@ A conversation, an alarm and an update have priority over the error light.
 | The satellite cannot connect to the VM, or loses it | At once. The connection attempt has a limit of 8 s. |
 | The VM is not connected to the model, and nobody answers the person | At the end of the wait for her answer. This is 8 s after the person stops. |
 | The VM is not connected to the model, and she cannot say an answer of the brain | 8 s after the brain gives the answer. |
+| The VM is not connected to the model, and she cannot say a reminder | 20 s after the conversation opens. |
 
 - The VM tells the satellite if it is connected to the model: at the start of the conversation and at each change (`model_ready`).
 - Reason: she can also choose to stay quiet, for example when the speech is not for her. That is not an error.
   Without the message of the VM, the satellite cannot tell the two cases apart.
   On 28/12, four requests to the MK2 ended with no answer and no error. The internet of the house was slow.
-- If nobody spoke, or if the person cut her, the conversation closes with no error.
-- The record of the conversation has `como_fechou: model_unreachable` for the last two cases.
+- If the model connects after the person stops, her 8 s start at that moment.
+- The conversation closes with no error if the satellite hears no speech, or if the person cut her.
+- "Friday" with no request counts as speech. With the model away, it also ends with the error.
+- The record of the conversation has `como_fechou: model_unreachable` for the last three cases.
 - With an older VM or an older satellite program, the conversation closes as before.
 - Not measured in the house yet.
 

@@ -52,7 +52,7 @@ None.
 - **She did not hear a question after a long answer in a noisy room.** The detector kept a minute of noise and her own voice in its memory. It now starts again after each answer. Both faults are in the satellites since v0.5.0. (#135)
 - **With music on, an answer could get lost.** If she said "let me see" while she looked for the answer, the satellite closed the conversation. It now waits for the answer. (#135)
 - **She does not say "Fale rápido" or "Fale devagar" any more.** With the speaking rate set to fast or slow, she said it before each announcement, each notice of a named timer and each sentence of a whispered reply. (#136)
-- **Music asked in one room could play in another room.** This occurred after two satellites changed boards or SD cards. Each satellite now finds its own player again, in 10 minutes at most. (#137)
+- **Music asked in one room could play in another room.** This occurred after two satellites changed boards or SD cards. Each satellite now finds its own player again when they connect, or in 10 minutes at most. (#137)
 
 ## Changes by area
 

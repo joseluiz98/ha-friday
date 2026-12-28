@@ -2540,7 +2540,9 @@ async def bot(runner_args: RunnerArguments):
             await avisar_pi(aperto)
         if eh_satelite:  # 28/12: the satellite shows an error when nobody answers and the model is not connected
             aquecimento.append(asyncio.create_task(sm.watch_model_ready(
-                lambda: getattr(llm, "_ready_for_realtime_input", True), avisar_pi)))
+                # Pipecat gives up after MAX_CONSECUTIVE_FAILURES (3) and leaves the flag on
+                lambda: getattr(llm, "_ready_for_realtime_input", True) and getattr(llm, "_consecutive_failures", 0) < 3,
+                avisar_pi)))
         if AQUECER_A_CADA_SECS > 0:
             aquecimento.append(asyncio.create_task(manter_cerebro_quente()))
         # satélite: nada de cumprimento; conversa aberta pela Pi: o que aconteceu (entrega ou timer), e ela fala
