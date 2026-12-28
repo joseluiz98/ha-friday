@@ -11,6 +11,7 @@ DONO = local_config.owner()  # nome do dono da casa: fica na configuração loca
 
 _ID = re.compile(r"^sat-[0-9a-f]{6}$")
 MSG_ENTREGANDO = {"evento": "cerebro_entregando"}
+MSG_WAIT_SENTENCE = {"evento": "wait_sentence"}  # 28/12: what she says next only fills the wait for the brain
 MSG_ENCERRAR = {"evento": "encerrar"}
 MSG_ENCERRAR_TAKEOVER = {"evento": "encerrar", "motivo": "takeover"}  # 08/12: another satellite took the activation
 # 07/10: informação, não ordem nem frase pronta (regra de autonomia da Friday).
@@ -895,6 +896,15 @@ def resultado_instalar_atualizacao(resposta) -> dict:
 
 # ---- spec 2026-12-14 Part 1: turn protocol (the server ends the caller's turns)
 MSG_TURN_PROTOCOL = {"evento": "turn_protocol", "version": 1}
+
+
+def wait_sentences(body) -> bool:
+    """28/12: the program of the satellite tells a sentence said during a wait from an answer (`wait_sentences: 1`). An
+    older one takes the sentence as the answer, and with music it closes the conversation: it gets none."""
+    if not isinstance(body, dict) or body.get("origem") != "satelite":
+        return False
+    v = body.get("wait_sentences")
+    return not isinstance(v, bool) and isinstance(v, int) and v >= 1
 
 
 def turn_proposals(body) -> bool:

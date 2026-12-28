@@ -302,6 +302,7 @@ def dados_conexao(sid: str, cfg: dict, extras: dict = None, turn_proposals: bool
     dados = {"origem": "satelite", "satelite_id": sid}
     if turn_proposals:
         dados["turn_proposals"] = 1
+        dados["wait_sentences"] = 1  # 28/12: this program tells a sentence said during a wait from an answer
     if extras:
         dados.update(extras)
         if dados.get("pi_turns") is not True:  # só vai quando verdadeiro (two-beam: a Pi decide os turnos)

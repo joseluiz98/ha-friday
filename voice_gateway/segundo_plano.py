@@ -34,6 +34,7 @@ class EstadoDaConversa:
         self.voz_falando = False
         self.pendentes = 0
         self.ultima_atividade = relogio()
+        self.voz_parou_em = None  # when her last speech ended
 
     def _marca(self):
         self.ultima_atividade = self._relogio()
@@ -45,6 +46,7 @@ class EstadoDaConversa:
     def voz_parou(self):
         self.voz_falando = False
         self._marca()
+        self.voz_parou_em = self.ultima_atividade
 
     def jose_falou(self):
         self._marca()

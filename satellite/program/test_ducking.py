@@ -89,6 +89,12 @@ class TestDucker(unittest.TestCase):
         self.assertFalse(should_duck("parada", None, 10.0))
         self.assertFalse(should_duck("parada", 9.0, 10.0))
 
+    def test_the_music_comes_back_while_she_looks_for_a_long_answer(self):
+        self.assertFalse(should_duck("aguardando", None, 10.0, quiet_wait=True))
+        self.assertFalse(should_duck("aguardando", 9.0, 10.0, quiet_wait=True))
+        self.assertTrue(should_duck("aguardando", 9.8, 10.0, quiet_wait=True))  # a sound of the satellite
+        self.assertTrue(should_duck("aguardando", None, 10.0))
+
     def test_percent_hot_change(self):
         self.d.start(0)
         self.d.duck_percent = 5

@@ -178,6 +178,11 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
   sent after the turn was already closed towards Gemini. `source` is one of `model`, `guardrail`, `grace_empty`,
   `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`. (`pi_fallback` is only a gateway log value: the
   Pi already closed that turn.)
+- **Sentence during a wait** (gateway to satellite, from 28/12): `{"evento": "wait_sentence"}`.
+  - Meaning: what she says next fills the wait for the brain. It is not the answer.
+  - The gateway sends it just before the sound, only to a satellite with `wait_sentences: 1` in the offer.
+  - The satellite puts that key in each offer that has `turn_proposals`. It uses the notice for 2.0 s, then it ignores it.
+  - When she says a sentence: [voice turns and identity §1.3](how-it-works/voice-turns-and-identity.md#13-sentences-while-the-brain-works).
 - **Caller voice** (gateway to satellite, from 22/12): `{"evento": "caller_voice", "turn_id": n, "turn_ended": b}`.
   - Meaning: the person who opened the conversation speaks again in the turn `turn_id` (the Pi's turn id).
   - `turn_ended` is `true` when the Pi had already stopped that turn.

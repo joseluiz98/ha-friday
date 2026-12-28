@@ -78,6 +78,7 @@ if importlib.util.find_spec("pipecat") is not None:
             self.running = 0  # tools of this conversation still at work
             self.leaving = False    # one_conversation.py: the person went to another satellite; no new request here
             self.turn_open = False  # a turn of the person is on its way to the model
+            self.refuse = None  # 28/12, cut_request.py: async (tool name) -> the fact that answers instead, or None
 
         def supersede(self) -> None:
             if self.superseded:
@@ -97,6 +98,11 @@ if importlib.util.find_spec("pipecat") is not None:
                 if self.superseded:
                     await params.result_callback(NOT_RUN, properties=FunctionCallResultProperties(run_llm=False))
                     return
+                refusal = await self.refuse(params.function_name) if self.refuse else None
+                if refusal is not None:  # she reads the fact and asks for what is missing
+                    logger.info(f"cut request [{self.name}]: {params.function_name} not run")
+                    await params.result_callback(refusal)
+                    return
                 self._tool_ran = True
                 self.running += 1
                 try:
@@ -110,6 +116,10 @@ if importlib.util.find_spec("pipecat") is not None:
             async def guarded(function_name, arguments):
                 if self.superseded:
                     return NOT_RUN_TEXT
+                refusal = await self.refuse(function_name) if self.refuse else None
+                if refusal is not None:
+                    logger.info(f"cut request [{self.name}]: {function_name} not run")
+                    return json.dumps({"result": refusal}, ensure_ascii=False)
                 self._tool_ran = True
                 self.running += 1
                 try:
