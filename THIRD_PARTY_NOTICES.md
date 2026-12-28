@@ -70,3 +70,10 @@ repository: the image build fetches them (pinned in `voice_gateway/requirements.
   `satellite/program/requirements.lock`).
 - The two `.tflite` files are downloaded by openWakeWord (`download_models()`, run by the satellite image build), not
   shipped inside its package. No model file is committed here.
+
+## WebRTC noise suppressor (`webrtc-noise-gain` 1.3.0, satellite)
+
+- Used by `satellite/program/speech_front.py`: in a noisy room, the end-of-speech detector hears the sound after this
+  suppressor. If the library does not load, the detector hears the raw sound.
+- The Python package (github.com/OHF-voice/webrtc-noise-gain) is under the Apache License 2.0. It contains parts of the
+  WebRTC project (webrtc.org), under the BSD 3-Clause license. No file of the two is committed here.

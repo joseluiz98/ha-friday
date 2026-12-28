@@ -3372,7 +3372,7 @@ class TestQuietRoom(TestXvf3800):
     async def test_quiet_wake_with_pi_turns_gets_the_gain(self):
         s, lines = self._open(-58.04)
         self.assertEqual(s._turn_gain_db, 12.0)
-        self.assertEqual(lines, [{"floor_dbfs": -58.0, "gain_db": 12.0}])
+        self.assertEqual(lines, [{"floor_dbfs": -58.0, "gain_db": 12.0, "noise_filter": False}])
 
     async def test_pi_unlocked_conversation_gets_the_gain_too(self):
         s = self._satelite(graus=None)
@@ -3466,14 +3466,53 @@ class TestQuietRoom(TestXvf3800):
             self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.9)
             self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.9)
         raw = ([1000, -1000], 640)  # no gain: the raw frame
-        self.assertEqual(vad.calls, ["reset", raw, raw])  # reset once, when the conversation starts
+        self.assertEqual(vad.calls, ["reset", raw, raw, raw])  # reset once, when the conversation starts, then the frame before it
         s.maestro.pi_turns = False
         self.assertEqual(s._end_speech_prob(0.2, self.PCM, vad), 0.2)  # conversation over
         s.maestro.pi_turns = True
         vad.calls.clear()
         with mock.patch.object(fs, "np", self.NP):
             s._end_speech_prob(0.2, self.PCM, vad)
-        self.assertEqual(vad.calls, ["reset", raw])  # the next conversation starts clean
+        # 28/12: the next conversation starts clean, and hears the sound before it first (here 4 frames)
+        self.assertEqual(vad.calls, ["reset"] + [raw] * 5)
+
+    class CleanSuppressor:
+        def clean(self, pcm):
+            return array.array("h", [7, -7]).tobytes()
+
+    async def _hears_in(self, floor, how):
+        """What the detector hears in the first frame of a conversation opened with that noise floor."""
+        s, vad = self._satelite(), self.SileroVad()
+        s.speech_front.use(self.CleanSuppressor())
+        with mock.patch.object(s.room_floor, "floor_dbfs", return_value=floor), mock.patch.object(fs, "np", self.NP):
+            s._end_speech_prob(0.2, self.PCM, vad)
+            lines = self._imprimindo(lambda: s.evento("palavra", dict(self.PALAVRA)) if how == "word"
+                                     else s._agir("conectar", None))
+            s.maestro.pi_turns = True
+            s._end_speech_prob(0.2, self.PCM, vad)
+        return vad.calls, [l["quiet_room"]["noise_filter"] for l in lines if "quiet_room" in l]
+
+    async def test_in_a_noisy_room_the_detector_hears_the_filtered_sound(self):
+        clean, raw = ([7, -7], 640), ([1000, -1000], 640)
+        self.assertEqual(await self._hears_in(-38.0, "button"), (["reset", clean, clean], []))
+        self.assertEqual(await self._hears_in(-48.0, "button"), (["reset", raw, raw], []))
+
+    async def test_the_floor_at_the_word_decides_and_the_log_tells_it(self):
+        for floor, filtered in ((-38.0, True), (-48.0, False)):
+            s = self._satelite()
+            s.speech_front.use(self.CleanSuppressor())
+            s._floor_at_wake = floor
+            lines = self._imprimindo(lambda: s._agir("conectar", dict(self.PALAVRA)))
+            self.assertEqual(s.speech_front.filtered, filtered)
+            self.assertEqual([l["quiet_room"]["noise_filter"] for l in lines if "quiet_room" in l], [filtered])
+
+    async def test_after_her_answer_the_detector_starts_fresh(self):
+        s, _ = self._open(-45.5)
+        with mock.patch.object(s.speech_front, "renew_soon") as renew:
+            s.evento("ela_comecou")
+            renew.assert_not_called()
+            s.evento("ela_parou")
+        renew.assert_called_once_with()
 
     async def test_silero_hears_the_quiet_room_gain_in_front(self):
         s, _ = self._open(-58.0)
@@ -3529,6 +3568,7 @@ class TestQuietRoom(TestXvf3800):
         self.assertIn("dp.limiar_sussurro = self._whisper_threshold(self.room_floor.floor_dbfs())", body)
         self.assertIn('and not calculou and self.cfg.get("whisper_min_ratio_db") is not None', body)
         self.assertIn("prob_fala = self._end_speech_prob(voz, pcm, vad_end)", body)
+        self.assertIn("self.speech_front.use(speech_front.create_suppressor(", source.split("while True:", 1)[0])
         self.assertIn("voz = float(vad.predict(x, frame_size=640))", body)  # the wake word keeps its level
         self.assertEqual(body.count('"turn_s"'), 1)
         self.assertIn('if self.maestro.estado in ESTADOS_DE_CONVERSA:  # not for every sound heard in the room all day\n'
