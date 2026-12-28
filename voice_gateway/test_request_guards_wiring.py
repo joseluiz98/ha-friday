@@ -58,8 +58,8 @@ class TestSource(unittest.TestCase):
         self.assertEqual(seen, [True, 3])
         self.assertIn("on_empty=_turno_sem_pedido)", SOURCE)
 
-    def test_the_sentences_go_only_to_a_satellite_that_does_not_whisper(self):
-        self.assertIn("if eh_satelite and not sussurro:", SOURCE)
+    def test_the_sentences_go_only_to_a_satellite_that_knows_them(self):
+        self.assertIn("if turn_cfg.in_scope and sm.wait_sentences(corpo):", SOURCE)  # in_scope: a person, no whisper
         self.assertLess(SOURCE.index("asyncio.create_task(acompanhar_espera(tarefa))"),
                         SOURCE.index("sp.esperar_com_janela("))
 
@@ -109,18 +109,65 @@ class TestFrames(unittest.IsolatedAsyncioTestCase):
                 sent.append(message)
             cls = compiled("SinaisDoSatelite", BaseObserver=BaseObserver, sm=sm, FramePushed=object, logger=logging,
                            FunctionCallInProgressFrame=fr.FunctionCallInProgressFrame, TranscriptionFrame=fr.TranscriptionFrame,
-                           _QUADROS_FIM_DE_FERRAMENTA=(), BotStoppedSpeakingFrame=fr.BotStoppedSpeakingFrame)
+                           _QUADROS_FIM_DE_FERRAMENTA=(), brain_wait=brain_wait, BotStoppedSpeakingFrame=fr.BotStoppedSpeakingFrame)
             o = cls(tell, sm.ContadorFerramentas(), lambda: refused)
             for frame in (fr.FunctionCallInProgressFrame(function_name="intent__HassTurnOff", tool_call_id="1", arguments={}),
                           fr.BotStoppedSpeakingFrame()):
                 await o.on_push_frame(types.SimpleNamespace(first_push=True, frame=frame))
             self.assertEqual(sm.MSG_ENCERRAR_COMANDO_CASA in sent, closes)
 
+    async def test_the_record_has_one_line_for_the_request_and_its_answer(self):
+        import registro_conversas as rc
+        import pipecat.frames.frames as fr
+        from datetime import datetime
+        from pipecat.observers.base_observer import BaseObserver
+        lines = []
+        cls = compiled("RegistroObserver", BaseObserver=BaseObserver, rc=rc, FramePushed=object, brain_wait=brain_wait,
+                       TTSTextFrame=fr.TTSTextFrame, FunctionCallInProgressFrame=fr.FunctionCallInProgressFrame,
+                       TranscriptionFrame=fr.TranscriptionFrame, BotStoppedSpeakingFrame=fr.BotStoppedSpeakingFrame,
+                       datetime=datetime, json=json, logger=logging, GRAVADOR=types.SimpleNamespace(enviar=lines.append))
+
+        class Turns:
+            def __init__(self):
+                self.seen = []
+
+            def usuario(self, text, t):
+                self.seen.append(text)
+
+            def ela(self, text):
+                self.seen.append(text)
+
+            def ferramenta(self, *a):
+                self.seen.append(a[0])
+
+            def ela_parou(self, t):
+                line, self.seen = self.seen, []
+                return line
+        o = cls(Turns())
+
+        def spoken(text, wait):
+            f = fr.TTSTextFrame(text, aggregated_by="sentence")
+            if wait:
+                f.wait_sentence = True
+            pairs = []
+            for kind in (fr.BotStartedSpeakingFrame, fr.BotStoppedSpeakingFrame):
+                a, b = kind(), kind()
+                a.broadcast_sibling_id, b.broadcast_sibling_id = b.id, a.id
+                pairs += [a, b]
+            return [f] + pairs
+        for f in [fr.TranscriptionFrame("pergunta", "u", "t"),
+                  fr.FunctionCallInProgressFrame(function_name="perguntar_ao_cerebro", tool_call_id="1", arguments={}),
+                  *spoken(brain_wait.NOTICES[0][1], True), *spoken("resposta", False)]:
+            await o.on_push_frame(types.SimpleNamespace(first_push=True, frame=f))
+        self.assertEqual(lines, [["pergunta", "perguntar_ao_cerebro", "resposta"]])
+
     async def test_a_ready_sentence_has_the_frames_of_her_speech(self):
         import pipecat.frames.frames as fr
         from pipecat.processors.frame_processor import FrameDirection
+        from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
         say = compiled("dizer", "SegurarFalaDepoisDoVolume", FrameDirection=FrameDirection, _quadros=fr,
-                       TTSTextFrame=fr.TTSTextFrame, TTSStoppedFrame=fr.TTSStoppedFrame, brain_wait=brain_wait)
+                       TTSTextFrame=fr.TTSTextFrame, TTSStoppedFrame=fr.TTSStoppedFrame, brain_wait=brain_wait,
+                       sm=sm, RTVIServerMessageFrame=RTVIServerMessageFrame)
         out = []
 
         async def push(frame, direction):
@@ -128,6 +175,8 @@ class TestFrames(unittest.IsolatedAsyncioTestCase):
             out.append(frame)
         pcm = bytes(brain_wait.CHUNK_BYTES * 2 + 10)
         await say(types.SimpleNamespace(push_frame=push), "Só um momento.", pcm)
+        self.assertEqual(out.pop(0).data, {"evento": "wait_sentence"})  # before any sound
+        self.assertTrue(brain_wait.Sentence().owns(out[1]))
         self.assertEqual([type(f).__name__ for f in out],
                          ["TTSStartedFrame", "TTSTextFrame"] + ["TTSAudioRawFrame"] * 3 + ["TTSStoppedFrame"])
         self.assertEqual(out[1].text, "Só um momento.")

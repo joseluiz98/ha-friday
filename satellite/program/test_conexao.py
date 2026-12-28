@@ -13,6 +13,7 @@ class TestRtvi(unittest.TestCase):
     def test_mapa(self):
         self.assertEqual(traduzir_rtvi({"label": "rtvi-ai", "type": "bot-started-speaking"}), ("ela_comecou", None))
         self.assertEqual(traduzir_rtvi({"label": "rtvi-ai", "type": "bot-stopped-speaking"}), ("ela_parou", None))
+        self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "wait_sentence"}}), ("wait_sentence", None))
         self.assertEqual(traduzir_rtvi({"label": "rtvi-ai", "type": "server-message",
                                         "data": {"evento": "cerebro_pendente", "pendentes": 2}}), ("cerebro_pendente", 2))
         self.assertEqual(traduzir_rtvi({"label": "rtvi-ai", "type": "server-message",

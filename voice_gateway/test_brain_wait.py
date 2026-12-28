@@ -70,8 +70,57 @@ class TestAccompany(unittest.IsolatedAsyncioTestCase):
     async def test_a_conversation_that_closes_is_silent(self):
         self.assertEqual(await self.run_it(62, [(10, self.set("mute", True))]), [(5, bw.NOTICES[0][1])])
 
+    async def test_audio_that_takes_too_long_leaves_only_the_second(self):
+        task = asyncio.get_running_loop().create_future()
+        clock, said = Clock([(60, lambda: task.set_result("x"))]), []
+
+        async def audio(text):
+            if text == bw.NOTICES[0][1]:
+                await clock.sleep(31)
+            return b"x"
+
+        async def say(text, pcm):
+            said.append(text)
+        await bw.accompany(task, audio=audio, say=say, quiet=lambda: True, muted=lambda: False,
+                           last_spoke=lambda: None, sleep=clock.sleep, clock=clock)
+        self.assertEqual(said, [bw.NOTICES[1][1]])
+
     async def test_no_audio_no_sentence_and_no_error(self):
         self.assertEqual(await self.run_it(62, fail=True), [])
+
+
+def named(name, i=0, twin=None, **extra):
+    f = type(name, (), {})()
+    f.id, f.broadcast_sibling_id = i, twin
+    f.__dict__.update(extra)
+    return f
+
+
+class TestSentence(unittest.TestCase):
+    def test_all_its_frames_and_nothing_of_the_answer(self):
+        s = bw.Sentence()
+        mine = [named("TTSTextFrame", 1, wait_sentence=True), named("BotStartedSpeakingFrame", 2, 3),
+                named("BotStartedSpeakingFrame", 3, 2), named("BotStoppedSpeakingFrame", 4, 5),
+                named("BotStoppedSpeakingFrame", 5, 4)]
+        answer = [named("TTSTextFrame", 6), named("BotStartedSpeakingFrame", 7, 8), named("BotStartedSpeakingFrame", 8, 7),
+                  named("BotStoppedSpeakingFrame", 9, 10), named("BotStoppedSpeakingFrame", 10, 9)]
+        self.assertEqual([s.owns(f) for f in answer + mine + answer], [False] * 5 + [True] * 5 + [False] * 5)
+
+    def test_a_call_during_it_is_still_seen(self):
+        s = bw.Sentence()
+        s.owns(named("TTSTextFrame", 1, wait_sentence=True))
+        self.assertFalse(s.owns(named("FunctionCallInProgressFrame", 2)))
+
+    def test_a_cut_during_it_ends_with_its_own_stop(self):
+        s = bw.Sentence()
+        s.owns(named("TTSTextFrame", 1, wait_sentence=True)), s.owns(named("BotStartedSpeakingFrame", 2))
+        self.assertFalse(s.owns(named("InterruptionFrame", 3)))
+        self.assertTrue(s.owns(named("BotStoppedSpeakingFrame", 4)))
+
+    def test_a_cut_before_its_first_sound_leaves_the_next_stop_alone(self):
+        s = bw.Sentence()
+        s.owns(named("TTSTextFrame", 1, wait_sentence=True)), s.owns(named("InterruptionFrame", 3))
+        self.assertFalse(s.owns(named("BotStoppedSpeakingFrame", 4)))
 
 
 class TestAudio(unittest.IsolatedAsyncioTestCase):

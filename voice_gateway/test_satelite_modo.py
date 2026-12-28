@@ -1031,6 +1031,12 @@ class TestFatoDataHora(unittest.TestCase):
 
 
 class TestTurnProtocol(unittest.TestCase):
+    def test_wait_sentences_only_from_a_satellite_that_knows_them(self):
+        self.assertTrue(sm.wait_sentences({"origem": "satelite", "wait_sentences": 1}))
+        for body in (None, {}, {"origem": "satelite", "turn_proposals": 1}, {"origem": "pagina", "wait_sentences": 1},
+                     {"origem": "satelite", "wait_sentences": True}, {"origem": "satelite", "wait_sentences": "1"}):
+            self.assertFalse(sm.wait_sentences(body), body)
+
     def test_turn_proposals_only_from_satellite_with_version(self):
         self.assertTrue(sm.turn_proposals({"origem": "satelite", "turn_proposals": 1}))
         for body in (None, {}, {"origem": "satelite"}, {"origem": "pagina", "turn_proposals": 1},

@@ -89,8 +89,8 @@ MK2, 18/12 to 27/12, replay of 120 conversations with a clear request. The table
 | Sound | Before | Now |
 |---|---|---|
 | The recorded sound, quiet room | 0 | 0 |
-| With added noise, the same level as two fans on 27/12 | 25 | 8 |
-| With the added sound of one real fan | 16 | 2 |
+| With added noise, the same level as two fans on 27/12 | 25 | 6 |
+| With the added sound of one real fan | 16 | 3 |
 
 Limits:
 
@@ -109,6 +109,7 @@ A request is cut when the two signs are true:
 
 - The text alone is not enough. From 03/11 to 27/12, 28 requests with an action ended with such a word, and 27 actions were correct.
 - A question to the brain and a tool that only reads still run.
+- If the person says more before the call of the tool, that is a new turn. The rule then looks at the new turn only.
 - The conversation stays open after her question, also with "no follow-up after home commands".
 
 ### 1.3 Sentences while the brain works
@@ -119,6 +120,12 @@ A request is cut when the two signs are true:
 - The sentences are fixed and have her voice. The gateway makes the audio one time for each voice and speed, then keeps it.
 - She does not say the first sentence if she spoke less than 4 s before.
 - She does not speak over a person. She waits, and she says nothing if the answer comes first.
+- The sentence is not an answer. The satellite keeps the light of the wait, and it keeps the microphone closed until the answer.
+  Thus music does not close the conversation, and the record of the conversation has one line for the request and its answer.
+- To complete the request during the wait, the person says the wake word. This is the same as before, but it starts at 5 s, not at 8 s.
+- Two requests at the same time have one sentence.
+- A satellite of an older release gets no sentence, because it takes the sentence as the answer.
+- She says no sentence in a conversation that she opened, for example a reminder.
 - There is no sentence with do not disturb, in a whispered conversation, or when the answer goes to Telegram.
 
 ## 2. Wake word threshold (Pi)

@@ -19,6 +19,7 @@ OPEN_ENDS = frozenset("a o as os um uma de do da dos das no na nos nas em ao aos
 HARMLESS = frozenset({"perguntar_ao_cerebro", "homeassistant__GetLiveContext", "llm__GetDateTime", "todo__get_items",
                       "script__calendar_events", "script__previsao_do_tempo", "script__proximo_jogo",
                       "script__music_now_playing", "media_player__search_media", "read_skill", "search_skills",
+                      "read_list", "list_reminders", "consultar_timers", "tell_something_new",
                       "encerrar_conversa"})
 TRANSCRIPT_WAIT_S = 0.6
 

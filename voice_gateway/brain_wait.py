@@ -19,6 +19,43 @@ RATE = 24000
 CHUNK_BYTES = RATE * 2 // 50  # 20 ms, mono
 
 
+class Sentence:
+    """Follows the frames of the pipeline and tells which ones belong to a sentence of the wait. Each observer of her
+    speech has its own: for the record, the promises and the home commands, the sentence is no turn of hers."""
+
+    def __init__(self):
+        self._open = self._started = False
+        self._twins = set()  # Pipecat tells the start and the end twice, one frame for each direction
+
+    def _with_twin(self, frame) -> bool:
+        twin = getattr(frame, "broadcast_sibling_id", None)
+        if twin is not None:
+            self._twins.add(twin)
+        return True
+
+    def owns(self, frame) -> bool:
+        kind = type(frame).__name__
+        if getattr(frame, "id", None) in self._twins:
+            self._twins.discard(frame.id)
+            return True
+        if kind == "TTSTextFrame":
+            if getattr(frame, "wait_sentence", False):
+                self._open, self._started = True, False
+                return True
+            return False
+        if not self._open:
+            return False
+        if kind == "BotStartedSpeakingFrame":
+            self._started = True
+            return self._with_twin(frame)
+        if kind == "BotStoppedSpeakingFrame":
+            self._open = False
+            return self._with_twin(frame)
+        if kind == "InterruptionFrame" and not self._started:  # dropped before its first sound: no end will come
+            self._open = False
+        return False
+
+
 async def audio_of(text, tts, cache, make) -> bytes:
     """PCM 24 kHz mono. `make(tts, text)` calls the speech service when the cache has no file."""
     key = anuncios.chave(tts, "wait\n" + text)  # not the key of an announcement: that file is 48 kHz stereo
@@ -55,6 +92,8 @@ async def accompany(task, *, audio, say, quiet, muted, last_spoke, notices=NOTIC
             await sleep(0.1)
         if task.done() or muted():
             return
+        if n + 1 < len(notices) and clock() - began >= notices[n + 1][0]:  # its audio came too late: the next one says it
+            continue
         spoke = last_spoke()
         if pcm is None or (n == 0 and spoke is not None and clock() - spoke < JUST_SPOKE_S):
             continue

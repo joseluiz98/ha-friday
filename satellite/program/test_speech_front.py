@@ -101,6 +101,24 @@ class TestRenew(unittest.TestCase):
         self.assertEqual(vad.heard, [frame(i) for i in range(30 - sf.RENEW_FRAMES, 30)] + [frame(i) for i in (100, 101, 102)])
 
 
+class TestRenewDuringTheReplay(unittest.TestCase):
+    def test_an_answer_that_ends_in_the_middle_asks_for_one_more(self):
+        front, vad = sf.SpeechFront(), FakeVad()
+        for i in range(20):
+            front.feed(frame(i))
+        front.start(vad, same)
+        front.renew_soon()
+        ended = []
+
+        def prepare(pcm):
+            if not ended:
+                ended.append(1), front.renew_soon()
+            return pcm
+        front.probability(vad, prepare)
+        front.probability(vad, same)
+        self.assertEqual(vad.resets, 3)
+
+
 class TestFilter(unittest.TestCase):
     def test_a_noisy_room_hears_the_filtered_sound(self):
         front, vad = sf.SpeechFront(FakeSuppressor()), FakeVad()
@@ -125,6 +143,15 @@ class TestFilter(unittest.TestCase):
         front = sf.SpeechFront(FakeSuppressor())
         front.open(-30.0)
         front.open(-60.0)
+        self.assertFalse(front.filtered)
+
+    def test_without_the_detector_that_uses_it_nothing_is_filtered(self):
+        front = sf.SpeechFront(FakeSuppressor())
+        front.feed(frame(1)), front.open(-30.0)
+        self.assertTrue(front.filtered)
+        front.use(None)
+        self.assertFalse(front.filtered)
+        front.feed(frame(2)), front.open(-30.0)
         self.assertFalse(front.filtered)
 
     def test_a_filter_that_breaks_leaves_the_raw_sound(self):

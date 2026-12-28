@@ -576,6 +576,7 @@ class Satelite:
             return self.speech_front.probability(vad_end, hears)
         except Exception as err:  # noqa: BLE001 - a broken model must not take the capture thread (and the voice) down
             self._end_vad_failed = True
+            self.speech_front.use(None)
             print(json.dumps({"end_vad": "failed", "error": type(err).__name__}), flush=True)
             return voz
 
@@ -2505,7 +2506,8 @@ class Satelite:
         # 08/12: hears the amplified audio, for the end of speech only (_end_speech_prob). 14/12: Silero 6.2 when its
         # model file loads (end_vad.py), today's second VAD otherwise (one log line says which)
         vad_end = end_vad.create(VAD, lambda m: print(json.dumps(m), flush=True))
-        self.speech_front.use(speech_front.create_suppressor(lambda m: print(json.dumps(m), flush=True)))
+        if getattr(vad_end, "drives_turns", False):  # the filter serves Silero only
+            self.speech_front.use(speech_front.create_suppressor(lambda m: print(json.dumps(m), flush=True)))
         turn_start = None  # frame number where the current stretch of speech began, for the `turn_s` line
         dp = DetectorPalavra(self.cfg["limiar_palavra"], self.cfg["limiar_voz_palavra"],
                              limiar_sussurro=self.cfg.get("whisper_min_ratio_db"))

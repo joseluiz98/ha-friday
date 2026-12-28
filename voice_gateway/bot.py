@@ -1211,9 +1211,10 @@ class SegurarFalaDepoisDoVolume(FrameProcessor):
         """28/12: fala pronta (brain_wait.py), com a mesma sequência de quadros de uma fala dela. Sai daqui para a frente:
         o portão julga só o que o modelo diz."""
         baixo = FrameDirection.DOWNSTREAM
+        await self.push_frame(RTVIServerMessageFrame(data=sm.MSG_WAIT_SENTENCE), baixo)  # the Pi knows before the sound
         await self.push_frame(_quadros.TTSStartedFrame(), baixo)
         fala = TTSTextFrame(texto, aggregated_by="sentence")
-        fala.append_to_context = False
+        fala.append_to_context, fala.wait_sentence = False, True
         await self.push_frame(fala, baixo)
         for i in range(0, len(pcm), brain_wait.CHUNK_BYTES):
             await self.push_frame(_quadros.TTSAudioRawFrame(audio=pcm[i:i + brain_wait.CHUNK_BYTES],
@@ -1292,12 +1293,15 @@ class RegistroObserver(BaseObserver):
     def __init__(self, turnos: rc.Turnos, ao_saida=None):
         super().__init__()
         self._t = turnos
+        self._wait = brain_wait.Sentence()
         self._ao_saida = ao_saida  # two-beam: model output or tool call = the turn was answered
 
     async def on_push_frame(self, data: FramePushed):
         if not data.first_push:
             return
         f = data.frame
+        if self._wait.owns(f):
+            return
         try:
             if self._ao_saida and isinstance(f, (TTSTextFrame, FunctionCallInProgressFrame)):
                 self._ao_saida()
@@ -1423,11 +1427,14 @@ class SinaisDoSatelite(BaseObserver):
         self._recusou = recusou  # 28/12: a tool of this turn was refused (cut request): she asks, the Pi keeps listening
         self._contador, self._fim = contador, sm.FimPorAgradecimento()
         self._casa = sm.TurnoDeCasa()
+        self._wait = brain_wait.Sentence()
 
     async def on_push_frame(self, data: FramePushed):
         if not data.first_push:
             return
         f = data.frame
+        if self._wait.owns(f):
+            return
         try:
             n = None
             if isinstance(f, FunctionCallInProgressFrame):
@@ -1466,6 +1473,7 @@ class PromessaObserver(BaseObserver):
         self._sessao, self._contador, self._avisar = sessao, contador, avisar
         self._enviar, self._cerebro_ocupado = enviar, cerebro_ocupado
         self._p, self._segurando, self._falou_em = sm.PromessaSemChamada(), False, 0.0
+        self._wait = brain_wait.Sentence()
 
     async def _soltar(self, depois_s=0.0):
         if depois_s:
@@ -1494,6 +1502,8 @@ class PromessaObserver(BaseObserver):
         if not data.first_push:
             return
         f, agora = data.frame, time.monotonic()
+        if self._wait.owns(f):
+            return
         try:
             if isinstance(f, FunctionCallInProgressFrame):
                 self._p.chamada(agora)
@@ -1817,7 +1827,12 @@ async def bot(runner_args: RunnerArguments):
         logger.info(f"cérebro [{sessao}] ainda trabalhando: {texto!r}")
         await saida_da_fala.dizer(texto, pcm)
 
+    acompanhando = [False]  # one wait at a time: two requests together must not say the sentence twice
+
     async def acompanhar_espera(tarefa):
+        if acompanhando[0]:
+            return
+        acompanhando[0] = True
         try:
             await brain_wait.accompany(
                 tarefa, audio=audio_da_espera, say=dizer_na_espera,
@@ -1827,6 +1842,8 @@ async def bot(runner_args: RunnerArguments):
                 last_spoke=lambda: estado.voz_parou_em)
         except Exception:
             logger.exception("espera do cérebro: falha no aviso")
+        finally:
+            acompanhando[0] = False
 
     async def cerebro_desta_sessao(params: FunctionCallParams):
         pedido = params.arguments.get("pedido", "")
@@ -1836,7 +1853,7 @@ async def bot(runner_args: RunnerArguments):
         pelo_telegram.acompanhar(tarefa)
         na_janela[0] += 1
         await avisar_pendentes()
-        if eh_satelite and not sussurro:  # 28/12: a luz só avisa quem olha para ela
+        if turn_cfg.in_scope and sm.wait_sentences(corpo):  # 28/12: a luz só avisa quem olha para ela
             _manter(asyncio.create_task(acompanhar_espera(tarefa)))
         try:
             pronta, resposta = await sp.esperar_com_janela(

@@ -62,8 +62,12 @@ class SpeechFront:
         self._renew = False
 
     def use(self, suppressor) -> None:
-        """The suppressor, loaded by the capture thread before its first frame (the library takes a moment to load)."""
+        """The suppressor, loaded by the capture thread before its first frame (the library takes a moment to load).
+        None: from now on nothing is filtered, and the log says so."""
         self._suppressor = suppressor
+        if suppressor is None:
+            self.filtered = False
+            self._clean.clear()
 
     def feed(self, pcm: bytes) -> None:
         """Each captured frame, also outside a conversation: the suppressor must know the noise before a request comes."""
@@ -89,10 +93,10 @@ class SpeechFront:
         return self._clean if self.filtered and self._clean else self._raw
 
     def _restart(self, vad, prepare, count) -> None:
+        self._renew = False  # first: an answer that ends during the replay asks for one more
         vad.reset_states()
         for pcm in list(self._frames())[-count - 1:-1]:
             vad.predict(prepare(pcm), frame_size=640)
-        self._renew = False
 
     def start(self, vad, prepare) -> None:
         """The first frame of a conversation: the detector hears the sound before it first."""

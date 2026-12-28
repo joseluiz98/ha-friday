@@ -33,8 +33,10 @@ The XVF3800 does suppress noise (read from the board on 28/12: `PP_MIN_NS` 0.15,
 | Room | Before | Warm start | Warm start + filter |
 |---|---|---|---|
 | As recorded (quiet) | 0 lost | 0 | the filter is off |
-| + noise with the spectrum and level of 27/12 | 25 lost | 18 (12 frames) | 8 |
-| + one fan of the house, recorded on 28/12 | 16 lost | 8 (12 frames) | 2 |
+| + noise with the spectrum and level of 27/12 | 25 lost | 13 | 6 |
+| + one fan of the house, recorded on 28/12 | 16 lost | 6 | 3 |
+
+The numbers are of the module of this branch. Silent moments with speech found: 12 to 13 of 40 before, 12 to 14 of 40 now.
 
 Filters, in 89 conversations with warm start. Lost with the noise of 27/12, then lost in the quiet room:
 
@@ -61,6 +63,8 @@ Filters, in 89 conversations with warm start. Lost with the noise of 27/12, then
    the word. Then no tool runs. The call answers with a fact, and she asks.
 3. **Wait** (`voice_gateway/brain_wait.py`). Fixed sentences at 5 s and at 30 s, with her voice, from a cache. In 261 turns
    with the brain: median 24 s, 206 over 8 s, 79 over 35 s. The first one does not play if she spoke less than 4 s before.
+   The sentence has its own mark on both sides (`wait_sentence`). Without it, the satellite and the records took it
+   for the answer: with music the conversation closed and the answer was lost (desk check, 28/12).
 4. **Good morning routine:** first volume from 70% to 90%. House side: the taught routine, not the code.
 
 ## Not in this plan
@@ -75,5 +79,8 @@ Filters, in 89 conversations with warm start. Lost with the noise of 27/12, then
 - [x] 2. `cut_request.py`, guard in `takeover.Session`, no close after a refused home command, tests
 - [x] 3. `brain_wait.py`, wiring, tests, simulation of the satellite with two sentences during the wait
 - [x] 4. Pages, release notes
-- [ ] 5. Desk check, `scripts/test-all.sh`, PR
-- [ ] 6. House side: volume of the routine
+- [x] 5. Desk check (10 findings: 9 fixed; the green button does not stop a sentence, see below), all suites
+- [x] 6. House side: volume of the routine (28/12, with a copy of the old file)
+
+The green button cuts her speech, but the request to the brain goes on. A later sentence tells that, so it stays. The
+red button cancels the request and the sentences. `scripts/what_she_knows.sh` ran on 28/12 for the routine and the volume.

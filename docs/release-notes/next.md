@@ -45,8 +45,9 @@ None.
 
 ## Fixes
 
-- **She missed a complete request, or closed it in the middle.** The speech detector started with no sound before it, while you were speaking. It now starts with the 1.28 s before the conversation. In a replay of 120 requests with the noise of two fans, the missed ones went from 25 to 8. (#135)
+- **She missed a complete request, or closed it in the middle.** The speech detector started with no sound before it, while you were speaking. It now starts with the 1.28 s before the conversation. In a replay of 120 requests with the noise of two fans, the missed ones went from 25 to 6. (#135)
 - **She did not hear a question after a long answer in a noisy room.** The detector kept a minute of noise and her own voice in its memory. It now starts again after each answer. Both faults are in the satellites since v0.5.0. (#135)
+- **With music on, an answer could get lost.** If she said "let me see" while she looked for the answer, the satellite closed the conversation. It now waits for the answer. (#135)
 
 ## Changes by area
 
@@ -60,7 +61,7 @@ None.
 - **Voice gateway (VM):**
   - It gives announcement answers in English, also with a satellite of an older release. (#134)
   - It runs no action for a request that arrived cut. (#135)
-  - It says the sentences while an answer takes long. (#135)
+  - It says the sentences while an answer takes long, only on a satellite that has this release. (#135)
 - **Server agent:**
   - New names for the cost and alpha promotion entities, and no memory views sensor. (#134)
 - **Integration:**
@@ -95,7 +96,7 @@ None.
 - [ ] **Requests with a fan on.** On the MK2, with a fan on, say "Friday" and a request in one breath, 10 times. Pass: she answers at least 9, and the line `quiet_room` in the log of the satellite shows `noise_filter: true`.
 - [ ] **A question after an answer.** With the fan on, ask a second question without the wake word, after an answer of more than 10 s. Pass: she answers it, 5 of 5 times.
 - [ ] **A quiet room is the same as before.** With the fan off, make 5 requests. Pass: she answers all, and `quiet_room` shows `noise_filter: false`.
-- [ ] **A long answer.** Ask something that needs a search. Pass: she says a sentence after about 5 s, and the answer comes in the same conversation.
+- [ ] **A long answer.** Ask something that needs a search, one time in silence and one time with music on the satellite. Pass: she says a sentence after about 5 s, and the answer comes in the same conversation.
 
 ## All changes
 
