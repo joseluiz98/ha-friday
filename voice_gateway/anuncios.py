@@ -187,13 +187,15 @@ def pcm_do_blob(dados: bytes, mime: str) -> tuple[bytes, int]:
 
 
 async def falar(client, tts: dict, texto: str) -> tuple[bytes, dict]:
-    """TTS não-streaming: (PCM 24 kHz mono S16LE, tokens para o registro de custo). Sem estilo; o ritmo vai no texto."""
+    """TTS não-streaming: (PCM 24 kHz mono S16LE, tokens para o registro de custo). O estilo leva só o ritmo."""
     from google.genai import types
     import voice_settings
     from whisper_mode import _reamostrar
+    style = voice_settings.tts_style(tts.get("rate", "normal"))
     resp = await client.aio.models.generate_content(
         model=tts["model"],
-        contents=voice_settings.tts_texto(texto, tts.get("rate", "normal")),
+        contents=types.Content(role="user", parts=[types.Part(
+            text=texto, speech_metadata=types.SpeechMetadata(style=style) if style else None)]),
         config=types.GenerateContentConfig(
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(

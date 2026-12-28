@@ -4,7 +4,7 @@ This page tells how an announcement for the house plays on the satellites.
 It covers the request, the speech, the common stream, the own file, the rules, the trust and the logs.
 
 Status: after v0.5.2 (branch `feat/synced-announcements`). The English answers are in branch `feat/english-names`.
-It is not in a release. Last change: 27/12/2026.
+The pace fix is in branch `fix/speaking-rate-spoken`. They are not in a release. Last change: 28/12/2026.
 Code: `custom_components/friday/services.py`, `agents/server/friday_server_agent/announce.py`,
 `voice_gateway/anuncios.py`, `voice_gateway/announce_stream.py`, `voice_gateway/bot.py`, `voice_gateway/install.sh`,
 `satellite/program/announce_player.py`, `satellite/program/friday_satelite.py`, `satellite/program/maestro.py`,
@@ -56,7 +56,11 @@ The gateway answers within 18 s of the request. It tries the cable address first
 
 **Done.** The gateway makes the speech one time for all satellites. It uses the voice, the model and the pace of her speech settings.
 
+- The pace goes in the style field of the request (`speech_metadata.style`), not in the text.
+  Reason: the speech model reads the text word for word. An instruction in the text is spoken (4 of 4 announcements, 27/12).
+- Measured with the model (28/12, two sentences): the fast pace takes 26% to 32% less time. The slow pace takes 87% to 93% more time.
 - The gateway keeps each speech file. The same text with the same voice, model and pace uses the kept file.
+- If a kept file is not there, the gateway makes the speech again and keeps it. You can delete a bad file at any time.
 - The cache holds 100 files. The file that was not used for the longest time goes first.
 - The speech has a limit of 15 s. After a failure, each satellite has the answer `error`.
 - Each satellite gets the speech file, also when the stream carries the sound. The file is the fallback.

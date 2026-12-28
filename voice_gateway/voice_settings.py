@@ -18,9 +18,9 @@ RITMOS = ("slow", "normal", "fast")
 MODELO_PADRAO = "models/gemini-4-live"
 _MODELO_ANTIGO = "gemini-3.8-live"  # the only saved choice the one-time move to Gemini 4 replaces
 TTS_MODELO_PADRAO = "models/gemini-3.8-flash-tts"
-# Ruling 20/11/2026: google-genai 2.34.0 (friday image) has no pace/rate field (SpeechMetadata = speaker + style,
-# SpeechConfig = voice/language), so the Gemini TTS pace instruction is a prefix of the text.
-_PREFIXO_RITMO = {"slow": "Fale devagar: ", "fast": "Fale rápido: "}
+# Gemini 3.8 TTS reads the text word for word, so an instruction in the text is spoken. The pace goes in
+# speech_metadata.style, with the words of the Gemini documentation ("Pacing and pauses").
+_ESTILO_RITMO = {"slow": "speaking slowly", "fast": "speaking rapidly"}
 _MODELO = re.compile(r"(models/)?[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 
 
@@ -119,6 +119,6 @@ def tts(cfg=None, ambiente=None) -> dict:
             "rate": cfg.get("speaking_rate") or "normal"}
 
 
-def tts_texto(texto: str, rate: str) -> str:
-    """O texto enviado ao TTS com o ritmo aplicado (`normal` = o texto como veio)."""
-    return _PREFIXO_RITMO.get(rate, "") + texto
+def tts_style(rate: str, base: str = "") -> str | None:
+    """The `speech_metadata.style` of a TTS request: the base style (e.g. "whispers") and the pace. None = no style."""
+    return ", ".join(p for p in (base, _ESTILO_RITMO.get(rate)) if p) or None

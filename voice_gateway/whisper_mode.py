@@ -62,8 +62,9 @@ async def stream_whisper_tts(client, tts: dict, text: str):
     stream = await client.aio.models.generate_content_stream(
         model=tts["model"],
         contents=types.Content(role="user", parts=[types.Part(
-            text=voice_settings.tts_texto(text, tts.get("rate", "normal")),
-            speech_metadata=types.SpeechMetadata(style="whispers"))]),
+            text=text,
+            speech_metadata=types.SpeechMetadata(
+                style=voice_settings.tts_style(tts.get("rate", "normal"), "whispers")))]),
         config=types.GenerateContentConfig(
             response_modalities=["AUDIO"],
             speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
