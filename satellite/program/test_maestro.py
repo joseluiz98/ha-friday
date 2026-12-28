@@ -165,6 +165,80 @@ class TestFalaLonga(Base):
         self.assertEqual(self.m.estado, "ouvindo")
 
 
+class TestModelUnreachable(Base):
+    """28/12: four requests got no answer, no sound and no light: the server was not connected to the model."""
+
+    def ask(self, *ready):
+        self.m.evento("palavra", 0.0)
+        for value in ready:
+            self.m.evento("model_ready", 0.5, value)
+        self.m.evento("conectou", 1.0)
+        self.m.evento("fala_comecou", 1.2)
+        self.m.evento("fala_parou", 3.0)
+
+    def end(self, t=11.1):
+        acoes = self.m.evento("tique", t)
+        return registro(acoes)["como_fechou"], tipos(acoes)[0]
+
+    def test_no_answer_and_no_model_is_an_error(self):
+        self.ask(False)
+        self.assertEqual(self.end(), ("model_unreachable", "som:erro"))
+        self.assertEqual(self.m.estado, "parada")
+
+    def test_no_answer_with_the_model_there_is_her_choice(self):
+        self.ask(False, True)
+        self.assertEqual(self.end(), ("calada", "som:fim"))
+
+    def test_a_server_that_does_not_say_it_changes_nothing(self):
+        self.ask()
+        self.assertEqual(self.end(), ("calada", "som:fim"))
+
+    def test_the_model_lost_in_the_middle_is_an_error(self):
+        self.ask(False, True)
+        self.m.evento("ela_comecou", 4.0); self.m.evento("ela_parou", 5.0)
+        self.m.evento("model_ready", 5.5, False)
+        self.m.evento("fala_comecou", 6.0); self.m.evento("fala_parou", 7.0)
+        self.assertEqual(self.end(15.1), ("model_unreachable", "som:erro"))
+
+    def test_nobody_spoke_closes_as_before(self):
+        self.m.evento("palavra", 0.0); self.m.evento("model_ready", 0.5, False); self.m.evento("conectou", 1.0)
+        self.assertEqual(self.end(30.0)[0], "sem_fala")
+
+    def test_quiet_after_her_answer_closes_as_before(self):
+        self.ask(True)
+        self.m.evento("ela_comecou", 4.0); self.m.evento("ela_parou", 5.0)
+        self.m.evento("model_ready", 6.0, False)
+        self.assertEqual(self.end(30.0)[0], "silencio")
+
+    def test_an_answer_of_the_brain_nobody_can_speak_is_an_error(self):
+        self.ask(True)
+        self.m.evento("cerebro_pendente", 4.0, 1)
+        self.m.evento("tique", 11.1)
+        self.assertEqual(self.m.estado, "aguardando")
+        self.m.evento("model_ready", 12.0, False)
+        self.m.evento("cerebro_pendente", 13.0, 0)
+        self.assertEqual(self.end(40.0), ("model_unreachable", "som:erro"))
+
+    def test_a_verdict_that_comes_after_the_limit_is_an_error_too(self):
+        self.ask(False)
+        self.m.evento("fala_comecou", 4.0)  # the room goes on talking: only the verdict of the gate closes
+        self.m.evento("voice_gate", 5.0, "short_after_stop")
+        acoes = self.m.evento("voice_gate", 11.5, "dropped")
+        self.assertEqual(registro(acoes)["como_fechou"], "model_unreachable")
+
+    def test_the_red_button_closes_with_no_error(self):
+        self.ask(False)
+        self.assertNotIn("som:erro", tipos(self.m.evento("botao", 5.0, "vermelho")))
+
+    def test_the_next_conversation_starts_clean(self):
+        self.ask(False)
+        self.end()
+        self.assertEqual(self.m.evento("model_ready", 12.0, False), [])
+        self.m.evento("palavra", 20.0); self.m.evento("conectou", 21.0)
+        self.m.evento("fala_comecou", 21.2); self.m.evento("fala_parou", 23.0)
+        self.assertEqual(self.end(31.1), ("calada", "som:fim"))
+
+
 class TestContinuacao(Base):
     def conversa(self):
         self.abrir_e_conectar()

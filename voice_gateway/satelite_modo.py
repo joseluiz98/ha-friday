@@ -1,4 +1,5 @@
 """Modo satélite da voz (spec 2026-10-05 §2.2). Lógica pura, roda sem o Pipecat."""
+import asyncio
 import re
 import time
 import unicodedata
@@ -13,6 +14,25 @@ _ID = re.compile(r"^sat-[0-9a-f]{6}$")
 MSG_ENTREGANDO = {"evento": "cerebro_entregando"}
 MSG_WAIT_SENTENCE = {"evento": "wait_sentence"}  # 28/12: what she says next only fills the wait for the brain
 MSG_ENCERRAR = {"evento": "encerrar"}
+
+
+def msg_model_ready(ready: bool) -> dict:
+    """28/12: whether this conversation is connected to the model. Without it, a satellite that hears no answer cannot
+    tell a fault from her choice to stay quiet."""
+    return {"evento": "model_ready", "ready": ready}
+
+
+async def watch_model_ready(ready, tell, every_s=0.1):
+    """Tells the satellite the state at the start and at each change, until it is cancelled."""
+    told = None
+    while True:
+        now = bool(ready())
+        if now != told:
+            told = now
+            await tell(msg_model_ready(now))
+        await asyncio.sleep(every_s)
+
+
 MSG_ENCERRAR_TAKEOVER = {"evento": "encerrar", "motivo": "takeover"}  # 08/12: another satellite took the activation
 # 07/10: informação, não ordem nem frase pronta (regra de autonomia da Friday).
 DESCRICAO_ENCERRAR = (

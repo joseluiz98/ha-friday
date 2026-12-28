@@ -3,7 +3,8 @@
 The voice reads `player` from the satellite catalog; without it the model invents player ids. Sendspin's client id is
 the MAC of whichever interface it picks, and only the Music Assistant client inside Home Assistant knows it (the
 `up…` id of the HA device is random), so the satellite reports its MACs and they are matched here. A working recorded
-player is never replaced or touched. Nothing here is a provisioning step and no failure leaves this module.
+player is never replaced or touched, unless it is the player of another satellite of the house (the SD cards or the
+boards changed places) and this one has its own. Nothing here is a provisioning step and no failure leaves this module.
 """
 
 from __future__ import annotations
@@ -95,6 +96,17 @@ def _matching_player_ids(hass: HomeAssistant, macs: set[str]) -> list[str] | Non
         return None
 
 
+def _player_macs(hass: HomeAssistant, entity_id: str) -> set[str]:
+    """The Sendspin MACs behind a Music Assistant entity; empty for any other entity or without Music Assistant."""
+    entity, mass = er.async_get(hass).async_get(entity_id), _mass(hass)
+    if entity is None or entity.platform != MA_DOMAIN or mass is None:
+        return set()
+    try:
+        return next((_sendspin_macs(p) for p in mass.players if p.player_id == entity.unique_id), set())
+    except (AttributeError, TypeError):
+        return set()
+
+
 def _usable(hass: HomeAssistant, entity_id: str) -> bool:
     state = hass.states.get(entity_id)
     return state is not None and state.state != STATE_UNAVAILABLE
@@ -117,6 +129,34 @@ def _connection(entry, sat_id: str):
     return None
 
 
+async def _satellite_macs(entry, sat_id: str) -> set[str] | None:
+    """The MACs the satellite reports; None when it does not answer, empty from an agent older than this."""
+    connection = _connection(entry, sat_id)
+    if connection is None:
+        return None
+    try:
+        info = await connection.send("provision_info", timeout=15)
+    except HomeAssistantError:
+        return None
+    return {_mac(m) for m in (info or {}).get("macs") or []}
+
+
+async def _is_of_another_satellite(hass: HomeAssistant, entry, sat_id: str, entity_id: str) -> bool:
+    """The recorded player runs on the board of another satellite that is connected now (28/12: SD cards changed
+    between two boards and back). A player of no satellite is a person's choice."""
+    others = [other for other in _satellite_ids(hass, entry) if other != sat_id]
+    player = _player_macs(hass, entity_id) if others else set()
+    if not player:
+        return False
+    own = await _satellite_macs(entry, sat_id)
+    if not own or own & player:
+        return False
+    for other in others:
+        if (await _satellite_macs(entry, other) or set()) & player:
+            return True
+    return False
+
+
 def _free_entity_id(hass: HomeAssistant, wanted: str) -> str:
     registry, candidate, n = er.async_get(hass), wanted, 1
     while registry.async_get(candidate) is not None or hass.states.get(candidate) is not None:
@@ -125,19 +165,20 @@ def _free_entity_id(hass: HomeAssistant, wanted: str) -> str:
     return candidate
 
 
-def _adopt(hass: HomeAssistant, entity_id: str, area) -> str:
-    """Name, place and expose a player that is being linked. Returns its (possibly new) entity id."""
+def _adopt(hass: HomeAssistant, entity_id: str, area, *, rename: bool = True) -> str:
+    """Name, place and expose a player that is being linked. Returns its (possibly new) entity id. `rename` False: the
+    names stay (two satellites changed players: dashboards and the brain know each one by its name)."""
     registry, devices = er.async_get(hass), dr.async_get(hass)
     entity = registry.async_get(entity_id)
     device = devices.async_get(entity.device_id) if entity.device_id else None
     named_by_a_person = device is not None and bool(device.name_by_user)
-    if not entity_id.startswith(ENTITY_PREFIX) and not named_by_a_person:
+    if rename and not entity_id.startswith(ENTITY_PREFIX) and not named_by_a_person:
         new_id = _free_entity_id(hass, f"{ENTITY_PREFIX}{slugify(area.name)}")
         registry.async_update_entity(entity_id, new_entity_id=new_id)
         entity_id = new_id
     if device is not None:
         changes = {"area_id": area.id}
-        if not named_by_a_person:
+        if rename and not named_by_a_person:
             changes["name_by_user"] = f"F.R.I.D.A.Y. {area.name}"
         devices.async_update_device(device.id, **changes)
     async_expose_entity(hass, "conversation", entity_id, True)
@@ -210,14 +251,17 @@ def _lock(hass: HomeAssistant, sat_id: str) -> asyncio.Lock:
 
 
 async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
-    """Makes the catalog's `player` point to this satellite's player when it points to nothing that works."""
+    """Makes the catalog's `player` point to this satellite's player when it points to nothing that works, or to the
+    player of another satellite."""
     async with _lock(hass, sat_id):
         catalog = await _catalog_entry(hass, sat_id)
         if catalog is None:
             return "no_registry"
         current = catalog.get("player")
         # while Home Assistant starts, a player that has not loaded yet looks exactly like one that is gone
-        if current and (hass.state is not CoreState.running or _usable(hass, current)):
+        works = current and (hass.state is not CoreState.running or _usable(hass, current))
+        swapped = works and hass.state is CoreState.running and await _is_of_another_satellite(hass, entry, sat_id, current)
+        if works and not swapped:
             await _try_sync(hass, entry, sat_id)  # the copy follows the player a person keeps tuning
             area = _satellite_area(hass, entry, sat_id)
             if area is not None and (eid := current):
@@ -231,14 +275,9 @@ async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
         area = _satellite_area(hass, entry, sat_id)
         if area is None:
             return "no_area"  # the names come from the room: the area change starts another try
-        connection = _connection(entry, sat_id)
-        if connection is None:
+        macs = await _satellite_macs(entry, sat_id)
+        if macs is None:
             return "offline"
-        try:
-            info = await connection.send("provision_info", timeout=15)
-        except HomeAssistantError:
-            return "offline"
-        macs = {_mac(m) for m in (info or {}).get("macs") or []}
         if not macs:
             return "no_macs"  # an agent older than this
         player_ids = _matching_player_ids(hass, macs)
@@ -254,7 +293,10 @@ async def async_link(hass: HomeAssistant, entry, sat_id: str) -> str:
                 _notify(hass, sat_id, "its Music Assistant player was not found yet (is the speaker plugged in and "
                                       "Music Assistant running?). It is linked as soon as it shows up.")
             return "not_found"
-        entity_id = _adopt(hass, found[0], area)
+        catalogs = await hass.async_add_executor_job(_read_catalog)
+        in_use = any(other != sat_id and isinstance(c, dict) and c.get("player") == found[0]
+                     for other, c in catalogs.items())
+        entity_id = _adopt(hass, found[0], area, rename=not (swapped or in_use))
         await _record(hass, sat_id, entity_id)
         _LOGGER.info("Satellite %s plays music on %s", sat_id, entity_id)
         result = await _try_sync(hass, entry, sat_id) or ms.SyncResult()

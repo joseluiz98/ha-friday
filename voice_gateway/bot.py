@@ -2538,6 +2538,9 @@ async def bot(runner_args: RunnerArguments):
         aperto = tsn.TurnSession.handshake(turn_cfg)
         if aperto:  # the Pi only proposes ends after this; without it it closes turns as today
             await avisar_pi(aperto)
+        if eh_satelite:  # 28/12: the satellite shows an error when nobody answers and the model is not connected
+            aquecimento.append(asyncio.create_task(sm.watch_model_ready(
+                lambda: getattr(llm, "_ready_for_realtime_input", True), avisar_pi)))
         if AQUECER_A_CADA_SECS > 0:
             aquecimento.append(asyncio.create_task(manter_cerebro_quente()))
         # satélite: nada de cumprimento; conversa aberta pela Pi: o que aconteceu (entrega ou timer), e ela fala

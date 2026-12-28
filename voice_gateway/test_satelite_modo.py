@@ -1,4 +1,6 @@
 """cd /srv/friday/app && python3 -m unittest test_satelite_modo -v"""
+import asyncio
+import os
 import unittest
 from datetime import datetime, timezone
 
@@ -1028,6 +1030,35 @@ class TestFatoDataHora(unittest.TestCase):
         t = sm.fato_data_hora(datetime(2026, 12, 9, 1, 0, tzinfo=timezone.utc))
         self.assertIn("8 de dezembro", t)
         self.assertIn("22:00", t)
+
+
+class TestModelReady(unittest.TestCase):
+    """28/12: four requests ended in silence: only the server knew that it was not connected to the model."""
+
+    def test_the_satellite_hears_the_state_at_the_start_and_at_each_change(self):
+        states, told = iter([False, False, True, True, None, True]), []
+
+        async def tell(msg):
+            told.append(msg)
+
+        async def run():
+            task = asyncio.create_task(sm.watch_model_ready(lambda: next(states), tell, every_s=0))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(run())
+        self.assertEqual([m["ready"] for m in told], [False, True, False])
+        self.assertEqual(told[0], {"evento": "model_ready", "ready": False})
+
+    def test_bot_starts_it_for_a_satellite_and_stops_it_with_the_conversation(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py"), encoding="utf-8") as f:
+            source = f.read()
+        i = source.index("sm.watch_model_ready(")
+        self.assertIn("if eh_satelite:", source[i - 200:i])
+        self.assertIn("aquecimento.append(", source[i - 60:i])
+        self.assertIn("for tarefa in aquecimento:\n            tarefa.cancel()", source)
 
 
 class TestTurnProtocol(unittest.TestCase):

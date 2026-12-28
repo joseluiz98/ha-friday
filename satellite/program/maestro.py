@@ -128,6 +128,8 @@ class Maestro:
         # 2026-12-14: the server answered `turn_protocol`: this conversation's speech start/stop go to the bot on both
         # boards, and the turn ends at the server's decision (`fim_decidido`) or the Pi's absolute fallback
         self.turn_proto = False
+        # 28/12: the server says if it is connected to the model; a server that does not say it counts as connected
+        self._model_ready = True
         self._connected = False  # 08/12: this conversation's `conectou` already arrived
         self._start_sent = False  # 08/12: a `speech_started` already went out before it
         # 26/12: set by the program before `conectou` and `turn_protocol`: the word opened the turn, nothing was said
@@ -349,7 +351,7 @@ class Maestro:
         self._zerar()
         acoes += self._apos_conversa(agora, como)
         if self._cadastro is not None:  # D15/D20: a conversa que pediu a aprendizagem acabou
-            if motivo in ("falha", "mudo") or self.mudo is True:  # revisão final I3: mudo = não gravar silêncio
+            if motivo in ("falha", "model_unreachable", "mudo") or self.mudo is True:  # revisão final I3: mudo = não gravar silêncio
                 self._cadastro = None
                 acoes.append(("cadastro", "cancelar_agendado"))
             elif self.estado == PARADA:
@@ -722,6 +724,10 @@ class Maestro:
                     "wait_sentence") \
                 and e == PARADA:
             return []  # resto de uma conexão já descartada (revisão final I1)
+        if nome == "model_ready":
+            if e in (CONECTANDO, OUVINDO, CORTADA, AGUARDANDO):
+                self._model_ready = bool(valor)
+            return []
         if nome == "resposta_completa":  # 21/11: Gemini completed the turn; only open conversations care
             if e not in ABERTO:
                 return []
@@ -1127,6 +1133,13 @@ class Maestro:
         return (self._gate_seen and self._silence_ref is not None and self._alguem_falando and not held
                 and self._espera_curta_vale())  # timer, delivery and tool deadlines stay as they were
 
+    def _close_unanswered(self, agora, motivo, som="fim"):
+        """Nobody answered the person. With the server not connected to the model it is a fault, not her choice to stay
+        quiet: the error sound and light, as when the satellite does not reach the server (owner, 28/12)."""
+        if self._model_ready:
+            return self._fechar(agora, motivo, som=som)
+        return self._fechar(agora, "model_unreachable", som=None if self._alarme is not None else "erro")
+
     def _tique(self, agora, dropped=False):
         if self._alarme and self.estado == ALARME and agora >= self._alarme["inicio"] + self.a.alarme_max_s:
             return self._encerrar_alarme(agora, "nao_atendido")
@@ -1137,7 +1150,7 @@ class Maestro:
         if (self.estado in ABERTO and self._alguem_falando and self.pendentes == 0 and not self._ela_falando
                 and self.a.speech_max_s > 0
                 and self._fala_desde is not None and agora - self._fala_desde >= self.a.speech_max_s):
-            return self._fechar(agora, "fala_longa")
+            return self._close_unanswered(agora, "fala_longa")
         if not self._prazo or agora < self._prazo[1]:
             return []
         if not dropped and self._prazo[0] in _SILENCE and self._waiting_verdict(agora):
@@ -1168,7 +1181,7 @@ class Maestro:
             self._prazo = ("cerebro_fim", fim)
             return acoes
         if motivo == "resposta_curta":  # D1/D3
-            return [] if self._alguem_falando and not dropped else self._fechar(agora, "calada")
+            return [] if self._alguem_falando and not dropped else self._close_unanswered(agora, "calada")
         if motivo == "espera_inicial":
             return [] if self._alguem_falando else self._fechar(agora, "sem_fala")
         if motivo == "continuacao":
@@ -1176,7 +1189,9 @@ class Maestro:
                 return []
             return self._fechar(agora, "silencio")
         if motivo == "cerebro_fim":
-            return self._fechar(agora, "cerebro_concluido", som=None)
+            return self._close_unanswered(agora, "cerebro_concluido", som=None)
         if motivo == "resposta":
-            return self._fechar(agora, "sem_resposta", som=None if e == CORTADA else "fim")
+            if e == CORTADA:  # the person cut her: no answer is missed
+                return self._fechar(agora, "sem_resposta", som=None)
+            return self._close_unanswered(agora, "sem_resposta")
         return []
