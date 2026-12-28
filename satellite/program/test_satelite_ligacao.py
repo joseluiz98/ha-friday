@@ -156,6 +156,32 @@ class TestDucking(Base):
             self.s.duck_tique(t + i * 0.05)
         self.assertEqual(F.music[-1], 100)
 
+    async def test_the_music_plays_during_a_long_wait_and_is_low_before_her_voice(self):
+        m, t = self.s.maestro, time.monotonic()
+        self.s.alto.ultimo_envio = None
+        now = [t]
+
+        def level(seconds):
+            for _ in range(int(seconds / 0.05)):
+                now[0] += 0.05
+                self.s.duck_tique(now[0])
+            return F.music[-1]
+        for name, value in (("palavra", None), ("conectou", None), ("fala_comecou", None), ("fala_parou", None),
+                            ("cerebro_pendente", 1)):
+            m.evento(name, now[0], value)
+        self.assertEqual(level(5), 15)
+        for sentence in range(2):
+            m.evento("wait_sentence", now[0])
+            self.assertEqual(level(0.4), 15)
+            m.evento("ela_comecou", now[0])
+            self.assertEqual(level(2), 15)
+            m.evento("ela_parou", now[0])
+            self.assertEqual(level(20), 100)
+        m.evento("cerebro_pendente", now[0], 0)
+        self.assertEqual(level(0.5), 15)  # her voice comes about 1 s after it
+        m.evento("ela_comecou", now[0])
+        self.assertEqual(level(3), 15)
+
     async def test_shutdown_restores_music_lowered_by_a_conversation(self):
         self.s.maestro.estado = "ouvindo"
         t = time.monotonic()

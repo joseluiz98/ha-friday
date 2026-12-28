@@ -51,6 +51,9 @@ Filters, in 89 conversations with warm start. Lost with the noise of 27/12, then
 - SpeexDSP: as good, but no package for Python 3.13 on the Pi.
 - RNNoise: rejected. In a quiet room it removes a third of the speech frames. With the real fan it finds speech in 12% of the silent frames.
 - A new state in each silence: rejected. No more requests found, and speech in 2 more of 40 silent moments.
+- Channel 0 for the detector: rejected for the start of a conversation. 473 wake words with both channels, 0.24 s to 1.5 s after
+  the word, 397 with speech: channel 1 sees 376, channel 1 with the filter 383, channel 0 352. With noise: 75, 79 and 69 of 79.
+  With music on the satellite, for the word itself: 23, 23 and 10 of 23. The rest of a conversation has no recording of channel 0.
 - Limit: the noise is mixed, so nobody speaks louder because of it. The proof with the fan on is in the promotion gate.
 
 ## Design
@@ -65,6 +68,7 @@ Filters, in 89 conversations with warm start. Lost with the noise of 27/12, then
    with the brain: median 24 s, 206 over 8 s, 79 over 35 s. The first one does not play if she spoke less than 4 s before.
    The sentence has its own mark on both sides (`wait_sentence`). Without it, the satellite and the records took it
    for the answer: with music the conversation closed and the answer was lost (desk check, 28/12).
+   Music comes back during the wait (owner, 28/12): the state of the wait lowered it for all of the 24 s to 90 s.
 4. **Good morning routine:** first volume from 70% to 90%. House side: the taught routine, not the code.
 
 ## Not in this plan

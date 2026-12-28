@@ -122,6 +122,10 @@ A request is cut when the two signs are true:
 - She does not speak over a person. She waits, and she says nothing if the answer comes first.
 - The sentence is not an answer. The satellite keeps the light of the wait, and it keeps the microphone closed until the answer.
   Thus music does not close the conversation, and the record of the conversation has one line for the request and its answer.
+- **Music during the wait** (owner, 28/12): after the first sentence, the music on the satellite goes back to its level.
+  - Reason: nobody speaks, and the microphone is closed. A low music for up to 90 s has no use.
+  - It goes low again for the second sentence, and for the answer. It goes low about 1 s before the answer starts.
+  - The wake word works as it does with music at any other time.
 - To complete the request during the wait, the person says the wake word. This is the same as before, but it starts at 5 s, not at 8 s.
 - Two requests at the same time have one sentence.
 - A satellite of an older release gets no sentence, because it takes the sentence as the answer.

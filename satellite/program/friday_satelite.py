@@ -2270,7 +2270,8 @@ class Satelite:
         """Roda numa thread própria a cada 50 ms (não no tique de 0,2 s, para abaixar em < 300 ms, e para o
         amixer nunca travar o laço asyncio)."""
         agora = time.monotonic() if agora is None else agora
-        self.ducker.update(should_duck(self.maestro.estado, self.alto.ultimo_envio, agora), agora)
+        self.ducker.update(should_duck(self.maestro.estado, self.alto.ultimo_envio, agora,
+                                       quiet_wait=self.maestro.quiet_wait(agora)), agora)
 
     def encerrar(self):
         """Saída limpa (SIGTERM, parada normal, thread que morreu): a música volta a 100% antes de sair. Nunca levanta."""

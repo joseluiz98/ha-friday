@@ -34,6 +34,7 @@ The satellites hear a request in a noisy room, and settings, entities and announ
 
 - **She asks when a request arrives cut in the middle.** Before, she could guess the missing part and turn off the wrong device. (#135)
 - **On a satellite, she says a short sentence when an answer takes more than 5 s, and another one after 30 s.** There is none with do not disturb or in a whispered conversation. (#135)
+- **Music comes back during a long wait.** Before, it stayed low until the answer ended. It now goes low only when she speaks. (#135)
 - **In a noisy room, the satellite filters the noise to find when you speak.** The wake word, the recordings and the assistant get the sound with no filter. (#135)
 - **The settings file and the local port of each satellite show English names.** They keep the old names too, so a rollback finds each value. You have nothing to do. (#134)
 - **The cost entities of the server say "Model", not "Gemini".** The values include Claude. The entity ids stay. (#134)
@@ -56,6 +57,7 @@ None.
   - It answers an announcement in English when the gateway asks for it. (#134)
   - The speech detector starts with the sound before the conversation, and hears filtered sound in a noisy room. (#135)
   - It has one new library, the WebRTC noise suppressor. (#135)
+  - Music goes back to its level while she looks for a long answer. (#135)
 - **Satellite agent:**
   - The wake word threshold has its new setting name, and the two XVF3800 settings have no entity. (#134)
 - **Voice gateway (VM):**
@@ -96,7 +98,7 @@ None.
 - [ ] **Requests with a fan on.** On the MK2, with a fan on, say "Friday" and a request in one breath, 10 times. Pass: she answers at least 9, and the line `quiet_room` in the log of the satellite shows `noise_filter: true`.
 - [ ] **A question after an answer.** With the fan on, ask a second question without the wake word, after an answer of more than 10 s. Pass: she answers it, 5 of 5 times.
 - [ ] **A quiet room is the same as before.** With the fan off, make 5 requests. Pass: she answers all, and `quiet_room` shows `noise_filter: false`.
-- [ ] **A long answer.** Ask something that needs a search, one time in silence and one time with music on the satellite. Pass: she says a sentence after about 5 s, and the answer comes in the same conversation.
+- [ ] **A long answer.** Ask something that needs a search, one time in silence and one time with music on the satellite. Pass: she says a sentence after about 5 s, and the answer comes in the same conversation. The music comes back after the sentence, and goes low before the answer.
 
 ## All changes
 

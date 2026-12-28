@@ -1063,6 +1063,14 @@ class Maestro:
         self._prazo = None
         return [("som", "fim"), ("luz", "cerebro"), ("microfone", False)]
 
+    def quiet_wait(self, agora) -> bool:
+        """The brain works, the microphone is closed and she says nothing: the music may play at its level (owner,
+        28/12). False as soon as something is about to be said: the notice of a sentence, or the brain that answered
+        (its voice comes about 1 s later), so the music is already low when her voice starts. Any thread."""
+        until = self._wait_until
+        return (self.estado == AGUARDANDO and self.pendentes > 0 and not self._ela_falando
+                and (until is None or agora > until))
+
     def _wait_sentence(self, agora):
         """She fills the wait for the brain: the conversation waits with the microphone closed, as it does by itself
         some seconds later. No sound, no new conversation; any other state stays as it is."""

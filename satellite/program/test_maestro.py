@@ -252,6 +252,32 @@ class TestCorte(Base):
         self.m.evento("fala_comecou", 1.2), self.m.evento("fala_parou", 3.0)
         self.m.evento("cerebro_pendente", 3.5, 1)
 
+    def test_the_quiet_part_of_the_wait(self):
+        """28/12 (owner): the music comes back during a long wait, and goes down for each thing she says."""
+        self.assertFalse(self.m.quiet_wait(0.0))
+        self.waiting()
+        self.assertFalse(self.m.quiet_wait(4.0))  # the microphone is still open
+        self.m.evento("wait_sentence", 8.0)
+        self.assertFalse(self.m.quiet_wait(8.05))
+        self.m.evento("ela_comecou", 8.1)
+        self.assertFalse(self.m.quiet_wait(9.0))
+        self.m.evento("ela_parou", 10.0)
+        self.assertTrue(self.m.quiet_wait(10.1))
+        self.m.evento("wait_sentence", 33.0)  # down before her voice
+        self.assertFalse(self.m.quiet_wait(33.01))
+        self.assertTrue(self.m.quiet_wait(36.0))  # the sentence never came
+        self.m.evento("cerebro_pendente", 60.0, 0)  # the answer is about 1 s away
+        self.assertFalse(self.m.quiet_wait(60.1))
+        self.m.evento("ela_comecou", 61.0)
+        self.assertFalse(self.m.quiet_wait(61.1))
+
+    def test_the_word_during_the_wait_ends_its_quiet_part(self):
+        self.waiting()
+        self.m.evento("wait_sentence", 8.0), self.m.evento("ela_comecou", 8.1), self.m.evento("ela_parou", 10.0)
+        self.assertTrue(self.m.quiet_wait(11.0))
+        self.m.evento("palavra", 12.0)
+        self.assertFalse(self.m.quiet_wait(12.1))
+
     def test_the_answer_that_comes_with_the_sentence_still_has_its_limit(self):
         self.waiting()
         self.m.evento("wait_sentence", 8.0), self.m.evento("cerebro_pendente", 8.05, 0), self.m.evento("ela_comecou", 8.1)
