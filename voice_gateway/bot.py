@@ -1426,7 +1426,7 @@ class SinaisDoSatelite(BaseObserver):
         self._avisar = avisar
         self._recusou = recusou  # 28/12: a tool of this turn was refused (cut request): she asks, the Pi keeps listening
         self._contador, self._fim = contador, sm.FimPorAgradecimento()
-        self._casa = sm.TurnoDeCasa()
+        self._casa, self._told_failed = sm.TurnoDeCasa(), False
         self._wait = brain_wait.Sentence()
 
     async def on_push_frame(self, data: FramePushed):
@@ -1439,9 +1439,15 @@ class SinaisDoSatelite(BaseObserver):
             n = None
             if isinstance(f, FunctionCallInProgressFrame):
                 n = self._contador.comecou(f.function_name, f.tool_call_id)
-                self._casa.ferramenta(f.function_name)
+                self._casa.ferramenta(f.function_name, f.arguments, f.tool_call_id)
             elif _QUADROS_FIM_DE_FERRAMENTA and isinstance(f, _QUADROS_FIM_DE_FERRAMENTA):
                 n = self._contador.terminou(f.tool_call_id)
+                stopped = None if hasattr(f, "result") else "cancelled"  # a cancelled call says nothing of its result
+                self._casa.result(f.function_name, getattr(f, "result", None), getattr(f, "arguments", None),
+                                  f.tool_call_id, getattr(f, "error", None) or stopped)
+            if self._casa.failed != self._told_failed:  # before her answer: the satellite reads it when she stops
+                self._told_failed = self._casa.failed
+                await self._avisar(sm.msg_command_failed(self._told_failed))
             if n is not None:
                 await self._avisar(sm.msg_ferramenta(n))
             if isinstance(f, TranscriptionFrame) and f.text:
@@ -1450,6 +1456,7 @@ class SinaisDoSatelite(BaseObserver):
                 # pedaço (Pipecat, _transcription_timeout_handler), muitas vezes depois da ferramenta já chamada
             elif isinstance(f, BotStoppedSpeakingFrame):
                 agradeceu, casa = self._fim.ela_parou(), self._casa.ela_parou()  # os dois sempre, para zerar
+                self._told_failed = self._casa.failed  # the satellite forgets it too when she stops
                 if agradeceu:
                     logger.info("agradecimento: a Pi fecha a conversa depois da fala dela")
                     await self._avisar(sm.MSG_ENCERRAR_AGRADECIMENTO)
@@ -2538,6 +2545,11 @@ async def bot(runner_args: RunnerArguments):
         aperto = tsn.TurnSession.handshake(turn_cfg)
         if aperto:  # the Pi only proposes ends after this; without it it closes turns as today
             await avisar_pi(aperto)
+        if eh_satelite:  # 28/12: the satellite shows an error when nobody answers and the model is not connected
+            aquecimento.append(asyncio.create_task(sm.watch_model_ready(
+                # Pipecat gives up after MAX_CONSECUTIVE_FAILURES (3) and leaves the flag on
+                lambda: getattr(llm, "_ready_for_realtime_input", True) and getattr(llm, "_consecutive_failures", 0) < 3,
+                avisar_pi)))
         if AQUECER_A_CADA_SECS > 0:
             aquecimento.append(asyncio.create_task(manter_cerebro_quente()))
         # satélite: nada de cumprimento; conversa aberta pela Pi: o que aconteceu (entrega ou timer), e ela fala

@@ -2,7 +2,7 @@
 
 This page tells how the satellite uses the Raspberry Pi 3: processor, memory, network checks and USB audio. It also tells about the sensors of hardware problems, and a change of microphone.
 
-Status: after v0.5.3 (branch `fix/xvf-usb-capture-diagnostics`). Last change: 29/12/2026.
+Status: v0.6.0 (branch `fix/xvf-usb-capture-diagnostics`). Last change: 29/12/2026.
 Hardware scope: sections 1 to 6 were measured on the MK1 (Jabra), not on the MK2 (XMOS XVF3800). Section 7 is only for a satellite with the XVF3800.
 Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/verifier_math.py`, `satellite/program/oww_light.py`, `satellite/program/process_priority.py`, `satellite/program/netwatch_quick.py`, `satellite/program/netwatch.py`, `satellite/program/friday-netwatch.service`, `agents/satellite/friday_satellite_agent/hardware.py` (`NetworkFacts`).
 Spec: `docs/superpowers/specs/2026-12-29-since-boot-diagnostics-design.md` (sections 7 to 9). The plan below holds the design of the other sections.

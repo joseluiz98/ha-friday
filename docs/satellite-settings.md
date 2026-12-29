@@ -147,6 +147,8 @@ Keep the volume of the player itself at 100. A notification in Home Assistant te
 - For a new link, it names the player after the room: `media_player.friday_<room>`, device `F.R.I.D.A.Y. <room>`. It does not rename a player that you named.
 - It puts the player in that area and exposes it to Assist. If you move the satellite to another area, its player moves too.
 - It keeps a player that works. It replaces a missing or unavailable player when another player of the same satellite is available (for example after a change from cable to Wi-Fi).
+- If the player is the one of another connected satellite, it goes back to the player of its own board. This occurs when two boards or two SD cards change places. The names stay, and the areas follow the satellites. The settings of one player are not copied to the other.
+- It does this only when the other satellite is connected and its own player is available. A player that belongs to no satellite is your choice, so it stays.
 - It tries again when the satellite connects, when a player appears, 60 s after start and every 10 minutes. There is no time limit.
 - It matches the MAC as a device identifier (Music Assistant 2.11) or as the output id (older versions).
 - Each satellite has a fixed client id, so its player does not change at a reboot. See [satellite-music.md](how-it-works/satellite-music.md#2-the-identity-of-the-player).

@@ -1,7 +1,7 @@
 # Names and removals before 1.0.0
 
-**Status:** decided (owner, 26/12/2026). Planned for `0.6.0`, not in a release yet.
-Done in the code (27/12): settings (§1, §2), entities (§1), screen names (§5) and announcement answers (§1).
+**Status:** decided (owner, 26/12/2026). The voice tools (§3) are not in a release yet.
+Done in `0.6.0`: settings (§1, §2), entities (§1), screen names (§5) and announcement answers (§1).
 Planned: voice tools (§3), after a measurement.
 Plan: `docs/superpowers/plans/2026-12-26-english-names.md`.
 
@@ -15,7 +15,7 @@ The breaking release before 1.0.0 is the moment to do it for all public names.
 - From v0.5.1 to 24/12, nothing was removed or renamed (`scripts/public_surface.py`).
 - No automation, script, dashboard or package of the house uses the names of group 1 (search of 24/12).
 
-All items go into one release, `0.6.0`, before the week of the [final test](../final-test-1.0.0.md).
+The plan was one release, `0.6.0`, for all items. The voice tools stay for a later one, before the week of the [final test](../final-test-1.0.0.md).
 It comes after v0.5.2 and after the pull requests that are open in the same files.
 
 ## 1. Entities, settings and answers

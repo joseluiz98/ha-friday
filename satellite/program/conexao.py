@@ -25,6 +25,10 @@ def traduzir_rtvi(msg: dict):
             return ("cerebro_entregando", None)
         if d.get("evento") == "wait_sentence":  # 28/12: what she says next only fills the wait; it is no answer
             return ("wait_sentence", None)
+        if d.get("evento") == "command_failed":  # 29/12: a house command failed: the conversation stays open
+            return ("command_failed", d.get("failed") is True)
+        if d.get("evento") == "model_ready":  # 28/12: whether the server is connected to the model now
+            return ("model_ready", d.get("ready") is True)
         if d.get("evento") == "resposta_completa":  # 21/11: Gemini marcou o fim da resposta
             return ("resposta_completa", None)
         if d.get("evento") == "voice_gate":
