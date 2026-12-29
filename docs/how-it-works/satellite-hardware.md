@@ -1,12 +1,12 @@
 # Satellite hardware (Raspberry Pi 3)
 
-This page tells how the satellite program uses the processor of the Raspberry Pi 3, and what each change does.
+This page tells how the satellite uses the Raspberry Pi 3: processor, memory, network checks and USB audio. It also tells about the sensors of hardware problems, and a change of microphone.
 
-Status: v0.5.3 (branches from `feat/litert-feature-models` to `perf/satellite-cheap-checks`). Last change: 27/12/2026.
-Hardware scope: the MK1 (Jabra) was measured. The MK2 (XMOS XVF3800) was not measured with this change.
+Status: v0.5.3 (branches from `feat/litert-feature-models` to `perf/satellite-cheap-checks`), and the next release (branch `fix/xvf-usb-capture-diagnostics`). Last change: 29/12/2026.
+Hardware scope: sections 1 to 6 were measured on the MK1 (Jabra), not on the MK2 (XMOS XVF3800). Section 7 is only for a satellite with the XVF3800.
 Code: `satellite/program/feature_engine.py`, `satellite/program/palavra_modelo.py` (`criar`), `satellite/program/treino_verificador.py` (`Extrator`), `satellite/program/pcm_math.py`, `satellite/program/verifier_math.py`, `satellite/program/oww_light.py`, `satellite/program/process_priority.py`, `satellite/program/netwatch_quick.py`, `satellite/program/netwatch.py`, `satellite/program/friday-netwatch.service`, `agents/satellite/friday_satellite_agent/hardware.py` (`NetworkFacts`).
-Spec: none. The plan below holds the design.
-Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.md` (Findings section).
+Spec: `docs/superpowers/specs/2026-12-29-since-boot-diagnostics-design.md` (sections 7 to 9). The plan below holds the design of the other sections.
+Plan and all measurements of sections 1 to 6: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.md` (Findings section).
 
 ## Names
 
@@ -21,6 +21,12 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-26-pi3-hardware-use.m
 | Quick check | `netwatch_quick.py`, started by the timer each minute. With all well, it runs one `nmcli`, one route read and one ping. |
 | Full check | `netwatch.py`: three pings and the recovery ladder. The quick check starts it when something is not at rest. |
 | Network facts | The network sensors of the satellite in Home Assistant: IP address, MAC address, Wi-Fi network and Wi-Fi signal. |
+| Slow capture | A fault: the sound of the XVF3800 arrives at about 1/5 of its normal speed. The satellite cannot hear. |
+| USB watchdog | The part of the agent that finds a slow or stopped capture and restarts the Pi (`usb_watch.py`). |
+| USB drop | The XVF3800 disappears from the USB of the Pi and comes back. |
+| Undervoltage | The Pi gets less than about 4.63 V. |
+| Voice set | What the satellite learned with one microphone: the enrolment recordings, the verifiers, the wake word thresholds and the volumes. |
+| Borrowed set | A voice set made with the other microphone, in use until the satellite gets its own. |
 | Listening process | A process that scores the wake word. A satellite with a listening beam has a second one (`ouvinte.py`). |
 
 The complete work, measured on one Raspberry Pi 3 (bench, 14 real clips, both installed verifiers, complete listening loop):
@@ -173,7 +179,98 @@ Limits:
 - A change that shows neither in the route table nor in the local addresses reaches Home Assistant within 5 minutes.
 - The `nmcli` saving of this cache is not measured.
 
-## 7. Open items
+## 7. USB audio of the XVF3800
 
-1. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
-2. **`nmcli` saving of the network sensors: not measured.** The quick check CPU is measured (section 5).
+**Done.** The satellite starts the Pi with one option of the USB driver, so that the capture of the XVF3800 does not become slow.
+
+- The option is `dwc_otg.fiq_fsm_mask=0xB`, in `cmdline.txt` of the boot partition. Migration `0012_usb_audio_driver.sh` writes it, and the image has it.
+- It works from the next restart of the Pi after the update.
+- Cause: the USB driver of the Pi has a shortcut for high-speed audio. With it, the capture can become slow when one audio stream opens while the other runs. The option turns off only this shortcut.
+- The Jabra is a full-speed device. The driver uses another part for it, and that part stays on.
+- After a slow capture, the capture can stop. Then only a restart of the Pi repairs it. A reset of the XVF3800 or of its driver did not (17/11 and 29/12).
+
+Measured on one Pi with the XVF3800, 29/12/2026, normal voltage in the runs below, no conversation open:
+
+| Test | Driver as before | With the option |
+|---|---|---|
+| Open the capture again, playback always on | Slow at opening 11 | 0 slow in 75 |
+| Open the capture, then the playback | Slow at cycle 3 | 0 slow in 37 |
+
+The USB watchdog stays as the second protection:
+
+1. It reads the speed of the capture every 10 s, from the voice program.
+2. It restarts the Pi after three slow readings in a row, or when the capture stops for more than 30 s.
+3. It also restarts the Pi when the voice program runs for 180 s and the capture never starts.
+4. After 3 restarts in one hour, it waits.
+
+- One reading counts once. A voice program that starts again starts the count again. Reason: up to 07/12, a program that crashed in a loop could make the Pi restart.
+- It also watches an XVF3800 that replaces a Jabra while the Pi is on.
+
+Limits:
+
+- The option does not repair a USB drop. A drop comes from the power supply, the cable or the plug.
+- The first test with "driver as before" had short undervoltage before it. The second had none.
+
+## 8. Sensors of hardware problems
+
+**Done.** Three sensors show the state now, and two sensors count today.
+
+| Sensor | What it shows | Its details |
+|---|---|---|
+| Undervolted | The voltage is too low now. | none |
+| Undervoltage events today | How many times today. | First of today, last one, count since the start of the Pi. |
+| Throttled | The processor is slower now. | The reason: undervoltage, heat, or both. |
+| Limited by heat | The processor is slower now because of heat. | none |
+| USB recoveries today | How many times the USB watchdog restarted the Pi today. | First of today, last one, its reason, the total, and the USB drops of today. |
+
+- The counts of today survive a restart of the Pi. They start again at midnight.
+- Undervoltage and USB drops come from the kernel log, with the exact time.
+- After a start, the satellite waits for the correct clock time before it reads the log. It waits 5 minutes at most.
+- If you unplug the XVF3800, it also counts as a USB drop.
+- The three states are read every 30 s. A shorter event can be missing there, but the count has it.
+- Undervoltage makes the processor slower. "Throttled" is then on, and "Limited by heat" stays off.
+
+## 9. A change of microphone while the satellite is on
+
+**Done.** Move the XVF3800 or the Jabra to another satellite, with both satellites on. Each satellite then uses what was learned with the microphone it has.
+
+1. The voice program starts again with the new microphone.
+2. The satellite saves the voice set of the microphone that left. It then installs the voice set of the new one.
+3. If the satellite has no set for the new microphone, it keeps the set in use as a borrowed set.
+4. The agent starts again after about 20 s. Home Assistant then shows the settings and sensors of the new microphone.
+5. The satellite sends its sets and voices to the VM. The VM enrols the people again within one hour.
+6. With a borrowed set, the agent waits 2 minutes. It then asks the VM for the newest set of this microphone. The voice program installs it when it starts again.
+
+- Reason: each microphone hears differently. In a test with 25 clips of the Jabra, its own enrolment accepted 24. The enrolment made with the XVF3800 accepted 14 (28/12/2026).
+- Nothing starts again during a conversation, a voice learning or an update.
+- Each satellite also sends its sets to the VM in the nightly upload.
+- Old recordings, rejected recordings and negatives stay on the satellite. Only the files of the set change.
+- If the VM has no set, the agent asks again after 5 minutes, and then less often, up to one time each hour.
+- If a set does not install after 3 restarts of the voice program, the agent stops and writes it in the log.
+- A voice learning with a borrowed set makes it the set of this microphone.
+- The satellite checks each file of a set before it changes anything. It puts a bad set aside.
+- The room, the directions of the TV and of the callers, and the recordings stay with the satellite.
+
+Limits:
+
+- If the other satellite is off, the set on the VM is from its last upload.
+- A voice learning with a borrowed set can use old recordings of the other microphone.
+- The VM deletes nothing. A person who is only in the set that left can also be filed under the new microphone.
+- For up to one hour after the change, the VM knows the people by the other microphone.
+- The profile growth of the VM starts again after each change.
+- The VM measures the wake word threshold with 30 days of room audio. After a change, part of it is from the other microphone.
+
+Logs:
+
+| Line | What it holds |
+|---|---|
+| `{"mic_set": "installed", "mic": ...}` | The set of this microphone is in use. |
+| `{"mic_set": "borrowed", "mic": ..., "from": ...}` | The set of the other microphone stays. `refused` or `error` tells why a set was not installed. |
+| `{"mic_set": "postponed", ...}` or `"failed"` | Nothing changed. The next start tries again. |
+
+## 10. Open items
+
+1. **The option is not measured in long use.** The tests of 29/12 were short. Look at "USB recoveries today" in the first week.
+2. **The change of microphone was not tried on two real satellites.** The steps have tests only.
+3. **MK2 not measured.** The MK2 has two listening processes, so its gain is not known. A load test on the MK2 needs the owner's OK.
+4. **`nmcli` saving of the network sensors: not measured.** The quick check CPU is measured (section 5).

@@ -28,6 +28,7 @@ from taxa_captura import TaxaCaptura
 from turno_protocolo import PARA_APOS as PROTO_PARA_APOS, PARA_APOS_CARENCIA, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos
 import conversation_channel
 import music_wake
+import mic_sets
 import palavra_modelo
 import verificador as vfmod
 import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
@@ -331,6 +332,7 @@ class Satelite:
                     captura_taxa=None if self.taxa_captura.atual() is None else round(self.taxa_captura.atual(), 3),
                     captura_idade_s=None if self.taxa_captura.idade() is None else round(self.taxa_captura.idade(), 1),
                     captura_descartes=self.descartes_captura,
+                    voice_learning=self.vozes.ocupado,  # 29/12: recording or learning: the agent restarts nothing then
                     timers=[{"nome": t["nome"], "duracao_s": t["duracao_s"], "falta_s": t["falta_s"]}
                             for t in self.timers.consultar(agora)]))
 
@@ -1827,6 +1829,7 @@ class Satelite:
                     os.remove(anterior)
         self.vozes.ocupado = False
         if novo is not None:  # já gravado: uma falha ao aplicar não desfaz o cadastro
+            mic_sets.MicSets().learned(placa.ler_placa())  # 29/12: a set borrowed from the other microphone is now this one's
             try:
                 self.ao_mudar_config(novo, origem="config")
             except Exception as e:  # noqa: BLE001 - o resultado é avisado do mesmo jeito
@@ -2930,6 +2933,7 @@ class Satelite:
 async def principal():
     loop = asyncio.get_running_loop()
     cfgmod.promover_versao(os.path.dirname(os.path.abspath(__file__)))
+    await asyncio.to_thread(mic_sets.at_start)  # 29/12: the voices and thresholds of the microphone plugged in now
     s = Satelite(loop)
     try:
         cfgmod.exigir_endereco(s.cfg)

@@ -20,12 +20,13 @@ from . import capabilities as cap
 from . import diagnostics as diagmod
 from . import eq as eqmod
 from . import hardware as hw
-from . import local, negatives, ota, wake_rates, pairing, provision, recordings, server_watch
+from . import local, mic_watch, negatives, ota, wake_rates, pairing, provision, recordings, server_watch
 from . import ring_preview, room_sensors, system_ota, usb_watch
 from . import wifi
 from .announce import Keeper, lan_ip as _lan_ip
 from . import power as power_mod
 from .power import Power
+from .kernel_log import KernelLog
 from .program import ProgramClient, ProgramError
 
 LOG = logging.getLogger("friday_satellite_agent")
@@ -214,7 +215,7 @@ async def main() -> None:
     ha_token = secrets.token_urlsafe(32) if pairable else pairing.agent_token(ETC_DIR, {"senha_porta_local": token})
     session = pairing.PairingSession() if pairable else None
     zc_box: list = []
-    board = cap.read_board(os.path.join(ETC_DIR, "audio_board"))  # read once: a board swap restarts the program, not the agent
+    board = cap.read_board(os.path.join(ETC_DIR, "audio_board"))  # read once: after a swap MicWatch starts the agent again
     outbox = notices.Outbox(NOTICES)
     mapper, tracker = cap.Mapper(board=board), cap.Tracker(path=COUNTERS, outbox=outbox)
     memo: dict = {"cfg": None, "ww": [], "state": {"program_state": "off", **tracker.counters(),
@@ -519,13 +520,17 @@ async def main() -> None:
                 LOG.warning("poll failed: %s", type(err).__name__)
             await asyncio.sleep(POLL_S)
 
+    kernel_log = KernelLog()  # one for the agent: the hardware loop and the USB watchdog share it
+
+    def kernel_71() -> int | None:
+        return kernel_log.since_boot("usb_71") if kernel_log.read() else None
+
     async def hardware_loop() -> None:
         cpu_usage = CpuUsage()  # one for the whole run: CPU Usage is the difference between two samples
-        undervoltage = hw.UndervoltageCounter()
         while True:
             try:
                 changes = await hw.sample_async(with_network=wifi.nmcli_available(), cpu=cpu_usage,
-                                                undervoltage=undervoltage, network=network)
+                                                kernel_log=kernel_log, network=network)
                 memo["state"].update(changes)
                 await core.push_state(changes, "agent")
             except Exception as err:  # noqa: BLE001
@@ -605,14 +610,23 @@ async def main() -> None:
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
     keeper = Keeper(sat_id, PORT, "pairable" if pairable else "paired", zc_box)
     try:
-        k71 = hw.UndervoltageCounter(path=os.path.expanduser("~/.friday-agent/usb71.json"), match="error -71")
-        tasks = [poll(), midnight(), hardware_loop(), room_loop(), timers_watch(),
+        async def busy() -> bool:
+            status = await program.status() or {}
+            return bool(system.updating() or status.get("voice_learning")
+                        or memo["state"].get("program_state") in ("listening", "conversation"))
+
+        microphone = mic_watch.MicWatch(
+            board, lambda: cap.read_board(os.path.join(ETC_DIR, "audio_board")), busy,
+            lambda b: mic_watch.fetch(updater, b), power.restart_program, mic_watch.send_voices,
+            lambda: _exit(3), lambda message: core.push_log(message, {}))
+        tasks = [poll(), midnight(), microphone.run(), hardware_loop(), room_loop(), timers_watch(),
                  server_watch.ServerWatch(CONFIG, program).run(), keeper.run(), updater.run(), system.run(),
                  # 14 (tv-proof): owner notices drained on every connect and every 60 s; calibration retry on connect
                  notices.notice_loop(core, outbox, every_s=60.0, on_connect=calibration_on_connect),
                  # 17/11: USB watchdog of the XVF3800 (does nothing on the Jabra)
                  usb_watch.run(lambda: cap.read_board(os.path.join(ETC_DIR, "audio_board")), program, core,
-                               k71.sample, usb_watch.UsbWatch(), lambda: power_mod.run_command(power_mod.REBOOT),
+                               kernel_71, usb_watch.UsbWatch(drops=lambda: kernel_log.today("usb_drop")),
+                               lambda: power_mod.run_command(power_mod.REBOOT),
                                state=memo["state"], installing=system.updating)]
         if pairable:
             tasks.append(speak_code())

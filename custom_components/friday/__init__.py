@@ -110,6 +110,8 @@ RETIRED_KEYS = frozenset({
     "wakeword_sync_last_ok",
     # the XVF3800 values moved to the Advanced step; the memory views sensor showed the arm of a test that had ended
     "beam_lock", "xvf_sys_delay", "memory_views_mode",
+    # 29/12: one sensor counts today, with the times and the count since the boot in its attributes
+    "undervoltage_since_boot", "undervoltage_events",
 })
 _RETIRED_WAKEWORD = re.compile(r"^.+_wakeword_.+_(mode|sensitivity|threshold)$")
 

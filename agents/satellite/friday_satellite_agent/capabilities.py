@@ -153,8 +153,8 @@ def controls_from_config(cfg: dict, wakewords: list[dict], board: str | None = N
             _d("learn_tv_direction", "button", "Learn TV direction", category=c, icon="mdi:television"),
             _d("tv_direction_learn", "event", "TV direction learn", event_types=["stored", "refused"],
                category="diagnostic", icon="mdi:television"),
-            _d("usb_recoveries", "sensor", "USB recoveries", state_class="total_increasing", category="diagnostic",
-               icon="mdi:usb"),
+            _d("usb_recoveries", "sensor", "USB recoveries today", state_class="total_increasing",
+               category="diagnostic", icon="mdi:usb"),
             _d("usb_recovery", "event", "USB recovery", event_types=["rebooted", "exhausted"], category="diagnostic",
                icon="mdi:usb"),
         ]

@@ -21,6 +21,7 @@ if $SUDO test -L "$MNT/opt/friday/current"; then  # versioned layout (OTA, plan 
   $SUDO grep -q "friday-ota-apply" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-ota-apply"
   $SUDO grep -q "friday-system-apply" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-system-apply"
   $SUDO test -L "$MNT/etc/systemd/system/multi-user.target.wants/friday-system-recover.service" || bad "friday-system-recover.service not enabled"
+  $SUDO grep -q "dwc_otg.fiq_fsm_mask=0xB" "$MNT/boot/firmware/cmdline.txt" || bad "cmdline.txt lacks the USB audio option (migration 0012)"
   $SUDO test -e "$MNT/home/jose/satelite/friday_satelite.py" && bad "code in ~/satelite (data only on the versioned layout)"
 else
   PROG=/home/jose/satelite; PY=/home/jose/oww/bin/python; AGENT=/opt/friday-satellite-agent
