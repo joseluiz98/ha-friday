@@ -1,9 +1,10 @@
 # Satellite error light
 
 This page tells when a satellite shows its error light, what the light looks like, and when it goes off.
+It also tells when a conversation ends with the short error light and the error sound.
 
-Status: v0.5.2 (branch `feat/system-ota-packages`). Last change: 24/12/2026.
-Code: `satellite/program/ring.py`, `agents/satellite/friday_satellite_agent/server_watch.py`,
+Status: after v0.5.3 (branch `fix/model-fault-and-player-link`). Last change: 28/12/2026.
+Code: `satellite/program/ring.py`, `satellite/program/maestro.py`, `voice_gateway/satelite_modo.py`, `agents/satellite/friday_satellite_agent/server_watch.py`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-error-light`,
 `agents/satellite/friday-system-apply`.
 Spec: `docs/superpowers/specs/2026-12-23-system-ota-design.md` §12.
@@ -13,6 +14,8 @@ Spec: `docs/superpowers/specs/2026-12-23-system-ota-design.md` §12.
 | Name | Meaning |
 |---|---|
 | Error light | The light of a fault that stays. It is not the short light of an error sound. |
+| Short error light | The same red light for 5 s, with the error sound. |
+| Model | The voice model at Google. The VM connects to it for each conversation. |
 | Program | The satellite program. It draws the light of the satellite. |
 | Agent | The second service of the satellite. It tells the program about faults that the program cannot see. |
 | System OTA | The automatic update of the operating system packages of a satellite. |
@@ -76,9 +79,32 @@ A conversation, an alarm and an update have priority over the error light.
 - Without a kernel there is no light.
 - No satellite proved this section yet.
 
-## 4. Open items
+## 4. A conversation that fails
+
+**Done** (owner, 28/12). The satellite plays the error sound and shows the short error light in these cases:
+
+| Case | When |
+|---|---|
+| The satellite cannot connect to the VM, or loses it | At once. The connection attempt has a limit of 8 s. |
+| The VM is not connected to the model, and nobody answers the person | At the end of the wait for her answer. This is 8 s after the person stops. |
+| The VM is not connected to the model, and she cannot say an answer of the brain | 8 s after the brain gives the answer. |
+| The VM is not connected to the model, and she cannot say a reminder | 20 s after the conversation opens. |
+
+- The VM tells the satellite if it is connected to the model: at the start of the conversation and at each change (`model_ready`).
+- Reason: she can also choose to stay quiet, for example when the speech is not for her. That is not an error.
+  Without the message of the VM, the satellite cannot tell the two cases apart.
+  On 28/12, four requests to the MK2 ended with no answer and no error. The internet of the house was slow.
+- If the model connects after the person stops, her 8 s start at that moment.
+- The conversation closes with no error if the satellite hears no speech, or if the person cut her.
+- "Friday" with no request counts as speech. With the model away, it also ends with the error.
+- The record of the conversation has `como_fechou: model_unreachable` for the last three cases.
+- With an older VM or an older satellite program, the conversation closes as before.
+- Not measured in the house yet.
+
+## 5. Open items
 
 1. **A `failed` result can stay on a satellite that works.** The light is off, but no new installation starts.
    A start of the satellite changes the result only if the old packages are back. If not, a person must look.
 2. **Jabra and a program that runs but does not answer.** It can hold the microphone. Then the script writes no light.
 3. **A program that answers and an agent that does not run.** Nothing tells the program about the failure. There is no light.
+4. **She is connected to the model, but the model gives no answer.** The satellite takes it as her choice to stay quiet. There is no error.

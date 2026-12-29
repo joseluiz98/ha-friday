@@ -2,7 +2,7 @@
 
 This page tells how music plays on a satellite: the Music Assistant player, its fixed identity, its settings, and the audio path to the speaker.
 
-Status: v0.5.3 (branches `feat/satellite-music-identity` and `fix/morning-voice-failures`). Last change: 27/12/2026.
+Status: after v0.5.3 (branch `fix/model-fault-and-player-link`). Last change: 29/12/2026.
 Code: `custom_components/friday/music_link.py`, `custom_components/friday/music_settings.py`, `satellite/program/firstboot.py`,
 `satellite/migrations/0010_music_id.sh`, `satellite/sendspin/sendspin-cli.conf`, `satellite/audio/jabra.conf`, `satellite/audio/xvf3800.conf`,
 `satellite/program/ducking.py`, `satellite/program/music_wake.py`, `voice_gateway/music_state.py`.
@@ -92,6 +92,8 @@ The read has a limit of 0.3 s. A failure gives no state, and the conversation st
 The voice plays, moves and stops music with Home Assistant scripts. These scripts are not in this repository.
 
 - The script `music_play` tells the title and the artist that play. With an artist in the request, it also tells if that artist plays.
+- A request with no title ("play some music") starts the personal Deezer Flow of the owner (owner, 29/12).
+  Paused music goes on from where it stopped, and the queue stays. The script does this, not an instruction to the voice.
 - If the house has `music_play`, the voice does not get the search tool and the play tool of Home Assistant.
   Reason: they answer "success" also when another song plays, and she then says that it is done. Taught routines can still use them.
 

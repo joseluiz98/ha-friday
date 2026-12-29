@@ -484,3 +484,136 @@ async def test_a_settings_failure_does_not_stop_the_link(hass, house):
     house.mass.down = True
     assert await link(hass, house) == "linked"
     assert house.recorded() == "media_player.friday_living_room"
+
+
+OTHER_SAT = "sat-0a1b2c"
+
+
+def second_satellite(hass, house, macs=(OTHER,)):
+    """A second paired satellite in the Office, connected, with its own board."""
+    conn = LiveConn("satellite", {"provision_info": {"macs": list(macs)}})
+    conn.hello.device["id"] = OTHER_SAT
+    house.entry.runtime_data["other"] = conn
+    office = ar.async_get(hass).async_create("Office")
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=house.entry.entry_id, config_subentry_id="s1", identifiers={(DOMAIN, OTHER_SAT)})
+    dr.async_get(hass).async_update_device(device.id, area_id=office.id)
+    return conn, office
+
+
+def players_in_the_catalog(house):
+    return {k: v.get("player") for k, v in json.loads(house.reg.read_text()).items() if k in (SAT, OTHER_SAT)}
+
+
+async def test_a_satellite_leaves_the_player_of_another_one(hass, house):
+    """28/12: the SD cards were changed between two boards and back, and music asked in one room played in the other."""
+    second_satellite(hass, house)
+    theirs, their_dev = house.add("upother", OTHER, "friday_office")
+    mine, _ = house.add("upmine", CABLE, "friday_living_room")
+    house.record(theirs)
+    assert await link(hass, house) == "linked"
+    assert house.recorded() == mine
+    assert dr.async_get(hass).async_get(their_dev).area_id is None  # the other player is not touched
+    assert await link(hass, house) == "kept"
+
+
+async def test_the_player_of_another_satellite_is_kept_until_its_own_one_works(hass, house):
+    second_satellite(hass, house)
+    theirs, _ = house.add("upother", OTHER, "friday_office")
+    house.add("upmine", CABLE, "friday_living_room", state="unavailable")
+    house.record(theirs)
+    assert await link(hass, house) == "not_found"
+    assert house.recorded() == theirs and not house.notes.create.called
+
+
+async def test_a_player_chosen_by_a_person_that_is_of_no_satellite_is_kept(hass, house):
+    second_satellite(hass, house, macs=(OTHER.replace("99", "77"),))
+    chosen, _ = house.add("upspeaker", OTHER, "kitchen_speaker")
+    house.add("upmine", CABLE, "friday_living_room")
+    house.record(chosen)
+    assert await link(hass, house) == "kept"
+    assert house.recorded() == chosen
+
+
+async def test_nothing_changes_while_the_other_satellite_does_not_answer(hass, house):
+    conn, _ = second_satellite(hass, house)
+    theirs, _ = house.add("upother", OTHER, "friday_office")
+    house.add("upmine", CABLE, "friday_living_room")
+    house.record(theirs)
+    conn.responses["provision_info"] = HomeAssistantError("timeout")
+    assert await link(hass, house) == "kept"
+    conn.connected = False
+    assert await link(hass, house) == "kept"
+    assert house.recorded() == theirs
+
+
+async def test_boards_changed_and_changed_back_keep_the_names(hass, house):
+    """The whole case of 28/12, both satellites: names and entity ids stay, the rooms follow the boards."""
+    conn, office = second_satellite(hass, house)
+    data = json.loads(house.reg.read_text())
+    data[OTHER_SAT] = {"comodo": "Office", "senha": "y", "player": "media_player.escritorio"}
+    house.reg.write_text(json.dumps(data))
+    escritorio, office_dev = house.add("upother", OTHER, "escritorio")
+    mine, room_dev = house.add("upmine", CABLE, "friday_living_room")
+    house.record(mine)
+    devices = dr.async_get(hass)
+
+    house.sat.responses["provision_info"], conn.responses["provision_info"] = {"macs": [OTHER]}, {"macs": [CABLE]}
+    for sat_id in (SAT, OTHER_SAT):
+        assert await link(hass, house, sat_id) == "linked"
+    assert players_in_the_catalog(house) == {SAT: escritorio, OTHER_SAT: mine}
+    assert devices.async_get(office_dev).name_by_user is None
+    assert devices.async_get(office_dev).area_id == house.area.id and devices.async_get(room_dev).area_id == office.id
+
+    house.sat.responses["provision_info"], conn.responses["provision_info"] = MACS, {"macs": [OTHER]}
+    for sat_id in (SAT, OTHER_SAT):
+        assert await link(hass, house, sat_id) == "linked"
+    assert players_in_the_catalog(house) == {SAT: mine, OTHER_SAT: escritorio}
+    assert devices.async_get(office_dev).area_id == office.id and devices.async_get(room_dev).area_id == house.area.id
+
+
+async def test_the_player_left_behind_goes_back_to_its_room(hass, house):
+    """The state of 28/12: the wrong link had moved the office player to the living room, and the office kept it."""
+    _, office = second_satellite(hass, house)
+    theirs, their_dev = house.add("upother", OTHER, "friday_office")
+    house.add("upmine", CABLE, "friday_living_room")
+    data = json.loads(house.reg.read_text())
+    data[SAT]["player"] = data[OTHER_SAT]["player"] = theirs
+    house.reg.write_text(json.dumps(data))
+    dr.async_get(hass).async_update_device(their_dev, area_id=house.area.id)
+    assert await link(hass, house, OTHER_SAT) == "kept"
+    assert await link(hass, house) == "linked"
+    assert dr.async_get(hass).async_get(their_dev).area_id == office.id
+
+
+async def test_the_settings_of_one_satellite_never_reach_the_player_of_the_other(hass, house):
+    conn, _ = second_satellite(hass, house)
+    theirs, _ = house.add("upother", OTHER, "friday_office")
+    mine, _ = house.add("upmine", CABLE, "friday_living_room")
+    house.mass.add("upmine", name="Sofa", volume_control="number.living_room")
+    house.mass.add("upother", name="Desk")  # no volume control yet
+    data = json.loads(house.reg.read_text())
+    data[SAT]["player"], data[OTHER_SAT]["player"] = mine, theirs
+    house.reg.write_text(json.dumps(data))
+    for sat_id in (SAT, OTHER_SAT):
+        assert await link(hass, house, sat_id) == "kept"
+    house.sat.responses["provision_info"], conn.responses["provision_info"] = {"macs": [OTHER]}, {"macs": [CABLE]}
+    for sat_id in (SAT, OTHER_SAT):
+        assert await link(hass, house, sat_id) == "linked"
+    house.sat.responses["provision_info"], conn.responses["provision_info"] = MACS, {"macs": [OTHER]}
+    for sat_id in (SAT, OTHER_SAT):
+        assert await link(hass, house, sat_id) == "linked"
+    assert house.mass.configs["upmine"] == {"name": "Sofa", "values": {"volume_control": "number.living_room"}}
+    assert house.mass.configs["upother"] == {"name": "Desk", "values": {}}
+
+
+async def test_a_satellite_that_comes_back_frees_the_player_the_other_one_held(hass, house):
+    conn, _ = second_satellite(hass, house)
+    theirs, _ = house.add("upother", OTHER, "friday_office")
+    mine, _ = house.add("upmine", CABLE, "friday_living_room")
+    house.record(theirs)
+    ml.async_setup(hass, house.entry)
+    conn.up()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert house.recorded() == mine
+    await house.entry._async_process_on_unload(hass)

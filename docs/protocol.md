@@ -178,6 +178,13 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
   sent after the turn was already closed towards Gemini. `source` is one of `model`, `guardrail`, `grace_empty`,
   `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`. (`pi_fallback` is only a gateway log value: the
   Pi already closed that turn.)
+- **Failed command** (gateway to satellite, from 29/12): `{"evento": "command_failed", "failed": true|false}`.
+  - The gateway sends it when the result of a house command says that it failed, and again if it works when tried again.
+  - The satellite then does not close after her next answer when music plays. An older satellite ignores it.
+- **State of the model** (gateway to satellite, from 28/12): `{"evento": "model_ready", "ready": true|false}`.
+  - The gateway sends it when the client connects, and at each change until the conversation ends.
+  - Without it, the satellite takes the model as connected. An older satellite ignores it.
+  - The use: [satellite-error-light.md](how-it-works/satellite-error-light.md#4-a-conversation-that-fails).
 - **Sentence during a wait** (gateway to satellite, from 28/12): `{"evento": "wait_sentence"}`.
   - Meaning: what she says next fills the wait for the brain. It is not the answer.
   - The gateway sends it just before the sound, only to a satellite with `wait_sentences: 1` in the offer.
