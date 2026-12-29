@@ -1,5 +1,6 @@
 """Modo satélite da voz (spec 2026-10-05 §2.2). Lógica pura, roda sem o Pipecat."""
 import asyncio
+import json
 import re
 import time
 import unicodedata
@@ -291,23 +292,48 @@ def e_comando_da_casa(nome: str) -> bool:
     return nome in HOME_COMMAND_NAMES or nome.startswith(HOME_COMMAND_PREFIXES)
 
 
+def command_failed(result) -> bool:
+    """The result of a house command says that nothing was done: `ok`/`aplicado` false (the house scripts and the
+    satellite), an intent of Home Assistant with no success, or the error text of the tool client."""
+    if isinstance(result, str):
+        if result.startswith(("Error calling", "Sorry, could not call")):
+            return True
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return False
+    if not isinstance(result, dict):
+        return False
+    inner = result["result"] if isinstance(result.get("result"), dict) else result
+    if inner.get("ok") is False or inner.get("aplicado") is False or inner.get("response_type") == "error":
+        return True
+    data = inner.get("data")
+    return isinstance(data, dict) and bool(data.get("failed")) and not data.get("success")
+
+
 class TurnoDeCasa:
     """As ferramentas que ela chamou desde a última fala do usuário. Quando ela para de falar, diz se o turno foi só
-    de comandos da casa (há pelo menos um e todos são comandos, ignorando as leituras de estado)."""
+    de comandos da casa (há pelo menos um e todos são comandos, ignorando as leituras de estado) e nenhum falhou
+    (dono, 29/12: com a falha a conversa fica aberta, para a pessoa responder)."""
 
     def __init__(self):
-        self._nomes = []
+        self._nomes, self._failed = [], set()
 
     def usuario(self):
-        self._nomes = []
+        self._nomes, self._failed = [], set()
 
     def ferramenta(self, nome):
         self._nomes.append(str(nome))
+        self._failed.discard(str(nome))  # the same command again: only the new result counts
+
+    def result(self, nome, result, error=None):
+        if e_comando_da_casa(str(nome)) and (error or command_failed(result)):
+            self._failed.add(str(nome))
 
     def ela_parou(self) -> bool:
-        nomes = [n for n in self._nomes if n not in HOME_NEUTRAL]
-        self._nomes = []
-        return bool(nomes) and all(e_comando_da_casa(n) for n in nomes)
+        nomes, failed = [n for n in self._nomes if n not in HOME_NEUTRAL], self._failed
+        self._nomes, self._failed = [], set()
+        return bool(nomes) and not failed and all(e_comando_da_casa(n) for n in nomes)
 
 
 def fim_de_fala_ms(body):

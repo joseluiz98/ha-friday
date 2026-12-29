@@ -1442,6 +1442,7 @@ class SinaisDoSatelite(BaseObserver):
                 self._casa.ferramenta(f.function_name)
             elif _QUADROS_FIM_DE_FERRAMENTA and isinstance(f, _QUADROS_FIM_DE_FERRAMENTA):
                 n = self._contador.terminou(f.tool_call_id)
+                self._casa.result(f.function_name, getattr(f, "result", None), getattr(f, "error", None))
             if n is not None:
                 await self._avisar(sm.msg_ferramenta(n))
             if isinstance(f, TranscriptionFrame) and f.text:

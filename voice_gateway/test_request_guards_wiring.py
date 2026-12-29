@@ -116,6 +116,26 @@ class TestFrames(unittest.IsolatedAsyncioTestCase):
                 await o.on_push_frame(types.SimpleNamespace(first_push=True, frame=frame))
             self.assertEqual(sm.MSG_ENCERRAR_COMANDO_CASA in sent, closes)
 
+    async def test_a_home_command_that_failed_does_not_close_the_conversation(self):
+        import pipecat.frames.frames as fr
+        from pipecat.observers.base_observer import BaseObserver
+        for ok, error, closes in (("true", None, True), ("false", None, False), ("true", "boom", False)):
+            sent = []
+
+            async def tell(message):
+                sent.append(message)
+            cls = compiled("SinaisDoSatelite", BaseObserver=BaseObserver, sm=sm, FramePushed=object, logger=logging,
+                           FunctionCallInProgressFrame=fr.FunctionCallInProgressFrame, TranscriptionFrame=fr.TranscriptionFrame,
+                           _QUADROS_FIM_DE_FERRAMENTA=(fr.FunctionCallResultFrame, fr.FunctionCallCancelFrame),
+                           brain_wait=brain_wait, BotStoppedSpeakingFrame=fr.BotStoppedSpeakingFrame)
+            o = cls(tell, sm.ContadorFerramentas())
+            call = dict(function_name="script__music_play", tool_call_id="1")
+            for frame in (fr.FunctionCallInProgressFrame(arguments={}, **call),
+                          fr.FunctionCallResultFrame(arguments={}, result='{"result": {"ok": %s}}' % ok, error=error, **call),
+                          fr.BotStoppedSpeakingFrame()):
+                await o.on_push_frame(types.SimpleNamespace(first_push=True, frame=frame))
+            self.assertEqual(sm.MSG_ENCERRAR_COMANDO_CASA in sent, closes, (ok, error))
+
     async def test_the_record_has_one_line_for_the_request_and_its_answer(self):
         import registro_conversas as rc
         import pipecat.frames.frames as fr

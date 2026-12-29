@@ -35,6 +35,7 @@ The satellites hear a request in a noisy room, and settings, entities and announ
 
 - **She asks when a request arrives cut in the middle.** Before, she could guess the missing part and turn off the wrong device. (#135)
 - **On a satellite, she says a short sentence when an answer takes more than 5 s, and another one after 30 s.** There is none with do not disturb or in a whispered conversation. (#135)
+- **The conversation stays open when a house command fails.** Before, she said that the music did not start and closed the conversation. (#137)
 - **Music comes back during a long wait.** Before, it stayed low until the answer ended. It now goes low only when she speaks. (#135)
 - **In a noisy room, the satellite filters the noise to find when you speak.** The wake word, the recordings and the assistant get the sound with no filter. (#135)
 - **A request that fails ends with the error sound and the error light.** This is for a server that is not connected to the voice model. Before, the conversation closed as if she chose to stay quiet. It needs the new server and the new satellite program. (#137)
@@ -71,6 +72,7 @@ None.
   - It says the sentences while an answer takes long, only on a satellite that has this release. (#135)
   - The speaking rate goes to the speech model in the style field, not in the text. (#136)
   - It tells the satellite if it is connected to the voice model. (#137)
+  - It does not close the conversation after a house command that failed. (#137)
 - **Server agent:**
   - New names for the cost and alpha promotion entities, and no memory views sensor. (#134)
 - **Integration:**
@@ -92,6 +94,7 @@ None.
 ## House side
 
 - The first volume of the taught good morning routine goes from 70% to 90%. The last volume stays at 60%. (#135)
+- Done: the house script `music_play` starts the Deezer Flow when the request has no title. Paused music goes on from where it stopped (29/12/2026). (#137)
 - Done: no automation, script or dashboard of the house uses the changed names (checked 27/12/2026). (#134)
 - Done: she has no taught rule, memory or routine about them (`scripts/what_she_knows.sh`, 27/12/2026). (#134)
 - After the server update, delete the speech files that hold the spoken instruction, in `/srv/friday/state/announce-cache` on the VM. They are the files made with the fast rate, from 26/12/2026 22:59 to the update. The gateway makes each one again when it needs it. (#136)
@@ -106,6 +109,7 @@ None.
 - [ ] **Requests with a fan on.** On the MK2, with a fan on, say "Friday" and a request in one breath, 10 times. Pass: she answers at least 9, and the line `quiet_room` in the log of the satellite shows `noise_filter: true`.
 - [ ] **A question after an answer.** With the fan on, ask a second question without the wake word, after an answer of more than 10 s. Pass: she answers it, 5 of 5 times.
 - [ ] **A quiet room is the same as before.** With the fan off, make 5 requests. Pass: she answers all, and `quiet_room` shows `noise_filter: false`.
+- [ ] **A command that fails keeps the conversation open.** With no music on the satellite, say "Friday, play something like this". Pass: she says that nothing plays, and the light still shows that she listens. Say a title with no wake word. Pass: it plays. (#137)
 - [ ] **An error when the voice model is away.** On the VM, block the way to the model for one minute (`generativelanguage.googleapis.com`). Say "Friday" and a request. Pass: about 8 s after you stop, the satellite plays the error sound and shows the red light for 5 s. Remove the block and ask again. Pass: she answers. (#137)
 - [ ] **A long answer.** Ask something that needs a search, one time in silence and one time with music on the satellite. Pass: she says a sentence after about 5 s, and the answer comes in the same conversation. The music comes back after the sentence, and goes low before the answer.
 
@@ -114,6 +118,6 @@ None.
 - feat!: English names for the satellite settings, two XVF3800 entities and the announcement answers (#134)
 - fix: requests in a noisy room, cut requests and the wait for a long answer (#135)
 - fix: the speaking rate is not spoken in announcements, timer notices and whispered replies (#136)
-- fix: an error when the voice model is away, and each satellite with its own music player (#137)
+- fix: errors that she did not show, commands that failed, and each satellite with its own music player (#137)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.5.3...vX.Y.Z

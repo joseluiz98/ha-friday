@@ -381,6 +381,43 @@ class TestTurnoDeCasa(unittest.TestCase):
         t.ferramenta("homeassistant__GetLiveContext")
         self.assertIs(t.ela_parou(), False)
 
+    def test_a_command_that_failed_keeps_the_conversation_open(self):
+        for failed in ('{"result": {"ok": false, "reason": "nothing_playing", "players": ["media_player.x"]}}',
+                       {"ok": False, "erro": "x"}, {"aplicado": False, "erro": "x"},
+                       "Error calling tool: No entities matched the name", "Sorry, could not call the mcp tool",
+                       '{"response_type": "error", "data": {"code": "no_valid_targets"}}',
+                       '{"response_type": "action_done", "data": {"success": [], "failed": [{"name": "Lamp"}]}}'):
+            t = sm.TurnoDeCasa()
+            t.ferramenta("script__music_play")
+            t.result("script__music_play", failed)
+            self.assertIs(t.ela_parou(), False, failed)
+            t.ferramenta("intent__HassTurnOn")  # the next turn starts clean
+            self.assertIs(t.ela_parou(), True, failed)
+
+    def test_a_command_that_worked_closes(self):
+        for done in ('{"result": {"ok": true, "mode": "play"}}', {"aplicado": True}, None, "done", "[]",
+                     '{"response_type": "action_done", "data": {"success": [{"name": "Lamp"}], "failed": []}}',
+                     '{"response_type": "action_done", "data": {"success": [{"name": "A"}], "failed": [{"name": "B"}]}}'):
+            t = sm.TurnoDeCasa()
+            t.ferramenta("script__music_play")
+            t.result("script__music_play", done)
+            self.assertIs(t.ela_parou(), True, done)
+
+    def test_the_same_command_tried_again_with_success_closes(self):
+        t = sm.TurnoDeCasa()
+        for result in ({"ok": False}, {"ok": True}):
+            t.ferramenta("script__music_play")
+            t.result("script__music_play", result)
+        self.assertIs(t.ela_parou(), True)
+
+    def test_one_of_two_commands_failed(self):
+        t = sm.TurnoDeCasa()
+        t.ferramenta("intent__HassTurnOff")
+        t.ferramenta("script__music_play")
+        t.result("script__music_play", {"ok": False})
+        t.result("intent__HassTurnOff", {"ok": True})
+        self.assertIs(t.ela_parou(), False)
+
     def test_fala_do_usuario_zera_o_turno(self):
         t = sm.TurnoDeCasa()
         t.ferramenta("intent__HassTurnOn")

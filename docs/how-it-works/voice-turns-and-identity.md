@@ -1,6 +1,6 @@
 # Voice turns and voice identity
 
-Status: after v0.5.3 (branch `fix/speech-detector-noise`). Last change: 28/12/2026.
+Status: after v0.5.3 (branch `fix/model-fault-and-player-link`). Last change: 29/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`),
@@ -64,6 +64,9 @@ Other rules:
 - **Switch:** write `off` in `/srv/friday/state/turn-model-mode` on the VM to stop the model. The VM reads it at the start of each conversation.
   With `off`, the turn ends after 0.8 s of pause. A missing file counts as `on`.
 - **Cut answer:** the wake word or the green button cuts her answer and keeps the conversation open, also while music plays.
+- **House command:** a turn with only house commands (light, TV, music, volume) closes the conversation when she stops.
+  If a command failed, the conversation stays open, so the person can answer (owner, 29/12).
+  With music on this satellite, it still closes, as after each answer with music.
 - **Reminder:** the conversation of a reminder closes when she completes it. Without that mark, it closes after 8 s of silence.
 - **Answer of the brain:** it waits while a person speaks. It waits 8 s at most, because TV talk can keep a turn open.
   The sentences during the work of the brain are in §1.3.
