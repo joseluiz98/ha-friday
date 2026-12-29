@@ -113,7 +113,7 @@ The satellites hear a request in a noisy room, and settings, entities and announ
 - Before the update, write on each satellite which microphone made its voices. The MK1 has the voices of the Jabra, and the MK2 those of the XVF3800, but they have the other microphone since 28/12. (#138)
   - The file is `/home/jose/satelite/estado/mic_set.json`: `{"mic": "jabra", "since": 0}` on the MK1, and `{"mic": "xvf3800", "since": 0}` on the MK2.
 - The system health dashboard reads the old and the new sensors since 29/12/2026. (#138)
-- After the update, press "Reboot" on the satellite with the XVF3800. The MK1 already has the option (29/12/2026). (#138)
+- After the update, press "Reboot" on the MK2. The boot option needs it. The MK1 already has the option (29/12/2026). (#138)
 - The first volume of the taught good morning routine goes from 70% to 90%. The last volume stays at 60%. (#135)
 - Done: no automation, script or dashboard of the house uses the changed names (checked 27/12/2026). (#134)
 - Done: she has no taught rule, memory or routine about them (`scripts/what_she_knows.sh`, 27/12/2026). (#134)
