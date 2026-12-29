@@ -83,3 +83,19 @@ def test_bundle_lists_the_people(tmp_path, monkeypatch):
     store = pv.BundleStore(consolidate=voices.consolidate)
     r = store.prepare("voices", "sat-abc123")
     assert r["people"] == ["ana", "bia"]
+
+
+def test_old_recordings_keep_the_label_of_their_microphone(tmp_path):
+    inc = tmp_path / "incoming/sat-aaaaaa"
+    put(inc / "mic", b"jabra-speak-410\n")
+    put(inc / "vozes/ana/historico/h.wav", b"old", mtime=1000)
+    put(inc / "vozes/ana/atual/t01.wav", b"jabra", mtime=1000)
+    voices.consolidate(str(tmp_path))
+    put(inc / "mic", b"xvf3800\n")                                  # the microphones changed satellite
+    put(inc / "vozes/ana/atual/t01.wav", b"xvf", mtime=2000)
+    put(inc / "vozes/ana/reprovado/r.wav", b"new", mtime=2000)
+    voices.consolidate(str(tmp_path))
+    assert tree(tmp_path / "voices") == [
+        "ana/jabra-speak-410/atual/t01.wav", "ana/jabra-speak-410/historico/h.wav",
+        "ana/xvf3800/atual/t01.wav", "ana/xvf3800/reprovado/r.wav"]
+    assert (tmp_path / "voices/ana/jabra-speak-410/atual/t01.wav").read_bytes() == b"jabra"

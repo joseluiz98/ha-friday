@@ -26,12 +26,6 @@ def test_memory_usage_like_windows():
     assert hw.parse_memory_usage("") is None
 
 
-def test_throttled_parse():
-    assert hw.parse_throttled("throttled=0x0\n") is False
-    assert hw.parse_throttled("throttled=0x50005") is True
-    assert hw.parse_throttled("") is None
-
-
 def test_boot_time_rounded_to_minute():
     assert hw.parse_boot_time("3600.52 100.0", NOW) == "2026-10-29T11:00:00+00:00"
     assert hw.parse_boot_time("3600.52 100.0", NOW) == hw.parse_boot_time("3610.0 1.0", NOW)
@@ -54,7 +48,7 @@ FILES = {hw.THERMAL: "51000", hw.UPTIME: "3600.0 1.0", hw.LOADAVG: "2.00 1.50 1.
          hw.WIRELESS: " wlan0: 0000 70. -48. -256 0 0 0 0 0 0",
          hw.MEMINFO: "MemTotal:         929456 kB\nMemFree:  100 kB\nMemAvailable:     543744 kB\n"}
 ST = type("St", (), {"f_blocks": 1000, "f_bfree": 550, "f_bavail": 500, "f_frsize": 4096})()
-LEGACY = {"undervoltage_now": False, "undervoltage_since_boot": False, "heat_limited": False, "cpu_clock": 1200,
+LEGACY = {"undervoltage_now": False, "heat_limited": False, "throttled_attributes": {"reason": None}, "cpu_clock": 1200,
           "sd_usage": 47}
 
 
@@ -112,12 +106,17 @@ def test_sample_ethernet_wins_and_has_no_wifi_keys():
     assert out["wifi_ip_address"] == "192.0.2.15"  # the doorbell's fallback when the cable does not answer
 
 
-def test_throttle_flags_like_the_old_status_page():
-    assert hw.parse_throttle_flags("throttled=0x50005") == {
-        "undervoltage_now": True, "undervoltage_since_boot": True, "heat_limited": True}
-    assert hw.parse_throttle_flags("throttled=0x10000") == {
-        "undervoltage_now": False, "undervoltage_since_boot": True, "heat_limited": False}
-    assert hw.parse_throttle_flags("throttled=0x2")["heat_limited"] is True
+def test_throttle_flags():
+    def f(v):
+        d = hw.parse_throttle_flags(f"throttled={v}")
+        return {k for k, on in d.items() if on is True}, d["throttled_attributes"]["reason"]
+    assert f("0x0") == (set(), None)
+    assert f("0x50000") == (set(), None)   # it happened, but not now
+    assert f("0x50005") == ({"undervoltage_now", "throttled"}, "undervoltage")   # slow, and not by heat
+    assert f("0x2") == ({"throttled", "heat_limited"}, "heat")
+    assert f("0x80008") == ({"throttled", "heat_limited"}, "heat")
+    assert f("0xd") == ({"undervoltage_now", "throttled", "heat_limited"}, "undervoltage and heat")
+    assert f("0x1") == ({"undervoltage_now"}, None)
     assert hw.parse_throttle_flags("nonsense") == {}
 
 
@@ -148,8 +147,8 @@ def test_sample_survives_missing_sources():
 def test_descriptors_network_only_with_nmcli():
     keys = {d["key"] for d in hw.descriptors(network=False)}
     assert keys == {"cpu_temperature", "cpu_usage", "throttled", "uptime_since", "undervoltage_now",
-                    "undervoltage_since_boot", "heat_limited", "cpu_clock", "memory_usage", "sd_usage",
-                    "undervoltage_events"}
+                    "heat_limited", "cpu_clock", "memory_usage", "sd_usage",
+                    "undervoltage_events_today"}
     d = {x["key"]: x for x in hw.descriptors(network=True)}
     assert d["throttled"]["platform"] == "binary_sensor" and d["throttled"]["device_class"] == "problem"
     assert d["wifi_signal"]["device_class"] == "signal_strength" and d["wifi_signal"]["unit"] == "dBm"
@@ -187,103 +186,33 @@ def test_hardware_descriptors_names_and_categories():
     assert all(x.get("category") in ("config", "diagnostic") for x in shown)
 
 
-J1 = "x\nhwmon hwmon1: Undervoltage detected!\ny\nhwmon hwmon1: Undervoltage detected!\n-- cursor: s=1;i=10\n"
-J2 = "hwmon hwmon1: Undervoltage detected!\n-- cursor: s=1;i=11\n"
-BASE = ["journalctl", "-k", "-b", "-o", "cat", "--no-pager", "--show-cursor"]
+def kernel(tmp_path, log):
+    from friday_satellite_agent.kernel_log import BOOT_ID, KernelLog
+    return KernelLog(run=lambda argv: log, read={BOOT_ID: "boot-a\n", hw.UPTIME: "300.0 1.0"}.__getitem__,
+                     path=str(tmp_path / "k.json"), now=lambda: 1_800_000_000.0, clock_set=lambda: True)
 
 
-def journal(*outputs):
-    """A fake `run` that answers each call with the next output and records the argv."""
-    calls, queue = [], list(outputs)
-
-    def run(argv):
-        calls.append(argv)
-        out = queue.pop(0)
-        if isinstance(out, Exception):
-            raise out
-        return out
-
-    run.calls = calls
-    return run
+UV_LOG = "[   10.5] pi kernel: hwmon hwmon1: Undervoltage detected!\n[   99.0] pi kernel: hwmon hwmon1: Undervoltage detected!\n-- cursor: c1\n"
 
 
-def counter(tmp_path, run, boot="boot-a"):
-    return hw.UndervoltageCounter(run=run, read=lambda p: boot, path=str(tmp_path / "uv.json"))
-
-
-def test_parse_journal():
-    assert hw.parse_journal(J1) == (2, "s=1;i=10")
-    assert hw.parse_journal("") == (0, None)
-
-
-def test_counts_incrementally_after_cursor(tmp_path):
-    run = journal(J1, J2)
-    c = counter(tmp_path, run)
-    assert c.sample() == 2
-    assert c.sample() == 3
-    assert run.calls[0] == BASE
-    assert run.calls[1] == BASE + ["--after-cursor", "s=1;i=10"]
-
-
-def test_no_new_lines_keeps_count_and_cursor(tmp_path):
-    run = journal(J1, "", "")
-    c = counter(tmp_path, run)
-    assert c.sample() == 2
-    assert c.sample() == 2
-    assert c.sample() == 2
-    assert run.calls[2] == BASE + ["--after-cursor", "s=1;i=10"]
-    assert json.loads((tmp_path / "uv.json").read_text()) == {"boot_id": "boot-a", "cursor": "s=1;i=10", "count": 2}
-
-
-def test_unreadable_kernel_log_is_none_not_zero(tmp_path):
-    # no permission to read the kernel log (user without the adm group): empty output and no cursor
-    c = counter(tmp_path, journal(""))
-    assert c.sample() is None
-    assert not (tmp_path / "uv.json").exists()
-
-
-def test_resumes_after_agent_restart(tmp_path):
-    assert counter(tmp_path, journal(J1)).sample() == 2
-    run = journal(J2)
-    assert counter(tmp_path, run).sample() == 3  # never re-reads from boot
-    assert run.calls[0] == BASE + ["--after-cursor", "s=1;i=10"]
-
-
-def test_new_boot_starts_from_zero(tmp_path):
-    counter(tmp_path, journal(J1), boot="boot-a").sample()
-    run = journal(J2)
-    assert counter(tmp_path, run, boot="boot-b").sample() == 1
-    assert run.calls[0] == BASE
-
-
-def test_corrupt_state_file_starts_over(tmp_path):
-    (tmp_path / "uv.json").write_text("{not json")
-    run = journal(J1)
-    assert counter(tmp_path, run).sample() == 2
-    assert run.calls[0] == BASE
-
-
-def test_run_failure_is_none(tmp_path):
-    counter(tmp_path, journal(J1)).sample()
-    before = (tmp_path / "uv.json").read_text()
-    assert counter(tmp_path, journal(OSError("journalctl"))).sample() is None
-    assert (tmp_path / "uv.json").read_text() == before
-
-
-def test_sample_reports_undervoltage_events(tmp_path):
+def test_sample_reports_the_undervoltage_events_of_today(tmp_path):
     out = hw.sample(read=FILES.__getitem__, run=fake_run(""), now=lambda: NOW, with_network=False,
-                    undervoltage=counter(tmp_path, journal(J1)))
-    assert out["undervoltage_events"] == 2
+                    kernel_log=kernel(tmp_path, UV_LOG))
+    assert out["undervoltage_events_today"] == 2
+    a = out["undervoltage_events_today_attributes"]
+    assert set(a) == {"first_today_at", "last_at", "since_boot"} and a["since_boot"] == 2 and a["first_today_at"] < a["last_at"]
     out = hw.sample(read=FILES.__getitem__, run=fake_run(""), now=lambda: NOW, with_network=False,
-                    undervoltage=counter(tmp_path / "x", journal("")))
-    assert "undervoltage_events" not in out
+                    kernel_log=kernel(tmp_path / "x", ""))
+    assert "undervoltage_events_today" not in out   # unreadable: unknown, never 0
 
 
-def test_undervoltage_events_descriptor():
+def test_the_problem_sensors():
     d = {x["key"]: x for x in hw.descriptors(network=False)}
-    assert d["undervoltage_events"] == {
-        "key": "undervoltage_events", "platform": "sensor", "name": "Undervoltage events",
+    assert d["undervoltage_events_today"] == {
+        "key": "undervoltage_events_today", "platform": "sensor", "name": "Undervoltage events today",
         "state_class": "total_increasing", "icon": "mdi:flash-alert", "category": "diagnostic"}
+    assert d["undervoltage_now"]["name"] == "Undervolted"
+    assert not {"undervoltage_since_boot", "undervoltage_events"} & set(d)
 
 
 ROUTE_TEXT = "wlan0\t00000000\t0100A8C0\n"

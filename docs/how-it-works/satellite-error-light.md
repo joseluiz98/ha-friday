@@ -3,7 +3,7 @@
 This page tells when a satellite shows its error light, what the light looks like, and when it goes off.
 It also tells when a conversation ends with the short error light and the error sound.
 
-Status: after v0.5.3 (branch `fix/model-fault-and-player-link`). Last change: 28/12/2026.
+Status: v0.6.0 (branch `fix/model-fault-and-player-link`). Last change: 29/12/2026.
 Code: `satellite/program/ring.py`, `satellite/program/maestro.py`, `voice_gateway/satelite_modo.py`, `agents/satellite/friday_satellite_agent/server_watch.py`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-error-light`,
 `agents/satellite/friday-system-apply`.

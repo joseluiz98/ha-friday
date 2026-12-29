@@ -1,6 +1,7 @@
 # Voice turns and voice identity
 
-Status: after v0.5.3 (branch `fix/model-fault-and-player-link`). Last change: 29/12/2026.
+Status: v0.6.0 (branches `fix/speech-detector-noise`, `fix/model-fault-and-player-link` and
+`fix/xvf-usb-capture-diagnostics`). Last change: 29/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
 `satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`),
@@ -14,7 +15,7 @@ noise, cut requests and the wait: `docs/superpowers/plans/2026-12-28-speech-in-a
 | Name | Meaning |
 |---|---|
 | Wake word | "Friday" or "Sexta-feira". It opens a conversation. |
-| Wake word threshold | The score that the wake word model must reach on the Pi. One value for each word on each satellite. |
+| Wake word threshold | The score that the wake word model must reach on the Pi. One value for each word on each satellite and microphone ([voice sets](satellite-hardware.md#9-a-change-of-microphone-while-the-satellite-is-on)). |
 | Verifier (WakeSense) | The second check of the wake word on the Pi. The voice learning program makes it. |
 | Turn | One request of a person, from its start to its end. |
 | Follow-up turn | A turn after the first one of the same conversation. |

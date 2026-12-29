@@ -3,8 +3,8 @@
 This page tells how an announcement for the house plays on the satellites.
 It covers the request, the speech, the common stream, the own file, the rules, the trust and the logs.
 
-Status: after v0.5.2 (branch `feat/synced-announcements`). The English answers are in branch `feat/english-names`.
-The pace fix is in branch `fix/speaking-rate-spoken`. They are not in a release. Last change: 28/12/2026.
+Status: v0.6.0 (branches `feat/synced-announcements` and `feat/english-names`).
+The pace fix is in v0.6.0 too (branch `fix/speaking-rate-spoken`). Last change: 29/12/2026.
 Code: `custom_components/friday/services.py`, `agents/server/friday_server_agent/announce.py`,
 `voice_gateway/anuncios.py`, `voice_gateway/announce_stream.py`, `voice_gateway/bot.py`, `voice_gateway/install.sh`,
 `satellite/program/announce_player.py`, `satellite/program/friday_satelite.py`, `satellite/program/maestro.py`,

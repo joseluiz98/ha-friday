@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -167,3 +168,42 @@ def test_when_the_verification_fails_nothing_is_removed_and_there_is_no_stamp(tm
     assert amb.exists()
     assert not (home / ".friday_sync_ok").exists()
     assert not list((tmp_path / "tmp").iterdir())
+
+
+def with_sets(home, env, board):
+    """A program folder whose mic_sets.py answers `board` to `export`."""
+    prog = home.parent / "program"
+    prog.mkdir()
+    (prog / "mic_sets.py").write_text(f"print({board!r})\n")
+    (home / "mic_sets").mkdir()
+    env["FRIDAY_PROGRAM_DIR"] = str(prog)
+    (home.parent / "bin" / "python3").symlink_to(sys.executable)
+    # keeps what the marker folders held, because the script removes them
+    fake = Path(env["PATH"].split(":")[0]) / "rsync"
+    fake.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$FAKE_LOG"\nfor a in "$@"; do [ -f "$a/mic" ] && '
+                    'echo "mic=$(cat "$a/mic")" >> "$FAKE_LOG"; done\nexit "${FAKE_RC:-0}"\n')
+
+
+def test_the_sets_and_the_microphone_go_with_the_voices(tmp_path):
+    home, env = env_for(tmp_path)
+    with_sets(home, env, "jabra")
+    assert run(env).returncode == 0
+    got = "\n".join(calls(tmp_path))
+    assert "mic_sets/" in got and "gravacoes/" in got and "mic=jabra-speak-410" in got
+
+
+def test_voices_only_sends_no_recordings_and_leaves_no_mark(tmp_path):
+    home, env = env_for(tmp_path)
+    with_sets(home, env, "xvf3800")
+    r = subprocess.run(["bash", str(SCRIPT), "voices"], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    got = "\n".join(calls(tmp_path))
+    assert "vozes/" in got and "mic=xvf3800" in got and "gravacoes/" not in got
+    assert not (home / ".friday_sync_ok").exists()
+
+
+def test_an_unknown_microphone_sends_no_label(tmp_path):
+    home, env = env_for(tmp_path)
+    with_sets(home, env, "")
+    assert run(env).returncode == 0
+    assert "mic=" not in "\n".join(calls(tmp_path))

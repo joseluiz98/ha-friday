@@ -154,7 +154,10 @@ async def test_retired_entities_removed(hass):
                         ("sensor", "server_host_available_mb"),
                         # the engineering values left the device page for the Advanced step
                         ("switch", "sat1_beam_lock"), ("number", "sat1_xvf_sys_delay"),
-                        ("sensor", "server_memory_views_mode")):
+                        ("sensor", "server_memory_views_mode"),
+                        # one sensor counts the undervoltage events of today
+                        ("binary_sensor", "sat1_undervoltage_since_boot"), ("sensor", "sat1_undervoltage_events"),
+                        ("sensor", "sat1_undervoltage_events_today")):
         reg.async_get_or_create(domain, DOMAIN, uid, config_entry=entry)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await connected(entry, 1)
@@ -166,6 +169,8 @@ async def test_retired_entities_removed(hass):
     assert not left & {"sat1_cpu_load", "sat1_memory_available", "sat1_memory_total",
                        "server_vm_cpu_load_pct", "server_host_available_mb"}  # 17/11
     assert not left & {"sat1_beam_lock", "sat1_xvf_sys_delay", "server_memory_views_mode"}
+    assert not left & {"sat1_undervoltage_since_boot", "sat1_undervoltage_events"}
+    assert "sat1_undervoltage_events_today" in left
     await stop(hass, entry, [sat])
 
 
