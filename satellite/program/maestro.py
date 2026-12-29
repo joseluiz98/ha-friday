@@ -150,6 +150,7 @@ class Maestro:
         self._t_fala_parou = None  # D4: para medir quanto ela leva para começar a falar
         self._resposta_ate = None  # 19/10: resposta do cérebro devolvida e ainda não falada (teto cerebro_fim_s)
         self._mic_fechado = False  # 04/11: microfone fechado esperando a resposta (close_mic_awaiting_reply)
+        self._command_failed = False  # 29/12: a house command of this turn failed: she asks, the person answers
         self._musica_tocando = False  # 04/11: havia música tocando quando ela começou a responder
         # 06/12 (voice gate): dropped audio counts as silence. `_silence_ref` = (deadline kind, instant the quiet
         # began); the duration is read from the live setting each time the deadline is applied, never stored
@@ -724,6 +725,10 @@ class Maestro:
                     "wait_sentence") \
                 and e == PARADA:
             return []  # resto de uma conexão já descartada (revisão final I1)
+        if nome == "command_failed":
+            if e in ABERTO:
+                self._command_failed = bool(valor)
+            return []
         if nome == "model_ready":
             if e in (CONECTANDO, OUVINDO, CORTADA, AGUARDANDO):
                 late, self._model_ready = bool(valor) and not self._model_ready, bool(valor)
@@ -908,7 +913,8 @@ class Maestro:
                 return [("guardar_pausa", True)]  # the audio of the wait is kept for when the mic opens
             if self._cadastro is not None and e == OUVINDO:  # D15: a confirmação dela terminou: a Pi assume
                 return self._fechar(agora, "aprendizagem", som=None)
-            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando and not cut:
+            failed, self._command_failed = self._command_failed, False
+            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando and not cut and not failed:
                 if self.pendentes > 0:  # 28/12: the answer of the brain is still to come: closing here loses it
                     return self._aguardar_cerebro()
                 return self._fechar(agora, "musica", som="fim")

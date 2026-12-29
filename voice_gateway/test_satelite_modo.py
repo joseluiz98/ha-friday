@@ -410,6 +410,24 @@ class TestTurnoDeCasa(unittest.TestCase):
             t.result("script__music_play", result)
         self.assertIs(t.ela_parou(), True)
 
+    def test_the_success_of_another_target_does_not_hide_a_failure(self):
+        t = sm.TurnoDeCasa()
+        for i, (name, ok) in enumerate((("Lamp A", False), ("Lamp B", True))):
+            t.ferramenta("intent__HassTurnOff", {"name": name}, i)
+            t.result("intent__HassTurnOff", {"ok": ok}, {"name": name}, i)
+        self.assertTrue(t.failed)
+        self.assertIs(t.ela_parou(), False)
+
+    def test_she_speaks_before_the_result(self):
+        t = sm.TurnoDeCasa()
+        t.ferramenta("script__music_play", {}, "c1")
+        self.assertIs(t.ela_parou(), False)  # "one moment": the result is still to come
+        t.result("script__music_play", {"ok": True}, {}, "c1")
+        self.assertIs(t.ela_parou(), True)
+
+    def test_a_room_that_did_not_answer_is_a_failure(self):
+        self.assertTrue(sm.command_failed({"ok": True, "mudou": ["Office"], "sem_resposta": ["Living Room"]}))
+
     def test_one_of_two_commands_failed(self):
         t = sm.TurnoDeCasa()
         t.ferramenta("intent__HassTurnOff")

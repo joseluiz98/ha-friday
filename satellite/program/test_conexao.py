@@ -16,6 +16,8 @@ class TestRtvi(unittest.TestCase):
         for ready in (True, False):
             self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "model_ready", "ready": ready}}),
                              ("model_ready", ready))
+            self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "command_failed", "failed": ready}}),
+                             ("command_failed", ready))
         self.assertEqual(traduzir_rtvi({"type": "server-message", "data": {"evento": "wait_sentence"}}), ("wait_sentence", None))
         self.assertEqual(traduzir_rtvi({"label": "rtvi-ai", "type": "server-message",
                                         "data": {"evento": "cerebro_pendente", "pendentes": 2}}), ("cerebro_pendente", 2))

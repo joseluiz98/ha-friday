@@ -1131,6 +1131,25 @@ class TestContinuacaoEstiloAlexa(unittest.TestCase):
         self.assertIn("som:fim", tipos(acoes))
         self.assertEqual(self.m.estado, "parada")
 
+    def test_a_command_that_failed_with_music_keeps_the_conversation_open(self):
+        for kw in ({}, {"only_wake_word_interrupts": True}):  # owner, 29/12
+            self.abrir(**kw)
+            self.m.evento("command_failed", 3.5, True)
+            self.m.evento("musica", 4.2, True)
+            acoes = self.m.evento("resposta_completa", 5.9) + self.m.evento("ela_parou", 6.0)
+            self.assertNotIn(("desconectar", None), acoes)
+            self.assertEqual(self.m.estado, "ouvindo")
+            self.m.evento("fala_comecou", 6.5); self.m.evento("fala_parou", 7.5)
+            self.m.evento("ela_comecou", 8.0); self.m.evento("musica", 8.1, True)
+            acoes = self.m.evento("resposta_completa", 8.9) + self.m.evento("ela_parou", 9.0)
+            self.assertEqual(registro(acoes)["como_fechou"], "musica")  # the next answer ends as before
+
+    def test_a_command_that_worked_when_tried_again_closes_with_music(self):
+        self.abrir()
+        self.m.evento("command_failed", 3.5, True); self.m.evento("command_failed", 3.8, False)
+        self.m.evento("musica", 4.2, True)
+        self.assertEqual(registro(self.m.evento("ela_parou", 6.0))["como_fechou"], "musica")
+
     def _cut_with_music(self, cut, **kw):
         self.abrir(only_wake_word_interrupts=True, **kw)
         self.m.evento("musica", 4.2, True)

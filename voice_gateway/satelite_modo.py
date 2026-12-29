@@ -286,6 +286,12 @@ HOME_COMMAND_EXCLUDED = ("script__music_now_playing",)
 HOME_NEUTRAL = ("homeassistant__GetLiveContext",)  # só lê o estado da casa: não conta nem contra
 
 
+def msg_command_failed(failed: bool) -> dict:
+    """29/12: a house command of this turn failed (or worked when tried again): with music on, the satellite closes by
+    itself after each answer, and only the server reads the result."""
+    return {"evento": "command_failed", "failed": failed}
+
+
 def e_comando_da_casa(nome: str) -> bool:
     if nome in HOME_COMMAND_EXCLUDED:
         return False
@@ -305,7 +311,8 @@ def command_failed(result) -> bool:
     if not isinstance(result, dict):
         return False
     inner = result["result"] if isinstance(result.get("result"), dict) else result
-    if inner.get("ok") is False or inner.get("aplicado") is False or inner.get("response_type") == "error":
+    if (inner.get("ok") is False or inner.get("aplicado") is False or inner.get("response_type") == "error"
+            or inner.get("sem_resposta")):  # a room of several did not answer
         return True
     data = inner.get("data")
     return isinstance(data, dict) and bool(data.get("failed")) and not data.get("success")
@@ -317,20 +324,34 @@ class TurnoDeCasa:
     (dono, 29/12: com a falha a conversa fica aberta, para a pessoa responder)."""
 
     def __init__(self):
-        self._nomes, self._failed = [], set()
+        self._nomes, self._failed, self._open = [], set(), set()
 
     def usuario(self):
         self._nomes, self._failed = [], set()
 
-    def ferramenta(self, nome):
+    def ferramenta(self, nome, arguments=None, call_id=None):
         self._nomes.append(str(nome))
-        self._failed.discard(str(nome))  # the same command again: only the new result counts
+        self._failed.discard(self._call(nome, arguments))  # the same request again: only the new result counts
+        if call_id is not None and e_comando_da_casa(str(nome)):
+            self._open.add(call_id)
 
-    def result(self, nome, result, error=None):
+    def result(self, nome, result, arguments=None, call_id=None, error=None):
+        self._open.discard(call_id)
         if e_comando_da_casa(str(nome)) and (error or command_failed(result)):
-            self._failed.add(str(nome))
+            self._failed.add(self._call(nome, arguments))
+
+    @staticmethod
+    def _call(nome, arguments):
+        """A command and its target: turning off A is not turning off B."""
+        return str(nome), json.dumps(arguments or {}, sort_keys=True, default=str)
+
+    @property
+    def failed(self) -> bool:
+        return bool(self._failed)
 
     def ela_parou(self) -> bool:
+        if self._open:  # she spoke before the result: what she says about it is still to come
+            return False
         nomes, failed = [n for n in self._nomes if n not in HOME_NEUTRAL], self._failed
         self._nomes, self._failed = [], set()
         return bool(nomes) and not failed and all(e_comando_da_casa(n) for n in nomes)

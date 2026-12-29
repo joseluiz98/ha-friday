@@ -64,6 +64,7 @@ None.
   - It has one new library, the WebRTC noise suppressor. (#135)
   - Music goes back to its level while she looks for a long answer. (#135)
   - It shows an error when nobody answers and the server has no voice model. (#137)
+  - It stays open after a command that failed, also while music plays. (#137)
 - **Satellite agent:**
   - The wake word threshold has its new setting name, and the two XVF3800 settings have no entity. (#134)
 - **Voice gateway (VM):**

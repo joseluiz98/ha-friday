@@ -66,7 +66,7 @@ Other rules:
 - **Cut answer:** the wake word or the green button cuts her answer and keeps the conversation open, also while music plays.
 - **House command:** a turn with only house commands (light, TV, music, volume) closes the conversation when she stops.
   If a command failed, the conversation stays open, so the person can answer (owner, 29/12).
-  With music on this satellite, it still closes, as after each answer with music.
+  This applies also while music plays on this satellite. Other answers with music still close the conversation.
 - **Reminder:** the conversation of a reminder closes when she completes it. Without that mark, it closes after 8 s of silence.
 - **Answer of the brain:** it waits while a person speaks. It waits 8 s at most, because TV talk can keep a turn open.
   The sentences during the work of the brain are in §1.3.
