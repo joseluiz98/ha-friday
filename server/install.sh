@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the VM services from the repo tree this script sits in (run on the VM as root): status port, essentials
-# backup, cataloger (Lucid), cost, aec, asr, browser (idle Chromium closer) and images (the images server wrapper) go
+# backup, cataloger (Lucid), cost, aec, asr, browser (idle Chromium closer), reminders (nightly repair) and images (the images server wrapper) go
 # to /opt/friday/<name> (files copied over; of what is not in the repo only stale .py files are removed, so a module deleted from the repo stops being
 # importable), the systemd units to /etc/systemd/system (retired units are disabled and removed). Restarts only the
 # status port (no conversation impact). The container image is its own component (server/image/install.sh).
@@ -12,7 +12,7 @@ UNITS=${FRIDAY_UNITS:-/etc/systemd/system}
 STATE=${FRIDAY_STATE:-/srv/friday/state}
 RETIRED_UNITS="friday-memory-index.timer friday-memory-index.service"   # OpenClaw 2026.11.3 refuses `memory index` while the gateway runs
 LINE=${FRIDAY_VERSION_LINE:?FRIDAY_VERSION_LINE missing (use scripts/deploy.sh)}
-for d in status essentials cataloger cost aec asr browser images; do
+for d in status essentials cataloger cost aec asr browser images reminders; do
   mkdir -p "$OPT/$d"
   for f in "$HERE/$d"/*; do
     n=$(basename "$f"); [ -f "$f" ] || continue
@@ -41,6 +41,7 @@ if [ "${FRIDAY_NO_SYSTEMCTL:-}" != 1 ]; then
   systemctl enable --now friday-browser-idle.timer   # idle Chromium closer (the other timers were enabled by hand)
   systemctl enable --now friday-docker-cache-prune.timer   # Docker build cache kept at 4 GB (keeps the VM backup small)
   systemctl enable --now friday-something-new.timer   # the item of the good morning, written at night
+  systemctl enable --now friday-reminder-links.timer   # reminders that do not depend on an old conversation
   systemctl enable --now friday-images-http.service  # satellite images for the Imager manifest (read-only, LAN)
 fi
 echo "server services $LINE installed in $OPT"

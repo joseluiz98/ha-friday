@@ -1,0 +1,10 @@
+# A reminder that the brain made with its own scheduler tool stops when its conversation goes to the archive: this
+# makes it again with no link (server/reminders/detach_reminders.py). "Reminder not delivered" tells if it cannot.
+[Unit]
+Description=F.R.I.D.A.Y. - reminders with no link to a conversation
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'docker exec -i -e HOME=/share/openclaw-poc/home friday python3 - --apply < /opt/friday/reminders/detach_reminders.py'
+TimeoutStartSec=600

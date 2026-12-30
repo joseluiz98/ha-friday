@@ -23,6 +23,7 @@ _MAX_TEXT = 300
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 # the opening of PREAMBLE in the brain skill criar-lembrete
 _PREAMBLE_OPENING = "This is a scheduled reminder for "
+_WORK = "\n\nBefore the reply, do this: "  # WORK_OPENING there: what the brain does at that time, not a text to say
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
 _INVALID = "data ou hora inválida"
 _PART = 5
@@ -201,6 +202,7 @@ def build_job(text: str, schedule: dict, chat: str, sid: str | None) -> dict:
     argv = _argv(text)
     job = {"name": argv[-1][:60], "enabled": True, "agentId": "friday", "sessionTarget": "isolated",
            "wakeMode": "now", "schedule": schedule, "payload": {"kind": "command", "argv": argv},
+           "failureAlert": False,  # the route /reminder tells about a failure
            "delivery": {"mode": "announce", "channel": "telegram", "to": chat,
                         "completionDestination": {"mode": "webhook", "to": webhook(sid)}}}
     if schedule["kind"] == "at":
@@ -225,6 +227,20 @@ def _split_message(message: str) -> tuple[str, str]:
     return "", message
 
 
+def business_day(job: dict) -> list[str] | None:
+    """[day, previous | next, months] of a monthly reminder that moves when its day is not a business day
+    (`business_day.py` of the brain skill)."""
+    payload = _dict(_dict(job).get("payload"))
+    argv = payload.get("argv")
+    if payload.get("kind") != "command" or not isinstance(argv, list) or len(argv) != 6:
+        return None
+    return [str(item) for item in argv[2:5]] if str(argv[1]).endswith("/criar-lembrete/business_day.py") else None
+
+
+def has_work(job: dict) -> bool:
+    return _WORK in _str(_dict(_dict(job).get("payload")).get("message"))
+
+
 def text_of(job: dict) -> str:
     job = _dict(job)
     payload = _dict(job.get("payload"))
@@ -233,12 +249,14 @@ def text_of(job: dict) -> str:
         argv = payload.get("argv")
         text = _str(argv[-1]) if isinstance(argv, list) and argv else ""
     elif payload.get("kind") == "agentTurn":
-        text = _split_message(_str(payload.get("message")))[1]
+        text = _split_message(_str(payload.get("message")))[1].partition(_WORK)[0]
     return text or _str(job.get("name"))
 
 
 def with_text(job: dict, text: str) -> dict:
     payload = job.get("payload") or {}
+    if business_day(job):
+        return {**payload, "argv": [*payload["argv"][:-1], _one_line(text)]}
     if payload.get("kind") == "command":
         # never edit another argv in place: its last item may be read by a shell
         return {**payload, "argv": _argv(text)}
@@ -324,6 +342,14 @@ def tool_specs() -> list[dict]:
              properties={"which": which, "text": text, **times, "room": room}, required=["which"]),
         dict(name="cancel_reminder", description=D_CANCEL, properties={"which": which}, required=["which"]),
     ]
+
+
+def _business_day_text(rule: list[str], schedule: dict) -> str:
+    day, move, months = rule
+    fields = str(schedule.get("expr") or "").split()
+    at = f", às {int(fields[1]):02d}:{int(fields[0]):02d}" if len(fields) == 5 and fields[0].isdigit() and fields[1].isdigit() else ""
+    when = "do mês" if months == "*" else "de " + _listed([_MONTHS[int(m) - 1] for m in months.split(",")])
+    return f"todo dia {day} {when}, ou no dia útil {'seguinte' if move == 'next' else 'anterior'}{at}"
 
 
 class _Problem(Exception):
@@ -422,6 +448,9 @@ class Reminders:
             schedule = _checked(schedule_for_change, args, _dict(job.get("schedule")), self._now())
             patch["schedule"] = schedule
             patch["deleteAfterRun"] = schedule["kind"] == "at"
+            if business_day(job) and any(_given(args, key) for key in _DAY_KEYS):
+                # the day that was said replaces the rule: the program would be silent on it
+                patch["payload"] = {"kind": "command", "argv": _checked(_argv, text or text_of(job))}
         if new_room:
             patch["delivery"] = {"completionDestination": {"mode": "webhook", "to": webhook(sid)}}
         answer = await self._scheduler.update(job["id"], patch)
@@ -477,13 +506,14 @@ class Reminders:
     def _form(self, job: dict) -> dict:
         form = {"id": _str(job.get("id"))[:8], "text": text_of(job)}
         next_ms = _next_ms(job)
-        if next_ms is not None:
+        rule = business_day(job)
+        if next_ms is not None and not rule:  # the next run of such a job is only a check of the day
             try:
                 form["when"] = when_text(next_ms)
             except (ValueError, OverflowError, OSError):
                 pass
         schedule = _dict(job.get("schedule"))
-        repeats = repeats_text(schedule) if schedule else None
+        repeats = _business_day_text(rule, schedule) if rule else repeats_text(schedule) if schedule else None
         if repeats:
             form["repeats"] = repeats
         room = self._room_name(job)

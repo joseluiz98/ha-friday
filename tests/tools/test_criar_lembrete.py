@@ -34,9 +34,41 @@ def test_one_shot_shape():
     assert job["sessionTarget"] == "isolated"
     assert job["delivery"] == {"mode": "announce", "channel": "telegram", "to": "123",
                                "completionDestination": {"mode": "webhook", "to": WEBHOOK}}
-    assert job["payload"]["toolsAllow"] == criar.REMINDER_TOOLS
-    assert job["payload"]["message"].endswith("comprar mamão")
-    assert job["payload"]["message"].startswith(criar.PREAMBLE)
+    assert job["payload"] == {"kind": "command", "argv": ["printf", "%s", "comprar mamão"]}
+    assert job["failureAlert"] is False
+
+
+def test_work_makes_a_job_that_the_brain_runs():
+    payload = _job(work="ver o preço")["payload"]
+    assert payload == {"kind": "agentTurn", "toolsAllow": criar.REMINDER_TOOLS,
+                       "message": f"{criar.PREAMBLE}\n\ncomprar mamão\n\n{criar.WORK_OPENING}ver o preço"}
+
+
+def test_tools_and_thinking_without_work_are_refused():
+    for extra in ({"tools_extra": ["exec"]}, {"thinking": "low"}):
+        with pytest.raises(ValueError, match="--work"):
+            _job(**extra)
+
+
+def test_business_day_shape():
+    job = _job(at=None, day=20, clock="9:05", months="1,7")
+    assert job["schedule"]["expr"] == "5 9 14-20 1,7 *"
+    argv = job["payload"]["argv"]
+    assert argv[0] == "python3" and pathlib.Path(argv[1]) == SKILL / "business_day.py"
+    assert argv[2:] == ["20", "previous", "1,7", "comprar mamão"]
+
+
+@pytest.mark.parametrize("bad", [{"clock": None}, {"clock": "25:00"}, {"day": 32}, {"months": "13"}, {"work": "x"}, {"cron": "0 9 * * *"}])
+def test_business_day_refusals(bad):
+    with pytest.raises(ValueError):
+        _job(**{"at": None, "day": 20, "clock": "09:00", **bad})
+
+
+def test_list_shows_the_right_day_of_a_business_day_reminder(capsys):
+    job = {"id": "r1", **_job(at=None, day=20, clock="09:00"), "state": {
+        "nextRunAtMs": datetime(2027, 6, 14, 12, tzinfo=timezone.utc).timestamp() * 1000}}
+    assert criar.main(["list"], call=lambda m, p: {"jobs": [job]}) == 0
+    assert "2027-06-18T12:00:00Z" in capsys.readouterr().out
 
 
 def test_reminder_carries_the_satellite_that_was_asked():
@@ -107,11 +139,11 @@ def test_exactly_one_of_at_or_cron():
 @pytest.mark.parametrize("tool", sorted(criar.FORBIDDEN_TOOLS))
 def test_forbidden_extra_tools_refused(tool):
     with pytest.raises(ValueError):
-        _job(tools_extra=[tool])
+        _job(tools_extra=[tool], work="x")
 
 
 def test_extra_tool_is_appended():
-    assert _job(tools_extra=["exec"])["payload"]["toolsAllow"] == criar.REMINDER_TOOLS + ["exec"]
+    assert _job(tools_extra=["exec"], work="x")["payload"]["toolsAllow"] == criar.REMINDER_TOOLS + ["exec"]
 
 
 def test_no_forbidden_tool_in_default_list():
@@ -119,8 +151,8 @@ def test_no_forbidden_tool_in_default_list():
 
 
 def test_thinking_only_when_given():
-    assert "thinking" not in _job()["payload"]
-    assert _job(thinking="low")["payload"]["thinking"] == "low"
+    assert "thinking" not in _job(work="x")["payload"]
+    assert _job(thinking="low", work="x")["payload"]["thinking"] == "low"
 
 
 def test_main_create_calls_cron_add_once(capsys):
@@ -136,13 +168,13 @@ def test_main_create_calls_cron_add_once(capsys):
     assert len(calls) == 1 and calls[0][0] == "cron.add"
     assert calls[0][1]["delivery"]["to"] == "123"
     assert calls[0][1]["delivery"]["completionDestination"]["to"].endswith("/reminder?satellite=sat-0a1b2c")
-    assert capsys.readouterr().out.strip() == "created abc"
+    assert capsys.readouterr().out.splitlines()[0] == "created abc"
 
 
 @pytest.mark.parametrize("argv", [
     ["create", "--name", "x", "--at", "2020-01-01T10:00:00", "--message", "m", "--from", "telegram"],
     ["create", "--name", "x", "--at", "2031-01-01T10:00:00", "--message", "m", "--from", "telegram",
-     "--tools-extra", "message"],
+     "--work", "w", "--tools-extra", "message"],
 ])
 def test_main_refusal_makes_no_gateway_call(argv, capsys):
     calls = []
