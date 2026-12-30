@@ -193,15 +193,23 @@ class Notifier:
 
 
 class NullNotifier:
-    """No FRIDAY_TELEGRAM_CHAT: pushes stay queued in the state (visible in HA) and are never sent."""
+    """No FRIDAY_TELEGRAM_CHAT: pushes stay queued in the state (visible in HA) and are never sent. An urgent one goes the
+    other way once, as when Telegram does not take it."""
+
+    def __init__(self, unsent=None):
+        self._unsent = unsent
 
     def queue(self, text: str, store_pushes: list[dict], urgent: bool = False) -> None:
-        store_pushes.append({"at": 0, "text": text})
+        store_pushes.append({"at": 0, "text": text, "urgent": True} if urgent else {"at": 0, "text": text})
 
     def flush(self, store_pushes: list[dict]) -> int:
+        for push in store_pushes:
+            if push.get("urgent") and self._unsent:
+                self._unsent(push["text"])
+                push["urgent"] = False      # told
         return 0
 
 
 def notifier_for(chat: str | None, unsent=None):
     """The real Notifier when a Telegram chat is configured; a blank or missing chat gives the NullNotifier."""
-    return Notifier(chat, unsent=unsent) if chat and chat.strip() else NullNotifier()
+    return Notifier(chat, unsent=unsent) if chat and chat.strip() else NullNotifier(unsent)

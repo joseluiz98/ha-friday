@@ -352,6 +352,7 @@ def test_the_work_has_limits_and_no_network_in_the_tests(house, shop):
     assert "MemoryMax=2G" in limits and "CPUQuota=100%" in limits
     runs = [c for c in house.cmds if c[:2] == ["docker", "run"]]
     assert all("--cgroup-parent" in c for c in runs)
+    assert all("--init" in c for c in runs)         # else the first process does not hear a stop, and it takes 30 s
     assert [c for c in runs if "none" not in c] == [c for c in runs if "sh" in c]      # only apt has a network
     tests = next(c for c in runs if "unittest" in c)
     assert any(word.endswith("/gateway/voice_gateway:/w") for word in tests)       # the gateway that runs now
@@ -1269,7 +1270,7 @@ def test_an_agent_with_other_libraries_than_the_set_is_a_failure(house, shop):
     assert list(house.store.data["held"]) == ["agent httpfast"]
 
 
-@pytest.mark.parametrize("stage, back", [("health", True), ("rollback", False)])
+@pytest.mark.parametrize("stage, back", [("health", True), ("rollback", False), ("install", False)])
 def test_an_agent_that_did_not_come_back_is_not_told_as_back(house, shop, stage, back):
     shop.publish("httpfast", "1.1")
     urgent, queue, renew = [], house.queue, house.renew_agent

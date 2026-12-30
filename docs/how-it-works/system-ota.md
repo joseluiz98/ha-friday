@@ -111,6 +111,7 @@ On the satellite, the helper makes a second library folder and exchanges the two
 - The satellite needs free space of 5 times the download, plus 500 MB.
 - An OTA with a new lock file of libraries removes the set. The set then comes again.
 - Limit: after any OTA, the libraries that the satellite has have no way back. The page then offers no `Go back` for them.
+- Limit: an OTA that goes back brings the libraries of before that OTA. These can be a set that you had gone back from.
 - A power cut right after the exchange can remove the previous way back.
 
 ## 4. When a satellite installs

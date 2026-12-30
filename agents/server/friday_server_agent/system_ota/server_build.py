@@ -168,7 +168,7 @@ class ServerBuild:
         """Runs `cmd` in a container that is thrown away. Nothing of the house is in it."""
         self._forget_run()
         try:
-            out = self._run(["docker", "run", "--rm", "--name", RUN_NAME, "--cgroup-parent", SLICE,
+            out = self._run(["docker", "run", "--rm", "--init", "--name", RUN_NAME, "--cgroup-parent", SLICE,
                              *(() if network else ("--network", "none")), *options, "--entrypoint", cmd[0], image,
                              *cmd[1:]], timeout)
         except Stopped:

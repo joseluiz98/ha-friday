@@ -710,7 +710,7 @@ class ServerPart:
         if result == "installed" and self.installer.agent_lock() != step["lock"]:
             result, error = "failed", "the agent does not have the new libraries"
         # they were tested, so `install` can be PyPI that did not answer: again in an hour, and the second time counts
-        if (cut or stage == "install") and agent["strikes"] + 1 < STRIKES:
+        if (cut or (stage, result) == ("install", "rolled_back")) and agent["strikes"] + 1 < STRIKES:
             agent["strikes"] += 1
             if not cut:
                 s["retry_at"] = self._clock() + BLOCKED_S
@@ -726,7 +726,9 @@ class ServerPart:
             if not self.store.record(number)["tag"]:        # the libraries of the agent were all that it had
                 self._fail(number, error, ())
                 self._leave(number)
-        broken, error = stage == "rollback", f"agente do servidor: {error}"
+        # a failure in `install` is a way back that left other libraries than before
+        broken = stage == "rollback" or (stage, result) == ("install", "failed")
+        error = f"agente do servidor: {error}"
         self._tell(nt.format_system_server_broken(number, error) if broken
                    else nt.format_system_server_failed(number, error), urgent=broken)
 

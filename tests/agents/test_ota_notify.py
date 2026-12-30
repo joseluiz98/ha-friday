@@ -44,6 +44,16 @@ def test_an_urgent_message_that_telegram_does_not_take_goes_the_other_way_once()
     assert nt.flush(saved) == 1 and other == ["urgent"]     # Telegram took it: no second push
 
 
+def test_with_no_telegram_chat_only_an_urgent_message_goes_the_other_way():
+    other, pushes = [], []
+    nt = n.notifier_for("", unsent=other.append)
+    nt.queue("normal", pushes)
+    nt.queue("urgent", pushes, urgent=True)
+    nt.flush(pushes)
+    saved = json.loads(json.dumps(pushes))      # the agent starts again
+    assert nt.flush(saved) == 0 and other == ["urgent"] and [p["text"] for p in saved] == ["normal", "urgent"]
+
+
 def test_empty_chat_rejected():
     with pytest.raises(ValueError):
         n.Notifier("")
