@@ -37,6 +37,12 @@ def format_rollback_failed(tag: str, error: str, withdrawn: bool = False) -> str
             f"O servidor pode estar fora do ar; as tentativas automáticas pararam.{left}")
 
 
+def format_ci_red(tag: str, jobs: list[str]) -> str:
+    what = f" ({', '.join(jobs)})" if jobs else ""
+    return (f"F.R.I.D.A.Y.: a {tag} não será instalada, porque os testes dela falharam no GitHub{what}. "
+            "Se os testes passarem em até 48 h, ela é oferecida sozinha.")
+
+
 def format_blocked(tag: str, reason: str, missing: list[str]) -> str:
     why = ("o acesso ao Proxmox perdeu permissões: " + ", ".join(missing)) if reason == "missing_privileges" \
         else "o Proxmox não consegue tirar snapshot da VM"
