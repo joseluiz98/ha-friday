@@ -17,13 +17,17 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(b, "STATE", str(tmp_path / "state"))
 
 
-def run(day, capsys, *argv):
-    assert b.main(list(argv or ("20", "previous", "*", "nota")), today=day) == 0
+TAG = "2027-06-10-ab12"
+
+
+def run(day, capsys, tag=TAG, months="*"):
+    assert b.main(["20", "previous", months, tag, "nota"], today=day) == 0
     return capsys.readouterr().out
 
 
-def test_the_agent_has_an_equal_copy():
-    assert SKILL.read_bytes() == (ROOT / "agents/server/friday_server_agent/business_day.py").read_bytes()
+def test_the_agent_and_the_voice_have_an_equal_copy():
+    for folder in ("agents/server/friday_server_agent", "voice_gateway"):
+        assert SKILL.read_bytes() == (ROOT / folder / "business_day.py").read_bytes()
 
 
 def test_known_days():
@@ -51,17 +55,22 @@ def test_it_rings_one_time_in_the_window(capsys):
 
 
 def test_it_rings_later_when_the_server_was_off_on_the_right_day(capsys):
-    assert run(date(2027, 6, 17), capsys) == "NO_REPLY"
-    assert run(date(2027, 6, 21), capsys) == "nota"
+    assert run(date(2027, 6, 21), capsys) == "nota"  # also in its first month
     assert run(date(2027, 6, 21), capsys) == "NO_REPLY"
+    assert run(date(2027, 7, 21), capsys) == "nota"
 
 
 def test_a_reminder_made_after_the_right_day_waits_for_the_next_month(capsys):
-    assert run(date(2027, 6, 19), capsys) == "NO_REPLY"
+    assert run(date(2027, 6, 19), capsys, tag="2027-06-18-ab12") == "NO_REPLY"
+    assert run(date(2027, 6, 18), capsys, tag="2027-06-18-cd34") == "nota"  # made on the right day, before its time
+
+
+def test_two_equal_reminders_ring_the_two(capsys):
+    assert [run(date(2027, 6, 18), capsys, tag=f"2027-06-10-{t}") for t in ("a", "b")] == ["nota", "nota"]
 
 
 def test_only_the_months_that_were_asked(capsys):
-    assert run(date(2027, 1, 20), capsys, "20", "previous", "7", "x") == "NO_REPLY"
+    assert run(date(2027, 1, 20), capsys, months="7") == "NO_REPLY"
     assert b.next_target(date(2027, 1, 21), 20, "previous", "1,7") == date(2027, 7, 20)
 
 

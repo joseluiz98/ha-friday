@@ -13,7 +13,6 @@ import re
 import sqlite3
 import time
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 
 from . import business_day
 
@@ -50,22 +49,9 @@ def pending(rows, now_ms: int) -> list[dict]:
         nxt = st.get("nextRunAtMs")
         if not job.get("enabled") or not _rings_at_home(dest) or not isinstance(nxt, (int, float)) or nxt < now_ms:
             continue
-        out.append({"at": _iso(_right_day(job.get("payload") or {}, nxt)),
+        out.append({"at": _iso(business_day.right_ms(job.get("payload"), nxt)),
                     "name": job.get("name") or job.get("displayName")})
     return sorted(out, key=lambda r: r["at"])[:MAX_ITEMS]
-
-
-def _right_day(payload: dict, next_ms: int) -> int:
-    """A job of business_day.py runs on each day of a window and is silent on the wrong ones: the time of the right one."""
-    argv = payload.get("argv")
-    if payload.get("kind") != "command" or not isinstance(argv, list) or len(argv) != 6 or not str(argv[1]).endswith("/business_day.py"):
-        return next_ms
-    try:
-        run = datetime.fromtimestamp(next_ms / 1000, ZoneInfo(business_day.TIMEZONE))
-        day = business_day.next_target(run.date(), int(argv[2]), argv[3], argv[4])
-        return int(run.replace(year=day.year, month=day.month, day=day.day).timestamp() * 1000)
-    except (ValueError, TypeError):
-        return next_ms
 
 
 def next_at(db: str = DB) -> float | None:

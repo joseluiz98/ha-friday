@@ -309,7 +309,7 @@ def test_the_cache_keeps_when_the_link_was_first_seen():
 
 
 def test_a_business_day_reminder_shows_its_right_day():
-    argv = ["python3", "/x/criar-lembrete/business_day.py", "20", "previous", "*", "Emitir a nota"]
+    argv = ["python3", "/x/criar-lembrete/business_day.py", "20", "previous", "*", "2027-01-01-ab", "Emitir a nota"]
     check = datetime(2027, 6, 14, 12, tzinfo=timezone.utc)  # 20/06/2027 is a Sunday: the right day is Friday 18
     row = risky(state={"nextRunAtMs": int(check.timestamp() * 1000)}, payload={"kind": "command", "argv": argv})
     assert r.pending([row[1:]], NOW)[0]["at"] == "2027-06-18T12:00:00+00:00"
