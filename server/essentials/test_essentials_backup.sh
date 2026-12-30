@@ -71,7 +71,7 @@ c.execute("create table cache_entries(k text primary key, blob blob) without row
 c.executemany("insert into compressed_events values(?, ?)",
               [(1, z.compress(b'{"out":"key SEGREDO_GEMINIKEYVALUE read"}')), (2, z.compress(b'{"out":"untouched"}')), (3, b"\x00\x01vector")])
 s = z.compressobj()  # a stream: its header does not have the size of the content
-c.execute("insert into cache_entries values('s', ?)", (s.compress(b"SEGREDO_CANALTOKENVALUE") + s.flush(),))
+c.execute("insert into cache_entries values('s', ?)", (z.compress(b"first frame ") + s.compress(b"SEGREDO_CANALTOKENVALUE") + s.flush(),))
 c.execute("insert into cache_entries values('p', ?)", (b"\x00SEGREDO_TELEGRAMBOTVALUE\x00",))
 c.commit()
 EOF
@@ -169,11 +169,11 @@ done
 blobs=$(python3 - "$XA" <<'EOF'
 import sqlite3, sys, zstandard
 c = sqlite3.connect(sys.argv[1])
-un = lambda b: zstandard.ZstdDecompressor().decompressobj().decompress(b) if b[:4] == b"\x28\xb5\x2f\xfd" else b
+un = lambda b: zstandard.ZstdDecompressor().stream_reader(b, read_across_frames=True).read() if b[:4] == b"\x28\xb5\x2f\xfd" else b
 print([un(b) for (b,) in c.execute("select event_zstd from compressed_events order by id")] + [un(b) for (b,) in c.execute("select blob from cache_entries order by k desc")])
 EOF
 )
-[ "$blobs" = "[b'{\"out\":\"key REDACTED read\"}', b'{\"out\":\"untouched\"}', b'\\x00\\x01vector', b'REDACTED', b'\\x00REDACTED\\x00']" ] \
+[ "$blobs" = "[b'{\"out\":\"key REDACTED read\"}', b'{\"out\":\"untouched\"}', b'\\x00\\x01vector', b'first frame REDACTED', b'\\x00REDACTED\\x00']" ] \
   && ok "credentials gone from the blobs, the rest is equal" || erro "blobs: $blobs"
 achados=$(grep -r -a -o 'SEGREDO_[A-Z]*' "$X" | sort -u | tr '\n' ' ')
 [ -z "$achados" ] && ok "nenhum SEGREDO_* nos bytes do backup" || erro "segredos no backup: $achados"

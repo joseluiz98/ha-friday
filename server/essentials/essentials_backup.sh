@@ -94,7 +94,8 @@ fi
           | getpath($p)][]' "$OC/openclaw.json"
   for f in "$ROOT"/secrets/* "$ROOT"/state/*.token; do [ -f "$f" ] && cat "$f" && echo; done
   [ -f "$ROOT/friday.env" ] && grep -iE '^[a-z0-9_]*(token|secret|key|password)[a-z0-9_]*=' "$ROOT/friday.env" | cut -d= -f2-
-} | tr -d '\r' | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//' | awk 'length >= 16' | sort -u > "$W/secrets"
+} | tr -d '\r' | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//' | awk 'length >= 16 && !/^-----/' | sort -u |
+  awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2- > "$W/secrets"  # the longest first: a value can be part of another; no PEM header
 cat > "$W/scrub.awk" <<'EOF'
 # entrada 1: um segredo por linha; entrada 2: tabela|coluna. Saída: um UPDATE por coluna que troca todos os segredos.
 BEGIN { FS = "|" }

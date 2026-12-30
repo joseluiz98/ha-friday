@@ -232,7 +232,8 @@ def sample(db: str = DB, cache_path: str = CACHE_PATH) -> dict:
     finally:
         con.close()
     if items is not None:
-        items = (items + at_risk(jobs, now_ms))[:MAX_ITEMS]
+        order = ("failed", "no_text", "will_stop")  # the cut must not hide a reminder that already failed
+        items = sorted(items + at_risk(jobs, now_ms), key=lambda i: order.index(i["reason"]))[:MAX_ITEMS]
     problem, attributes = (None, None) if items is None else (bool(items), {"items": items} if items else None)
     return {
         "reminders": pending([(job_json, state_json) for _, job_json, state_json in jobs], now_ms),

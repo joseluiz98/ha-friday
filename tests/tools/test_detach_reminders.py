@@ -70,6 +70,15 @@ def test_the_old_job_stays_when_the_new_one_is_not_right(gw, calls):
     assert gw.calls == calls
 
 
+def test_a_second_run_does_not_make_a_third_job():
+    first = Gateway(fail=("cron.remove",))
+    assert d.main(["--apply"], lambda: [job()], first) == 1
+    made = {**first.added, "id": "new", "state": {"nextRunAtMs": NEXT}}
+    second = Gateway()
+    assert d.main(["--apply"], lambda: [job(), made], second) == 0
+    assert second.calls == [("cron.remove", "old")]
+
+
 def test_a_job_with_an_unknown_field_or_about_to_ring_is_not_touched(capsys):
     gw = Gateway()
     soon = job(id="soon", state={"nextRunAtMs": int(time.time() * 1000) + 60_000})

@@ -151,7 +151,7 @@ Limits:
 |---|---|---|
 | `no_text` | A run ended without a text | 24 h after the run |
 | `failed` | A run ended with an error, or the scheduler paused the reminder, and no retry comes in the next hour | 24 h after the run |
-| `will_stop` | A linked reminder repeats, or rings more than 30 days after it was made | Until the reminder has no link |
+| `will_stop` | A linked reminder repeats, or rings more than 30 days after it was made | Until the reminder has no link, or until OpenClaw pauses it. Then it is `failed`. |
 
 Why a linked reminder stops:
 

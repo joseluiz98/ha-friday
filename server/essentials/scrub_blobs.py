@@ -15,6 +15,10 @@ import zstandard
 ZSTD = b"\x28\xb5\x2f\xfd"
 
 
+def unpack(blob):
+    return zstandard.ZstdDecompressor().stream_reader(blob, read_across_frames=True).read()
+
+
 def scrub(db, values):
     con = sqlite3.connect(db)
     con.execute("pragma secure_delete=on")
@@ -28,7 +32,7 @@ def scrub(db, values):
             found = {}
             for (blob,) in con.execute(f'select "{column}" from "{table}" where typeof("{column}") = \'blob\''):
                 packed = blob[:4] == ZSTD
-                text = new = zstandard.ZstdDecompressor().decompressobj().decompress(blob) if packed else blob
+                text = new = unpack(blob) if packed else blob
                 for value in values:
                     new = new.replace(value, b"REDACTED")
                 if new != text:

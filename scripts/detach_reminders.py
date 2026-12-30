@@ -10,7 +10,7 @@ Runs inside the friday container:
 
 It changes nothing without --apply. The new job must exist, with the same next run, before the old one is removed.
 A job that was turned off stays as it is, but one that OpenClaw paused for this reason goes on again.
-Exit 1 when a job was not done.
+Exit 1 when a job was not done: run it again. It finds the new job that the first run made, and does not make another.
 """
 from __future__ import annotations
 
@@ -66,13 +66,21 @@ def detached(job: dict) -> dict:
     return {**{k: v for k, v in job.items() if k in COPIED}, "enabled": True, "sessionTarget": "isolated"}
 
 
-def move(job: dict, call=call, now_ms: int | None = None) -> str:
+def twin(job: dict, jobs: list[dict]) -> dict | None:
+    """The equal job that an earlier run made, when it could not remove the old one: do not make a third."""
+    same = lambda j: (j.get("name"), j.get("schedule"), (j.get("payload") or {}).get("message"))  # noqa: E731
+    return next((j for j in jobs if j.get("enabled") and not j.get("sourceConversation") and same(j) == same(job)), None)
+
+
+def move(job: dict, call=call, now_ms: int | None = None, jobs: list[dict] = ()) -> str:
     now_ms = now_ms or int(time.time() * 1000)
     before = job["state"].get("nextRunAtMs")
     if before and before - now_ms < MARGIN_MS:
         raise ValueError("it rings in less than 5 minutes: run this again later")
-    answer = call("cron.add", detached(job))
-    new = answer.get("job", answer)
+    new = twin(job, jobs)
+    if not new:
+        answer = call("cron.add", detached(job))
+        new = answer.get("job", answer)
     after = (new.get("state") or {}).get("nextRunAtMs")
     if not after or (before and before != after):
         call("cron.remove", {"id": new["id"]})
@@ -85,14 +93,15 @@ def main(argv: list[str], jobs=read_jobs, call=call) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--apply", action="store_true", help="change the jobs (default: only show them)")
     args = parser.parse_args(argv)
-    rows, failed = to_detach(jobs()), False
+    every = jobs()
+    rows, failed = to_detach(every), False
     if not rows:
         print("nothing to do")
     for job in rows:
         ms = job["state"].get("nextRunAtMs")
         when = datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat() if ms else "paused"
         try:
-            print(f"ok {job['id']} -> {move(job, call)} {job.get('name')} ({when})" if args.apply
+            print(f"ok {job['id']} -> {move(job, call, jobs=every)} {job.get('name')} ({when})" if args.apply
                   else f"{job['id']} {detached(job)['name']} ({when})")
         except Exception as exc:  # one bad job must not stop the others
             failed = True
