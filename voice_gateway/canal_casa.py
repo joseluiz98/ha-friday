@@ -5,6 +5,7 @@ import asyncio, concurrent.futures, hmac, json, logging, math, os, re, secrets, 
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import reminders
 import satelite_modo as sm
 from arbitration import load_offsets
 
@@ -98,6 +99,43 @@ def pedido_do_lembrete(evento):
     if not texto or texto == "NO_REPLY":
         return None
     return {"destino": "jose", "tipo": "lembrete", "texto": texto[:MAX_TEXTO]}
+
+
+def failed_reminder(event) -> dict | None:
+    """30/12: a run of a reminder that failed, was skipped, or ended with no text. The scheduler does not run it again
+    (a yearly one waits a year), so the house says what the person asked and the owner gets the same on Telegram.
+    None = the run is not a failure (`pedido_do_lembrete` has the good ones, and NO_REPLY is silence on purpose)."""
+    if not isinstance(event, dict) or event.get("action") != "finished" or not isinstance(event.get("job"), dict):
+        return None
+    if event.get("status") == "ok" and (str(event.get("summary") or "").strip()
+                                        or event.get("deliverySuppressionReason") == "silent"):
+        return None
+    job = event["job"]
+    text = reminders.text_of(job).strip()
+    if not text:
+        return None
+    if reminders.business_day(job):
+        note = "Não foi possível conferir se hoje é o dia útil certo deste lembrete."
+    elif reminders.has_work(job):
+        note = "A parte que dependia de pesquisa não foi feita."
+    else:
+        note = "Este lembrete teve uma falha."
+    return {"destino": "jose", "tipo": "lembrete", "texto": f"{text[:MAX_TEXTO - len(note) - 2]}\n{note}"}
+
+
+class RecentFailures:
+    """The scheduler tries a one-time job again for more than an hour, and each try calls the webhook: tell one time."""
+
+    def __init__(self, window_s: float = 3 * 3600, now=time.time):
+        self._window_s, self._now, self._seen = window_s, now, {}
+
+    def first(self, job_id) -> bool:
+        now = self._now()
+        self._seen = {k: t for k, t in self._seen.items() if now - t < self._window_s}
+        if job_id in self._seen:
+            return False
+        self._seen[job_id] = now
+        return True
 
 
 def ler_satelites(caminho) -> dict:

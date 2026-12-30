@@ -13,6 +13,9 @@ import re
 import sqlite3
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from . import business_day
 
 LOG = logging.getLogger("friday_server_agent")
 DB = os.environ.get("FRIDAY_OPENCLAW_DB", "/srv/friday/home/.openclaw/state/openclaw.sqlite")
@@ -20,11 +23,13 @@ MAX_ITEMS = 10
 DESCRIPTOR = {"key": "reminders", "platform": "sensor", "name": "Reminders", "hidden": True, "available": True}
 LOST_WINDOW_MS = 24 * 3600 * 1000
 ARCHIVE_MS = 30 * 86400 * 1000  # OpenClaw archives a conversation after 30 days with no use
+REPAIR_MS = 26 * 3600 * 1000  # friday-reminder-links.timer had one night to remove the link
 RETRY_MS = 3600 * 1000  # a failed job that runs again so soon is a retry
 CACHE_PATH = os.environ.get("FRIDAY_REMINDER_CACHE", "/srv/friday/state/reminder-jobs.json")
 CACHE_TTL_S = 30 * 86400
 KEYS = ["reminders", "reminder_delivery_problem", "reminder_delivery_problem_attributes"]
 _BLANK_LINE = re.compile(r"\n[ \t]*\n")
+WORK = "\n\nBefore the reply, do this: "  # WORK_OPENING of the brain skill criar-lembrete
 PREAMBLE_OPENING = "This is a scheduled reminder for "
 
 
@@ -45,9 +50,22 @@ def pending(rows, now_ms: int) -> list[dict]:
         nxt = st.get("nextRunAtMs")
         if not job.get("enabled") or not _rings_at_home(dest) or not isinstance(nxt, (int, float)) or nxt < now_ms:
             continue
-        out.append({"at": datetime.fromtimestamp(nxt / 1000, timezone.utc).isoformat(),
+        out.append({"at": _iso(_right_day(job.get("payload") or {}, nxt)),
                     "name": job.get("name") or job.get("displayName")})
     return sorted(out, key=lambda r: r["at"])[:MAX_ITEMS]
+
+
+def _right_day(payload: dict, next_ms: int) -> int:
+    """A job of business_day.py runs on each day of a window and is silent on the wrong ones: the time of the right one."""
+    argv = payload.get("argv")
+    if payload.get("kind") != "command" or not isinstance(argv, list) or len(argv) != 6 or not str(argv[1]).endswith("/business_day.py"):
+        return next_ms
+    try:
+        run = datetime.fromtimestamp(next_ms / 1000, ZoneInfo(business_day.TIMEZONE))
+        day = business_day.next_target(run.date(), int(argv[2]), argv[3], argv[4])
+        return int(run.replace(year=day.year, month=day.month, day=day.day).timestamp() * 1000)
+    except (ValueError, TypeError):
+        return next_ms
 
 
 def next_at(db: str = DB) -> float | None:
@@ -72,7 +90,7 @@ def _message_text(message: str) -> str:
     if not message.startswith(PREAMBLE_OPENING):
         return message
     parts = _BLANK_LINE.split(message, maxsplit=1)
-    return parts[1] if len(parts) == 2 else message
+    return parts[1].partition(WORK)[0] if len(parts) == 2 else message
 
 
 def _job_text(payload: dict) -> str:
@@ -107,8 +125,11 @@ def remember(job_rows, cache: dict) -> dict:
         dest = ((job.get("delivery") or {}).get("completionDestination") or {}).get("to") or ""
         if not _rings_at_home(dest):
             continue
+        before = cache.get(job_id)
         cache[job_id] = {"name": job.get("name") or job.get("displayName"),
                          "message": _job_text(job.get("payload") or {}), "seen": now}
+        if job.get("sourceConversation"):
+            cache[job_id]["linked"] = (before.get("linked") if isinstance(before, dict) else None) or now
     for job_id in [k for k, v in cache.items() if not _fresh(v)]:
         del cache[job_id]
     return cache
@@ -183,11 +204,12 @@ def lost(run_rows, cache: dict, now_ms: int, skip=frozenset()) -> list[dict]:
     return [item for _, item in found][:MAX_ITEMS]
 
 
-def at_risk(job_rows, now_ms: int) -> list[dict]:
+def at_risk(job_rows, now_ms: int, cache: dict) -> list[dict]:
     """job_rows = (job_id, job_json, state_json). Two problems that no run shows (30/12):
     `failed`: in the last 24 h the scheduler paused the reminder, or its run failed, and no retry comes soon;
     `will_stop`: the job has a link to the conversation where it was asked. OpenClaw pauses it when that conversation is
-    archived, so it is known days or months before. `scripts/detach_reminders.py` corrects it."""
+    archived, so it is known days or months before. A nightly timer corrects it (`server/reminders/detach_reminders.py`):
+    this tells only when a night passed and the link is still there."""
     out = []
     for job_id, job_json, state_json in job_rows:
         try:
@@ -202,7 +224,7 @@ def at_risk(job_rows, now_ms: int) -> list[dict]:
         if (st.get("lastStatus") in ("error", "skipped") and ran >= now_ms - LOST_WINDOW_MS
                 and not (on and now_ms - RETRY_MS < nxt < now_ms + RETRY_MS)):
             reason, at = "failed", ran
-        elif (on and nxt and job.get("sourceConversation") and payload.get("kind") != "command"
+        elif (on and nxt and job.get("sourceConversation") and _linked_ms(cache, job_id) < now_ms - REPAIR_MS and payload.get("kind") != "command"
               and (schedule.get("kind") != "at" or nxt - (job.get("createdAtMs") or 0) > ARCHIVE_MS)):
             reason, at = "will_stop", nxt
         else:
@@ -210,6 +232,12 @@ def at_risk(job_rows, now_ms: int) -> list[dict]:
         out.append({"job_id": job_id, "name": job.get("name") or job.get("displayName"), "at": _iso(at),
                     "message": _job_text(payload), "delivered": bool(st.get("lastDelivered")), "reason": reason})
     return out
+
+
+def _linked_ms(cache: dict, job_id: str) -> float:
+    entry = cache.get(job_id)
+    since = entry.get("linked") if isinstance(entry, dict) else None
+    return since * 1000 if isinstance(since, (int, float)) else float("inf")
 
 
 def sample(db: str = DB, cache_path: str = CACHE_PATH) -> dict:
@@ -233,7 +261,7 @@ def sample(db: str = DB, cache_path: str = CACHE_PATH) -> dict:
         con.close()
     if items is not None:
         order = ("failed", "no_text", "will_stop")  # the cut must not hide a reminder that already failed
-        items = sorted(items + at_risk(jobs, now_ms), key=lambda i: order.index(i["reason"]))[:MAX_ITEMS]
+        items = sorted(items + at_risk(jobs, now_ms, cache), key=lambda i: order.index(i["reason"]))[:MAX_ITEMS]
     problem, attributes = (None, None) if items is None else (bool(items), {"items": items} if items else None)
     return {
         "reminders": pending([(job_json, state_json) for _, job_json, state_json in jobs], now_ms),

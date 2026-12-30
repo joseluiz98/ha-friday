@@ -168,7 +168,7 @@ class Jobs(unittest.TestCase):
                 (at("2026-12-22T14:30:00Z"), SID, "http://127.0.0.1:7860/reminder?satellite=sat-0a1b2c"),
                 (cron("0 10 * * *"), None, "http://127.0.0.1:7860/reminder")):
             expected = {"name": "x" * 60, "enabled": True, "agentId": "friday", "sessionTarget": "isolated",
-                        "wakeMode": "now", "schedule": schedule,
+                        "wakeMode": "now", "schedule": schedule, "failureAlert": False,
                         "payload": {"kind": "command", "argv": ["printf", "%s", "x" * 70]},
                         "delivery": {"mode": "announce", "channel": "telegram", "to": "123",
                                      "completionDestination": {"mode": "webhook", "to": url}}}

@@ -67,6 +67,7 @@ import lists_client as lc
 import anuncios as an
 import timer_voz as tvz
 import parar_timers as pt
+import reminder_outbox as ro
 import reminders
 import reminders_client
 import something_new as sn
@@ -665,6 +666,19 @@ def registrar_announce_stream(app):
     app.router.lifespan_context = lifespan
 
 
+def registrar_reminder_outbox(app):
+    """The texts that waited for Telegram when this program stopped go out after it starts."""
+    existing = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        async with existing(app) as state:
+            REMINDER_OUTBOX.start()
+            yield state
+
+    app.router.lifespan_context = lifespan
+
+
 class DepsAnuncio:
     """IO real de anuncios.anunciar (POST /announce)."""
     cache = ANNOUNCE_CACHE
@@ -766,6 +780,9 @@ async def telegram_direto(texto: str):
                 raise RuntimeError(f"message: HTTP {resp.status}")
 
 
+REMINDER_OUTBOX = ro.Outbox(os.environ.get("FRIDAY_REMINDER_OUTBOX", "/srv/friday/state/reminder-outbox.json"), telegram_direto)
+
+
 async def telegram_via_cerebro(texto: str):
     """Plano B de D14: um turno do cérebro manda pelo Telegram."""
     await chamar_cerebro("[aviso do satélite de voz] Mande ao " + DONO + " pelo Telegram, com este sentido: " + texto,
@@ -803,6 +820,7 @@ def _ler_token_announce() -> str:
 
 
 _skills_lock = asyncio.Lock()  # gravações do registro de habilidades (rotas e contagem de uso)
+_reminder_failures = cc.RecentFailures()
 _lembretes_em_curso = set()  # referência às tarefas de entrega disparadas pelo /reminder (o loop só guarda fraca)
 
 
@@ -945,18 +963,31 @@ def registrar_rotas(app):
     async def rota_reminder(request: Request):
         """Conclusão de um lembrete do agendador do OpenClaw (delivery.completionDestination webhook). O OpenClaw
         espera no máximo 10 s: responde já e toca no satélite em segundo plano. Sem Telegram aqui: o `announce` do
-        próprio agendamento já mandou o mesmo texto. Não passa pelo caminho dos timers. `?satellite=<id>` é o satélite
+        próprio agendamento já mandou o mesmo texto. Se a execução falhou (30/12), o texto pedido vai daqui para o
+        Telegram e para o satélite. Não passa pelo caminho dos timers. `?satellite=<id>` é o satélite
         onde o lembrete foi pedido (skill criar-lembrete)."""
         if not cc.token_confere(_ler_token_reminder(), request.headers.get("authorization")):
             return JSONResponse({"erro": "não autorizado"}, status_code=401)
         evento = await corpo_json(request)
         pedido = cc.pedido_do_lembrete(evento)
         job = evento.get("jobId") if isinstance(evento, dict) else None
+        failed = cc.failed_reminder(evento) if pedido is None else None
+        if failed and _reminder_failures.first(job):
+            pedido = failed
         if pedido is None:
             logger.info(f"lembrete do agendador ignorado: job {job}")
             return JSONResponse({"ignorado": True})
 
+        if ro.not_delivered(evento):
+            REMINDER_OUTBOX.add(pedido["texto"])
+
         async def tocar():
+            if pedido is failed:
+                logger.warning(f"scheduled reminder failed (job {job}): only its text goes out")
+                try:  # with no turn of the brain: it can be what failed
+                    await telegram_direto("Lembrete: " + pedido["texto"])
+                except Exception:
+                    REMINDER_OUTBOX.add(pedido["texto"])
             try:
                 r = await cc.entregar(pedido, await deps_canal(), asked_on=request.query_params.get("satellite"))
             except Exception as e:
@@ -2637,6 +2668,7 @@ if __name__ == "__main__":
     registrar_rotas(app_do_runner)
     registrar_recusa_voz(app_do_runner, VOICE_ENABLED_ARQ)
     registrar_announce_stream(app_do_runner)
+    registrar_reminder_outbox(app_do_runner)
     _registrar_ram()
     _carregar_modelo_de_turno()
     ATIVIDADE.start_heartbeat(20)
