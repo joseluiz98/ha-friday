@@ -109,9 +109,11 @@ class TestFrames(unittest.IsolatedAsyncioTestCase):
                 sent.append(message)
             cls = compiled("SinaisDoSatelite", BaseObserver=BaseObserver, sm=sm, FramePushed=object, logger=logging,
                            FunctionCallInProgressFrame=fr.FunctionCallInProgressFrame, TranscriptionFrame=fr.TranscriptionFrame,
-                           _QUADROS_FIM_DE_FERRAMENTA=(), brain_wait=brain_wait, BotStoppedSpeakingFrame=fr.BotStoppedSpeakingFrame)
+                           _QUADROS_FIM_DE_FERRAMENTA=(fr.FunctionCallResultFrame,), brain_wait=brain_wait, BotStoppedSpeakingFrame=fr.BotStoppedSpeakingFrame)
             o = cls(tell, sm.ContadorFerramentas(), lambda: refused)
-            for frame in (fr.FunctionCallInProgressFrame(function_name="intent__HassTurnOff", tool_call_id="1", arguments={}),
+            call = dict(function_name="intent__HassTurnOff", tool_call_id="1", arguments={})
+            for frame in (fr.FunctionCallInProgressFrame(**call),
+                          fr.FunctionCallResultFrame(result='{"result": {"ok": true}}', **call),  # only a success closes
                           fr.BotStoppedSpeakingFrame()):
                 await o.on_push_frame(types.SimpleNamespace(first_push=True, frame=frame))
             self.assertEqual(sm.MSG_ENCERRAR_COMANDO_CASA in sent, closes)
