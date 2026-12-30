@@ -128,6 +128,7 @@ export const TEXTS = {
     "fault.program tests": "The satellite program fails with it.", "fault.does not install": "It does not install.",
     "fault.wake word score": "The activation word is heard in another way with it.",
     "fault.no wake word score": "The activation word could not be tried with it.",
+    "fault.wake word engine": "The activation word needs more of the processor with it.",
     "fault.less than 2 GB free on the VM": "Too little free space on the server.",
     "fault.disk: less than 10 GB free on the VM": "Too little free space on the server.",
     "fault.memory: less than 3 GB free on the VM": "Too little free memory on the server.",
@@ -383,6 +384,7 @@ export const TEXTS = {
     "fault.program tests": "O programa do satélite falha com a versão nova.", "fault.does not install": "A versão nova não instala.",
     "fault.wake word score": "A palavra de ativação é ouvida de outro jeito com a versão nova.",
     "fault.no wake word score": "Não deu para experimentar a palavra de ativação com a versão nova.",
+    "fault.wake word engine": "A palavra de ativação usa mais o processador com a versão nova.",
     "fault.less than 2 GB free on the VM": "Pouco espaço livre no servidor.",
     "fault.disk: less than 10 GB free on the VM": "Pouco espaço livre no servidor.",
     "fault.memory: less than 3 GB free on the VM": "Pouca memória livre no servidor.",
@@ -783,7 +785,7 @@ const packageName = (name, t) => (name === "Debian" ? t("debian") : name);
 // Why a package is held: "failed" (the reason is the error of the satellite), "no_way_back", or "other" for a key that
 // this page does not know. An error has spaces or is one of ours; a key has underscores. "tested": the server tried it
 // before anybody got it. "owner": only the server says it like that.
-const TESTS = /^(program tests|does not install|(no )?wake word score|build:|(gateway tests|versions|(agent )?pip check|agent (venv|pip|import)|test_\w+\.sh):|no answer after )/;
+const TESTS = /^(program tests|does not install|(no )?wake word score|wake word engine|build:|(gateway tests|versions|(agent )?pip check|agent (venv|pip|import)|test_\w+\.sh):|no answer after )/;
 function holdKind(reason, part) {
   if (part === SERVER && reason === "owner") return reason;
   if (part && TESTS.test(reason ?? "")) return "tested";

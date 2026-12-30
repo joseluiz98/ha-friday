@@ -392,7 +392,7 @@
       "kind": "pip",
       "source": "https://pypi.org/project/ai-edge-litert/",
       "mode": "auto",
-      "test": "venv imports in verify_image.sh (new image); health check of friday-ota-apply on an update",
+      "test": "venv imports in verify_image.sh (new image); health check of friday-ota-apply on an update; the engine of the wake word scores of a Python set (system_ota/python_tests.py)",
       "way_back": "previous release folder with its venv (friday-ota-apply rollback)",
       "board": null,
       "stage": 2
@@ -1077,6 +1077,20 @@
       ]
     },
     {
+      "name": "openwakeword/resources/models/melspectrogram.tflite",
+      "target": "server",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.tflite (openWakeWord v0.5.1, Apache-2.0; agents/server/friday_server_agent/system_ota/image/Dockerfile, sha256 checked)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2,
+      "installs": [
+        "/opt/oww/melspectrogram.tflite"
+      ]
+    },
+    {
       "name": "openwakeword/resources/models/embedding_model.onnx",
       "target": "server",
       "kind": "file",
@@ -1088,6 +1102,20 @@
       "stage": 2,
       "installs": [
         "/opt/oww/embedding_model.onnx"
+      ]
+    },
+    {
+      "name": "openwakeword/resources/models/embedding_model.tflite",
+      "target": "server",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.tflite (openWakeWord v0.5.1, Apache-2.0; agents/server/friday_server_agent/system_ota/image/Dockerfile, sha256 checked)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2,
+      "installs": [
+        "/opt/oww/embedding_model.tflite"
       ]
     },
     {

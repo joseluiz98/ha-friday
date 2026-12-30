@@ -93,6 +93,13 @@ logged as `friday_change` events (they only mirror a reading).
 {"type":"event","key":"<event descriptor key>","event_type":"...","data":{}}
 ```
 
+The event `notice` is a message for the owner. `event_type` is its kind (`KINDS` in `friday_agent_core/notices.py`), and
+`data` has `message` (the sentence) and `count`. The integration also fires it on the bus as `friday_notice`:
+`device_id`, `device_name`, `kind`, `message`, `count` and `data` (the other keys).
+
+- `update_urgent` (server only): an urgent message of the OTA or the System OTA that Telegram did not take, because the
+  voice container is down. `data.text` is the same sentence. It does not wait for the hour between notices of a kind.
+
 ### log
 
 ```json

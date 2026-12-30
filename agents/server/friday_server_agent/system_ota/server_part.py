@@ -9,8 +9,8 @@ SystemStore), and it is saved before each step:
 |---|---|---|---|---|
 | current | the daily look finds nothing new | current | `next_look` | current |
 | current, ready | the look finds something new | (builds) | `tries` of these versions | nothing yet |
-| (builds) | the agent stops, or no answer | as before; 3 tries, then held | - | the error, after a day |
-| (builds) | an OTA or an image build begins | the build ends; as before, looks again after it | - | as before |
+| (builds) | no answer, or the machine stops | as before; 3 tries, then held | - | the error, after a day |
+| (builds) | an OTA or an image build begins, or the agent stops | the build ends; as before, looks again after it | - | as before |
 | (builds) | the build or a test fails | current + held: the libraries of the part that failed; Debian only when alone | record, `held` | held, set failed |
 | (builds) | it passes | ready | record, `ready` | waiting, or no satellite in alpha |
 | ready | an OTA brought another release | current, looks again now | `sha`, `changed_at` | current |
@@ -23,6 +23,7 @@ SystemStore), and it is saved before each step:
 | `agent` | a safe moment | step `agent`, and this program is replaced | `step` | installing |
 | `agent` | an OTA changed the libraries, or the files of the set are gone | current, looks again now | `agent` | current |
 | step `agent` | blocked: no space | `agent`, asks again in an hour | `reason` | told once |
+| step `agent` | the libraries did not install, the first time | `agent`, again in an hour | `strikes` | waiting |
 | step `agent` | installed; or anything else | `agent` ends; the libraries are held when it failed | `held` | told when it failed (urgent: the way back too) |
 | in proof | 48 h of health (24 h for a severe set), counted when the agent has its libraries too | current | `proofs` | current |
 | in proof | 10 min of fault with no gap, or `Go back` | `go_back` | `go_back` | waiting |
@@ -69,7 +70,7 @@ LOG = logging.getLogger("friday_server_agent.system_ota")
 PART = ID = "server"
 EVERY_S = DAY_S - 3600              # one look a day, also when each one starts a little later than the last
 DISK_MIN = 10 * 1024 ** 3
-MEMORY_MIN = 3 * 1024 ** 3          # the build may use 2 GB, and the VM has no swap
+CLOSE_S = 20
 BLOCKED_S = 3600                    # each try asks Proxmox for a snapshot
 TRIES = 3                           # builds of the same versions that ended without an answer
 STRIKES = 2                         # the same for the change itself, which stops the voice
@@ -126,9 +127,13 @@ class ServerPart:
             self._s.setdefault(key, json.loads(json.dumps(value)))
 
     def close(self) -> None:
-        """The agent stops: a build that runs ends now, and is no try. The next agent cleans up after it."""
+        """The agent stops: a build that runs ends now, and is no try. The next agent cleans up after it. Gives back when
+        the state says so, or after CLOSE_S: systemd does not wait for ever, and a try more is no harm."""
         self._closed.set()
         self._build.stop.set()
+        end = time.monotonic() + CLOSE_S
+        while self._building.is_set() and time.monotonic() < end:
+            time.sleep(0.1)
 
     # ---- the slow cycle
 
@@ -242,8 +247,8 @@ class ServerPart:
         disk, memory = self._free()
         if disk < DISK_MIN:
             raise pk.AptError("disk: less than 10 GB free on the VM")
-        if memory < MEMORY_MIN:
-            raise pk.AptError("memory: less than 3 GB free on the VM")
+        if memory < sb.MEMORY_MIN:
+            raise pk.AptError(sb.NO_MEMORY)
         shutil.rmtree(self._work, ignore_errors=True)
         os.makedirs(self._work)
         tree, image = self.installer.release_tree(os.path.join(self._work, "tree")), f"friday:{running['tag']}"
@@ -489,7 +494,7 @@ class ServerPart:
                 s["fault_since"] = s["fault_since"] or now
                 if proves and now - s["fault_since"] >= FAULT_S and self._can_go_back() and s["previous"]["tag"] \
                         and not s["previous"].get("tried"):
-                    s["go_back"] = {"why": "fault", "strikes": 0}
+                    s.update(go_back={"why": "fault", "strikes": 0}, retry_at=0)    # an hour of rest was for a set
             else:       # it works, or nobody can say (the owner stopped it): nothing goes back because of a guess
                 s["fault_since"], s["broken"] = None, s["broken"] and not health
                 if (s["go_back"] or {}).get("why") == "fault":
@@ -704,8 +709,11 @@ class ServerPart:
         s, number, agent = self._s, step["number"], self._s["agent"]
         if result == "installed" and self.installer.agent_lock() != step["lock"]:
             result, error = "failed", "the agent does not have the new libraries"
-        if cut and agent["strikes"] + 1 < STRIKES:
+        # they were tested, so `install` can be PyPI that did not answer: again in an hour, and the second time counts
+        if (cut or (stage, result) == ("install", "rolled_back")) and agent["strikes"] + 1 < STRIKES:
             agent["strikes"] += 1
+            if not cut:
+                s["retry_at"] = self._clock() + BLOCKED_S
             return
         s["agent"] = None
         place = "agent" if agent["file"] == "agent.lock" else "agent_back"      # the old libraries are no installation
@@ -718,7 +726,9 @@ class ServerPart:
             if not self.store.record(number)["tag"]:        # the libraries of the agent were all that it had
                 self._fail(number, error, ())
                 self._leave(number)
-        broken, error = stage == "rollback", f"agente do servidor: {error}"
+        # a failure in `install` is a way back that left other libraries than before
+        broken = stage == "rollback" or (stage, result) == ("install", "failed")
+        error = f"agente do servidor: {error}"
         self._tell(nt.format_system_server_broken(number, error) if broken
                    else nt.format_system_server_failed(number, error), urgent=broken)
 

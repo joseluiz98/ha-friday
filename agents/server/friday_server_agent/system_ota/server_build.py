@@ -28,6 +28,8 @@ from .look import _OUR_PATH
 LOG = logging.getLogger("friday_server_agent.system_ota")
 # No dash in the name: systemd puts `a-b.slice` inside `a.slice`, and docker then uses another group, with no limits.
 SLICE = "friday_sota.slice"
+MEMORY_MIN = 3 * 1024 ** 3          # this build, or a test of the satellites, may use 2 GB, and the VM has no swap
+NO_MEMORY = "memory: less than 3 GB free on the VM"
 LIMITS = ("CPUQuota=100%", "MemoryMax=2G", "CPUWeight=10", "IOWeight=10")
 RUN_NAME = "friday-system-run"       # one container at a time
 IMAGES = re.compile(r".+-s\d{4}\.\d{2}\.\d{2}(\.\d+)?")    # the tags of our images; a release has its own
@@ -134,7 +136,10 @@ class ServerBuild:
     def _run(self, cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
         try:
             if not self.stop.is_set():
-                return self._start(cmd, timeout, self.stop)
+                out = self._start(cmd, timeout, self.stop)
+                # systemd ends the children of the agent with it: a command can fail before the stop is said
+                if not (out.returncode and self.stop.wait(1)):
+                    return out
         except subprocess.TimeoutExpired:
             if not self.stop.is_set():
                 raise
@@ -163,7 +168,7 @@ class ServerBuild:
         """Runs `cmd` in a container that is thrown away. Nothing of the house is in it."""
         self._forget_run()
         try:
-            out = self._run(["docker", "run", "--rm", "--name", RUN_NAME, "--cgroup-parent", SLICE,
+            out = self._run(["docker", "run", "--rm", "--init", "--name", RUN_NAME, "--cgroup-parent", SLICE,
                              *(() if network else ("--network", "none")), *options, "--entrypoint", cmd[0], image,
                              *cmd[1:]], timeout)
         except Stopped:

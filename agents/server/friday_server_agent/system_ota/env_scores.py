@@ -1,7 +1,10 @@
 """Runs inside the test container, with one set of libraries: env_scores.py <request.json> <out.json>
 
 request: {"clips": [file names in /clips], "words": [{"word", "model", "verifier"}]}
-out: {word: {clip: the highest score}}
+out: {"scores": {word: {clip: the highest score}}, "engine": of the feature models, "said": why it is not the fast one}
+
+The program of the satellite (in /program) chooses the engine, by its own code: with libraries that LiteRT does not
+work with, it goes back to onnx with one line in its log, and the scores stay the same.
 
 The recipe of the retraining (tools/wakeword/training/score.py) and of the satellite (wake_rates_score.composite): 6
 chunks of silence first, one score each 80 ms, and from 0.2 up the score of the WakeSense file takes its place. One
@@ -51,7 +54,15 @@ def scores(model, verifiers: dict, data) -> dict[str, float]:
     return out
 
 
-def main(request_path, out_path, clips="/clips"):
+def attach(model, program: str, warn) -> str:
+    if not os.path.isfile(os.path.join(program, "feature_engine.py")):      # a release of before v0.5.3
+        return "onnx"
+    sys.path.append(program)        # last: a file of the program must not hide a library
+    import feature_engine
+    return feature_engine.attach(model, warn)
+
+
+def main(request_path, out_path, clips="/clips", program="/program"):
     with open(request_path, encoding="utf-8") as f:
         request = json.load(f)
     verifiers, words = {}, {}
@@ -66,6 +77,8 @@ def main(request_path, out_path, clips="/clips"):
                   embedding_model_path=os.path.join(FEATURES, "embedding_model.onnx"))
     p = model.preprocessor
     p.reset = functools.partial(start_again, p, p.feature_buffer.copy())
+    said = []
+    engine = attach(model, program, said.append)
     out = {word: {} for word in words.values()}
     for name in request["clips"]:
         with open(os.path.join(clips, name), "rb") as f:      # a file that is not there is a fault of the machine
@@ -80,7 +93,7 @@ def main(request_path, out_path, clips="/clips"):
         for key, value in scores(model, verifiers, data).items():
             out[words[key]][name] = value
     with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(out, f)
+        json.dump({"scores": out, "engine": "onnx" if said else engine, "said": said}, f)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,23 @@ async def test_notice_event_fires_friday_notice(hass):
     await agent.stop()
 
 
+async def test_an_urgent_message_of_an_update_fires_friday_notice(hass):
+    """The server agent sends it this way when the voice container cannot send it to Telegram."""
+    fired = []
+    hass.bus.async_listen("friday_notice", lambda ev: fired.append(dict(ev.data)))
+    caps = CAPS + [{"key": "notice", "platform": "event", "name": "Owner notice", "event_types": ["update_urgent"]}]
+    agent = FakeAgent(hello(caps, STATE))
+    entry = await setup(hass, agent)
+    await entities(hass, 4)
+    text = "F.R.I.D.A.Y.: o servidor pode estar fora do ar."
+    await agent.sockets[0].send_json({"type": "event", "key": "notice", "event_type": "update_urgent",
+                                      "data": {"text": text, "message": text, "count": 1}})
+    await wait_for(lambda: fired)
+    assert (fired[0]["kind"], fired[0]["message"], fired[0]["count"]) == ("update_urgent", text, 1)
+    await hass.config_entries.async_unload(entry.entry_id)
+    await agent.stop()
+
+
 async def test_other_events_fire_no_friday_notice(hass):
     fired = []
     hass.bus.async_listen("friday_notice", lambda ev: fired.append(ev))

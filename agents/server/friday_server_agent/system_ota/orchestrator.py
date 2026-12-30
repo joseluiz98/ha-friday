@@ -92,7 +92,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
 
     def hear(self, s: dict, concerned: bool = True, can_back: bool = True) -> dict:
         """The same with a status that was checked. `concerned` False: its installation or its fault is of another part.
-        `can_back` False: the satellite says that it has no way back."""
+        `can_back` False: the satellite says that it has no way back in the release that runs now."""
         now = self._clock()
         sat_id = s["sat_id"]
         with self.store.lock:
@@ -104,7 +104,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             self._moved(d, s["set"])
             d.update({k: s[k] for k in ("channel", "board", "model")}, last_seen=now, sha=s["packages_sha256"],
                      boot_id=s["booted_at_boot_id"], said=s["health"], health=s["health"] if concerned else VOICE_OFF,
-                     installing=s["installing"] and concerned, can_back=d["can_back"] and can_back)
+                     installing=s["installing"] and concerned, says_back=can_back)
             if d["unbound"]:
                 first = not d["snapshot_sha"]
                 d.update(snapshot_sha=s["packages_sha256"], unbound=False)
@@ -367,7 +367,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         if result == "installed":
             if kind == "set":
                 self._moved(d, number)
-                d.update(can_back=True, installed_at=now, installed_count=d["installed_count"] + 1)
+                d.update(can_back=True, says_back=True, installed_at=now, installed_count=d["installed_count"] + 1)
             return
         if result == "failed":
             d.update(broken=number, go_back=None)
@@ -420,7 +420,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         return {"ok": True}
 
     def _can_go_back(self, d: dict) -> bool:
-        return bool(d["can_back"] and d["set"] and not d["go_back"] and not self._installs(d))
+        return bool(self._has_way_back(d) and d["set"] and not d["go_back"] and not self._installs(d))
 
     @staticmethod
     def _installs(d: dict) -> bool:

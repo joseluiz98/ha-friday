@@ -24,6 +24,7 @@ from friday_agent_core.ota import channels as ch
 from friday_agent_core.ota import order
 from friday_agent_core.ota import retry
 from friday_agent_core.ota.constants import KEEP_RELEASES, SOAK_S
+from friday_agent_core.system_ota import ALPHA_SEEN_S
 
 from . import github as gh
 from . import notify as nt
@@ -285,9 +286,12 @@ class Orchestrator:
 
     def releases_in_use(self) -> dict[str, str]:
         """tag -> package folder of what the satellites have, for the tests of the System OTA. One that is not there is
-        packed again; when that fails its folder is empty, and the test gives no verdict."""
+        packed again; when that fails its folder is empty, and the test gives no verdict. Nobody deletes the record of
+        a satellite that is gone: one that was not seen for ALPHA_SEEN_S does not count, as in the System OTA."""
+        since = self._clock() - ALPHA_SEEN_S
         with self.store.lock:
-            tags = {d["installed"] for d in self.store.data["devices"].values() if d.get("installed")}
+            tags = {d["installed"] for d in self.store.data["devices"].values()
+                    if d.get("installed") and d.get("last_seen") and d["last_seen"] >= since}
         for tag in tags:
             self._package(tag)
         return {tag: os.path.join(self.root, "packages", tag) for tag in tags}
@@ -481,7 +485,7 @@ class Orchestrator:
                                                 last_error=error[:200]).to_dict()
                 # a broken way back is the strongest evidence against promotion
                 left = info is not None and info.release.prerelease and self._withdraw(tag, now)
-                self.notifier.queue(nt.format_rollback_failed(tag, error, left), self.store.data["pushes"])
+                self.notifier.queue(nt.format_rollback_failed(tag, error, left), self.store.data["pushes"], urgent=True)
             elif result in ("rolled_back", "failed"):
                 a = retry.Attempts.from_dict(so["attempts"]) if so.get("attempts") else None
                 if a is None or a.version != tag:

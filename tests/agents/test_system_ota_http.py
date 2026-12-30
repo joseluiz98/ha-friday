@@ -38,7 +38,7 @@ from friday_server_agent.system_ota import service as sv  # noqa: E402
 from tests.agents.test_ota_orchestrator import SAT, World as OtaWorld, rel  # noqa: E402
 from tests.agents.local_pypi import LocalPyPI  # noqa: E402
 from tests.agents.test_system_ota_orchestrator import NOON, STEP, Sat, World, content  # noqa: E402
-from tests.agents.test_system_ota_python_tests import Snap, Vm, record  # noqa: E402
+from tests.agents.test_system_ota_python_tests import GB, Snap, Vm, record  # noqa: E402
 
 ALPHA, OTHER = "sat-0000a1", "sat-0000b2"
 TOKENS = {ALPHA: "tok-alpha", OTHER: "tok-other"}
@@ -538,6 +538,7 @@ case $1 in image) echo {pt._file_sha(pt.DOCKERFILE)};; run) exec sleep 60;; esac
     box = sv.build(**parts(tmp_path, ota_busy=busy, releases=lambda: {"v1.0.0": vm.release("v1.0.0")},
                            source=vm.source)).lanes["python"].box
     monkeypatch.setattr(box, "plan", lambda snap, set_dir, held, required: vm.plan(snap, set_dir))
+    monkeypatch.setattr(box._checker.__self__, "_free", lambda: (30 * GB, 4 * GB))      # not what this machine has
     with pytest.raises(pk.Stopped):
         box.check(record(), vm.set_dir, {ALPHA: Snap()})
     assert calls.read_text().split("\n")[-3:] == ["run --rm", "rm -f", ""]
@@ -766,7 +767,10 @@ def test_a_stopped_ota_is_not_busy(tmp_path, stopped):
 
 def test_the_releases_in_use_are_what_the_satellites_have(tmp_path):
     w = ota_world(tmp_path)
-    w.store.device(SAT)["installed"] = "v0.3.0"
+    w.store.device(SAT).update(installed="v0.3.0", last_seen=w.now - 6 * 24 * 3600)
+    # retired, or never seen: nobody deletes its record, and its release can be gone, which ends every test
+    w.store.device("sat-eeeeee").update(installed="v0.0.1", last_seen=w.now - 8 * 24 * 3600)
+    w.store.device("sat-ffffff")["installed"] = "v0.0.2"
     assert w.orch.releases_in_use() == {"v0.3.0": os.path.join(w.orch.root, "packages", "v0.3.0")}
 
 

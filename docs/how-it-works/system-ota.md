@@ -80,28 +80,38 @@ Plans: `docs/superpowers/plans/2026-12-23-system-ota-stage-1.md` and `2026-12-24
 Before a satellite gets a set, the VM tests it in emulated arm64 containers with no network:
 
 1. It runs the program tests and the satellite agent tests of each release that a satellite has now.
+   A satellite that the VM did not see for 7 days does not count.
 2. It scores recordings of each satellite with the old libraries and with the new ones.
 3. It compares the two scores of each activation word.
 
 - A test that fails with the new libraries and passes with the old ones counts.
 - The limit is a score difference of 0.01, and no changed decision.
+- The scores use the engine that the satellite program chooses with those libraries
+  ([LiteRT or onnxruntime](satellite-hardware.md)). A set that loses LiteRT fails, because the satellite then works more.
 - The VM uses at most 60 recordings for each satellite. With fewer than 20, it compares no scores there.
 - With no comparison, the program tests decide, and the page says which satellite had no comparison.
 - The VM holds the libraries that fail. The next look closes a set without them.
 - With no answer from the tests, no set opens. After a day, the page shows a source error.
 - The tests can take hours. They stop for an OTA installation or an image build, and continue later.
+- A test starts only with 3 GB of free memory. With less, the tests continue at a later look.
 
 Limits:
 
 - While the tests run, no new set of system packages closes, and `Check for updates` waits.
 - A satellite can install an older set during the tests. The new set was then tested with its list from before.
 - A satellite that is away when a set closes has no test of its own list.
+- If the changes make more than 6 groups, the VM does not look for the bad library. One bad library then holds them all.
+  The first set has about 30 libraries, so this can occur there.
+- The VM image that teaches the wake words keeps its older libraries. The VM opens the WakeSense files of the satellites
+  with them. Before you teach a word again, check that this image opens such a file.
 
 On the satellite, the helper makes a second library folder and exchanges the two folders in one step.
 
 - A Python set does not reboot the satellite. The health check and the way back of §6 apply, with no network check.
 - The satellite needs free space of 5 times the download, plus 500 MB.
-- An OTA with a new lock file of libraries removes the set. The set then comes again, and the old way back is gone.
+- An OTA with a new lock file of libraries removes the set. The set then comes again.
+- Limit: after any OTA, the libraries that the satellite has have no way back. The page then offers no `Go back` for them.
+- Limit: an OTA that goes back brings the libraries of before that OTA. These can be a set that you had gone back from.
 - A power cut right after the exchange can remove the previous way back.
 
 ## 4. When a satellite installs
@@ -160,7 +170,7 @@ Other sets start only our programs again.
 - With no alpha satellite, a set waits until you press `Promote`. For a severe flaw, Telegram tells it.
 - A set that changes nothing on any alpha satellite gets its time while an alpha satellite is healthy.
 - If an alpha satellite has a fault for 10 minutes during the proof, it goes back by itself.
-  With no way back, the page shows an error and Telegram sends an urgent message.
+  With no way back (for example after an OTA, §3), the page shows an error and Telegram sends an urgent message.
 - Time with no report for more than 5 minutes is not time of a fault. The count starts again.
 - If the fault ends after the way back, the set is guilty. If the fault stays 10 minutes more, the set is free again.
 - With no result of the way back in 24 hours, the set counts as guilty.
@@ -262,7 +272,9 @@ The version rules of §3 apply to the two library lists: the 7 days, the fixes a
 
 **The change.** The server agent makes a snapshot, starts the new image and checks its health.
 If the check fails, the previous image starts again. If that also fails, the snapshot of the VM is restored.
+A restored snapshot loses the conversations and recordings made after it, about 20 minutes or more.
 Then the server agent changes its own libraries, and goes back to the old ones if it cannot run.
+If the new libraries do not install, it tries one more time after an hour.
 These libraries are part of the same set. They go in also when you turned off automatic updates after the image.
 
 **Proof.** The server is its own tester: 48 hours of healthy time, or 24 hours for a severe set.
@@ -360,10 +372,12 @@ After 1 hour, these reboots can occur again, also when the installation did not 
 - With the VM off, no new installation starts. A satellite that installs finishes alone and reports later.
 - A source that fails for 24 hours shows a notice on the page.
 - A part that does not start, or that has an error, shows a notice. The other parts continue.
-- A server update that fails sends a message. Telegram sends an urgent one when the server can be down.
+- A server update that fails sends a message. It is urgent when the server can be down.
 - When server updates wait for 3 days, or versions are held for 14 days, Telegram tells it one time.
 - A severe set for the server with no alpha satellite sends a message.
 - Telegram speaks from 07:30 to 22:00, and names the room. Urgent messages do not wait.
+- Telegram needs the voice container. If it cannot send an urgent message, Home Assistant sends it to your phone.
+  Telegram then sends it later. The OTA does the same.
 
 ## 10. Open items
 
@@ -375,12 +389,16 @@ After 1 hour, these reboots can occur again, also when the installation did not 
    makes the set guilty, and the VM looks for a guilty package that does not exist.
 5. **Server that goes back to an older release.** The satellites keep the `update waiting` light.
    `Install` does nothing until the server is new again.
-6. **Satellite that goes back to v0.5.1.** The timers of `apt` stay off, and no System OTA runs.
+   When it goes back to v0.5.3, `lanes/` stays there with its files (gigabytes).
+   A new set can then get a number that a Python or server set has.
+6. **Satellite and server that both go back to v0.5.3.** A Python report that was not sent can hold the later reports of
+   that satellite, until 19 more reports take its place.
+7. **Satellite that goes back to v0.5.1.** The timers of `apt` stay off, and no System OTA runs.
    A link of the service `friday-system-recover` stays. It does no harm.
-7. **Network that fails during an installation.** A satellite with no network for 15 minutes makes the set guilty.
+8. **Network that fails during an installation.** A satellite with no network for 15 minutes makes the set guilty.
    This is the count of the VM. The check of the satellite (§6) does not change it.
    Telegram sends the urgent message, also when the satellite works.
-8. **File capabilities.** A way back loses a file capability that a person set by hand.
-9. **Root certificates.** A new `ca-certificates` can turn off old root certificates. A way back does not turn them on again.
-10. **A proved set and other hardware.** A set with a proof that hurts an alpha with other hardware has no way back
+9. **File capabilities.** A way back loses a file capability that a person set by hand.
+10. **Root certificates.** A new `ca-certificates` can turn off old root certificates. A way back does not turn them on again.
+11. **A proved set and other hardware.** A set with a proof that hurts an alpha with other hardware has no way back
     by itself, and sends no message.

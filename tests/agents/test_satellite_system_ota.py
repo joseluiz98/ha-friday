@@ -28,6 +28,7 @@ FP = "ab" * 32
 DEB = b"a debian package"
 SHA = hashlib.sha256(DEB).hexdigest()
 SET = "2026.01.05"
+NEWER = "2026.01.09"
 PY_SET = "2026.01.06"
 IDLE = {"estado": "parada", "timers": [], "alarme": None, "musica": False, "pendentes": 0, "fila_entregas": 0,
         "ultima_abertura": 100, "update_pendente": False, "palavras_carregadas": ["friday"], "captura_taxa": 1.0,
@@ -57,6 +58,7 @@ class Http:
         self.parts = ("packages", "python")  # that the server knows; a server of stage 1 has only the first
         self.damaged: tuple = ()  # parts that raise in the server
         self.refused_uploads = 0
+        self.takes_presses = True
         self.down, self.fail_status, self.download_error = False, None, None
 
     async def post_json(self, url, body, token, fingerprint=None):
@@ -68,6 +70,8 @@ class Http:
         if url.endswith("/v1/system/status"):
             parse_status(body)  # the real contract
             self.statuses.append(body)
+            if body.get("install_requested") and self.takes_presses and self.offer["action"] == "install":
+                self.offer = {**self.offer, "manual": True}  # the VM keeps a press for the set of that moment
             return self.offer
         assert url.endswith("/v1/system/report")
         parse_report(body)
@@ -902,7 +906,11 @@ async def test_a_manual_installation_refused_by_the_detached_helper_waits_too(tm
     for _ in range(3):
         await w.c.step()
         w.now += 120
-    assert len(w.installs()) == 1 and w.http.statuses[-1]["install_requested"] is True
+    assert len(w.installs()) == 1
+    w.now += RETRY_DELAYS_S[0]
+    w.program.st["ultima_abertura"] = 200  # somebody spoke: no 30 min of idle
+    await w.c.step()
+    assert len(w.installs()) == 2, "the press still stands: nothing had started"
 
 
 @pytest.mark.parametrize("how", ["button", "page"])
@@ -937,19 +945,62 @@ async def test_a_press_during_a_step_that_fails_still_counts(tmp_path):
     assert len(w.http.downloads) == 2
 
 
-async def test_the_press_is_told_until_an_installation_starts(tmp_path):
-    w = World(tmp_path, none_offer("daily_limit", SET))
+async def test_a_press_is_told_until_the_vm_has_it(tmp_path):
+    """The VM keeps it. Said again and again, a second press would be no news there, and the VM would not take it."""
+    w = World(tmp_path, none_offer("ota", SET))
+    w.http.down = True
+    w.c.request_install()
+    await w.c.step()
+    w.http.down = False
+    await w.c.step()
+    await w.c.step()
+    w.c.request_install()
+    await w.c.step()
+    assert [s.get("install_requested") for s in w.http.statuses] == [True, None, True]
+
+
+async def test_a_press_that_the_vm_did_not_look_at_is_told_again(tmp_path):
+    w = World(tmp_path, none_offer("send_packages"))
+    w.c.request_install()
+    await w.c.step()
+    before = len(w.http.statuses)
+    w.http.offer = offer()
+    await w.c.step()
+    assert w.http.statuses[before]["install_requested"] is True and w.installs()
+
+
+async def test_a_press_does_not_start_another_set_without_the_idle_time(tmp_path):
+    """The VM says which set the press is for. Here another one closed meanwhile."""
+    w = World(tmp_path, none_offer("busy", SET))
+    w.http.takes_presses = False
+    w.c.request_install()
+    await w.c.step()
+    w.http.offer = offer(set=NEWER, latest=NEWER)
     w.c.request_install()
     await w.c.step()
     await w.c.step()
-    assert [s.get("install_requested") for s in w.http.statuses] == [True, True]
-    w.http.offer = offer()  # the VM answers it
+    assert not w.installs()
+    w.now += IDLE_S
     await w.c.step()
-    assert w.installs()
-    w.result("installed")
-    w.http.offer = none_offer()
+    assert w.installs() == [["install", NEWER]]
+
+
+async def test_a_press_while_the_answer_is_on_its_way_goes_in_the_next_status(tmp_path):
+    w = World(tmp_path)
+    real, pressed = w.http.post_json, []
+
+    async def post_json(url, body, token, fingerprint=None):
+        answer = await real(url, body, token, fingerprint)
+        if not pressed:
+            pressed.append(w.c.request_install())
+        return answer
+
+    w.http.post_json = post_json
+    w.c = w.client(system_ota.SystemOtaClient)
     await w.c.step()
-    assert "install_requested" not in w.http.statuses[-1]
+    assert not w.installs() and "install_requested" not in w.http.statuses[0]
+    await w.c.step()
+    assert w.http.statuses[1]["install_requested"] is True and w.installs() == [["install", SET]]
 
 
 @pytest.mark.parametrize("verb", ["prepare", "install"])

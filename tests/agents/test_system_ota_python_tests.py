@@ -24,6 +24,7 @@ OLD = {"lib-one": "1.0", "lib-two": "1.0"}
 NEW = {"lib-one": "2.0", "lib-two": "2.0"}
 CLIP = "clip-{}.wav"
 BAD = "t.py::T::a"
+GB = 1024 ** 3
 PASSES = "def test_ok():\n    pass\n"
 LIBS = """
 import json, logging, os, unittest
@@ -56,6 +57,7 @@ class Docker:
         self.broken = lambda libs, suite, release: []       # failed test ids
         self.skipped = lambda libs, suite, release: []
         self.score = lambda libs, word, clip: 0.3           # None: no score of this clip
+        self.engine = lambda libs: "litert"                 # what the program of the satellite took for the features
         self.end = lambda what, libs: None                  # how a container ends without a word: a code, or "slow"
         self.pip = lambda libs: ""                          # what pip says when it fails
         self.label = ""
@@ -122,7 +124,7 @@ class Docker:
         out = {w["word"]: {c: got for c in request["clips"] if (got := self.score(libs, w["word"], c)) is not None}
                for w in request["words"]}
         with open(os.path.join(mounts["/job"], "out.json"), "w") as f:
-            json.dump(out, f)
+            json.dump({"engine": self.engine(libs), "said": [], "scores": out}, f)
         return done()
 
     @staticmethod
@@ -149,6 +151,7 @@ class Vm:
         self.clips = 30
         self.thresholds = {"friday": 0.5}
         self.busy = lambda: False
+        self.memory = lambda: 4 * GB
         self.rec = record()
         self.files = {"satellite/program/test_a.py": PASSES, "tests/agents/test_satellite_a.py": PASSES}
         self.set_dir = str(tmp_path / "sets" / "2026.01.05")
@@ -208,7 +211,7 @@ class Vm:
     def checker(self):
         return pt.Checker(str(self.root / "lane"), lambda: {t: self.release(t) for t in self.tags}, self.paths,
                           plan=self.plan, models=self.models, source=self.source, busy=lambda: self.busy(),
-                          run=self.docker)
+                          run=self.docker, free=lambda: (30 * GB, self.memory()))
 
     def check(self, rec=None, snaps=None):
         self.rec = rec = rec or record()
@@ -243,6 +246,20 @@ def test_the_base_image_is_built_again_only_when_its_dockerfile_changes(vm):
     assert len([c for c in vm.docker.commands if "build" in c]) == 2
 
 
+def test_no_container_starts_with_less_than_3_gb_of_memory(vm):
+    """The VM has no swap: what the kernel then ends can be the voice. The steps that have an answer stay."""
+    vm.memory = lambda: 3 * GB - 1
+    with pytest.raises(pt.NoVerdict, match="less than 3 GB"):
+        vm.check()
+    assert not [c for c in vm.docker.commands if "run" in c or "build" in c]
+    vm.memory = lambda: 2 * GB if "tests" in vm.docker.finished else 3 * GB      # another job began meanwhile
+    with pytest.raises(pt.NoVerdict, match="less than 3 GB"):
+        vm.check()
+    assert vm.docker.finished == ["tests"]
+    vm.memory = lambda: 3 * GB
+    assert vm.check()[1] == {} and vm.docker.finished.count("tests") == 2        # the program and the agent
+
+
 def test_a_difference_over_the_limit_holds_the_set(vm):
     vm.docker.score = lambda libs, word, clip: 0.3 if libs == OLD else 0.310
     assert vm.check()[1] == {}
@@ -266,6 +283,32 @@ def test_a_failure_tries_each_group_alone_and_holds_only_the_bad_one(vm):
 def test_the_scores_name_the_bad_group_too(vm):
     vm.docker.score = lambda libs, word, clip: 0.3 if libs["lib-one"] == "1.0" else 0.4
     assert set(vm.check()[1]) == {"lib-one"}
+
+
+@pytest.mark.parametrize("today, held", [("litert", {"lib-two": "wake word engine"}), ("onnx", {})])
+def test_a_set_that_loses_the_fast_engine_is_held(vm, today, held):
+    """The program goes back to the slow engine by itself, with the same scores: only the processor of the satellite
+    would tell."""
+    vm.docker.engine = lambda libs: today if libs["lib-two"] == "1.0" else "onnx"
+    assert vm.check()[1] == held
+
+
+def test_the_engine_is_the_choice_of_the_newest_program_in_use(vm):
+    vm.tags = ["v0.10.0", "v0.9.0"]
+    seen = set()
+    real = vm.docker.__call__
+
+    def run(cmd, **kw):
+        for mount in args_of(cmd, "-v"):
+            if mount.endswith(":/program:ro"):
+                with open(os.path.join(mount.split(":")[0], "..", "..", "tag")) as f:
+                    seen.add(f.read())
+        return real(cmd, **kw)
+
+    checker = vm.checker()
+    checker._run = run
+    checker.check(vm.rec, vm.set_dir, {"sat-alpha": Snap()})
+    assert seen == {"v0.10.0"}
 
 
 def test_a_library_stays_with_what_it_needs(vm):
@@ -781,7 +824,9 @@ def test_the_score_of_a_clip_is_its_highest_and_wakesense_answers_from_the_entry
                "words": [{"word": "friday", "model": "/models/friday.onnx", "verifier": str(tmp_path / "friday.pkl")}]}
     (tmp_path / "request.json").write_text(json.dumps(request))
     env_scores.main(str(tmp_path / "request.json"), str(tmp_path / "out.json"), str(tmp_path))
-    out = json.loads((tmp_path / "out.json").read_text())["friday"]
+    got = json.loads((tmp_path / "out.json").read_text())
+    assert got["engine"] == "onnx"          # a program of before v0.5.3 has no other
+    out = got["scores"]["friday"]
     assert math.isnan(out.pop("no-number.wav"))
     assert out == {"call.wav": pytest.approx(0.6, abs=1e-3), "quiet.wav": 0.19}
 
@@ -789,3 +834,22 @@ def test_the_score_of_a_clip_is_its_highest_and_wakesense_answers_from_the_entry
     (tmp_path / "request.json").write_text(json.dumps(request))
     with pytest.raises(FileNotFoundError):
         env_scores.main(str(tmp_path / "request.json"), str(tmp_path / "out.json"), str(tmp_path))
+
+
+@pytest.mark.parametrize("end, engine", [("", "litert"), ("    warn('it does not load')\n    return 'onnx'\n", "onnx"),
+                                         ("    model.late = lambda: warn('it stopped')\n", "onnx")])
+def test_the_program_of_the_satellite_says_the_engine(env_scores, monkeypatch, tmp_path, end, engine):
+    """The last one loads, and goes back to the slow one in the middle of the clips."""
+    (tmp_path / "feature_engine.py").write_text(f"def attach(model, warn):\n{end}    return 'litert'\n")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, "feature_engine", raising=False)
+    predict = Heard.predict
+    monkeypatch.setattr(Heard, "predict", lambda self, chunk: getattr(self, "late", int)() and 0 or predict(self, chunk))
+    (tmp_path / "a.wav").write_bytes(np.zeros(1280, dtype=np.int16).tobytes())
+    (tmp_path / "friday.pkl").write_bytes(pickle.dumps(WakeSense()))
+    (tmp_path / "request.json").write_text(json.dumps({"clips": ["a.wav"], "words": [
+        {"word": "friday", "model": "/models/friday.onnx", "verifier": str(tmp_path / "friday.pkl")}]}))
+    env_scores.main(str(tmp_path / "request.json"), str(tmp_path / "out.json"), str(tmp_path), str(tmp_path))
+    sys.modules.pop("feature_engine", None)
+    got = json.loads((tmp_path / "out.json").read_text())
+    assert got["engine"] == engine and got["scores"]["friday"] == {"a.wav": 0.0}

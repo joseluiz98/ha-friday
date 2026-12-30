@@ -493,6 +493,28 @@ def test_a_part_without_a_way_back_is_no_suspect(house):
     assert house.ota.view()["targets"][0]["parts"][1]["can_go_back"] is False
 
 
+def test_a_release_that_goes_back_brings_the_way_back_of_the_set_again(house):
+    """The new release has no copy of the libraries from before the set. The one that comes back still has it."""
+    house.installs("alpha", "python", at=0)
+    alpha = house.sats["alpha"]
+    shown = []
+    for alpha.can_back in (False, True):
+        alpha.status()
+        shown.append(house.ota.view()["targets"][0]["parts"][1]["can_go_back"])
+    assert shown == [False, True]
+    house.fault("alpha", at=hours(1))
+    assert house.offer("alpha") == ("go_back", "python")
+
+
+def test_a_way_back_that_failed_does_not_come_again_because_the_satellite_says_it(house):
+    number = house.installs("alpha", "python", at=0)
+    alpha = house.sats["alpha"]
+    assert house.ota.action("go_back", number, "sat-alpha") == {"ok": True}
+    alpha.tell("failed", number, "python")
+    assert alpha.can_back and alpha.status()["action"] == "none"
+    assert not house.ota.view()["targets"][0]["parts"][1]["can_go_back"]
+
+
 def test_a_fault_on_a_stable_satellite_goes_back_from_nothing(house):
     alpha, stable = house.sats["alpha"], house.add("stable", "stable")
     house.installs("alpha", "packages", at=0)
@@ -708,6 +730,7 @@ def test_a_set_without_a_way_back_is_told_and_does_not_go_to_stable(house, part)
     assert lives(house, hours(49), lambda: True) == set()
     assert house.device("alpha", part)["broken"] == number
     assert len(house.sent) == 1 and number in house.sent[0]
+    assert "não há cópia" in house.sent[0] and "falhou" not in house.sent[0]       # nobody tried a way back
     assert next(t for t in house.ota.view()["targets"] if t["sat_id"] == "sat-alpha")["state"] == "error"
     before = healthy_s(house, part, number)
     lives(house, hours(1), lambda: False)

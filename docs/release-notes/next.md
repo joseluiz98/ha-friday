@@ -19,6 +19,7 @@ This release lets the System OTA keep the libraries of the satellites and the so
 - **A press of `Install` is for the set that was offered then.** A newer set needs a new press. (#N)
 - **After a release that changes the voice container, the server waits 24 hours before a normal change.** A severe fix and `Install` do not wait. (#N)
 - **A satellite checks its network after a set of system packages.** With no link, or with an interface missing, it goes back. With our router off and other Wi-Fi networks in range, the set stays. (#N)
+- **An urgent message about an update reaches your phone also when the voice container is down.** Telegram needs that container, so before, "the server can be down" could not arrive. Home Assistant now sends it when Telegram cannot. The message of a release whose way back failed also stops waiting for the morning. (#N)
 - **A change of the network programs now restarts the satellite (reboot).** (#N)
 - **The server image takes only fixed versions.** Before, each build took the newest `pip` and `setuptools` of that moment, and `summarize` came with libraries of no fixed version. A build now also upgrades the Debian packages of the base image. She acts the same. (#N)
 - **The backup of the essential files also keeps the state of the Python and server parts of the System OTA.** (#N)
@@ -61,7 +62,7 @@ This release lets the System OTA keep the libraries of the satellites and the so
 - A severe fix that is only for the server agent waits up to 48 hours while an image is in proof.
 - A set with only server agent libraries has no automatic way back on a fault.
 - A power cut right after the change of the libraries on a satellite can remove the previous way back.
-- An OTA with a new lock file of libraries removes the library set of a satellite until the set comes again.
+- An OTA with a new lock file of libraries removes the library set of a satellite until the set comes again. After any OTA, `Go back` is not offered for the libraries that are there.
 - A satellite can install an older library set while a new one is tested.
 - When you turn off `Automatic updates` after a new image went in, the server agent still gets its libraries.
 - While a satellite prepares a set of system packages (49 minutes for the first set on the MK2), it sends no System OTA status. The proof does not count that time, and a `Go back` or a new state shows only after it.
@@ -74,12 +75,13 @@ This release lets the System OTA keep the libraries of the satellites and the so
 ## Promotion gate (stable)
 
 - [ ] **Before the pre-release: a way back.** Pass: `binary_sensor.friday_server_snapshot_ready` is on, and the last `vzdump` of the VM on the Proxmox host is less than 26 h old.
-- [ ] **A Python set on an alpha satellite.** Read the `System OTA` page. Pass: it shows that the set was tested, the satellite installs it in a quiet moment, its state is healthy, and "Friday" answers as before.
-- [ ] **A set of system packages with the network check.** Pass: an alpha satellite installs a set and does not go back, and its journal shows no `no network link`.
-- [ ] **One change and one `Go back` of the server, by hand, with the owner there.** When the page shows a server set, press `Install` on the `System` entity of the server, then `Go back` on the page. Pass: she talks after each step, and the page shows the previous set after the `Go back`.
-- [ ] **A satellite of the previous version.** Pass: a stable satellite that did not update yet shows on the page with one row, and it still gets system package sets.
-- [ ] **The telemetry is gone.** After the update, look in the home folder of the program on an alpha satellite. Pass: there is no `.cache/Microsoft/DeveloperTools` folder, also after a restart.
-- [ ] **The backup.** After the nightly copy, list the newest `friday-essentials` file. Pass: it has `state/system-ota/lanes/python/state.json` and `state/system-ota/lanes/server/state.json`.
+- [ ] **The first Python set on an alpha satellite, and 20 calls.** Call her 20 times from the usual places on the day before, and 20 times after the set. Pass: the `System OTA` page shows the set as tested, installed and healthy, and she answers the same number of calls. Write the time out of service in the pull request.
+- [ ] **An OTA after a Python set.** Pass: the page shows the same Python set again, at once or in some hours.
+- [ ] **`Go back` of a Python set.** Do it on a set that came after the last OTA, else the page does not offer it. Pass: she answers, and the page shows the set as held.
+- [ ] **The first server set and one `Go back`, by hand, with the owner there.** Press `Install` on the `System` entity of the server, then `Go back` on the page. Pass, after each of the two: she answers by voice and on Telegram, she opens a web page, and she remembers the last conversation from before. Write the time without voice in the pull request.
+- [ ] **Ten real conversations of the house after the server set,** with music, a timer and a reminder. Pass: the owner finds no difference.
+- [ ] **The satellites after the release.** Pass: an alpha satellite installs a set of system packages with no `no network link` in its journal, and has no folder `.cache/Microsoft/DeveloperTools` after a restart. A stable satellite of the previous version still shows on the page and gets its sets.
+- [ ] **7 days.** Pass: no fault on the page, and no restart in a conversation. The newest `friday-essentials` file has `state/system-ota/lanes/python/state.json` and `state/system-ota/lanes/server/state.json`.
 
 ## All changes
 

@@ -35,6 +35,7 @@ _CANNOT = ("blocked", "plan_failed", "auto_off")   # the last answer to a satell
 
 _NEW_DEVICE = {
     "channel": "stable", "set": None, "previous": None, "can_back": False, "board": None, "model": None,
+    "says_back": True,        # its last status; `can_back` is what the results of its installations say
     "said": HEALTHY,          # the health as the satellite says it; `health` is what this part hears (lanes.py)
     "sick": None,             # {since, told}: its last health, voice off apart, was a fault (lanes.py)
     "health": HEALTHY, "installing": False, "last_seen": 0, "sha": None, "snapshot_sha": None, "unbound": False,
@@ -75,9 +76,9 @@ class SystemOtaRules:
     def _tell(self, text: str, urgent: bool = False) -> None:
         self.notifier.queue(text, self.store.data["pushes"], urgent=urgent)
 
-    def _tell_failure(self, sat_id: str, number: str, error: str = "", broken: bool = False) -> None:
+    def _tell_failure(self, sat_id: str, number: str, error: str = "", broken: bool = False, tried: bool = True) -> None:
         """Once for each set and satellite, also when its health goes up and down. That it cannot work is more than
-        that it went back."""
+        that it went back. `tried` False: broken, and it has no way back to try."""
         told = self._device(sat_id)["told"]
         if told.get(number) == "broken" or told.get(number) and not broken:
             return
@@ -85,7 +86,7 @@ class SystemOtaRules:
         for old in list(told)[:-TOLD_KEPT]:
             del told[old]
         name = self._name(sat_id)
-        self._tell(nt.format_system_broken(number, name) if broken else nt.format_system_failed(number, name, error),
+        self._tell(nt.format_system_broken(number, name, tried) if broken else nt.format_system_failed(number, name, error),
                    urgent=broken)
 
     def _moved(self, d: dict, number: str | None) -> None:
@@ -446,13 +447,18 @@ class SystemOtaRules:
         d["fault_since"] = d["fault_since"] or now
         if now - d["fault_since"] < FAULT_S:
             return
-        if d["can_back"]:
+        if self._has_way_back(d):
             d["fault_since"] = None
             self._go_back(d, "fault", d["health"])
             self.store.event(sat_id=sat_id, set=d["set"], result="fault", error=d["health"], trigger="fault")
         else:
             d["broken"] = d["broken"] or d["set"]
-            self._tell_failure(sat_id, d["set"], broken=True)
+            self._tell_failure(sat_id, d["set"], broken=True, tried=False)
+
+    @staticmethod
+    def _has_way_back(d: dict) -> bool:
+        """An OTA that goes back gives the satellite its way back again, so the two are kept apart."""
+        return d["can_back"] and d["says_back"]
 
     def _is_back(self, d: dict) -> None:
         """The satellite left the set. One step only: it has no way back from where it is now."""

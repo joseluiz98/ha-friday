@@ -2,6 +2,8 @@
 page and what happens when it does not work. The rules of the part are in test_system_ota_server_part.py; docker, the
 installer, apt and PyPI are the false ones of the other tests."""
 import asyncio
+import os
+import signal
 import threading
 from types import SimpleNamespace
 
@@ -173,6 +175,47 @@ async def test_close_ends_a_build(wired, shop):  # noqa: F811
     await asyncio.wait_for(asyncio.to_thread(svc.close), 20)
     await looking
     assert not wired.part.store.numbers()
+
+
+async def test_a_stop_of_the_agent_during_a_build_is_no_try(wired, shop, tmp_path, monkeypatch):  # noqa: F811
+    """systemd sends the signal to the agent and to its children: a build can end before the agent knows why."""
+    shop.publish("codec", "1.1")
+    began, start, pid, ended = threading.Event(), wired.house.run, tmp_path / "pid", []
+
+    def run(cmd, timeout, stop):
+        if cmd[:2] == ["docker", "build"]:
+            began.set()
+            return sb.run_docker(["sh", "-c", f"echo $$ > {pid}; exec sleep 60"], 60, stop)
+        return start(cmd, timeout, stop)
+
+    wired.part._build._start = run
+    svc = make_service(lambda wake: wired.lanes)
+    monkeypatch.setattr(agent, "_end", lambda: ended.append(wired.part._s["tries"]))
+    agent.end_on_sigterm(svc)
+    try:
+        looking = asyncio.get_running_loop().run_in_executor(svc._look_pool, svc._look, False)
+        await until(lambda: began.is_set() and pid.exists() and pid.read_text().strip())
+        assert wired.part._s["tries"]["n"] == 1
+        os.kill(int(pid.read_text()), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await until(lambda: ended)
+        await looking
+    finally:
+        asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
+    assert ended == [None] and not wired.part.store.numbers() and not wired.part.store.data["held"]
+
+
+async def test_the_test_containers_of_an_agent_that_was_killed_go_away_at_the_start(wired, monkeypatch):
+    """They can run for hours with a core and 2 GB, and an OTA or an image build would not end them."""
+    order = []
+    monkeypatch.setattr(sv.subprocess, "run", lambda cmd, **kw: order.append(cmd))
+    wired.lanes.look = lambda full=False: order.append("look")
+    running = asyncio.ensure_future(make_service(lambda wake: wired.lanes).run())
+    try:
+        await until(lambda: "look" in order)
+    finally:
+        running.cancel()
+    assert order[0] == ["docker", "rm", "-f", "friday-system-tests", "friday-system-run"]
 
 
 # ---- the order, and the locks

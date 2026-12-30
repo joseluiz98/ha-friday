@@ -352,6 +352,7 @@ def test_the_work_has_limits_and_no_network_in_the_tests(house, shop):
     assert "MemoryMax=2G" in limits and "CPUQuota=100%" in limits
     runs = [c for c in house.cmds if c[:2] == ["docker", "run"]]
     assert all("--cgroup-parent" in c for c in runs)
+    assert all("--init" in c for c in runs)         # else the first process does not hear a stop, and it takes 30 s
     assert [c for c in runs if "none" not in c] == [c for c in runs if "sh" in c]      # only apt has a network
     tests = next(c for c in runs if "unittest" in c)
     assert any(word.endswith("/gateway/voice_gateway:/w") for word in tests)       # the gateway that runs now
@@ -893,6 +894,18 @@ def test_a_fault_in_the_proof_goes_back_once(house, shop):
     assert len(house.builds) == 1
 
 
+def test_a_change_that_was_blocked_does_not_hold_back_the_way_back(house, shop, monkeypatch):
+    """A severe set was ready when the container fell down: its hour of rest is not for the way back."""
+    shop.publish("codec", "1.1")
+    house.cycle()
+    monkeypatch.setattr(house.part.flaws, "classify", lambda c: (True, True, ["CVE-2026-0007"]))
+    shop.publish("codec", "1.2")
+    house.part.look(full=True)
+    house.sick, house.answers = {house.tag}, [{"result": "blocked", "stage": "preflight", "error": "container not healthy"}]
+    house.later(FAULT_S + 60)
+    assert len(house.switches) == 3 and house.switches[-1][3] and house.tag == "v0.9.0"
+
+
 @pytest.mark.parametrize("before", [60, FAULT_S - 60, FAULT_S + 60])
 def test_a_container_that_the_owner_stopped_is_not_started(house, shop, before):
     """`docker stop friday`: the watch can still see it not ready, one time or for minutes."""
@@ -1257,7 +1270,7 @@ def test_an_agent_with_other_libraries_than_the_set_is_a_failure(house, shop):
     assert list(house.store.data["held"]) == ["agent httpfast"]
 
 
-@pytest.mark.parametrize("stage, back", [("health", True), ("rollback", False)])
+@pytest.mark.parametrize("stage, back", [("health", True), ("rollback", False), ("install", False)])
 def test_an_agent_that_did_not_come_back_is_not_told_as_back(house, shop, stage, back):
     shop.publish("httpfast", "1.1")
     urgent, queue, renew = [], house.queue, house.renew_agent
@@ -1271,6 +1284,30 @@ def test_an_agent_that_did_not_come_back_is_not_told_as_back(house, shop, stage,
     house.renew_agent, house.agent_answer = fails, "failed"
     house.cycle()
     assert len(house.sent) == 1 and ("como antes" in house.sent[0]) is back and urgent == [not back]
+
+
+@pytest.mark.parametrize("again", ["installed", "rolled_back"])
+def test_libraries_of_the_agent_that_do_not_install_are_tried_again(house, shop, again):
+    """They were tested, so it can be that PyPI did not answer. That passes in an hour, and a second time counts."""
+    shop.publish("httpfast", "1.1")
+    renew = house.renew_agent
+
+    def no_answer(lock, number):
+        out = renew(lock, number)
+        if house.outcome["result"] == "rolled_back":
+            house.outcome["stage"] = "install"
+        return out
+
+    house.renew_agent, house.agent_answer = no_answer, "rolled_back"
+    house.cycle()
+    assert len(house.renewals) == 1 and not house.store.data["held"] and not house.sent
+    house.agent_answer = again
+    house.later(1800)
+    assert len(house.renewals) == 1
+    house.later(HOUR)
+    assert len(house.renewals) == 2 and house.part._s["agent"] is None
+    assert list(house.store.data["held"]) == ([] if again == "installed" else ["agent httpfast"])
+    assert len(house.sent) == (again != "installed")
 
 
 def test_go_back_gives_the_agent_its_old_libraries_too(house, shop):

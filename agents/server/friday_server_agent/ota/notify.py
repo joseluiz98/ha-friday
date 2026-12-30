@@ -1,6 +1,8 @@
 """Telegram push for OTA failures, through the `oc` shortcut (OpenClaw inside the friday container).
 
 Pushes wait in a persisted list (`store_pushes`, owned by the caller) until the quiet-hours window opens.
+The shortcut needs the container of the voice, which an update can have broken. So an urgent push that it does not take
+goes to `unsent` too, one time: Home Assistant then sends it to the phone. It stays in the list for Telegram.
 """
 from __future__ import annotations
 
@@ -75,9 +77,10 @@ def format_system_no_answer(number: str, room: str) -> str:
             "Pode ser preciso religar o satélite na tomada.")
 
 
-def format_system_broken(number: str, room: str) -> str:
+def format_system_broken(number: str, room: str, tried: bool = True) -> str:
+    """`tried` False: no way back was tried, because the satellite has none."""
     return (f"F.R.I.D.A.Y.: {room} não consegue funcionar depois da atualização do sistema {number}, "
-            "e a volta também falhou.")
+            + ("e a volta também falhou." if tried else "e não há cópia da versão anterior para voltar atrás."))
 
 
 def format_system_severe_no_alpha(number: str) -> str:
@@ -150,18 +153,20 @@ def format_system_server_stuck(days: int, why: str) -> str:
 
 
 class Notifier:
-    def __init__(self, chat: str, run=subprocess.run, clock=time.time, tz=None):
+    def __init__(self, chat: str, run=subprocess.run, clock=time.time, tz=None, unsent=None):
         if not chat or not chat.strip():
             raise ValueError("telegram chat is empty")
         self.chat = chat.strip()
         self._run = run
         self._clock = clock
         self._tz = tz
+        self._unsent = unsent
 
     def queue(self, text: str, store_pushes: list[dict], urgent: bool = False) -> None:
         """`urgent` ignores the quiet hours: the push is due now."""
         now = self._clock()
-        store_pushes.append({"at": now if urgent else retry.push_at(now, self._tz), "text": text})
+        store_pushes.append({"at": now, "text": text, "urgent": True} if urgent
+                            else {"at": retry.push_at(now, self._tz), "text": text})
 
     def _send(self, text: str) -> bool:
         cmd = ["oc", "message", "send", "--channel", "telegram", "--target", self.chat, "-m", text]
@@ -175,24 +180,36 @@ class Notifier:
         now = self._clock()
         kept, sent = [], 0
         for push in store_pushes:
-            if push.get("at", 0) <= now and self._send(push["text"]):
+            due = push.get("at", 0) <= now
+            if due and self._send(push["text"]):
                 sent += 1
-            else:
-                kept.append(push)
+                continue
+            kept.append(push)
+            if due and push.get("urgent") and self._unsent:
+                self._unsent(push["text"])
+                push["urgent"] = False      # told
         store_pushes[:] = kept
         return sent
 
 
 class NullNotifier:
-    """No FRIDAY_TELEGRAM_CHAT: pushes stay queued in the state (visible in HA) and are never sent."""
+    """No FRIDAY_TELEGRAM_CHAT: pushes stay queued in the state (visible in HA) and are never sent. An urgent one goes the
+    other way once, as when Telegram does not take it."""
+
+    def __init__(self, unsent=None):
+        self._unsent = unsent
 
     def queue(self, text: str, store_pushes: list[dict], urgent: bool = False) -> None:
-        store_pushes.append({"at": 0, "text": text})
+        store_pushes.append({"at": 0, "text": text, "urgent": True} if urgent else {"at": 0, "text": text})
 
     def flush(self, store_pushes: list[dict]) -> int:
+        for push in store_pushes:
+            if push.get("urgent") and self._unsent:
+                self._unsent(push["text"])
+                push["urgent"] = False      # told
         return 0
 
 
-def notifier_for(chat: str | None):
+def notifier_for(chat: str | None, unsent=None):
     """The real Notifier when a Telegram chat is configured; a blank or missing chat gives the NullNotifier."""
-    return Notifier(chat) if chat and chat.strip() else NullNotifier()
+    return Notifier(chat, unsent=unsent) if chat and chat.strip() else NullNotifier(unsent)

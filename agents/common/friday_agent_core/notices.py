@@ -34,12 +34,14 @@ KINDS = (
     "voice_learned",
     "voice_merged",
     "voice_pending",
+    "update_urgent",
 )
 
 _LOG = logging.getLogger(__name__)
 
 # what a notice is about: two notices of a kind merge only when all of these are equal
-_SUBJECT = ("device", "word", "name", "person", "process", "group")
+_SUBJECT = ("device", "word", "name", "person", "process", "group", "text")
+_AT_ONCE = ("update_urgent",)     # these do not wait for `min_gap_s`: something can be down
 
 
 def _subject(data: dict) -> tuple:
@@ -188,6 +190,8 @@ def texto(kind: str, data: dict) -> str:
     if kind == "voice_pending":
         return (f"Estou quase aprendendo uma voz nova {_onde(data)}: {data.get('windows')} trechos em "
                 f"{data.get('conversations')} conversas, parada desde {data.get('since')}.")
+    if kind == "update_urgent":     # the message of an update that Telegram did not take (ota/notify.py)
+        return str(data.get("text") or "")
     raise ValueError(f"unknown notice kind: {kind!r}")
 
 
@@ -271,14 +275,14 @@ class Outbox:
         self._save()
 
     def due(self, now: float | None = None) -> list[dict]:
-        """Notices ready to send now. A kind sent before waits `min_gap_s` after its last send."""
+        """Notices ready to send now. A kind sent before waits `min_gap_s` after its last send, except _AT_ONCE."""
         if now is None:
             now = self._clock()
         changed = self._prune(now)
         ready: dict[str, list[dict]] = {}
         for item in self._pending:
             last = self._sent.get(item["kind"])
-            if last is None or now >= last + self._min_gap_s:
+            if last is None or item["kind"] in _AT_ONCE or now >= last + self._min_gap_s:
                 ready.setdefault(item["kind"], []).append(item)
         out = []
         for kind, items in ready.items():  # one notice of a kind, whatever the number of subjects
