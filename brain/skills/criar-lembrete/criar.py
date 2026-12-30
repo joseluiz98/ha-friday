@@ -64,7 +64,7 @@ def business_day_job(day: int, clock: str, move: str, months: str, text: str) ->
         raise ValueError("--months são números de 1 a 12, separados por vírgula")
     days, cron_months = business_day.cron_days(day, move, months)
     return ({"kind": "cron", "expr": f"{int(found[2])} {int(found[1])} {days} {cron_months} *", "tz": TIMEZONE},
-            {"kind": "command", "argv": ["python3", os.path.abspath(business_day.__file__), str(day), move, months, text]})
+            {"kind": "command", "argv": business_day.arguments(os.path.abspath(business_day.__file__), day, move, months, text)})
 
 
 def _webhook(origin: str | None) -> str:
@@ -81,7 +81,7 @@ def _webhook(origin: str | None) -> str:
 def build_job(name: str, message: str, *, at: str | None, cron: str | None, telegram_chat: str, origin: str | None,
               tools_extra: list[str] | None = None, thinking: str | None = None,
               now: datetime | None = None, work: str | None = None, day: int | None = None, clock: str | None = None,
-              move: str = "previous", months: str = "*") -> dict:
+              move: str | None = None, months: str | None = None) -> dict:
     if not message.strip():
         raise ValueError("a mensagem está vazia")
     if sum(way is not None for way in (at, cron, day)) != 1:
@@ -90,6 +90,8 @@ def build_job(name: str, message: str, *, at: str | None, cron: str | None, tele
     work = (work or "").strip()
     if work and day is not None:
         raise ValueError("--business-day é só para texto fixo: não combina com --work")
+    if day is None and (clock or move or months):
+        raise ValueError("--time, --move e --months só valem com --business-day")
     if not work and (extras or thinking is not None):
         raise ValueError("--tools-extra e --thinking só valem com --work: sem ele o texto toca como está")
     forbidden = sorted(set(extras) & FORBIDDEN_TOOLS)
@@ -100,7 +102,7 @@ def build_job(name: str, message: str, *, at: str | None, cron: str | None, tele
     elif now.tzinfo is None:
         now = now.replace(tzinfo=ZoneInfo(TIMEZONE))
     if day is not None:
-        schedule, payload = business_day_job(day, clock, move, months, message.strip())
+        schedule, payload = business_day_job(day, clock, move or "previous", months or "*", message.strip())
     else:
         schedule, payload = _schedule(at, cron, now), {"kind": "command", "argv": ["printf", "%s", message.strip()]}
     if work:
@@ -127,13 +129,8 @@ def _next_run(job: dict) -> str:
     ms = job.get("nextRunAtMs") or (job.get("state") or {}).get("nextRunAtMs")
     if not ms:
         return "-"
-    when = datetime.fromtimestamp(int(ms) / 1000, timezone.utc)
-    argv = (job.get("payload") or {}).get("argv") or []
-    if len(argv) == 6 and argv[1].endswith("/business_day.py"):  # the next run is only a check of the day
-        local = when.astimezone(ZoneInfo(TIMEZONE))
-        day = business_day.next_target(local.date(), int(argv[2]), argv[3], argv[4])
-        when = local.replace(year=day.year, month=day.month, day=day.day).astimezone(timezone.utc)
-    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ms = business_day.right_ms(job.get("payload"), int(ms))
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def main(argv: list[str], call=run_gateway, telegram_chat: str | None = None) -> int:
@@ -146,8 +143,8 @@ def main(argv: list[str], call=run_gateway, telegram_chat: str | None = None) ->
     when.add_argument("--cron")
     when.add_argument("--business-day", type=int, metavar="DIA", help="dia do mês; muda se não for dia útil")
     create.add_argument("--time", help="HH:MM, só com --business-day")
-    create.add_argument("--move", choices=("previous", "next"), default="previous", help="só com --business-day")
-    create.add_argument("--months", default="*", help="só com --business-day, como 1,7")
+    create.add_argument("--move", choices=("previous", "next"), help="o dia útil anterior (padrão) ou o seguinte; só com --business-day")
+    create.add_argument("--months", help="só com --business-day, como 1,7")
     create.add_argument("--message", required=True, help="o texto que toca, palavra por palavra")
     create.add_argument("--work", default=None, help="o que pesquisar ou calcular na hora, antes de avisar")
     create.add_argument("--from", dest="origin", default=None)  # refused in _webhook, with the reason
@@ -172,7 +169,7 @@ def main(argv: list[str], call=run_gateway, telegram_chat: str | None = None) ->
             if args.business_day is not None:
                 now = datetime.now(ZoneInfo(TIMEZONE))
                 first = now.date() + timedelta(days=f"{now:%H:%M}" >= args.time.zfill(5))
-                print(f"próximo dia: {business_day.next_target(first, args.business_day, args.move, args.months)}")
+                print(f"próximo dia: {business_day.next_target(first, args.business_day, args.move or 'previous', args.months or '*')}")
         elif args.cmd == "list":
             result = call("cron.list", {})
             jobs = result["jobs"] if isinstance(result, dict) else result

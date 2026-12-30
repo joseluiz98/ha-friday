@@ -129,8 +129,11 @@ class RecentFailures:
     def __init__(self, window_s: float = 3 * 3600, now=time.time):
         self._window_s, self._now, self._seen = window_s, now, {}
 
-    def first(self, job_id) -> bool:
-        now = self._now()
+    def first(self, event: dict) -> bool:
+        """A repeating job is not tried again: each of its failures is another reminder."""
+        if (event["job"].get("schedule") or {}).get("kind") != "at":
+            return True
+        now, job_id = self._now(), event.get("jobId")
         self._seen = {k: t for k, t in self._seen.items() if now - t < self._window_s}
         if job_id in self._seen:
             return False

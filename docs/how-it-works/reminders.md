@@ -57,7 +57,7 @@ By the brain:
 
 - A fixed text is the default (owner, 30/12). Reason: OpenClaw does not run a failed job again. A yearly reminder waits a year.
 - A business day reminder moves to the business day before, or to the one after (`--move next`).
-- Its program runs on each day of a window of 7 days, and it is silent on the wrong days.
+- Its program runs on some days around that day, and it is silent on the wrong ones. If those days go into another month, it runs each day.
 - If the server was off on the right day, the program rings on its next run.
 
 - `--from` is mandatory. Without a valid value the script makes no job, and the error tells what the value is.

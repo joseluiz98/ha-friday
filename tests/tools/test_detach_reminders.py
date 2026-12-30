@@ -78,11 +78,23 @@ def test_a_job_gets_a_fixed_text_by_hand():
 
 def test_a_job_with_a_script_for_the_day_needs_the_day():
     gw = Gateway()
-    one = job(id="abcdef123456")
+    one = job(id="abcdef123456", schedule={"kind": "cron", "expr": "0 9 14-20 * *", "tz": "America/Sao_Paulo"})
     assert d.main(["--apply", "--text", "abcdef12", "Pay"], lambda: [one], gw) == 1 and gw.calls == []
     assert d.main(["--apply", "--text", "abcdef12", "Pay", "--business-day", "20"], lambda: [one], gw) == 0
     assert "trigger" not in gw.added
-    assert gw.added["payload"]["argv"] == ["python3", d.BUSINESS_DAY, "20", "previous", "*", "Pay"]
+    assert gw.added["payload"]["argv"] == [
+        "python3", d.BUSINESS_DAY, "20", "previous", "*", gw.added["payload"]["argv"][5], "Pay"]
+
+
+def test_the_business_day_needs_the_days_of_its_window():
+    gw = Gateway()
+    one = job(id="abcdef123456", trigger=None, schedule={"kind": "cron", "expr": "0 9 20 * *"})
+    assert d.main(["--apply", "--text", "abcdef12", "Pay", "--business-day", "20"], lambda: [one], gw) == 1 and gw.calls == []
+
+
+def test_a_job_that_was_turned_off_does_not_get_a_text():
+    gw = Gateway()
+    assert d.main(["--apply", "--text", "abcdef12", "x"], lambda: [job(id="abcdef123456", enabled=False)], gw) == 1 and gw.calls == []
 
 
 def test_an_id_that_is_not_there_changes_nothing():
@@ -135,3 +147,13 @@ def test_the_jobs_come_from_the_database(tmp_path):
     con.commit()
     con.close()
     assert d.read_jobs(str(db)) == [job()]
+
+
+def test_a_folder_of_the_installer_is_in_the_update_and_in_the_drift_check():
+    root = pathlib.Path(__file__).resolve().parents[2]
+    folders = (root / "server/install.sh").read_text(encoding="utf-8").split("for d in ", 1)[1].split(";", 1)[0].split()
+    shipped = json.loads((root / "ota/release.json").read_text(encoding="utf-8"))["components"]["server"]
+    drift = (root / "scripts/drift.py").read_text(encoding="utf-8")
+    assert "reminders" in folders
+    for folder in folders:
+        assert f"server/{folder}" in shipped and f'"{folder}"' in drift, folder

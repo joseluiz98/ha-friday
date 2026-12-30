@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """A monthly reminder that moves when its day is not a business day.
 
-  python3 business_day.py DAY (previous|next) (MONTHS|*) TEXT
+  python3 business_day.py DAY (previous|next) (MONTHS|*) TAG TEXT
 
 The scheduler runs this on each day of a window around DAY. It prints TEXT on the right day, and NO_REPLY (nothing is
 sent) on the others. It keeps the date of its last run: if the server was off on the right day, the next run rings.
-`agents/server/friday_server_agent/business_day.py` is an equal copy (a test compares them): change the two.
+TAG is the day when the reminder was made and a random part: the name of its state.
+`agents/server/friday_server_agent/` and `voice_gateway/` have an equal copy (a test compares them): change the three.
 """
 import calendar
-import hashlib
 import os
+import re
+import secrets
 import sys
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -58,21 +60,47 @@ def cron_days(day: int, move: str, months: str) -> tuple[str, str]:
     return (f"{first}-{last}", months) if first >= 1 and last <= (28 if move == "next" else 31) else ("*", "*")
 
 
-def rings(today: date, last_run: date | None, day: int, move: str, months: str) -> bool:
-    return any(t == today or (last_run is not None and last_run < t < today) for t in targets(today, day, move, months)
-               if last_run != today)
+def arguments(program: str, day: int, move: str, months: str, text: str) -> list[str]:
+    tag = f"{datetime.now(ZoneInfo(TIMEZONE)).date()}-{secrets.token_hex(3)}"
+    return ["python3", program, str(day), move, months, tag, text]
+
+
+def rule(payload) -> tuple[int, str, str] | None:
+    """(day, move, months) of a job that runs this program."""
+    argv = payload.get("argv") if isinstance(payload, dict) and payload.get("kind") == "command" else None
+    if not isinstance(argv, list) or len(argv) != 7 or not str(argv[1]).endswith("/business_day.py"):
+        return None
+    if not re.fullmatch(r"[0-9]{1,2}", str(argv[2])) or not re.fullmatch(r"\*|[0-9]{1,2}(,[0-9]{1,2})*", str(argv[4])):
+        return None
+    return int(argv[2]), argv[3], argv[4]
+
+
+def right_ms(payload, next_ms):
+    """The next run of such a job is only a check of the day: this is the time when it rings."""
+    found = rule(payload)
+    if not found:
+        return next_ms
+    run = datetime.fromtimestamp(next_ms / 1000, ZoneInfo(TIMEZONE))
+    day = next_target(run.date(), *found)
+    return int(run.replace(year=day.year, month=day.month, day=day.day).timestamp() * 1000)
+
+
+def rings(today: date, last_run: date | None, made: date, day: int, move: str, months: str) -> bool:
+    if last_run == today:
+        return False
+    return any(t == today or (last_run or made) < t < today for t in targets(today, day, move, months))
 
 
 def main(argv: list[str], today: date | None = None) -> int:
-    day, move, months, text = argv
+    day, move, months, tag, text = argv
     today = today or datetime.now(ZoneInfo(TIMEZONE)).date()
-    path = os.path.join(STATE, hashlib.sha256("\0".join(argv).encode()).hexdigest()[:16])
+    path = os.path.join(STATE, os.path.basename(tag))
     try:
         with open(path, encoding="utf-8") as fh:
             last_run = date.fromisoformat(fh.read().strip())
     except (OSError, ValueError):
         last_run = None
-    ring = rings(today, last_run, int(day), move, months)
+    ring = rings(today, last_run, date.fromisoformat(tag[:10]), int(day), move, months)
     try:
         os.makedirs(STATE, exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:

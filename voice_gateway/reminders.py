@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
+import business_day as bd
 import rooms
 from satelite_modo import _MONTHS, _WEEKDAYS
 
@@ -227,14 +228,10 @@ def _split_message(message: str) -> tuple[str, str]:
     return "", message
 
 
-def business_day(job: dict) -> list[str] | None:
-    """[day, previous | next, months] of a monthly reminder that moves when its day is not a business day
+def business_day(job: dict) -> tuple[int, str, str] | None:
+    """(day, previous | next, months) of a monthly reminder that moves when its day is not a business day
     (`business_day.py` of the brain skill)."""
-    payload = _dict(_dict(job).get("payload"))
-    argv = payload.get("argv")
-    if payload.get("kind") != "command" or not isinstance(argv, list) or len(argv) != 6:
-        return None
-    return [str(item) for item in argv[2:5]] if str(argv[1]).endswith("/criar-lembrete/business_day.py") else None
+    return bd.rule(_dict(job).get("payload"))
 
 
 def has_work(job: dict) -> bool:
@@ -344,12 +341,10 @@ def tool_specs() -> list[dict]:
     ]
 
 
-def _business_day_text(rule: list[str], schedule: dict) -> str:
+def _business_day_text(rule: tuple[int, str, str]) -> str:
     day, move, months = rule
-    fields = str(schedule.get("expr") or "").split()
-    at = f", às {int(fields[1]):02d}:{int(fields[0]):02d}" if len(fields) == 5 and fields[0].isdigit() and fields[1].isdigit() else ""
     when = "do mês" if months == "*" else "de " + _listed([_MONTHS[int(m) - 1] for m in months.split(",")])
-    return f"todo dia {day} {when}, ou no dia útil {'seguinte' if move == 'next' else 'anterior'}{at}"
+    return f"todo dia {day} {when}, ou no dia útil {'seguinte' if move == 'next' else 'anterior'}"
 
 
 class _Problem(Exception):
@@ -374,7 +369,7 @@ def _answered(answer: dict) -> dict:
 def _next_ms(job: dict):
     for value in (_dict(job.get("state")).get("nextRunAtMs"), job.get("nextRunAtMs")):
         if type(value) in (int, float):
-            return value
+            return bd.right_ms(_dict(job).get("payload"), value)
     return None
 
 
@@ -507,13 +502,13 @@ class Reminders:
         form = {"id": _str(job.get("id"))[:8], "text": text_of(job)}
         next_ms = _next_ms(job)
         rule = business_day(job)
-        if next_ms is not None and not rule:  # the next run of such a job is only a check of the day
+        if next_ms is not None:
             try:
                 form["when"] = when_text(next_ms)
             except (ValueError, OverflowError, OSError):
                 pass
         schedule = _dict(job.get("schedule"))
-        repeats = _business_day_text(rule, schedule) if rule else repeats_text(schedule) if schedule else None
+        repeats = _business_day_text(rule) if rule else repeats_text(schedule) if schedule else None
         if repeats:
             form["repeats"] = repeats
         room = self._room_name(job)

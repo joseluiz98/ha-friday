@@ -395,7 +395,7 @@ class TestFailedReminder(unittest.TestCase):
         self.assertEqual(cc.validar_pedido(out)[2], "lembrete")
         old = {"kind": "agentTurn", "message": "dar o remédio"}
         self.assertEqual(cc.failed_reminder(self.event(old))["texto"], "dar o remédio\nEste lembrete teve uma falha.")
-        day = {"kind": "command", "argv": ["python3", "/s/criar-lembrete/business_day.py", "20", "previous", "*", "emitir a nota"]}
+        day = {"kind": "command", "argv": ["python3", "/s/criar-lembrete/business_day.py", "20", "previous", "*", "2026-12-30-ab", "emitir a nota"]}
         self.assertIn("emitir a nota\nNão foi possível conferir", cc.failed_reminder(self.event(day))["texto"])
 
     def test_a_skipped_run_and_a_run_with_no_text_are_failures(self):
@@ -415,9 +415,14 @@ class TestFailedReminder(unittest.TestCase):
     def test_the_tries_of_one_job_are_told_one_time(self):
         clock = [0.0]
         seen = cc.RecentFailures(window_s=100, now=lambda: clock[0])
-        self.assertEqual([seen.first("a"), seen.first("a"), seen.first("b")], [True, False, True])
+        once = lambda i: {"jobId": i, "job": {"schedule": {"kind": "at"}}}
+        self.assertEqual([seen.first(once("a")), seen.first(once("a")), seen.first(once("b"))], [True, False, True])
         clock[0] = 101
-        self.assertTrue(seen.first("a"))
+        self.assertTrue(seen.first(once("a")))
+
+    def test_each_failure_of_a_repeating_job_is_told(self):
+        seen, daily = cc.RecentFailures(), {"jobId": "a", "job": {"schedule": {"kind": "cron"}}}
+        self.assertEqual([seen.first(daily), seen.first(daily)], [True, True])
 
 
 class TestAvisoCadastro(unittest.TestCase):

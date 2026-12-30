@@ -67,10 +67,11 @@ def _business_day_job(**kw):
 
 def test_the_voice_reads_and_changes_a_business_day_reminder():
     job = _business_day_job(months="1,7")
-    assert reminders.business_day(job) == ["20", "previous", "1,7"] and reminders.text_of(job) == "emitir a nota"
+    assert reminders.business_day(job) == (20, "previous", "1,7") and reminders.text_of(job) == "emitir a nota"
     assert reminders.with_text(job, "nova")["argv"] == [*job["payload"]["argv"][:-1], "nova"]
-    form = reminders.Reminders(None, "123", dict, SID)._form({**job, "state": {"nextRunAtMs": 1_800_000_000_000}})
-    assert form["repeats"] == "todo dia 20 de janeiro e julho, ou no dia útil anterior, às 09:00" and "when" not in form
+    form = reminders.Reminders(None, "123", dict, SID)._form({**job, "state": {"nextRunAtMs": 1_799_928_000_000}})
+    assert form["repeats"] == "todo dia 20 de janeiro e julho, ou no dia útil anterior"
+    assert form["when"] == "quarta-feira, 20 de janeiro, às 09:00"  # the next run, on day 14, is only a check
 
 
 def test_a_new_day_by_voice_ends_the_business_day_rule():
@@ -99,5 +100,6 @@ def test_the_repair_uses_the_program_of_the_skill():
     detach = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(detach)
     assert detach.BUSINESS_DAY.endswith("/skills/criar-lembrete/business_day.py")
-    made = detach.detached({"name": "n", "delivery": {}}, "emitir a nota", 20)["payload"]
-    assert [made["argv"][0], *made["argv"][2:]] == ["python3", "20", "previous", "*", "emitir a nota"]
+    old = {"id": "abcdef12", "name": "n", "delivery": {}, "schedule": _business_day_job()["schedule"]}
+    made = detach.detached(old, "emitir a nota", 20)["payload"]
+    assert skill.business_day.rule(made) == (20, "previous", "*") and made["argv"][-1] == "emitir a nota"

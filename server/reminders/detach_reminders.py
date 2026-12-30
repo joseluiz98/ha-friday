@@ -23,7 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 COPIED = {"name", "displayName", "description", "enabled", "deleteAfterRun", "agentId", "schedule", "wakeMode", "payload", "delivery", "trigger",
           "failureAlert"}
@@ -84,8 +84,14 @@ def detached(job: dict, text: str | None = None, day: int | None = None) -> dict
         return new
     if new.pop("trigger", None) and day is None:
         raise ValueError("this job has a script that chooses the day: give --business-day")
-    new["payload"] = {"kind": "command", "argv": ["printf", "%s", text] if day is None
-                      else ["python3", BUSINESS_DAY, str(day), "previous", "*", text]}
+    if day is None:
+        new["payload"] = {"kind": "command", "argv": ["printf", "%s", text]}
+        return new
+    window = f"{min(day, 28) - 6}-{day}"  # cron_days() of business_day.py, for a window inside the month
+    if (str(new["schedule"].get("expr")).split() + [""] * 5)[2:4] != [window, "*"] or day < 7:
+        raise ValueError(f"--business-day {day} needs a job that runs on the days {window} of each month")
+    tag = f"{datetime.now(timezone(timedelta(hours=-3))).date()}-{job['id'][:6]}"
+    new["payload"] = {"kind": "command", "argv": ["python3", BUSINESS_DAY, str(day), "previous", "*", tag, text]}
     return new
 
 
@@ -94,7 +100,7 @@ def twin(old: dict, new: dict, jobs: list[dict]) -> dict | None:
     def same(job):
         payload = job.get("payload") or {}
         schedule = job.get("schedule") or {}
-        return job.get("name"), schedule.get("expr"), schedule.get("at"), payload.get("message"), payload.get("argv")
+        return job.get("name"), schedule.get("expr"), schedule.get("at"), payload.get("message"), (payload.get("argv") or [None])[-1]
     return next((j for j in jobs if j["id"] != old["id"] and j.get("enabled") and not j.get("sourceConversation")
                  and same(j) == same(new)), None)
 
@@ -131,6 +137,9 @@ def main(argv: list[str], jobs=read_jobs, call=call) -> int:
         rows = [job for job in every if len(args.text[0]) >= 8 and job["id"].startswith(args.text[0])]
         if len(rows) != 1:
             print(f"FAIL {args.text[0]}: {len(rows)} jobs have this id")
+            return 1
+        if not rows[0].get("enabled") and rows[0] not in to_detach(every):
+            print(f"FAIL {args.text[0]}: this job was turned off")
             return 1
     if not rows:
         print("nothing to do")

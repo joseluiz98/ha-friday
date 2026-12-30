@@ -55,7 +55,14 @@ def test_business_day_shape():
     assert job["schedule"]["expr"] == "5 9 14-20 1,7 *"
     argv = job["payload"]["argv"]
     assert argv[0] == "python3" and pathlib.Path(argv[1]) == SKILL / "business_day.py"
-    assert argv[2:] == ["20", "previous", "1,7", "comprar mamão"]
+    assert argv[2:5] == ["20", "previous", "1,7"] and argv[6] == "comprar mamão"
+    assert argv[5] != _job(at=None, day=20, clock="9:05", months="1,7")["payload"]["argv"][5]
+
+
+@pytest.mark.parametrize("extra", [{"clock": "09:00"}, {"move": "next"}, {"months": "1,7"}])
+def test_business_day_options_alone_are_refused(extra):
+    with pytest.raises(ValueError, match="--business-day"):
+        _job(**extra)
 
 
 @pytest.mark.parametrize("bad", [{"clock": None}, {"clock": "25:00"}, {"day": 32}, {"months": "13"}, {"work": "x"}, {"cron": "0 9 * * *"}])

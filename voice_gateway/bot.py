@@ -972,7 +972,7 @@ def registrar_rotas(app):
         pedido = cc.pedido_do_lembrete(evento)
         job = evento.get("jobId") if isinstance(evento, dict) else None
         failed = cc.failed_reminder(evento) if pedido is None else None
-        if failed and _reminder_failures.first(job):
+        if failed and _reminder_failures.first(evento):
             pedido = failed
         if pedido is None:
             logger.info(f"lembrete do agendador ignorado: job {job}")
