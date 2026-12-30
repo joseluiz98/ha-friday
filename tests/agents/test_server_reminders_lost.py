@@ -235,3 +235,57 @@ def test_remember_keeps_the_text_of_a_command_job():
     assert cache["a"]["message"] == "comprar ração"
     assert cache["b"]["message"] == ""
     assert r.lost([run("a", NOW - 1000)], cache, NOW)[0]["message"] == "comprar ração"
+
+
+DAY = 86_400_000
+
+
+def risky(state=None, hook=HOOK, **kw):
+    body = {"name": "Bill", "enabled": True, "createdAtMs": NOW - DAY, "schedule": {"kind": "cron"},
+            "payload": {"kind": "agentTurn", "message": "Pay it"}, "delivery": {"completionDestination": {"to": hook}}}
+    body.update(kw)
+    return ("j1", json.dumps(body), json.dumps({"nextRunAtMs": NOW + 5 * DAY, "lastStatus": "ok", **(state or {})}))
+
+
+LINK = {"sourceConversation": {"sessionKey": "agent:friday:openai-user:voz-1"}}
+
+
+def test_a_recurring_reminder_with_a_link_is_told_before_it_stops():
+    out = r.at_risk([risky(**LINK)], NOW)
+    assert [(i["reason"], i["name"], i["message"], i["at"]) for i in out] == [("will_stop", "Bill", "Pay it", r._iso(NOW + 5 * DAY))]
+
+
+def test_a_one_time_reminder_with_a_link_is_told_only_when_it_rings_after_the_archive():
+    once = {"schedule": {"kind": "at"}, **LINK}
+    assert r.at_risk([risky(**once)], NOW) == []
+    assert r.at_risk([risky(state={"nextRunAtMs": NOW + 40 * DAY}, **once)], NOW)[0]["reason"] == "will_stop"
+
+
+def test_a_reminder_that_nothing_threatens_is_quiet():
+    assert r.at_risk([risky(), risky(enabled=False, **LINK), risky(hook="http://x/other", **LINK),
+                      risky(payload={"kind": "command", "argv": ["x"]}, **LINK), ("j2", "broken", None)], NOW) == []
+
+
+def test_a_paused_or_failed_reminder_is_told_for_one_day():
+    paused = {"lastStatus": "skipped", "lastRunAtMs": NOW - 1000, "nextRunAtMs": None}
+    assert r.at_risk([risky(state=paused, enabled=False, **LINK)], NOW)[0]["reason"] == "failed"
+    assert r.at_risk([risky(state={"lastStatus": "error", "lastRunAtMs": NOW - 1000})], NOW)[0]["at"] == r._iso(NOW - 1000)
+    assert r.at_risk([risky(state={**paused, "lastRunAtMs": NOW - 2 * DAY}, enabled=False)], NOW) == []
+
+
+def test_a_failed_reminder_that_runs_again_soon_is_a_retry():
+    assert r.at_risk([risky(state={"lastStatus": "error", "lastRunAtMs": NOW - 1000, "nextRunAtMs": NOW + 60_000})], NOW) == []
+
+
+def test_the_sensor_goes_on_for_a_reminder_that_will_stop(tmp_path):
+    db = tmp_path / "o.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table cron_jobs(job_id text, job_json text, state_json text)")
+    con.execute("create table task_runs(source_id text, runtime text, status text, ended_at int, detail_json text)")
+    now = int(time.time() * 1000)
+    con.execute("insert into cron_jobs values(?, ?, ?)", risky(state={"nextRunAtMs": now + 5 * DAY}, **LINK))
+    con.commit()
+    con.close()
+    out = r.sample(str(db), str(tmp_path / "cache.json"))
+    assert out["reminder_delivery_problem"] is True
+    assert out["reminder_delivery_problem_attributes"]["items"][0]["reason"] == "will_stop"
