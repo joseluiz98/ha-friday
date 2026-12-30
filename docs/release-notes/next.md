@@ -49,7 +49,7 @@ None.
 
 ## Promotion gate (stable)
 
-- [ ] **The server container.** Before you publish, look at "Snapshot available" and at the last `vzdump` of the VM. After the update, look at the "Brain version" sensor and at the log of the container. Pass: the sensor is on, the backup is less than 26 hours old, the version is 2026.11.35, and the log has `estado migrado para 2026.11.35`. (#140)
+- [ ] **The server container.** Before you publish, look at "Snapshot available" and at the last `vzdump` of the VM. After the update, look at the "Brain version" sensor and at the log of the container. Pass: the sensor is on, the backup is less than 26 hours old, the version is 2026.11.35, the log has `estado migrado para 2026.11.35`, and it does not have `coldStorage: config set failed`. (#140)
 - [ ] **A real answer.** On a satellite, ask something that needs the brain, and something that is in her memory. Then send her a message on Telegram. Pass: she answers the three in the usual time. (#140)
 - [ ] **Reminders.** Ask for a reminder in 5 minutes on a satellite, and another one on Telegram. Pass: the two ring at home and arrive on Telegram, and "Reminders" has the same count as before the update. (#140)
 - [ ] **The night after.** Look at the log of the container and at the cost sensors in the morning. Pass: the memory work of 02:00 ends with no error, the 02:45 backup has a new file, and the cost of the brain is not zero. (#140)
