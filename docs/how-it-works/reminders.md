@@ -3,7 +3,7 @@
 This page tells how a reminder is made, listed, changed and cancelled, and where it rings.
 It also tells what happens at its time, and what Home Assistant shows.
 
-Status: v0.5.2 (branch `feat/voice-reminders`). Last change: 24/12/2026.
+Status: v0.6.1 (branch `feat/openclaw-2026.11.35`). Last change: 30/12/2026.
 Code: `voice_gateway/reminders.py`, `voice_gateway/reminders_client.py`, `voice_gateway/bot.py`,
 `voice_gateway/canal_casa.py`, `brain/skills/criar-lembrete/criar.py`, `agents/server/friday_server_agent/reminders.py`,
 `custom_components/friday/reminders.py`.
@@ -21,6 +21,7 @@ Specs: `docs/superpowers/specs/2026-12-22-voice-reminders-design.md`,
 | Brain job | A job that the brain made. The brain runs at its time and writes the text. |
 | Origin | The place where a person asked for the reminder: one satellite, or `telegram` for all other places. |
 | Room | The room of a satellite in the registry. [room-commands.md](room-commands.md) tells how a room is found. |
+| Linked reminder | A job that keeps a link to the conversation where a person asked for it (`sourceConversation`). It can stop: see §6. |
 | Registry | The list of the satellites that the voice gateway knows. |
 
 ## 1. How a reminder is made
@@ -144,7 +145,25 @@ Limits:
 **Done.** The server agent reads the jobs. A job is a reminder when its webhook goes to `/reminder`, with or without a satellite.
 
 - Each satellite has the sensor `Next reminder` and the event `Reminder`. They show the reminders of the whole house.
-- The server has the binary sensor `Reminder not delivered`. It is on when a run of the last 24 h ended without a text.
+- The server has the binary sensor `Reminder not delivered`. Its attribute `items` gives each reminder and the `reason`:
+
+| `reason` | When | How long |
+|---|---|---|
+| `no_text` | A run ended without a text | 24 h after the run |
+| `failed` | A run ended with an error, or the scheduler paused the reminder, and no retry comes in the next hour | 24 h after the run |
+| `will_stop` | A linked reminder repeats, or rings more than 30 days after it was made | Until the reminder has no link, or until OpenClaw pauses it. Then it is `failed`. |
+
+Why a linked reminder stops:
+
+1. OpenClaw archives a conversation after 30 days with no use. A run of the reminder does not count as a use.
+2. At the next time of the reminder, OpenClaw pauses it. The reminder does not ring.
+3. If a person starts it again, OpenClaw pauses it again. The link cannot be removed.
+
+- Only the scheduler tool of the brain makes a link. The voice and the skill `criar-lembrete` make reminders with no link.
+- To repair a linked reminder, run `scripts/detach_reminders.py` in the container. It makes an equal reminder with no link.
+  It removes the old one only after the new one has the same next time.
+- Tested on a copy of the brain (30/12): with all voice conversations archived, all the reminders rang after the repair.
+
 - The agent keeps the text of each voice job and brain job, for that alert.
 
 ## 7. Logs
@@ -165,4 +184,6 @@ The delivery record also holds the satellite of the request in `pedido_no`. If i
 2. **The alert `Reminder not delivered` for a voice job.** Only unit tests cover it, not a real run.
 3. **Jobs from before the origin rule.** They have no origin, so they ring on the first satellite.
    To move one, ask the voice to change its room.
-4. **The event `Reminder` fires on every satellite.** It does not tell which satellite rang.
+4. **The brain can still make a linked reminder** if it uses its scheduler tool and not the skill. The last one is of 03/12.
+   The sensor then shows it as `will_stop`.
+5. **The event `Reminder` fires on every satellite.** It does not tell which satellite rang.

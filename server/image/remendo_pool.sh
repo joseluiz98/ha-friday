@@ -8,7 +8,7 @@
 # Formas conhecidas da linha (spec 2026-10-12 D10): a da 2026.9.6 (`this.options…`), a da 2026.9.9 (`options…`,
 # pool reescrito com uma janela quente de 5 min), a da 2026.11.3 (o pool foi para src-*.mjs e ganhou slots de
 # rajada: só o temporizador normal vira `?? 0`; o da rajada fica em 60 s, senão as threads extras nunca fechariam) e
-# a da 2026.11.6 (a mesma, com as variáveis minificadas).
+# a da 2026.11.6 (a mesma, com as variáveis minificadas) e a da 2026.11.10 à 2026.11.35 (a mesma, sem espaços).
 # O alvo é o único chunk com hash no nome (`nome-<hash>.mjs`, hash com maiúscula ou dígito) da raiz de dist/ que contém uma forma conhecida
 # (original ou remendada). Na 2026.11.3 há cópias do pool em pacotes autônomos sem hash
 # (managed-handoff-runtime.mjs, package-update-activation-recovery.mjs): não são o gateway e ficam intactas.
@@ -18,15 +18,18 @@ set -uo pipefail
 FORMAS=('const idleMs = this.options.idleTimeoutMs ?? 6e4;'
         'const idleMs = options.idleTimeoutMs ?? 6e4;'
         'const idleMs = (burst ? options.burstIdleTimeoutMs : options.idleTimeoutMs) ?? 6e4;'
-        'const i = (r ? t.burstIdleTimeoutMs : t.idleTimeoutMs) ?? 6e4;')
+        'const i = (r ? t.burstIdleTimeoutMs : t.idleTimeoutMs) ?? 6e4;'
+        'const i=(r?t.burstIdleTimeoutMs:t.idleTimeoutMs)??6e4;')
 REMENDOS=('const idleMs = this.options.idleTimeoutMs ?? 0;'
           'const idleMs = options.idleTimeoutMs ?? 0;'
           'const idleMs = burst ? options.burstIdleTimeoutMs ?? 6e4 : options.idleTimeoutMs ?? 0;'
-          'const i = r ? t.burstIdleTimeoutMs ?? 6e4 : t.idleTimeoutMs ?? 0;')
-INSCRICAO='(this.options.idleTimeoutMs ?? 6e4) > 0'
+          'const i = r ? t.burstIdleTimeoutMs ?? 6e4 : t.idleTimeoutMs ?? 0;'
+          'const i=r?t.burstIdleTimeoutMs??6e4:t.idleTimeoutMs??0;')
+INSCRICOES=(-e '(this.options.idleTimeoutMs ?? 6e4) > 0' -e '(this.options.idleTimeoutMs??6e4)>0')  # -e: grep patterns
 
 falhar() { echo "$*"; exit 1; }
 contar() { grep -cF -- "$1" "$2"; }
+inscrito() { [ "$(grep -cF "${INSCRICOES[@]}" -- "$1")" = 1 ]; }
 
 dist="${1:-}"
 acao="${2:-}"
@@ -37,8 +40,8 @@ shopt -s nullglob
 padroes=(); for i in "${!FORMAS[@]}"; do padroes+=(-e "${FORMAS[$i]}" -e "${REMENDOS[$i]}"); done
 candidatos=()
 for f in "$dist"/*.mjs; do
-  h="${f##*/}"; h="${h%.mjs}"; h="${h##*-}"  # hash do chunk: 6+ caracteres com maiúscula ou dígito ("runtime" não é)
-  [[ "$h" =~ ^[A-Za-z0-9_]{6,}$ && "$h" =~ [A-Z0-9] ]] && candidatos+=("$f")
+  h="${f##*/}"; h="${h%.mjs}"  # hash of the chunk: the last 8 characters after a hyphen (it can hold "-" and "_")
+  [[ "$h" =~ -([A-Za-z0-9_-]{8})$ && "${BASH_REMATCH[1]}" =~ [A-Z0-9] ]] && candidatos+=("$f")  # "recovery" is not one
 done
 arquivos=()
 [ "${#candidatos[@]}" -gt 0 ] && mapfile -t arquivos < <(printf '%s\0' "${candidatos[@]}" | xargs -0 grep -lF "${padroes[@]}" --)
@@ -55,8 +58,8 @@ for i in "${!FORMAS[@]}"; do
 done
 [ "$achadas" -eq 1 ] || falhar "assinatura diferente da esperada em $nome (OpenClaw atualizado?); nada mudou"
 
-remendado() { [ "$(contar "$REMENDADO" "$alvo")" = 1 ] && [ "$(contar "$TEMPORIZADOR" "$alvo")" = 0 ] && [ "$(contar "$INSCRICAO" "$alvo")" = 1 ]; }
-original() { [ "$(contar "$TEMPORIZADOR" "$alvo")" = 1 ] && [ "$(contar "$REMENDADO" "$alvo")" = 0 ] && [ "$(contar "$INSCRICAO" "$alvo")" = 1 ]; }
+remendado() { [ "$(contar "$REMENDADO" "$alvo")" = 1 ] && [ "$(contar "$TEMPORIZADOR" "$alvo")" = 0 ] && inscrito "$alvo"; }
+original() { [ "$(contar "$TEMPORIZADOR" "$alvo")" = 1 ] && [ "$(contar "$REMENDADO" "$alvo")" = 0 ] && inscrito "$alvo"; }
 
 if [ "$acao" = aplicar ]; then
   remendado && { echo "já aplicado em $nome"; exit 0; }

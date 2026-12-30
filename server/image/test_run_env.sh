@@ -38,4 +38,8 @@ test_run_disables_code_mode() {
   [ -n "$l" ] && [ -n "$g" ] && [ "$l" -gt "$g" ] && ok "Code Mode desligado depois do bloco do gateway" || erro "run.sh sem a linha do Code Mode depois do gateway (l=$l g=$g)"
 }
 test_run_disables_code_mode
+# 30/12 (OpenClaw 2026.11.35): no cold storage of old conversations, and it is off before the gateway starts.
+c=$(grep -n '^openclaw config set session.maintenance.coldStorage.enabled false ' "$DIR/run.sh" | head -1 | cut -d: -f1)
+g=$(grep -n '^manter_gateway &' "$DIR/run.sh" | head -1 | cut -d: -f1)
+[ -n "$c" ] && [ -n "$g" ] && [ "$c" -lt "$g" ] && ok "cold storage off before the gateway" || erro "run.sh does not turn cold storage off before the gateway (c=$c g=$g)"
 exit $falhou

@@ -61,6 +61,20 @@ sqlite3 "$O/agents/friday/agent/openclaw-agent.sqlite" "create table transcript_
   insert into standing_intents values(1,'aviso SEGREDO_CANALTOKENVALUE');
   create virtual table standing_intents_fts using fts5(trigger_keywords, content='standing_intents', content_rowid='intent_key');
   insert into standing_intents_fts(standing_intents_fts) values('rebuild');"
+# 30/12: credentials inside blobs, plain and compressed (real database: event_zstd held the Gemini key). One table has no rowid.
+python3 - "$O/agents/friday/agent/openclaw-agent.sqlite" <<'EOF'
+import sqlite3, sys, zstandard
+z = zstandard.ZstdCompressor()
+c = sqlite3.connect(sys.argv[1])
+c.execute("create table compressed_events(id int, event_zstd blob)")
+c.execute("create table cache_entries(k text primary key, blob blob) without rowid")
+c.executemany("insert into compressed_events values(?, ?)",
+              [(1, z.compress(b'{"out":"key SEGREDO_GEMINIKEYVALUE read"}')), (2, z.compress(b'{"out":"untouched"}')), (3, b"\x00\x01vector")])
+s = z.compressobj()  # a stream: its header does not have the size of the content
+c.execute("insert into cache_entries values('s', ?)", (z.compress(b"first frame ") + s.compress(b"SEGREDO_CANALTOKENVALUE") + s.flush(),))
+c.execute("insert into cache_entries values('p', ?)", (b"\x00SEGREDO_TELEGRAMBOTVALUE\x00",))
+c.commit()
+EOF
 # v0.5.0: estado do portão de voz (perfis, limiares, marcador) e a cópia do CAM++; os .onnx ficam fora
 SG=$R/state/speaker-gate; SB=$R/state/speaker-gate-backup-campp-20261215
 mkdir -p "$SG/enroll/sat-aaaaaa" "$SG/thresholds" "$SB/enroll/sat-aaaaaa" "$SB/thresholds"
@@ -152,7 +166,21 @@ XA=$XO/agents/friday/agent/openclaw-agent.sqlite
 for ft in session_transcript_fts standing_intents_fts; do
   sqlite3 -bail "$XA" "insert into $ft($ft) values('integrity-check')" 2>/dev/null && ok "$ft íntegro" || erro "$ft inconsistente"
 done
+blobs=$(python3 - "$XA" <<'EOF'
+import sqlite3, sys, zstandard
+c = sqlite3.connect(sys.argv[1])
+un = lambda b: zstandard.ZstdDecompressor().stream_reader(b, read_across_frames=True).read() if b[:4] == b"\x28\xb5\x2f\xfd" else b
+print([un(b) for (b,) in c.execute("select event_zstd from compressed_events order by id")] + [un(b) for (b,) in c.execute("select blob from cache_entries order by k desc")])
+EOF
+)
+[ "$blobs" = "[b'{\"out\":\"key REDACTED read\"}', b'{\"out\":\"untouched\"}', b'\\x00\\x01vector', b'first frame REDACTED', b'\\x00REDACTED\\x00']" ] \
+  && ok "credentials gone from the blobs, the rest is equal" || erro "blobs: $blobs"
 achados=$(grep -r -a -o 'SEGREDO_[A-Z]*' "$X" | sort -u | tr '\n' ' ')
 [ -z "$achados" ] && ok "nenhum SEGREDO_* nos bytes do backup" || erro "segredos no backup: $achados"
+# a credential in a place that no rule cleans: no copy goes out
+cp "$A" "$T/before"; echo "note SEGREDO_GEMINIKEYVALUE" > "$O/workspace/friday/note.md"
+roda /; rc=$?
+[ $rc -eq 3 ] && cmp -s "$A" "$T/before" && ok "a credential left: exit 3 and nothing copied" || erro "a credential left: rc=$rc"
+rm "$O/workspace/friday/note.md"
 [ "$(stat -c %a "$A")" = 600 ] && ok "arquivo 600" || erro "permissão $(stat -c %a "$A")"
 exit $f

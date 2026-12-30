@@ -15,6 +15,7 @@ SHARE_FSTYPE=${FRIDAY_SHARE_FSTYPE:-cifs}
 KEEP=${FRIDAY_BACKUP_KEEP:-3}
 DATE=${FRIDAY_BACKUP_DATE:-$(date +%Y%m%d)}
 OC=$ROOT/home/.openclaw
+HERE=$(cd "$(dirname "$0")" && pwd)
 
 # Samba de verdade, não só a camada automática (autofs passa no `mountpoint`, revisão de 19/10): o `ls` dispara a
 # montagem automática e o findmnt exige o tipo cifs.
@@ -93,7 +94,8 @@ fi
           | getpath($p)][]' "$OC/openclaw.json"
   for f in "$ROOT"/secrets/* "$ROOT"/state/*.token; do [ -f "$f" ] && cat "$f" && echo; done
   [ -f "$ROOT/friday.env" ] && grep -iE '^[a-z0-9_]*(token|secret|key|password)[a-z0-9_]*=' "$ROOT/friday.env" | cut -d= -f2-
-} | tr -d '\r' | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//' | awk 'length >= 16' | sort -u > "$W/secrets"
+} | tr -d '\r' | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//' | awk 'length >= 16 && !/^-----/' | sort -u |
+  awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2- > "$W/secrets"  # the longest first: a value can be part of another; no PEM header
 cat > "$W/scrub.awk" <<'EOF'
 # entrada 1: um segredo por linha; entrada 2: tabela|coluna. Saída: um UPDATE por coluna que troca todos os segredos.
 BEGIN { FS = "|" }
@@ -139,9 +141,15 @@ while read -r db; do
                             where sql like 'CREATE VIRTUAL TABLE%USING fts5%' and sql like '%content%'"
   } > "$W/scrub.sql"
   sqlite3 -bail "$S/$db" < "$W/scrub.sql" >/dev/null
+  python3 "$HERE/scrub_blobs.py" "$S/$db" "$W/secrets"  # the SQL above sees only text (30/12)
   sqlite3 -bail "$S/$db" "pragma journal_mode=delete; vacuum;" >/dev/null
 done < "$W/dbs"
 cd /
+
+# The last guard (30/12): one known credential in the bytes of the tree, and nothing goes to the share. The house tells
+# when the newest copy is old. grep: 0 = found, 1 = clean, 2 = it could not read.
+rc=0; left=$(grep -r -a -F -l -f "$W/secrets" "$W/tree") || rc=$?
+[ $rc -eq 1 ] || { echo "essentials_backup: credential left (grep rc=$rc), nothing copied: $left" >&2; exit 3; }
 
 out=$DEST/friday-essentials-$DATE.tar.zst
 tar -C "$W/tree" -cf - . | zstd -q -T0 -19 -o "$W/out.tar.zst"

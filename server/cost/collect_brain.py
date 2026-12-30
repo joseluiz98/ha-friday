@@ -72,7 +72,8 @@ def collect(db_glob=DEFAULT_GLOB, state_dir=ledger.STATE_DIR):
             rows = con.execute(
                 "select e.rowid, e.event_json, e.event_zstd, w.session_key from transcript_events e "
                 "left join session_windows w on w.session_id = e.session_id "
-                "where e.rowid > ? order by e.rowid", (cursor,)).fetchall()
+                "where e.rowid > ? and (e.event_json is not null or e.event_zstd is not null) "  # neither: cold archive
+                "order by e.rowid", (cursor,)).fetchall()
             con.close()
         except sqlite3.Error as exc:
             if con is not None:
