@@ -302,6 +302,11 @@ class Orchestrator:
                 self.store.save()
         except Exception as err:  # noqa: BLE001
             LOG.warning("OTA: GitHub poll failed: %s", type(err).__name__)
+        else:
+            try:
+                self._ci_red_step(fresh)
+            except Exception as err:  # noqa: BLE001 - a notice never stops the cycle
+                LOG.warning("OTA: red CI notice failed: %s", type(err).__name__)
         try:
             self._promote_step()
         except Exception as err:  # noqa: BLE001 - the rest of the cycle must go on
@@ -333,6 +338,38 @@ class Orchestrator:
                 LOG.warning("OTA: prune failed: %s", type(err).__name__)
         self._flush_pushes()
         return {"targets": {c: self.target(c) for c in ch.CHANNELS}, "built": built}
+
+    def _ci_red_step(self, infos: dict) -> None:
+        """One notice per release whose tests failed: without it, the release only never shows up. An old red gets
+        none, so a new state file does not send one for each release of the past."""
+        now = self._clock()
+        with self.store.lock:
+            data = self.store.data
+            kept = [t for t in data["ci_red_notified"] if t in infos]
+            # a notice that still waits (quiet hours) goes away when a rerun passed: the release is offered now
+            pushes = [p for p in data["pushes"] if "ci_red_tag" not in p
+                      or (p["ci_red_tag"] in infos and infos[p["ci_red_tag"]].release.ci != "green")]
+            if kept != data["ci_red_notified"] or len(pushes) != len(data["pushes"]):
+                data["ci_red_notified"], data["pushes"] = kept, pushes
+                self.store.save()
+        for tag, info in infos.items():
+            r = info.release
+            if r.ci != "red" or tag in kept or now - r.published_at >= gh.RED_RECHECK_S:
+                continue
+            try:
+                jobs = self.watcher.failed_jobs(r.sha, tag)
+            except gh.GitHubError as err:  # the notice goes without the names
+                LOG.warning("OTA: failed jobs of %s unknown: %s", tag, err)
+                jobs = []
+            LOG.warning("OTA: %s is not offered: its tests failed (%s)", tag, ", ".join(jobs) or "unknown")
+            with self.store.lock:
+                pushes = self.store.data["pushes"]
+                before = len(pushes)
+                self.notifier.queue(nt.format_ci_red(tag, jobs), pushes)
+                for p in pushes[before:]:
+                    p["ci_red_tag"] = tag
+                self.store.data["ci_red_notified"].append(tag)
+                self.store.save()
 
     def _newest_stable_key(self) -> tuple | None:
         """Version key of the newest stable release: the releases GitHub reports as stable, plus the tags this agent

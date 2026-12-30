@@ -60,7 +60,13 @@ before it are in [names-before-1.0.0.md](evolution/names-before-1.0.0.md). From 
   (`SOAK_S`, 48 h) or by hand on GitHub. A suffix would force a second tag on promotion and lose the soak record,
   which is kept per tag.
 - `custom_components/friday/manifest.json` carries the same version without the `v`. CI fails on a tag push whose
-  name does not match it (`tests/test_versioning.py`), and a red check run keeps OTA from offering that release.
+  name does not match it (`tests/test_versioning.py`), and OTA does not offer a release with failed tests.
+- **OTA offers a release only when its own tests pass.** It reads the "Tests" and "Validate" workflows that the push of
+  the tag started (`TEST_WORKFLOWS` in `agents/server/friday_server_agent/ota/github.py`).
+  - Other jobs on the same commit do not count: Dependabot, the push of `master` or the nightly run.
+  - If one of the two workflows is absent, the release waits.
+  - If one fails, the server sends one Telegram notice for that release, with the names of the failed jobs. OTA looks
+    again every 10 minutes for 48 hours after the publication. After that, press "Check now" (it looks at the 10 newest releases).
 - Merge and tag only after the owner's OK.
 
 ## Release notes

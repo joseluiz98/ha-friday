@@ -32,6 +32,7 @@ class World:
         self.repo_calls, self.repo_down, self.build_fails, self.gate = [], False, False, None
         # what `git diff <agent sha> <release sha>` lists; None = the diff cannot be computed
         self.changed, self.diffs, self.own_sha = ["server-agent/code.py"], [], "a" * 40
+        self.asked, self.jobs_down, self.hold_pushes = [], False, False
         self.store = st.OtaStore(str(tmp / "state.json"), str(tmp / "events.ndjson"))
         self.tokens = st.TokenBook(str(tmp / "tokens.json"))
         world = self
@@ -40,6 +41,12 @@ class World:
             def poll(self, known, full=False):
                 world.full = full
                 return dict(world.releases)
+
+            def failed_jobs(self, sha, tag):
+                world.asked.append(tag)
+                if world.jobs_down:
+                    raise gh.GitHubError("github jobs: OSError")
+                return ["python"]
 
         class Repo:
             def ensure(self):
@@ -62,6 +69,8 @@ class World:
         class Notifier:
             def queue(self, text, pushes):
                 world.pushed.append(text)
+                if world.hold_pushes:
+                    pushes.append({"at": 9e9, "text": text})
 
             def flush(self, pushes):
                 return 0
@@ -1347,3 +1356,59 @@ def test_the_image_waits_for_the_server(tmp_path):
     w.agent_at("v0.4.0")
     w.orch.poll()
     assert w.orch.images.started == ["v0.4.0"] and w.store.data["server_ota"]["image_auto"] == "v0.4.0"
+
+
+def test_a_release_with_failed_tests_gives_one_notice(tmp_path):
+    w = World(tmp_path, [rel("v0.3.0"), rel("v0.4.0", pre=True, ci="red")])
+    w.orch.poll()
+    w.orch.poll()
+    assert len(w.pushed) == 1 and "v0.4.0" in w.pushed[0] and "(python)" in w.pushed[0]
+    assert w.asked == ["v0.4.0"] and w.offer("alpha")["tag"] == "v0.3.0"
+    w.releases["v0.4.0"] = rel("v0.4.0", pre=True, ci="pending")  # a rerun that fails again: no second notice
+    w.orch.poll()
+    w.releases["v0.4.0"] = rel("v0.4.0", pre=True, ci="red")
+    w.orch.poll()
+    assert len(w.pushed) == 1
+    again = st.OtaStore(str(tmp_path / "state.json"), str(tmp_path / "events.ndjson"))
+    assert again.data["ci_red_notified"] == ["v0.4.0"]  # a restart of the agent does not send it again
+
+
+def test_the_red_notice_goes_without_the_names_when_github_does_not_answer(tmp_path):
+    w = World(tmp_path, [rel("v0.4.0", pre=True, ci="red")])
+    w.jobs_down = True
+    w.orch.poll()
+    assert len(w.pushed) == 1 and "v0.4.0" in w.pushed[0] and "GitHub." in w.pushed[0]
+
+
+def test_no_red_notice_for_an_old_release_and_a_deleted_one_is_forgotten(tmp_path):
+    w = World(tmp_path, [rel("v0.3.0"), rel("v0.4.0", ci="red")])
+    w.now = gh.RED_RECHECK_S + 1.0
+    w.orch.poll()
+    assert w.pushed == [] and w.asked == []
+    w.now = 1000.0
+    w.orch.poll()
+    assert len(w.pushed) == 1
+    del w.releases["v0.4.0"]
+    w.orch.poll()
+    assert w.store.data["ci_red_notified"] == []
+
+
+def test_a_waiting_red_notice_is_dropped_when_a_rerun_passes(tmp_path):
+    w = World(tmp_path, [rel("v0.4.0", pre=True, ci="red")])
+    w.hold_pushes = True  # quiet hours: the notice waits for the morning
+    w.store.data["pushes"].append({"at": 9e9, "text": "another notice"})
+    w.orch.poll()
+    w.releases["v0.4.0"] = rel("v0.4.0", pre=True, ci="pending")
+    w.orch.poll()
+    assert len(w.store.data["pushes"]) == 2  # the rerun can fail again: the notice stays
+    w.releases["v0.4.0"] = rel("v0.4.0", pre=True, ci="green")
+    w.orch.poll()
+    assert [p["text"] for p in w.store.data["pushes"]] == ["another notice"]
+
+
+def test_a_damaged_list_of_notices_does_not_stop_them(tmp_path):
+    (tmp_path / "state.json").write_text(json.dumps({"ci_red_notified": [{}, 1, "v0.3.0"]}))
+    w = World(tmp_path, [rel("v0.3.0"), rel("v0.4.0", pre=True, ci="red")])
+    assert w.store.data["ci_red_notified"] == ["v0.3.0"]
+    w.orch.poll()
+    assert len(w.pushed) == 1
