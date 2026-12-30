@@ -4,9 +4,9 @@ This page tells every part of the satellite that uses the direction of sound (ow
 direction, beam lock, release, room floor during a lock, listen direction, two-beam listening, TV direction and re-aim.
 The room report also has direction data.
 
-Status: v0.5.3 (branches `docs/doa-word-window`, `fix/desk-check-findings`, `fix/morning-voice-failures` and
+Status: v0.6.0 (branches `docs/doa-word-window`, `fix/desk-check-findings`, `fix/morning-voice-failures` and
 `fix/request-after-the-word`).
-Last change: 27/12/2026.
+"Beam lock" has no entity since v0.6.0 (branch `feat/english-names`). Last change: 29/12/2026.
 Only the MK2 (XMOS XVF3800) has DoA. The MK1 (Jabra) has no direction data.
 Code: `satellite/program/doa.py`, `satellite/program/friday_satelite.py`, `satellite/program/xvf_link.py`,
 `satellite/program/feixe_escuta.py`, `satellite/program/room_floor.py`, `satellite/program/conversation_channel.py`.
@@ -71,6 +71,7 @@ Limits:
 ## 2. Beam lock and release
 
 **Done.** The rule depends on the mode.
+"Beam lock" is a setting with no entity ([settings](../satellite-settings.md#xvf3800-values-beam_lock-and-xvf_sys_delay)).
 
 | Mode | Lock starts | Release |
 |---|---|---|
@@ -78,7 +79,7 @@ Limits:
 | Two-beam (MK2 since 28/11) | At the wake word, if §1 passes. | At conversation close, on error, or 90 s after the last caller turn started. A caller who moves releases it earlier (§5, in the code). |
 
 - In two-beam mode a lock lasts the whole conversation, unless the caller moves. MK2 measured: median 10.4 s, 90th percentile 25.4 s, maximum 136 s.
-- In two-beam mode the "Beam lock" switch has no effect ([settings](../satellite-settings.md#two-beam-listening-two_beam_listening-and-six-related-keys)).
+- In two-beam mode the "Beam lock" setting has no effect ([settings](../satellite-settings.md#two-beam-listening-two_beam_listening-and-six-related-keys)).
 - A wrong lock in two-beam mode stays until a confirmed turn from another place releases it (§5).
   It also ends at the 90 s ceiling, or when the conversation ends.
 - If a write of the release fails, the satellite remembers it and writes the board again. A new lock clears this memory.

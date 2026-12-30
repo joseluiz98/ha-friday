@@ -22,6 +22,7 @@ if $SUDO test -L "$MNT/opt/friday/current"; then  # versioned layout (OTA, plan 
   $SUDO grep -q "friday-system-apply" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-system-apply"
   $SUDO grep -q "friday-system-python" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-system-python"
   $SUDO test -L "$MNT/etc/systemd/system/multi-user.target.wants/friday-system-recover.service" || bad "friday-system-recover.service not enabled"
+  $SUDO grep -q "dwc_otg.fiq_fsm_mask=0xB" "$MNT/boot/firmware/cmdline.txt" || bad "cmdline.txt lacks the USB audio option (migration 0012)"
   $SUDO test -e "$MNT/home/jose/satelite/friday_satelite.py" && bad "code in ~/satelite (data only on the versioned layout)"
 else
   PROG=/home/jose/satelite; PY=/home/jose/oww/bin/python; AGENT=/opt/friday-satellite-agent
@@ -92,7 +93,7 @@ n=$($SUDO find "$MNT/etc/ssh" -name 'ssh_host_*' 2>/dev/null | wc -l)
 
 echo "-- python (arm64 venv, run under qemu)"
 $SUDO env TMPDIR=/tmp ORT_DISABLE_TELEMETRY=1 chroot "$MNT" $PY -c \
-  "import spake2, usb, libusb_package, openwakeword, zeroconf, cryptography, aiohttp, numpy, onnxruntime, ai_edge_litert.interpreter, aiortc, av, scipy, threadpoolctl" 2>/dev/null \
+  "import spake2, usb, libusb_package, openwakeword, zeroconf, cryptography, aiohttp, numpy, onnxruntime, ai_edge_litert.interpreter, webrtc_noise_gain, aiortc, av, scipy, threadpoolctl" 2>/dev/null \
   || bad "venv imports failed"
 $SUDO env TMPDIR=/tmp ORT_DISABLE_TELEMETRY=1 chroot "$MNT" $PY -c "import sys; sys.path.insert(0,'$PROG'); import ring, firstboot, comandos, maestro" \
   2>/dev/null || bad "program modules do not import"

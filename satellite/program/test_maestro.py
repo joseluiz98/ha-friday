@@ -165,6 +165,93 @@ class TestFalaLonga(Base):
         self.assertEqual(self.m.estado, "ouvindo")
 
 
+class TestModelUnreachable(Base):
+    """28/12: four requests got no answer, no sound and no light: the server was not connected to the model."""
+
+    def ask(self, *ready):
+        self.m.evento("palavra", 0.0)
+        for value in ready:
+            self.m.evento("model_ready", 0.5, value)
+        self.m.evento("conectou", 1.0)
+        self.m.evento("fala_comecou", 1.2)
+        self.m.evento("fala_parou", 3.0)
+
+    def end(self, t=11.1):
+        acoes = self.m.evento("tique", t)
+        return registro(acoes)["como_fechou"], tipos(acoes)[0]
+
+    def test_no_answer_and_no_model_is_an_error(self):
+        self.ask(False)
+        self.assertEqual(self.end(), ("model_unreachable", "som:erro"))
+        self.assertEqual(self.m.estado, "parada")
+
+    def test_no_answer_with_the_model_there_is_her_choice(self):
+        self.ask(False, True)
+        self.assertEqual(self.end(), ("calada", "som:fim"))
+
+    def test_a_server_that_does_not_say_it_changes_nothing(self):
+        self.ask()
+        self.assertEqual(self.end(), ("calada", "som:fim"))
+
+    def test_the_model_lost_in_the_middle_is_an_error(self):
+        self.ask(False, True)
+        self.m.evento("ela_comecou", 4.0); self.m.evento("ela_parou", 5.0)
+        self.m.evento("model_ready", 5.5, False)
+        self.m.evento("fala_comecou", 6.0); self.m.evento("fala_parou", 7.0)
+        self.assertEqual(self.end(15.1), ("model_unreachable", "som:erro"))
+
+    def test_nobody_spoke_closes_as_before(self):
+        self.m.evento("palavra", 0.0); self.m.evento("model_ready", 0.5, False); self.m.evento("conectou", 1.0)
+        self.assertEqual(self.end(30.0)[0], "sem_fala")
+
+    def test_quiet_after_her_answer_closes_as_before(self):
+        self.ask(True)
+        self.m.evento("ela_comecou", 4.0); self.m.evento("ela_parou", 5.0)
+        self.m.evento("model_ready", 6.0, False)
+        self.assertEqual(self.end(30.0)[0], "silencio")
+
+    def test_an_answer_of_the_brain_nobody_can_speak_is_an_error(self):
+        self.ask(True)
+        self.m.evento("cerebro_pendente", 4.0, 1)
+        self.m.evento("tique", 11.1)
+        self.assertEqual(self.m.estado, "aguardando")
+        self.m.evento("model_ready", 12.0, False)
+        self.m.evento("cerebro_pendente", 13.0, 0)
+        self.assertEqual(self.end(40.0), ("model_unreachable", "som:erro"))
+
+    def test_a_late_connection_still_gives_her_the_time_to_answer(self):
+        self.ask(False)
+        self.m.evento("model_ready", 10.5, True)
+        self.assertEqual(self.m.evento("tique", 11.1), [])
+        self.assertEqual(self.m.estado, "ouvindo")
+        self.assertEqual(self.end(18.6), ("calada", "som:fim"))
+
+    def test_a_reminder_she_cannot_speak_is_an_error(self):
+        self.m.campainha("e1", 0.0)
+        self.m.evento("model_ready", 0.5, False)
+        self.m.evento("conectou", 1.0)
+        self.assertEqual(self.end(30.0), ("model_unreachable", "som:erro"))
+
+    def test_a_verdict_that_comes_after_the_limit_is_an_error_too(self):
+        self.ask(False)
+        self.m.evento("fala_comecou", 4.0)  # the room goes on talking: only the verdict of the gate closes
+        self.m.evento("voice_gate", 5.0, "short_after_stop")
+        acoes = self.m.evento("voice_gate", 11.5, "dropped")
+        self.assertEqual(registro(acoes)["como_fechou"], "model_unreachable")
+
+    def test_the_red_button_closes_with_no_error(self):
+        self.ask(False)
+        self.assertNotIn("som:erro", tipos(self.m.evento("botao", 5.0, "vermelho")))
+
+    def test_the_next_conversation_starts_clean(self):
+        self.ask(False)
+        self.end()
+        self.assertEqual(self.m.evento("model_ready", 12.0, False), [])
+        self.m.evento("palavra", 20.0); self.m.evento("conectou", 21.0)
+        self.m.evento("fala_comecou", 21.2); self.m.evento("fala_parou", 23.0)
+        self.assertEqual(self.end(31.1), ("calada", "som:fim"))
+
+
 class TestContinuacao(Base):
     def conversa(self):
         self.abrir_e_conectar()
@@ -211,6 +298,102 @@ class TestCorte(Base):
         acoes = self.m.evento("mudo", 2.0, True)
         self.assertEqual(tipos(acoes), ["som:fim", "luz:parada", "cortar"])  # no Jabra quem retém a luz é o anel
         self.assertEqual(self.m.estado, "cortada")
+
+    def test_sentences_while_the_brain_works_keep_the_conversation(self):
+        """28/12: she speaks at 5 s and at 30 s with the request still pending; the answer comes at 62 s. Also with
+        music, which closes the conversation at the end of an answer."""
+        for only_word in (True, False):
+            for music in (False, True):
+                m, log = Maestro(Ajustes(only_wake_word_interrupts=only_word)), []
+
+                def ev(name, t, value=None):
+                    log.extend(m.evento(name, t, value))
+
+                def until(t0, t1):
+                    for i in range(int(t0 * 10), int(t1 * 10)):
+                        ev("tique", i / 10)
+
+                def sentence(t):
+                    ev("wait_sentence", t), ev("ela_comecou", t + 0.1), ev("musica", t + 0.2, music)
+                    self.assertEqual(m.estado, "aguardando")
+                    until(t + 0.3, t + 2), ev("ela_parou", t + 2)
+                    self.assertEqual(m.estado, "aguardando")
+                ev("palavra", 0.0), ev("conectou", 1.0), ev("fala_comecou", 1.2), ev("fala_parou", 3.0)
+                ev("cerebro_pendente", 3.5, 1), until(3.6, 8.5)
+                log.clear()
+                sentence(8.5), until(10.6, 33.5), sentence(33.5), until(35.6, 65.0)
+                case = (only_word, music)
+                names = [a[0] for a in log]
+                for never in ("desconectar", "registrar", "som", "fim_da_resposta", "registrar_espera"):
+                    self.assertNotIn(never, names, case)
+                self.assertNotIn(("microfone", True), log, case)
+                ev("cerebro_pendente", 65.0, 0), until(65.1, 66.0), ev("ela_comecou", 66.0), ev("musica", 66.1, music)
+                until(66.2, 72.0)
+                self.assertNotIn("desconectar", [a[0] for a in log], case)
+                self.assertEqual(m.estado, "ouvindo", case)
+                ev("ela_parou", 72.0), until(72.1, 100.0)
+                self.assertEqual(m.estado, "parada", case)
+
+    def waiting(self):
+        self.abrir_e_conectar()
+        self.m.evento("fala_comecou", 1.2), self.m.evento("fala_parou", 3.0)
+        self.m.evento("cerebro_pendente", 3.5, 1)
+
+    def test_the_quiet_part_of_the_wait(self):
+        """28/12 (owner): the music comes back during a long wait, and goes down for each thing she says."""
+        self.assertFalse(self.m.quiet_wait(0.0))
+        self.waiting()
+        self.assertFalse(self.m.quiet_wait(4.0))  # the microphone is still open
+        self.m.evento("wait_sentence", 8.0)
+        self.assertFalse(self.m.quiet_wait(8.05))
+        self.m.evento("ela_comecou", 8.1)
+        self.assertFalse(self.m.quiet_wait(9.0))
+        self.m.evento("ela_parou", 10.0)
+        self.assertTrue(self.m.quiet_wait(10.1))
+        self.m.evento("wait_sentence", 33.0)  # down before her voice
+        self.assertFalse(self.m.quiet_wait(33.01))
+        self.assertTrue(self.m.quiet_wait(36.0))  # the sentence never came
+        self.m.evento("cerebro_pendente", 60.0, 0)  # the answer is about 1 s away
+        self.assertFalse(self.m.quiet_wait(60.1))
+        self.m.evento("ela_comecou", 61.0)
+        self.assertFalse(self.m.quiet_wait(61.1))
+
+    def test_the_word_during_the_wait_ends_its_quiet_part(self):
+        self.waiting()
+        self.m.evento("wait_sentence", 8.0), self.m.evento("ela_comecou", 8.1), self.m.evento("ela_parou", 10.0)
+        self.assertTrue(self.m.quiet_wait(11.0))
+        self.m.evento("palavra", 12.0)
+        self.assertFalse(self.m.quiet_wait(12.1))
+
+    def test_the_answer_that_comes_with_the_sentence_still_has_its_limit(self):
+        self.waiting()
+        self.m.evento("wait_sentence", 8.0), self.m.evento("cerebro_pendente", 8.05, 0), self.m.evento("ela_comecou", 8.1)
+        self.assertEqual(self.m.estado, "aguardando")
+        self.m.evento("ela_parou", 10.0)
+        self.assertEqual(registro(self.m.evento("tique", 8.2 + self.m.a.cerebro_fim_s))["como_fechou"], "cerebro_concluido")
+
+    def test_the_word_during_the_sentence_opens_the_microphone_for_good(self):
+        self.waiting()
+        self.m.evento("wait_sentence", 8.0), self.m.evento("ela_comecou", 8.1)
+        self.assertIn(("microfone", True), self.m.evento("palavra", 8.5))
+        self.assertEqual(self.m.evento("ela_parou", 10.0), [])
+        self.assertEqual(self.m.estado, "ouvindo")
+
+    def test_a_notice_with_no_sentence_does_not_swallow_the_answer(self):
+        self.waiting()
+        self.m.evento("wait_sentence", 8.0), self.m.evento("cerebro_pendente", 9.0, 0)
+        self.m.evento("ela_comecou", 10.5)
+        self.assertFalse(self.m._wait_speaking)
+        self.m.evento("ela_parou", 12.0), self.m.evento("tique", 14.0)
+        self.assertIsNotNone(self.m._prazo)
+
+    def test_her_own_words_before_the_request_with_music_do_not_close(self):
+        """The model says "let me see" by itself while the brain works: the answer must still have a conversation."""
+        m = Maestro(Ajustes(only_wake_word_interrupts=False))
+        m.evento("palavra", 0.0), m.evento("conectou", 1.0), m.evento("fala_comecou", 1.2), m.evento("fala_parou", 3.0)
+        m.evento("cerebro_pendente", 3.5, 1), m.evento("ela_comecou", 4.0), m.evento("musica", 4.1, True)
+        self.assertNotIn("desconectar", [a[0] for a in m.evento("ela_parou", 5.0)])
+        self.assertEqual(m.estado, "aguardando")
 
     def test_corte_com_cerebro_pendente_aguarda(self):
         self.abrir_e_conectar()
@@ -947,6 +1130,25 @@ class TestContinuacaoEstiloAlexa(unittest.TestCase):
         self.assertEqual(registro(acoes)["como_fechou"], "musica")
         self.assertIn("som:fim", tipos(acoes))
         self.assertEqual(self.m.estado, "parada")
+
+    def test_a_command_that_failed_with_music_keeps_the_conversation_open(self):
+        for kw in ({}, {"only_wake_word_interrupts": True}):  # owner, 29/12
+            self.abrir(**kw)
+            self.m.evento("command_failed", 3.5, True)
+            self.m.evento("musica", 4.2, True)
+            acoes = self.m.evento("resposta_completa", 5.9) + self.m.evento("ela_parou", 6.0)
+            self.assertNotIn(("desconectar", None), acoes)
+            self.assertEqual(self.m.estado, "ouvindo")
+            self.m.evento("fala_comecou", 6.5); self.m.evento("fala_parou", 7.5)
+            self.m.evento("ela_comecou", 8.0); self.m.evento("musica", 8.1, True)
+            acoes = self.m.evento("resposta_completa", 8.9) + self.m.evento("ela_parou", 9.0)
+            self.assertEqual(registro(acoes)["como_fechou"], "musica")  # the next answer ends as before
+
+    def test_a_command_that_worked_when_tried_again_closes_with_music(self):
+        self.abrir()
+        self.m.evento("command_failed", 3.5, True); self.m.evento("command_failed", 3.8, False)
+        self.m.evento("musica", 4.2, True)
+        self.assertEqual(registro(self.m.evento("ela_parou", 6.0))["como_fechou"], "musica")
 
     def _cut_with_music(self, cut, **kw):
         self.abrir(only_wake_word_interrupts=True, **kw)

@@ -37,7 +37,7 @@ def test_status_metrics_maps_fields():
                  "brain_memory_watcher_degraded": True,
                  "brain_memory_watcher_degraded_attributes": {"since": "2026-11-17T20:31:32.857Z",
                                                               "reason": "memory watcher unavailable; x"},
-                 "memory_views_mode": "ab", "conversation_open": True, "conversation_open_attributes": None}
+                 "conversation_open": True, "conversation_open_attributes": None}
     assert c.status_metrics({})["lucid_last_run"] is None
     assert c.status_metrics({})["lucid_last_run_attributes"] is None
 
@@ -199,6 +199,12 @@ def test_sample_vm_wires_the_tts_sensor(monkeypatch, tmp_path):
     assert m.sample_vm()["tts_failing"] is True
 
 
+def test_memory_views_mode_is_gone():
+    """The sensor showed the arm of a test that ended on 11/11; the value is always on."""
+    assert "memory_views_mode" not in {d["key"] for d in c.capabilities(proxmox=True)}
+    assert "memory_views_mode" not in c.status_metrics({"memory_views": {"mode": "ab"}})
+
+
 def test_wakeword_sync_sensor_is_gone():
     """18/11: each satellite reports its own upload; the office-only sync stamp left the server."""
     assert "wakeword_sync_last_ok" not in {d["key"] for d in c.capabilities(proxmox=True)}
@@ -326,7 +332,7 @@ def test_alpha_promotion_descriptor():
     caps = {d["key"]: d for d in c.capabilities(proxmox=True)}
     d = caps["ota_alpha_promotion"]
     assert d["platform"] == "sensor" and d["device_class"] == "timestamp" and d["icon"] == "mdi:timer-sand"
-    assert d["category"] == "diagnostic" and d["name"] == "Alpha promotion"
+    assert d["category"] == "diagnostic" and d["name"] == "Alpha promotion time"
     assert caps["ota_waiting_server"]["category"] == "diagnostic"  # same shape as its neighbour
 
 
@@ -364,9 +370,15 @@ def test_ota_state_carries_the_alpha_promotion():
 def test_descriptor_alpha_promotion_switch():
     caps = {d["key"]: d for d in c.capabilities(proxmox=True)}
     d = caps["ota_alpha_promotion_allowed"]
-    assert d["name"] == "Alpha promotion" and d["platform"] == "switch" and d["category"] == "config"
+    assert d["name"] == "Allow alpha promotion" and d["platform"] == "switch" and d["category"] == "config"
     assert d["icon"] == "mdi:rocket-launch"
-    assert caps["ota_alpha_promotion"]["platform"] == "sensor"  # the clock sensor keeps the same name, as a sensor
+    assert caps["ota_alpha_promotion"]["platform"] == "sensor"  # the time of the promotion stays a sensor
+
+
+def test_server_names_do_not_say_gemini():
+    # The server also talks to other model providers; its names say "model", not the provider.
+    names = [d["name"] for d in c.capabilities(proxmox=True)]
+    assert names and not [n for n in names if n.lower().startswith("gemini")]
 
 
 def test_snapshot_available_descriptor():

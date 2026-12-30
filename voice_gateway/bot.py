@@ -73,6 +73,8 @@ import something_new as sn
 import rooms
 from arbitration import Arbiter, load_offsets
 import one_conversation as oc
+import cut_request
+import brain_wait
 import takeover as to
 import voice_gate as vg
 import whisper_mode as wm
@@ -685,22 +687,23 @@ class DepsAnuncio:
         return await an.falar(_cliente_tts_anuncio(), ajustes, texto)
 
     async def enviar(self, ip, senha, anuncio_id, wav, idade_s, sync=False):
-        """Resposta da Pi; 404 (programa antigo) = sem_suporte; outro HTTP de erro = erro. Só falha de conexão/prazo levanta."""
+        """Resposta da Pi; 404 (programa antigo) = not_supported; outro HTTP de erro = error. Só falha de conexão/prazo levanta."""
         conectar, total = an.prazo_envio(len(wav))
         headers = {"Authorization": f"Bearer {senha}", "X-Announcement-Id": anuncio_id,
-                   "X-Announcement-Age": str(idade_s), "Content-Type": "audio/wav"}
+                   "X-Announcement-Age": str(idade_s), "Content-Type": "audio/wav",
+                   "X-Announcement-Answers": "en"}
         if sync:
             headers["X-Announcement-Sync"] = "1"
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(sock_connect=conectar, total=total)) as session:
             async with session.post(f"http://{ip}:8700/announce", data=wav, headers=headers) as resp:
                 if resp.status == 404:
-                    return "sem_suporte"
+                    return "not_supported"
                 if resp.status != 200:
-                    return "erro"
+                    return "error"
                 try:
                     return (await resp.json(content_type=None)).get("resposta")
                 except Exception:
-                    return "erro"
+                    return "error"
 
     async def mudar_config(self, ip, senha, changes):
         """PUT /config of the satellite; a status other than 200 raises."""
@@ -850,7 +853,7 @@ def registrar_rotas(app):
     @app.post("/announce")
     async def rota_announce(request: Request):
         """Anúncio de texto fixo nos satélites: TTS + cache + envio a cada satélite (anuncios.py). Responde já, com a
-        resposta de cada satélite; os que não responderam ficam `reenviando` e o bot insiste por até 5 min."""
+        resposta de cada satélite; os que não responderam ficam `retrying` e o bot insiste por até 5 min."""
         if not cc.token_confere(_ler_token_announce(), request.headers.get("authorization")):
             return JSONResponse({"erro": "não autorizado"}, status_code=401)
         try:
@@ -1204,6 +1207,20 @@ class SegurarFalaDepoisDoVolume(FrameProcessor):
                 await self.push_frame(q, d)
         await self.push_frame(frame, direction)
 
+    async def dizer(self, texto: str, pcm: bytes):
+        """28/12: fala pronta (brain_wait.py), com a mesma sequência de quadros de uma fala dela. Sai daqui para a frente:
+        o portão julga só o que o modelo diz."""
+        baixo = FrameDirection.DOWNSTREAM
+        await self.push_frame(RTVIServerMessageFrame(data=sm.MSG_WAIT_SENTENCE), baixo)  # the Pi knows before the sound
+        await self.push_frame(_quadros.TTSStartedFrame(), baixo)
+        fala = TTSTextFrame(texto, aggregated_by="sentence")
+        fala.append_to_context, fala.wait_sentence = False, True
+        await self.push_frame(fala, baixo)
+        for i in range(0, len(pcm), brain_wait.CHUNK_BYTES):
+            await self.push_frame(_quadros.TTSAudioRawFrame(audio=pcm[i:i + brain_wait.CHUNK_BYTES],
+                                                            sample_rate=brain_wait.RATE, num_channels=1), baixo)
+        await self.push_frame(TTSStoppedFrame(), baixo)
+
 
 class SeguraAudioAteGemini(FrameProcessor):
     """Segura o áudio de entrada até o Gemini Live ficar pronto (ver retencao.py): sem isso a pré-gravação
@@ -1276,12 +1293,15 @@ class RegistroObserver(BaseObserver):
     def __init__(self, turnos: rc.Turnos, ao_saida=None):
         super().__init__()
         self._t = turnos
+        self._wait = brain_wait.Sentence()
         self._ao_saida = ao_saida  # two-beam: model output or tool call = the turn was answered
 
     async def on_push_frame(self, data: FramePushed):
         if not data.first_push:
             return
         f = data.frame
+        if self._wait.owns(f):
+            return
         try:
             if self._ao_saida and isinstance(f, (TTSTextFrame, FunctionCallInProgressFrame)):
                 self._ao_saida()
@@ -1401,23 +1421,33 @@ class SinaisDoSatelite(BaseObserver):
     """Spec 2026-10-15 §4.1 e §4.2: avisa a Pi das ferramentas da voz em andamento (a espera curta não corre
     enquanto uma ação do HA roda) e de um turno que foi só agradecimento (a Pi fecha quando ela termina de falar)."""
 
-    def __init__(self, avisar, contador):
+    def __init__(self, avisar, contador, recusou=lambda: False):
         super().__init__()
         self._avisar = avisar
+        self._recusou = recusou  # 28/12: a tool of this turn was refused (cut request): she asks, the Pi keeps listening
         self._contador, self._fim = contador, sm.FimPorAgradecimento()
-        self._casa = sm.TurnoDeCasa()
+        self._casa, self._told_failed = sm.TurnoDeCasa(), False
+        self._wait = brain_wait.Sentence()
 
     async def on_push_frame(self, data: FramePushed):
         if not data.first_push:
             return
         f = data.frame
+        if self._wait.owns(f):
+            return
         try:
             n = None
             if isinstance(f, FunctionCallInProgressFrame):
                 n = self._contador.comecou(f.function_name, f.tool_call_id)
-                self._casa.ferramenta(f.function_name)
+                self._casa.ferramenta(f.function_name, f.arguments, f.tool_call_id)
             elif _QUADROS_FIM_DE_FERRAMENTA and isinstance(f, _QUADROS_FIM_DE_FERRAMENTA):
                 n = self._contador.terminou(f.tool_call_id)
+                stopped = None if hasattr(f, "result") else "cancelled"  # a cancelled call says nothing of its result
+                self._casa.result(f.function_name, getattr(f, "result", None), getattr(f, "arguments", None),
+                                  f.tool_call_id, getattr(f, "error", None) or stopped)
+            if self._casa.failed != self._told_failed:  # before her answer: the satellite reads it when she stops
+                self._told_failed = self._casa.failed
+                await self._avisar(sm.msg_command_failed(self._told_failed))
             if n is not None:
                 await self._avisar(sm.msg_ferramenta(n))
             if isinstance(f, TranscriptionFrame) and f.text:
@@ -1426,10 +1456,11 @@ class SinaisDoSatelite(BaseObserver):
                 # pedaço (Pipecat, _transcription_timeout_handler), muitas vezes depois da ferramenta já chamada
             elif isinstance(f, BotStoppedSpeakingFrame):
                 agradeceu, casa = self._fim.ela_parou(), self._casa.ela_parou()  # os dois sempre, para zerar
+                self._told_failed = self._casa.failed  # the satellite forgets it too when she stops
                 if agradeceu:
                     logger.info("agradecimento: a Pi fecha a conversa depois da fala dela")
                     await self._avisar(sm.MSG_ENCERRAR_AGRADECIMENTO)
-                elif casa:
+                elif casa and not self._recusou():
                     logger.info("comando da casa: a Pi fecha a conversa depois da fala dela")
                     await self._avisar(sm.MSG_ENCERRAR_COMANDO_CASA)
         except Exception:
@@ -1449,6 +1480,7 @@ class PromessaObserver(BaseObserver):
         self._sessao, self._contador, self._avisar = sessao, contador, avisar
         self._enviar, self._cerebro_ocupado = enviar, cerebro_ocupado
         self._p, self._segurando, self._falou_em = sm.PromessaSemChamada(), False, 0.0
+        self._wait = brain_wait.Sentence()
 
     async def _soltar(self, depois_s=0.0):
         if depois_s:
@@ -1477,6 +1509,8 @@ class PromessaObserver(BaseObserver):
         if not data.first_push:
             return
         f, agora = data.frame, time.monotonic()
+        if self._wait.owns(f):
+            return
         try:
             if isinstance(f, FunctionCallInProgressFrame):
                 self._p.chamada(agora)
@@ -1640,6 +1674,8 @@ async def bot(runner_args: RunnerArguments):
     takeover_session = to.Session(sessao)  # 08/12: substituída por outro satélite = nada entra, roda ou é falado
     if mcp is not None:  # vale para as ferramentas do HA chamadas pelo modelo e para os passos do run_skill
         mcp._call_tool_text = takeover_session.mcp_call(mcp._call_tool_text)
+    pedido_cortado = cut_request.CutRequest()  # 28/12: um pedido que chegou pela metade não aciona nada
+    takeover_session.refuse = pedido_cortado.refuse
     estado = sp.EstadoDaConversa()
 
     def pessoa_falando() -> bool:  # without Pi turns there is no such fact: False, and nothing waits
@@ -1656,6 +1692,7 @@ async def bot(runner_args: RunnerArguments):
     _mensagem_original = llm._handle_server_message
 
     async def _mensagem_vigiada(message):
+        pedido_cortado.heard(cut_request.piece_of(message))
         message = corte.filter(message)
         if message is None:
             return
@@ -1783,6 +1820,38 @@ async def bot(runner_args: RunnerArguments):
         estado.pendentes += 1
         _manter(cancelamento.track(asyncio.create_task(entregar(tarefa, pedido))))
 
+    async def audio_da_espera(texto):
+        async def gerar(ajustes, frase):
+            pcm, uso = await an.falar(_cliente_tts_anuncio(), ajustes, frase)
+            try:
+                ul.append_voice(datetime.now(timezone.utc), f"anuncio:wait-{sessao}", 1, None, ajustes["model"], uso)
+            except Exception:
+                logger.exception("espera do cérebro: falha ao gravar o uso")
+            return pcm
+        return await brain_wait.audio_of(texto, vs_cfg.tts(cfg_voz), ANNOUNCE_CACHE, gerar)
+
+    async def dizer_na_espera(texto, pcm):
+        logger.info(f"cérebro [{sessao}] ainda trabalhando: {texto!r}")
+        await saida_da_fala.dizer(texto, pcm)
+
+    acompanhando = [False]  # one wait at a time: two requests together must not say the sentence twice
+
+    async def acompanhar_espera(tarefa):
+        if acompanhando[0]:
+            return
+        acompanhando[0] = True
+        try:
+            await brain_wait.accompany(
+                tarefa, audio=audio_da_espera, say=dizer_na_espera,
+                quiet=lambda: not estado.voz_falando and not pessoa_falando(),
+                muted=lambda: (not estado.aberta or takeover_session.superseded or cancelamento.cancelled
+                               or nao_perturbe[0] or pelo_telegram.vai_pelo_telegram(tarefa)),
+                last_spoke=lambda: estado.voz_parou_em)
+        except Exception:
+            logger.exception("espera do cérebro: falha no aviso")
+        finally:
+            acompanhando[0] = False
+
     async def cerebro_desta_sessao(params: FunctionCallParams):
         pedido = params.arguments.get("pedido", "")
         logger.info(f"cérebro [{sessao}] <- {pedido!r}")
@@ -1791,6 +1860,8 @@ async def bot(runner_args: RunnerArguments):
         pelo_telegram.acompanhar(tarefa)
         na_janela[0] += 1
         await avisar_pendentes()
+        if turn_cfg.in_scope and sm.wait_sentences(corpo):  # 28/12: a luz só avisa quem olha para ela
+            _manter(asyncio.create_task(acompanhar_espera(tarefa)))
         try:
             pronta, resposta = await sp.esperar_com_janela(
                 tarefa, sm.janela_do_cerebro(eh_satelite, JANELA_SECS, JANELA_SATELITE_SECS))
@@ -2271,12 +2342,17 @@ async def bot(runner_args: RunnerArguments):
             sem_resposta.stopped(time.monotonic(), None)
             _manter(asyncio.create_task(_vigiar_sem_resposta()))
 
+    def _turno_sem_pedido(turn_id):
+        pedido_cortado.turn_ended(nothing_seen=True)
+        if portao:
+            portao.turno_vazio(turn_id)
+
     modelo_ligado = model_mode() if turn_cfg.in_scope else False
     sessao_turnos = tsn.TurnSession(model=TURN_MODEL if TURN_MODEL_READY[0] else None, model_on=modelo_ligado,
                                     audio=audio_do_turno, stopped=turnos_pi.stopped, tell_pi=avisar_pi,
                                     sessao=sessao, after_end=_depois_do_fim,
                                     reset_gate=lambda: portao.reset_turn() if portao else _vazio(),
-                                    on_empty=lambda t: portao.turno_vazio(t) if portao else None) \
+                                    on_empty=_turno_sem_pedido) \
         if turn_cfg.in_scope else None
     if sessao_turnos:
         logger.info(f"turn protocol [{sessao}] sat={satelite_id} model={'on' if modelo_ligado else 'off'}"
@@ -2330,6 +2406,8 @@ async def bot(runner_args: RunnerArguments):
     async def avisar_gemini(texto: str):
         await worker.queue_frames([InputTextRawFrame(text=texto)])
 
+    saida_da_fala = SegurarFalaDepoisDoVolume(portao_fala, sessao, ao_decidir=portao_decidiu)
+
     pipeline = Pipeline(
         [
             transport.input(),
@@ -2342,7 +2420,7 @@ async def bot(runner_args: RunnerArguments):
             *([portao] if portao else []),
             to.DropSupersededInput(takeover_session),
             llm,
-            SegurarFalaDepoisDoVolume(portao_fala, sessao, ao_decidir=portao_decidiu),
+            saida_da_fala,
             *([voz_sussurrada] if voz_sussurrada else []),
             to.DropSupersededOutput(takeover_session),
             transport.output(),
@@ -2360,7 +2438,7 @@ async def bot(runner_args: RunnerArguments):
                    SomethingNewObserver(teller, lambda ids: _manter(asyncio.create_task(_note_told(ids))),
                                         lambda: takeover_session.superseded)]
                   + ([EntregaObserver(entrega.id)] if entrega else [])
-                  + ([SinaisDoSatelite(avisar_pi, contador_pi)] if eh_satelite else [])
+                  + ([SinaisDoSatelite(avisar_pi, contador_pi, lambda: bool(pedido_cortado.refused))] if eh_satelite else [])
                   + ([DeferredVolumeObserver(deferred_volume, apply_deferred_volume_later)] if eh_satelite else [])
                   + [PromessaObserver(sessao, contador_pi if eh_satelite else None, avisar_pi, avisar_gemini,
                                       lambda: na_janela[0] + estado.pendentes > 0)],
@@ -2400,7 +2478,10 @@ async def bot(runner_args: RunnerArguments):
                 if closed:
                     GRAVADOR.enviar(closed)
                 if sessao_turnos:
+                    turno_antes = sessao_turnos.current_turn
                     await sessao_turnos.on_message("speech_started", msg.data)
+                    if sessao_turnos.current_turn != turno_antes:
+                        pedido_cortado.turn_started()
                 await turnos_pi.started()
             elif msg.type in ("end_candidate", "speech_resumed") and sessao_turnos:
                 await sessao_turnos.on_message(msg.type, msg.data)
@@ -2464,6 +2545,11 @@ async def bot(runner_args: RunnerArguments):
         aperto = tsn.TurnSession.handshake(turn_cfg)
         if aperto:  # the Pi only proposes ends after this; without it it closes turns as today
             await avisar_pi(aperto)
+        if eh_satelite:  # 28/12: the satellite shows an error when nobody answers and the model is not connected
+            aquecimento.append(asyncio.create_task(sm.watch_model_ready(
+                # Pipecat gives up after MAX_CONSECUTIVE_FAILURES (3) and leaves the flag on
+                lambda: getattr(llm, "_ready_for_realtime_input", True) and getattr(llm, "_consecutive_failures", 0) < 3,
+                avisar_pi)))
         if AQUECER_A_CADA_SECS > 0:
             aquecimento.append(asyncio.create_task(manter_cerebro_quente()))
         # satélite: nada de cumprimento; conversa aberta pela Pi: o que aconteceu (entrega ou timer), e ela fala

@@ -109,12 +109,11 @@ class TestStreamWhisperTts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parte.speech_metadata.style, "whispers")
         self.assertEqual(parte.text, "Oi")
 
-    async def test_rate_changes_the_text(self):
-        kw = await self._rodar({"voice": "Kore", "model": "models/m", "rate": "slow"}, "Oi")
-        self.assertEqual(kw["contents"].parts[0].text, "Fale devagar: Oi")
-        kw = await self._rodar({"voice": "Kore", "model": "models/m", "rate": "fast"}, "Oi")
-        self.assertEqual(kw["contents"].parts[0].text, "Fale rápido: Oi")
-        self.assertEqual(kw["contents"].parts[0].speech_metadata.style, "whispers")
+    async def test_rate_goes_in_the_style_and_never_in_the_text(self):
+        for rate, style in (("slow", "whispers, speaking slowly"), ("fast", "whispers, speaking rapidly")):
+            kw = await self._rodar({"voice": "Kore", "model": "models/m", "rate": rate}, "Oi")
+            self.assertEqual(kw["contents"].parts[0].text, "Oi")
+            self.assertEqual(kw["contents"].parts[0].speech_metadata.style, style)
 
 
 @unittest.skipUnless(IN_CONTAINER, "needs pipecat: runs in the friday image (scripts/test-all.sh)")

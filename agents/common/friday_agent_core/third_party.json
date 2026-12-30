@@ -398,6 +398,17 @@
       "stage": 2
     },
     {
+      "name": "webrtc-noise-gain",
+      "target": "satellite",
+      "kind": "pip",
+      "source": "https://pypi.org/project/webrtc-noise-gain/",
+      "mode": "auto",
+      "test": "venv imports in verify_image.sh (new image); satellite log after the start: the noise_filter line says webrtc",
+      "way_back": "previous release folder with its venv (friday-ota-apply rollback)",
+      "board": null,
+      "stage": 2
+    },
+    {
       "name": "openwakeword",
       "target": "satellite",
       "kind": "pip",

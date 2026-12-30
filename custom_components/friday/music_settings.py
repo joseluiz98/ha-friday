@@ -74,6 +74,16 @@ def _take_old_copy(data: dict, sat_id: str, room: str, known_ids: set[str]) -> N
         return
 
 
+async def async_forget(hass: HomeAssistant, sat_id: str) -> None:
+    """Two satellites changed players: what the copy holds is about the other player. It starts again from the new one,
+    so the volume control of one satellite is never written to the player of the other."""
+    async with _lock(hass):
+        store = _store(hass)
+        data = await store.async_load() or {}
+        if data.pop(sat_id, None) is not None:
+            await store.async_save(data)
+
+
 async def async_sync(hass: HomeAssistant, mass, sat_id: str, player_id: str, room: str, known_ids: set[str],
                      *, person_changed: bool = False) -> SyncResult:
     """Follows the player's settings, or restores them when the satellite now has another player.

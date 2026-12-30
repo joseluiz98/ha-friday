@@ -11,6 +11,7 @@ import ambiente
 from announce_player import AnnouncePlayer
 import cadastro
 import end_vad
+import speech_front
 import contexto as ctxmod
 import volume_inicial
 from ducking import MusicDucker, SENDSPIN_STATUS, sendspin_playing, should_duck
@@ -27,6 +28,7 @@ from taxa_captura import TaxaCaptura
 from turno_protocolo import PARA_APOS as PROTO_PARA_APOS, PARA_APOS_CARENCIA, PROPOSTA_APOS, PROPOSTA_CADA, ProtocoloTurnos
 import conversation_channel
 import music_wake
+import mic_sets
 import palavra_modelo
 import verificador as vfmod
 import oww_patch  # 01/12: corte só da cauda no melspectrograma (spec satellite-capture-realtime)
@@ -226,6 +228,8 @@ class Satelite:
         self._turn_gain_db = None  # set at connect; the capture thread reads it every frame
         self._turn_gain_seq, self._vad_end_seq = 0, 0  # a new gain asks the capture thread to reset its second VAD
         self._end_vad_live, self._end_vad_failed = False, False  # capture thread only: the second VAD ran last frame / broke
+        # 28/12: the sound before a conversation, the noise filter and a fresh state for the end-of-speech detector
+        self.speech_front = speech_front.SpeechFront(log=lambda line: print(json.dumps(line), flush=True))
         # spec 2026-11-16: disputa entre satélites (quem ouviu melhor responde). Presença a cada 4 s no `principal`.
         self.disputa = ClienteDisputa(self.cfg.get("endereco_friday"), self.cfg.get("senha_porta_local", ""))
         self._estado_do_claim = None  # estado do maestro quando o aviso saiu: o veredito `go` só vale se ainda for esse
@@ -328,6 +332,7 @@ class Satelite:
                     captura_taxa=None if self.taxa_captura.atual() is None else round(self.taxa_captura.atual(), 3),
                     captura_idade_s=None if self.taxa_captura.idade() is None else round(self.taxa_captura.idade(), 1),
                     captura_descartes=self.descartes_captura,
+                    voice_learning=self.vozes.ocupado,  # 29/12: recording or learning: the agent restarts nothing then
                     timers=[{"nome": t["nome"], "duracao_s": t["duracao_s"], "falta_s": t["falta_s"]}
                             for t in self.timers.consultar(agora)]))
 
@@ -542,14 +547,17 @@ class Satelite:
         if gain is not None:
             self._turn_gain_seq += 1  # before the gain itself: the capture thread must see the new number with it
         self._turn_gain_db = gain
-        print(json.dumps({"quiet_room": {"floor_dbfs": _tenth(floor), "gain_db": gain}}), flush=True)
+        print(json.dumps({"quiet_room": {"floor_dbfs": _tenth(floor), "gain_db": gain,
+                                         "noise_filter": self.speech_front.filtered}}), flush=True)
 
     def _end_speech_prob(self, voz, pcm, vad_end):
         """Capture thread: what the end-of-speech detector gets for this frame. The quiet-room gain is applied in front
         of the second VAD, reset when the gain (or the conversation) starts; nothing else hears the gain.
         Today's second VAD (openWakeWord's) runs only with a gain; without one the end of speech takes the wake VAD's
         value. Silero 6.2 (`vad_end.drives_turns`, see end_vad.py) is the source in every conversation the Pi's speech
-        drives, with or without gain; outside them, and if it ever fails, the wake VAD's value."""
+        drives, with or without gain; outside them, and if it ever fails, the wake VAD's value. Silero hears through
+        `speech_front` (28/12): the sound before the conversation first, filtered in a noisy room."""
+        self.speech_front.feed(pcm)  # each frame, also outside a conversation
         gain = self._turn_gain_db
         silero = getattr(vad_end, "drives_turns", False)
         if gain is None and not (silero and self.maestro._dirige()):
@@ -557,17 +565,20 @@ class Satelite:
             return voz
         if silero and self._end_vad_failed:
             return voz
-        if self._vad_end_seq != self._turn_gain_seq or not self._end_vad_live:
-            self._vad_end_seq = self._turn_gain_seq
-            self._end_vad_live = True
-            vad_end.reset_states()
-        x = np.frombuffer(pcm if gain is None else amplify(pcm, gain), dtype=np.int16)
+        started = self._vad_end_seq != self._turn_gain_seq or not self._end_vad_live
+        self._vad_end_seq, self._end_vad_live = self._turn_gain_seq, True
+        hears = lambda b: np.frombuffer(b if gain is None else amplify(b, gain), dtype=np.int16)
         if not silero:
-            return float(vad_end.predict(x, frame_size=640))
+            if started:
+                vad_end.reset_states()
+            return float(vad_end.predict(hears(pcm), frame_size=640))
         try:
-            return float(vad_end.predict(x, frame_size=640))
+            if started:
+                self.speech_front.start(vad_end, hears)
+            return self.speech_front.probability(vad_end, hears)
         except Exception as err:  # noqa: BLE001 - a broken model must not take the capture thread (and the voice) down
             self._end_vad_failed = True
+            self.speech_front.use(None)
             print(json.dumps({"end_vad": "failed", "error": type(err).__name__}), flush=True)
             return voz
 
@@ -767,6 +778,7 @@ class Satelite:
         elif nome in ("ela_comecou", "ela_parou") and self.conexao and self.placa == "xvf3800":
             asyncio.ensure_future(self._marcar_musica(ao_maestro=False))  # 26/12: a música pode ter começado na resposta
         if nome == "ela_parou":
+            self.speech_front.renew_soon()  # the detector heard her voice in the room: that must not shape the next turn
             resumo = self.medidor_eco.resumo()
             if resumo:
                 print(json.dumps({"eco_rms_db": resumo}), flush=True)
@@ -832,6 +844,9 @@ class Satelite:
             motivo, pi, desbloqueado = cfgmod.motivo_v046(self.cfg, self.placa, arg), False, False
             oferece = cfgmod.turn_proposals_ok(self.cfg, arg)  # spec 2026-12-14: a conversa que uma pessoa abre
             self._turn_gain_db = None
+            # before the Pi drives the turns: the capture thread starts the detector as soon as it does
+            by_wake = arg is not None and arg.get("wake_word")
+            self.speech_front.open(self._floor_at_wake if by_wake else self.room_floor.floor_dbfs())
             if arg is not None and arg.get("wake_word"):  # 17/11: DOA v0 — trava na direção de quem disse a palavra
                 pi = self._travar_na_palavra(motivo is None, valor=arg)
                 if pi:  # two-beam: the Pi drives the turns of this conversation
@@ -1814,6 +1829,7 @@ class Satelite:
                     os.remove(anterior)
         self.vozes.ocupado = False
         if novo is not None:  # já gravado: uma falha ao aplicar não desfaz o cadastro
+            mic_sets.MicSets().learned(placa.ler_placa())  # 29/12: a set borrowed from the other microphone is now this one's
             try:
                 self.ao_mudar_config(novo, origem="config")
             except Exception as e:  # noqa: BLE001 - o resultado é avisado do mesmo jeito
@@ -2257,7 +2273,8 @@ class Satelite:
         """Roda numa thread própria a cada 50 ms (não no tique de 0,2 s, para abaixar em < 300 ms, e para o
         amixer nunca travar o laço asyncio)."""
         agora = time.monotonic() if agora is None else agora
-        self.ducker.update(should_duck(self.maestro.estado, self.alto.ultimo_envio, agora), agora)
+        self.ducker.update(should_duck(self.maestro.estado, self.alto.ultimo_envio, agora,
+                                       quiet_wait=self.maestro.quiet_wait(agora)), agora)
 
     def encerrar(self):
         """Saída limpa (SIGTERM, parada normal, thread que morreu): a música volta a 100% antes de sair. Nunca levanta."""
@@ -2493,6 +2510,8 @@ class Satelite:
         # 08/12: hears the amplified audio, for the end of speech only (_end_speech_prob). 14/12: Silero 6.2 when its
         # model file loads (end_vad.py), today's second VAD otherwise (one log line says which)
         vad_end = end_vad.create(VAD, lambda m: print(json.dumps(m), flush=True))
+        if getattr(vad_end, "drives_turns", False):  # the filter serves Silero only
+            self.speech_front.use(speech_front.create_suppressor(lambda m: print(json.dumps(m), flush=True)))
         turn_start = None  # frame number where the current stretch of speech began, for the `turn_s` line
         dp = DetectorPalavra(self.cfg["limiar_palavra"], self.cfg["limiar_voz_palavra"],
                              limiar_sussurro=self.cfg.get("whisper_min_ratio_db"))
@@ -2914,6 +2933,7 @@ class Satelite:
 async def principal():
     loop = asyncio.get_running_loop()
     cfgmod.promover_versao(os.path.dirname(os.path.abspath(__file__)))
+    await asyncio.to_thread(mic_sets.at_start)  # 29/12: the voices and thresholds of the microphone plugged in now
     s = Satelite(loop)
     try:
         cfgmod.exigir_endereco(s.cfg)

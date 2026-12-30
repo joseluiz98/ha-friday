@@ -15,6 +15,7 @@ ANUNCIOS_LEMBRADOS = 20
 ABERTO = (CONECTANDO, OUVINDO)
 TESTE_SEM_PALAVRA_S = 15.0  # sem nenhuma palavra por tanto tempo: "o microfone está mudo?" (uma vez)
 RECADO_PAUSA_S = 1.5  # v0.3.7: pausa dentro do recado (bot-stopped/started na mesma resposta)
+WAIT_SENTENCE_S = 2.0  # the sentence starts at once after its notice; later than this, it is something else
 _SILENCE = ("continuacao", "resposta_curta")  # the quiet-room deadlines the voice gate can restore (06/12)
 
 
@@ -127,6 +128,8 @@ class Maestro:
         # 2026-12-14: the server answered `turn_protocol`: this conversation's speech start/stop go to the bot on both
         # boards, and the turn ends at the server's decision (`fim_decidido`) or the Pi's absolute fallback
         self.turn_proto = False
+        # 28/12: the server says if it is connected to the model; a server that does not say it counts as connected
+        self._model_ready = True
         self._connected = False  # 08/12: this conversation's `conectou` already arrived
         self._start_sent = False  # 08/12: a `speech_started` already went out before it
         # 26/12: set by the program before `conectou` and `turn_protocol`: the word opened the turn, nothing was said
@@ -138,6 +141,7 @@ class Maestro:
         # conversation opening or a mic reopening inherits it, and her own close waits for speech begun after she stopped
         self._detector_falando, self._detector_desde, self._ela_parou_em = False, None, None
         self._ela_falando = False
+        self._wait_until, self._wait_speaking = None, False  # 28/12: a sentence that only fills a wait
         self._cut = False  # the word or the button cut the speech that runs: its `ela_parou` is not her end
         self.som_herdado = False  # the speech heard now ran across a close: it is not this caller's
         self._abertura = None
@@ -146,6 +150,7 @@ class Maestro:
         self._t_fala_parou = None  # D4: para medir quanto ela leva para começar a falar
         self._resposta_ate = None  # 19/10: resposta do cérebro devolvida e ainda não falada (teto cerebro_fim_s)
         self._mic_fechado = False  # 04/11: microfone fechado esperando a resposta (close_mic_awaiting_reply)
+        self._command_failed = False  # 29/12: a house command of this turn failed: she asks, the person answers
         self._musica_tocando = False  # 04/11: havia música tocando quando ela começou a responder
         # 06/12 (voice gate): dropped audio counts as silence. `_silence_ref` = (deadline kind, instant the quiet
         # began); the duration is read from the live setting each time the deadline is applied, never stored
@@ -312,6 +317,7 @@ class Maestro:
         if self.estado == PARADA:
             # conversa nova: nada herdado de uma conexão anterior (revisão final I1)
             self.pendentes, self._ela_falando, self._ela_parou_em = 0, False, None
+            self._wait_until, self._wait_speaking = None, False
             # 25/11: "Friday, <request>" in one breath: the detector's segment began with the word and emits no new
             # fala_comecou, so the speech already running counts (the continuous sound cutoff counts from here)
             # sound that a close found running emits no new fala_comecou: it still runs (the close cleared the flag)
@@ -346,7 +352,7 @@ class Maestro:
         self._zerar()
         acoes += self._apos_conversa(agora, como)
         if self._cadastro is not None:  # D15/D20: a conversa que pediu a aprendizagem acabou
-            if motivo in ("falha", "mudo") or self.mudo is True:  # revisão final I3: mudo = não gravar silêncio
+            if motivo in ("falha", "model_unreachable", "mudo") or self.mudo is True:  # revisão final I3: mudo = não gravar silêncio
                 self._cadastro = None
                 acoes.append(("cadastro", "cancelar_agendado"))
             elif self.estado == PARADA:
@@ -715,9 +721,23 @@ class Maestro:
             return self._cancelar(agora) if e in (CONECTANDO, OUVINDO, CORTADA, AGUARDANDO) else []
         if nome == "botao" and e in ABERTO and self._da_conversa("entrega"):
             return [("avisar_bot", "atendida")] + self._cortar(agora, "botao")
-        if nome in ("cerebro_pendente", "ela_comecou", "ela_parou", "ferramenta", "musica", "resposta_completa") \
+        if nome in ("cerebro_pendente", "ela_comecou", "ela_parou", "ferramenta", "musica", "resposta_completa",
+                    "wait_sentence") \
                 and e == PARADA:
             return []  # resto de uma conexão já descartada (revisão final I1)
+        if nome == "command_failed":
+            if e in ABERTO:
+                self._command_failed = bool(valor)
+            return []
+        if nome == "model_ready":
+            if e in (CONECTANDO, OUVINDO, CORTADA, AGUARDANDO):
+                late, self._model_ready = bool(valor) and not self._model_ready, bool(valor)
+                # connected only after the person stopped: her time to answer starts now
+                if late and self._prazo and self._prazo[0] in ("resposta", "resposta_curta"):
+                    if self._prazo[0] == "resposta_curta":
+                        self._silence_ref = ("resposta_curta", agora)
+                    self._prazo = self._reply_deadline(agora)
+            return []
         if nome == "resposta_completa":  # 21/11: Gemini completed the turn; only open conversations care
             if e not in ABERTO:
                 return []
@@ -827,8 +847,18 @@ class Maestro:
             return self._aviso(e, "speech_stopped")
         if nome == "voice_gate":
             return self._voice_gate(agora, valor)
+        if nome == "wait_sentence":  # 28/12: a sentence while the brain works; the answer is still to come
+            self._wait_until = agora + WAIT_SENTENCE_S
+            return []
+        if nome == "ela_comecou" and self._wait_until is not None:
+            due, self._wait_until = agora <= self._wait_until, None
+            if due:
+                return self._wait_sentence(agora)
+        if nome == "ela_parou" and self._wait_speaking:  # it ends no answer: no deadline, no close, no beam release
+            self._ela_falando = self._wait_speaking = False
+            return []
         if nome == "ela_comecou":
-            self._ela_falando, self._cut = True, False
+            self._ela_falando, self._cut, self._wait_speaking = True, False, False
             self._silence_ref = None
             reabrir = []
             pausa, self._recado_fim = self._recado_fim is not None, None  # voltou a falar na pausa: o recado continua
@@ -883,7 +913,10 @@ class Maestro:
                 return [("guardar_pausa", True)]  # the audio of the wait is kept for when the mic opens
             if self._cadastro is not None and e == OUVINDO:  # D15: a confirmação dela terminou: a Pi assume
                 return self._fechar(agora, "aprendizagem", som=None)
-            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando and not cut:
+            failed, self._command_failed = self._command_failed, False
+            if e == OUVINDO and self.a.no_follow_up_while_music and self._musica_tocando and not cut and not failed:
+                if self.pendentes > 0:  # 28/12: the answer of the brain is still to come: closing here loses it
+                    return self._aguardar_cerebro()
                 return self._fechar(agora, "musica", som="fim")
             if e == OUVINDO:
                 self._prazo = ("continuacao", agora + self.a.continuacao_s)
@@ -1047,6 +1080,27 @@ class Maestro:
         self._prazo = None
         return [("som", "fim"), ("luz", "cerebro"), ("microfone", False)]
 
+    def quiet_wait(self, agora) -> bool:
+        """The brain works, the microphone is closed and she says nothing: the music may play at its level (owner,
+        28/12). False as soon as something is about to be said: the notice of a sentence, or the brain that answered
+        (its voice comes about 1 s later), so the music is already low when her voice starts. Any thread."""
+        until = self._wait_until
+        return (self.estado == AGUARDANDO and self.pendentes > 0 and not self._ela_falando
+                and (until is None or agora > until))
+
+    def _wait_sentence(self, agora):
+        """She fills the wait for the brain: the conversation waits with the microphone closed, as it does by itself
+        some seconds later. No sound, no new conversation; any other state stays as it is."""
+        self._ela_falando = self._wait_speaking = True
+        if self.estado != OUVINDO:
+            return []
+        stop = [("avisar_bot", "speech_stopped")] if self._dirige() and self._alguem_falando else []
+        self._alguem_falando, self._fala_desde, self._silence_ref = False, None, None
+        acoes = stop + [a for a in self._aguardar_cerebro() if a[0] != "som"]
+        if self.pendentes == 0:  # the answer came back this very moment: the wait has its limit already
+            self._prazo = ("cerebro_fim", agora + self.a.cerebro_fim_s)
+        return acoes
+
     def _voice_gate(self, agora, verdict):
         """Spec 2026-12-06: the gate's verdict on the caller's side. Without verdicts nothing here ever runs."""
         if self.estado not in ABERTO or self._recado or self._ela_falando:
@@ -1090,6 +1144,13 @@ class Maestro:
         return (self._gate_seen and self._silence_ref is not None and self._alguem_falando and not held
                 and self._espera_curta_vale())  # timer, delivery and tool deadlines stay as they were
 
+    def _close_unanswered(self, agora, motivo, som="fim"):
+        """Nobody answered the person. With the server not connected to the model it is a fault, not her choice to stay
+        quiet: the error sound and light, as when the satellite does not reach the server (owner, 28/12)."""
+        if self._model_ready:
+            return self._fechar(agora, motivo, som=som)
+        return self._fechar(agora, "model_unreachable", som=None if self._alarme is not None else "erro")
+
     def _tique(self, agora, dropped=False):
         if self._alarme and self.estado == ALARME and agora >= self._alarme["inicio"] + self.a.alarme_max_s:
             return self._encerrar_alarme(agora, "nao_atendido")
@@ -1100,7 +1161,7 @@ class Maestro:
         if (self.estado in ABERTO and self._alguem_falando and self.pendentes == 0 and not self._ela_falando
                 and self.a.speech_max_s > 0
                 and self._fala_desde is not None and agora - self._fala_desde >= self.a.speech_max_s):
-            return self._fechar(agora, "fala_longa")
+            return self._close_unanswered(agora, "fala_longa")
         if not self._prazo or agora < self._prazo[1]:
             return []
         if not dropped and self._prazo[0] in _SILENCE and self._waiting_verdict(agora):
@@ -1131,15 +1192,21 @@ class Maestro:
             self._prazo = ("cerebro_fim", fim)
             return acoes
         if motivo == "resposta_curta":  # D1/D3
-            return [] if self._alguem_falando and not dropped else self._fechar(agora, "calada")
+            return [] if self._alguem_falando and not dropped else self._close_unanswered(agora, "calada")
         if motivo == "espera_inicial":
-            return [] if self._alguem_falando else self._fechar(agora, "sem_fala")
+            if self._alguem_falando:
+                return []
+            if self._da_conversa("palavra") or self._da_conversa("botao"):
+                return self._fechar(agora, "sem_fala")
+            return self._close_unanswered(agora, "sem_fala")  # opened by the Pi (reminder, timer): she had to speak
         if motivo == "continuacao":
             if self._alguem_falando and not dropped:
                 return []
             return self._fechar(agora, "silencio")
         if motivo == "cerebro_fim":
-            return self._fechar(agora, "cerebro_concluido", som=None)
+            return self._close_unanswered(agora, "cerebro_concluido", som=None)
         if motivo == "resposta":
-            return self._fechar(agora, "sem_resposta", som=None if e == CORTADA else "fim")
+            if e == CORTADA:  # the person cut her: no answer is missed
+                return self._fechar(agora, "sem_resposta", som=None)
+            return self._close_unanswered(agora, "sem_resposta")
         return []

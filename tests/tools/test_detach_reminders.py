@@ -1,0 +1,102 @@
+"""scripts/detach_reminders.py: an equal job with no link to a conversation, and never a lost reminder."""
+import importlib.util
+import json
+import pathlib
+import sqlite3
+import time
+
+import pytest
+
+spec = importlib.util.spec_from_file_location("detach", pathlib.Path(__file__).resolve().parents[2] / "scripts/detach_reminders.py")
+d = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(d)
+
+NEXT = int(time.time() * 1000) + 10 * 86_400_000
+VOICE = "agent:friday:openai-user:voz-1"
+
+
+def job(**kw):
+    out = {"id": "old", "name": "Pay the bill", "enabled": True, "agentId": "friday", "createdAtMs": 1, "sessionTarget": "current", "sessionKey": VOICE,
+           "schedule": {"kind": "cron", "expr": "0 9 5 * *", "tz": "America/Sao_Paulo"}, "wakeMode": "now", "trigger": {"script": "x"},
+           "payload": {"kind": "agentTurn", "message": "Pay it", "toolsAllow": ["read"]},
+           "delivery": {"mode": "announce", "channel": "telegram", "to": "1",
+                        "completionDestination": {"mode": "webhook", "to": "http://127.0.0.1:7860/reminder?satellite=sat-0a1b2c"}},
+           "owner": {"sessionKey": VOICE}, "scheduledToolPolicy": {"mode": "account"}, "inferenceBinding": {"provider": "google"},
+           "sourceConversation": {"sessionKey": VOICE}, "state": {"nextRunAtMs": NEXT}}
+    out.update(kw)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+class Gateway:
+    def __init__(self, next_run=NEXT, fail=()):
+        self.calls, self.next_run, self.fail = [], next_run, fail
+
+    def __call__(self, method, params):
+        self.calls.append((method, params.get("id")))
+        if method in self.fail:
+            raise RuntimeError("no answer")
+        self.added = params if method == "cron.add" else getattr(self, "added", None)
+        return {"id": "new", "state": {"nextRunAtMs": self.next_run}} if method == "cron.add" else {"removed": True}
+
+
+def test_the_new_job_is_equal_but_has_no_link():
+    new = d.detached(job())
+    for key in ("name", "schedule", "payload", "delivery", "trigger", "wakeMode", "agentId"):
+        assert new[key] == job()[key]
+    assert new["sessionTarget"] == "isolated" and not d.LEFT - {"sessionTarget"} & set(new)
+
+
+def test_only_a_linked_reminder_is_changed():
+    keep = [job(sourceConversation=None), job(enabled=False),
+            job(delivery={"mode": "none"}), job(delivery={"completionDestination": {"to": "http://x/other"}})]
+    assert d.to_detach(keep) == []
+    paused = job(enabled=False, state={"lastError": 'Automation "x" is paused because the conversation that created it, ...'})
+    assert d.to_detach([*keep, job(), paused]) == [job(), paused]
+    assert d.detached(paused)["enabled"] is True
+
+
+def test_the_old_job_goes_only_after_the_new_one_exists():
+    gw = Gateway()
+    assert d.main(["--apply"], lambda: [job()], gw) == 0
+    assert gw.calls == [("cron.add", None), ("cron.remove", "old")]
+
+
+@pytest.mark.parametrize("gw,calls", [
+    (Gateway(fail=("cron.add",)), [("cron.add", None)]),
+    (Gateway(next_run=NEXT + 60_000), [("cron.add", None), ("cron.remove", "new")]),
+    (Gateway(next_run=None), [("cron.add", None), ("cron.remove", "new")])])
+def test_the_old_job_stays_when_the_new_one_is_not_right(gw, calls):
+    assert d.main(["--apply"], lambda: [job()], gw) == 1
+    assert gw.calls == calls
+
+
+def test_a_second_run_does_not_make_a_third_job():
+    first = Gateway(fail=("cron.remove",))
+    assert d.main(["--apply"], lambda: [job()], first) == 1
+    made = {**first.added, "id": "new", "state": {"nextRunAtMs": NEXT}}
+    second = Gateway()
+    assert d.main(["--apply"], lambda: [job(), made], second) == 0
+    assert second.calls == [("cron.remove", "old")]
+
+
+def test_a_job_with_an_unknown_field_or_about_to_ring_is_not_touched(capsys):
+    gw = Gateway()
+    soon = job(id="soon", state={"nextRunAtMs": int(time.time() * 1000) + 60_000})
+    assert d.main(["--apply"], lambda: [job(newField=1), soon], gw) == 1
+    assert gw.calls == [] and "newField" in capsys.readouterr().out
+
+
+def test_it_changes_nothing_without_apply(capsys):
+    gw = Gateway()
+    assert d.main([], lambda: [job()], gw) == 0
+    assert gw.calls == [] and "nothing changed" in capsys.readouterr().out
+
+
+def test_the_jobs_come_from_the_database(tmp_path):
+    db = tmp_path / "openclaw.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table cron_jobs(job_json text, state_json text)")
+    con.execute("insert into cron_jobs values(?, ?)", (json.dumps(job(state=None)), json.dumps({"nextRunAtMs": NEXT})))
+    con.commit()
+    con.close()
+    assert d.read_jobs(str(db)) == [job()]

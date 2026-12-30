@@ -14,7 +14,7 @@ from homeassistant.helpers.device_registry import DeviceEntry
 from .const import DOMAIN
 from .redact import is_sensitive_key, redact_text
 
-TO_REDACT = {"token", "password", "senha_porta_local", "proxmox_token_secret", "Authorization"}
+TO_REDACT = {"token", "password", "senha_porta_local", "local_port_password", "proxmox_token_secret", "Authorization"}
 REDACTED = "**REDACTED**"
 
 

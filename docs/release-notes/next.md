@@ -51,7 +51,7 @@ This release lets the System OTA keep the libraries of the satellites and the so
 - **Integration:** the `System OTA` page shows the parts and the server, and the server has a `System` update entity. (#N)
 - **Image:** the server image has only fixed versions. (#N)
 - **Packaging:** the backup of the essential files takes the new state folders; `scripts/refresh_locks.py` refreshes the lock files, and Dependabot reads the fixed ones. (#N)
-- **Migrations:** `0012` turns off the telemetry of the voice library on the satellites and removes its files. (#N)
+- **Migrations:** `0013` turns off the telemetry of the voice library on the satellites and removes its files. (#N)
 
 ## Known limits
 
@@ -87,3 +87,5 @@ This release lets the System OTA keep the libraries of the satellites and the so
 ## All changes
 
 - feat: System OTA stage 2 (#N)
+
+**Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.6.1...vX.Y.Z

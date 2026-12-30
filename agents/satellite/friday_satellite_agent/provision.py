@@ -235,6 +235,9 @@ class Provisioner:
             os.path.join(self.models_dir, ".verificador-*.pkl"),
             os.path.join(self.models_dir, ".verifier-*.npz"),
             os.path.join(self.models_dir, ".tmp-verifier-*.part"),
+            # the voices of the other microphone, and which one the set in use belongs to (program/mic_sets.py)
+            os.path.join(os.path.dirname(self.voices_dir), "mic_sets", "*"),
+            os.path.join(os.path.dirname(self.voices_dir), "satelite", "estado", "mic_set.json"),
             os.path.join(os.path.dirname(self.voices_dir), "gravacoes", "*")]
         self._pending_facts: dict | None = None
         self._exit_task: asyncio.Task | None = None
@@ -579,6 +582,7 @@ class Provisioner:
                 with open(self.config_path, encoding="utf-8") as f:
                     cfg = json.load(f)
                 cfg["comodo"] = None
+                cfg.pop("room", None)  # the English copy of comodo (satellite config_names): it must not keep the room
                 tmp = self.config_path + ".tmp"
                 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:

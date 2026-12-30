@@ -21,7 +21,7 @@
   "requirements": [
     "spake2==0.9"
   ],
-  "version": "0.5.3",
+  "version": "0.6.1",
   "zeroconf": [
     "_friday._tcp.local."
   ]

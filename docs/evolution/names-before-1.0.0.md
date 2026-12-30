@@ -1,6 +1,8 @@
 # Names and removals before 1.0.0
 
-**Status:** decided (owner, 26/12/2026). Not in the code yet. Planned for `0.6.0`.
+**Status:** decided (owner, 26/12/2026). The voice tools (§3) are not in a release yet.
+Done in `0.6.0`: settings (§1, §2), entities (§1), screen names (§5) and announcement answers (§1).
+Planned: voice tools (§3), after a measurement.
 Plan: `docs/superpowers/plans/2026-12-26-english-names.md`.
 
 The rule of the owner (26/12): **names are always in English.** The project moves to it step by step.
@@ -13,10 +15,12 @@ The breaking release before 1.0.0 is the moment to do it for all public names.
 - From v0.5.1 to 24/12, nothing was removed or renamed (`scripts/public_surface.py`).
 - No automation, script, dashboard or package of the house uses the names of group 1 (search of 24/12).
 
-All items go into one release, `0.6.0`, before the week of the [final test](../final-test-1.0.0.md).
+The plan was one release, `0.6.0`, for all items. The voice tools stay for a later one, before the week of the [final test](../final-test-1.0.0.md).
 It comes after v0.5.2 and after the pull requests that are open in the same files.
 
 ## 1. Entities, settings and answers
+
+**Done in the code.**
 
 | # | Today | Change | Reason |
 |---|---|---|---|
@@ -27,9 +31,14 @@ It comes after v0.5.2 and after the pull requests that are open in the same file
 | N5 | Sensor `memory_views_mode` on the server | Remove | It showed the arm of a test that ended on 11/11. The value is always `on`. |
 | N6 | Setting `volume_sons` on the satellites | Remove. The key leaves the file at the next write. | The program never used it. |
 
+For N2, the key of the answer of the action also changes: `satelites` is now `satellites`.
+The agent and the gateway keep their key.
+
 For N2, the gateway asks for the English answers with a header, and it also understands the old ones. Thus each side works with an older one.
 
 ## 2. Settings of the satellite (`config.json`)
+
+**Done in the code.** The rule of the two names is in [satellite-settings.md](../satellite-settings.md#names-of-the-pi-keys-english-and-old).
 
 The Portuguese names change in the file and in the local port. The program does it when it reads and writes the file, so the owner has no step.
 Names that are in English already stay. The code of the program keeps its own names for now (§4).
@@ -54,6 +63,8 @@ The table is the proposal for the plan. The plan can correct a word, not the rul
 | `endereco_friday`, `agente_url`, `porta_local`, `senha_porta_local` | `gateway_address`, `agent_url`, `local_port`, `local_port_password` |
 | `eco_portao_db`, `xvf_conversa_canal0` | `echo_gate_db`, `xvf_conversation_channel0` |
 
+The port password (`senha_porta_local`) keeps only its old name in the file. An older program would show an English copy in clear after a rollback. The program also understands `local_port_password` in the file. The local port never shows or changes the password.
+
 Conditions:
 
 1. **A rollback must not lose a setting.** The update keeps no copy of `config.json`, so an older program would find no name that it knows.
@@ -65,6 +76,8 @@ Conditions:
 3. **After 1.0.0**, a setting that keeps its old name valid is not a removal, so it is not a breaking change. `scripts/public_surface.py` must know this rule.
 
 ## 3. Voice tools
+
+**Planned.**
 
 13 of the 27 voice tools have Portuguese names. They change too (owner, 26/12). The names of their parameters change with them.
 
@@ -101,6 +114,8 @@ The name of a tool is part of what the model reads. A new name can change which 
 | Names inside the code (variables, modules, log lines), and the messages between our own parts | They are not public. They change step by step, with the work on each file. |
 
 ## 5. Names on the screen
+
+**Done in the code.**
 
 These are not breaking changes. The entity id comes from the key, not from the name on the screen. They come in the same release.
 Part C of the [final test](../final-test-1.0.0.md) can add more.

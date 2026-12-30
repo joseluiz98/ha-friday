@@ -16,10 +16,11 @@ CAPS = [
      "hidden": True},
     {"key": "wakeword_friday_mode", "platform": "select", "name": "M", "options": ["active", "shadow", "off"],
      "hidden": True},
-    {"key": "wakeword_friday_sensitivity", "platform": "number", "name": "T", "min": 0.05, "max": 0.99,
+    {"key": "wakeword_friday_threshold", "platform": "number", "name": "T", "min": 0.05, "max": 0.99,
      "step": 0.01, "hidden": True},
     {"key": "wakeword_sexta_feira_mode", "platform": "select", "name": "M", "options": ["active", "shadow", "off"],
      "hidden": True},
+    # a satellite older than 0.6.0 still announces the old name
     {"key": "wakeword_sexta_feira_sensitivity", "platform": "number", "name": "T", "min": 0.05, "max": 0.99,
      "step": 0.01, "hidden": True},
     {"key": "ota_channel", "platform": "select", "name": "Update channel", "options": ["stable", "alpha"],
@@ -44,7 +45,7 @@ CAPS = [
     {"key": "vol", "platform": "number", "name": "Volume", "min": 0, "max": 10, "step": 1},
 ]
 STATE = {"ducking_restore": 1.0, "continuous_speech_limit": 0,
-         "wakeword_friday_mode": "off", "wakeword_friday_sensitivity": 0.5,
+         "wakeword_friday_mode": "off", "wakeword_friday_threshold": 0.5,
          "wakeword_sexta_feira_mode": "active", "wakeword_sexta_feira_sensitivity": 0.35,
          "ota_channel": "stable", "record_ambient": True, "record_activations": False,
          "two_beam_listening": False, "tv_azimuth": -1, "tv_elevation": 20, "caller_margin": 6,
@@ -258,13 +259,13 @@ async def test_advanced_other_field_sends_no_wake_threshold(hass):
     """Owner 16/12: saving Advanced with another field changed must not send a wake word threshold (it would become
     the owner's: manual mark), even when the stored value has float noise the form rounds to the field's step."""
     got = []
-    sat = make_sat(got, state=dict(STATE, wakeword_friday_sensitivity=0.1 + 0.2))
+    sat = make_sat(got, state=dict(STATE, wakeword_friday_threshold=0.1 + 0.2))
     entry = await setup(hass, sat)
     r = await open_advanced(hass, entry)
     r = await hass.config_entries.subentries.async_configure(
-        r["flow_id"], form_values(wakeword_friday_sensitivity=0.3, ducking_restore=2.0))
+        r["flow_id"], form_values(wakeword_friday_threshold=0.3, ducking_restore=2.0))
     assert r["type"] == FlowResultType.ABORT and got == [("ducking_restore", 2.0)]
-    assert not any(k.endswith("_sensitivity") for k, _ in got)
+    assert not any(k.endswith(("_threshold", "_sensitivity")) for k, _ in got)
     await hass.config_entries.async_unload(entry.entry_id)
     await sat.stop()
 
@@ -274,7 +275,7 @@ async def test_advanced_retyping_the_same_threshold_sends_nothing(hass):
     got = []
     sat = make_sat(got, state=dict(STATE, wakeword_sexta_feira_sensitivity=0.1 + 0.2))
     entry = await setup(hass, sat)
-    for key, typed in (("wakeword_friday_sensitivity", 0.5), ("wakeword_sexta_feira_sensitivity", 0.3)):
+    for key, typed in (("wakeword_friday_threshold", 0.5), ("wakeword_sexta_feira_sensitivity", 0.3)):
         r = await open_advanced(hass, entry)
         r = await hass.config_entries.subentries.async_configure(
             r["flow_id"], form_values(**{"wakeword_sexta_feira_sensitivity": 0.3, key: typed}))
@@ -282,7 +283,24 @@ async def test_advanced_retyping_the_same_threshold_sends_nothing(hass):
     assert got == []
     r = await open_advanced(hass, entry)
     await hass.config_entries.subentries.async_configure(
-        r["flow_id"], form_values(wakeword_friday_sensitivity=0.51, wakeword_sexta_feira_sensitivity=0.3))
-    assert got == [("wakeword_friday_sensitivity", 0.51)]  # a different value is sent (and becomes the owner's)
+        r["flow_id"], form_values(wakeword_friday_threshold=0.51, wakeword_sexta_feira_sensitivity=0.3))
+    assert got == [("wakeword_friday_threshold", 0.51)]  # a different value is sent (and becomes the owner's)
+    await hass.config_entries.async_unload(entry.entry_id)
+    await sat.stop()
+
+
+async def test_advanced_sends_both_threshold_names_through_the_flow(hass):
+    """The new `_threshold` name (a v0.6 satellite) and the old `_sensitivity` name (older than 0.6.0) both reach the
+    satellite as the key the satellite announced, and only the changed one is sent."""
+    got = []
+    sat = make_sat(got)
+    entry = await setup(hass, sat)
+    r = await open_advanced(hass, entry)
+    fields = {str(k) for k in r["data_schema"].schema}
+    assert {"wakeword_friday_threshold", "wakeword_sexta_feira_sensitivity"} <= fields
+    r = await hass.config_entries.subentries.async_configure(r["flow_id"], form_values(
+        wakeword_friday_threshold=0.4, wakeword_sexta_feira_sensitivity=0.3))
+    assert r["type"] == FlowResultType.ABORT and r["reason"] == "advanced_saved"
+    assert sorted(got) == [("wakeword_friday_threshold", 0.4), ("wakeword_sexta_feira_sensitivity", 0.3)]
     await hass.config_entries.async_unload(entry.entry_id)
     await sat.stop()

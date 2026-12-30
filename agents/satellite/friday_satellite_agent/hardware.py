@@ -9,7 +9,6 @@ Everything that touches the system goes through injectable readers so the parsin
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import re
 import subprocess
@@ -18,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 from friday_agent_core.cpu import CpuUsage, parse_loadavg
 
+from .kernel_log import KernelLog
 from .wifi import _split, nmcli_available
 
 SAMPLE_S = 30
@@ -29,8 +29,6 @@ WIRELESS = "/proc/net/wireless"
 ROUTE = "/proc/net/route"
 FIB_TRIE = "/proc/net/fib_trie"
 MEMINFO = "/proc/meminfo"
-BOOT_ID = "/proc/sys/kernel/random/boot_id"
-UNDERVOLTAGE_STATE = os.path.expanduser("~/.friday-agent/undervoltage.json")
 NET_TTL_S = 300  # the cached network keys are read again at least this often
 IFACE_TYPES = {"ethernet": "ethernet", "wifi": "wifi"}
 
@@ -42,21 +40,20 @@ def parse_cpu_temperature(text: str) -> float | None:
         return None
 
 
-def parse_throttled(text: str) -> bool | None:
-    """`throttled=0x50005` -> True; `throttled=0x0` -> False (problem = any flag set)."""
-    m = re.search(r"0x([0-9a-fA-F]+)", text)
-    return None if m is None else int(m.group(1), 16) != 0
-
-
 def parse_throttle_flags(text: str) -> dict:
-    """The bits the old status page showed (vcgencmd get_throttled): 0 undervoltage now, 16 undervoltage since boot,
-    1-3 clock limited / throttled / soft temperature limit now (at ~85 °C bit 1 is the heat, not the power supply)."""
+    """The bits of `vcgencmd get_throttled` that tell the state now: 0 undervoltage, 1 clock limited, 2 throttled,
+    3 soft temperature limit. Bits 16 to 19 (the same, at some time since the boot) are not used: up to 29/12 they
+    kept "Throttled" on for days after one dip of 2 s. A low voltage raises bits 1 and 2 as well, so without bit 3
+    they mean heat only when the voltage is good (at ~85 °C bit 1 is the heat, not the power supply)."""
     m = re.search(r"0x([0-9a-fA-F]+)", text)
     if m is None:
         return {}
     v = int(m.group(1), 16)
-    return {"undervoltage_now": bool(v & 0x1), "undervoltage_since_boot": bool(v & 0x10000),
-            "heat_limited": bool(v & 0xE)}
+    low, slow = bool(v & 0x1), bool(v & 0xE)
+    heat = bool(v & 0x8) or (slow and not low)
+    reasons = [name for name, on in (("undervoltage", low), ("heat", heat)) if on]
+    return {"undervoltage_now": low, "throttled": slow, "heat_limited": heat,
+            "throttled_attributes": {"reason": " and ".join(reasons) if slow else None}}
 
 
 def parse_clock_mhz(text: str) -> int | None:
@@ -154,67 +151,6 @@ def _read_file(path: str) -> str:
 
 def _run(argv: list[str]) -> str:
     return subprocess.run(argv, capture_output=True, text=True, timeout=5, check=False).stdout
-
-
-def parse_journal(text: str, match: str = "Undervoltage detected") -> tuple[int, str | None]:
-    """(lines containing `match`, cursor of the last `-- cursor: <c>` line or None)."""
-    count, cursor = 0, None
-    for line in text.splitlines():
-        if line.startswith("-- cursor: "):
-            cursor = line[len("-- cursor: "):].strip() or None
-        elif match in line:
-            count += 1
-    return count, cursor
-
-
-class UndervoltageCounter:
-    """Kernel `Undervoltage detected` messages since boot, read incrementally from the journal.
-
-    State {boot_id, cursor, count} survives an agent restart (every OTA restarts it): the count resumes from the
-    saved cursor instead of re-reading the whole boot, since a smaller recount (journald rotated) would look like a
-    reset to the total_increasing statistics. A new boot starts again from zero. No permission to read the kernel
-    log gives empty output with no cursor: the value is then None (unknown), never 0.
-    """
-
-    BASE = ["journalctl", "-k", "-b", "-o", "cat", "--no-pager", "--show-cursor"]
-
-    def __init__(self, run=_run, read=_read_file, path: str = UNDERVOLTAGE_STATE,
-                 match: str = "Undervoltage detected") -> None:
-        self._run, self._read, self._path, self._match = run, read, path, match  # 17/11: also `error -71` (USB)
-
-    def _load(self, boot_id: str) -> tuple[str | None, int]:
-        try:
-            with open(self._path, encoding="utf-8") as f:
-                st = json.load(f)
-            if st["boot_id"] == boot_id and isinstance(st["cursor"], str) and isinstance(st["count"], int):
-                return st["cursor"], st["count"]
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-        return None, 0
-
-    def _save(self, boot_id: str, cursor: str, count: int) -> None:
-        try:
-            os.makedirs(os.path.dirname(self._path), exist_ok=True)
-            tmp = self._path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"boot_id": boot_id, "cursor": cursor, "count": count}, f)
-            os.replace(tmp, self._path)
-        except OSError:
-            pass  # the next sample resumes from the older cursor: the same total, just read again
-
-    def sample(self) -> int | None:
-        try:
-            boot_id = self._read(BOOT_ID).strip()
-            cursor, count = self._load(boot_id)
-            argv = self.BASE + (["--after-cursor", cursor] if cursor else [])
-            found, new_cursor = parse_journal(self._run(argv), self._match)
-        except Exception:  # noqa: BLE001 - journalctl missing, timeout, unreadable boot id
-            return None
-        if new_cursor is None:
-            return count if cursor else None  # nothing new since the saved cursor / kernel log unreadable
-        count += found
-        self._save(boot_id, new_cursor, count)
-        return count
 
 
 def _attempt(out: dict, key: str, fn) -> None:
@@ -327,7 +263,7 @@ class NetworkFacts:
 
 def sample(read=_read_file, run=_run, now=lambda: datetime.now(timezone.utc), with_network=True,
            statvfs=lambda: os.statvfs("/"), *, cpu: CpuUsage | None = None,
-           undervoltage: UndervoltageCounter | None = None, network: NetworkFacts | None = None) -> dict:
+           kernel_log: KernelLog | None = None, network: NetworkFacts | None = None) -> dict:
     """One reading. A missing source simply leaves its key out (the entity stays at its last value).
 
     `cpu` keeps the previous /proc/stat sample between calls; without it (or on the first call) there is no
@@ -353,7 +289,6 @@ def sample(read=_read_file, run=_run, now=lambda: datetime.now(timezone.utc), wi
         throttled = run(["vcgencmd", "get_throttled"])  # one call feeds the summary and the flags
     except Exception:  # noqa: BLE001
         throttled = ""
-    attempt("throttled", lambda: parse_throttled(throttled))
     out.update(parse_throttle_flags(throttled))
     attempt("uptime_since", lambda: parse_boot_time(read(UPTIME), now()))
     attempt("cpu_clock", lambda: parse_clock_mhz(run(["vcgencmd", "measure_clock", "arm"])))
@@ -364,8 +299,9 @@ def sample(read=_read_file, run=_run, now=lambda: datetime.now(timezone.utc), wi
     if memory is not None:
         out["memory_usage"], out["memory_usage_attributes"] = memory
     attempt("sd_usage", lambda: disk_usage_pct(statvfs()))
-    if undervoltage is not None:
-        attempt("undervoltage_events", undervoltage.sample)
+    if kernel_log is not None and kernel_log.read():
+        out["undervoltage_events_today"] = kernel_log.today("undervoltage")
+        out["undervoltage_events_today_attributes"] = kernel_log.details("undervoltage")
     if not with_network:
         return out
     if network is not None:
@@ -388,14 +324,12 @@ def descriptors(network: bool | None = None) -> list[dict]:
         {"key": "cpu_usage", "platform": "sensor", "name": "CPU Usage", "unit": "%", "icon": "mdi:cpu-64-bit",
          "state_class": "measurement", "category": "diagnostic"},
         {"key": "throttled", "platform": "binary_sensor", "name": "Throttled", "device_class": "problem",
-         "category": "diagnostic"},
+         "icon": "mdi:speedometer-slow", "category": "diagnostic"},
         {"key": "uptime_since", "platform": "sensor", "name": "Up since", "device_class": "timestamp",
          "category": "diagnostic"},
         # from the old status page (satelite-status.sh, retired 16/11)
-        {"key": "undervoltage_now", "platform": "binary_sensor", "name": "Undervoltage", "device_class": "problem",
+        {"key": "undervoltage_now", "platform": "binary_sensor", "name": "Undervolted", "device_class": "problem",
          "icon": "mdi:flash-alert", "category": "diagnostic"},
-        {"key": "undervoltage_since_boot", "platform": "binary_sensor", "name": "Undervoltage since boot",
-         "device_class": "problem", "icon": "mdi:flash-alert-outline", "category": "diagnostic"},
         {"key": "heat_limited", "platform": "binary_sensor", "name": "Limited by heat", "device_class": "problem",
          "icon": "mdi:thermometer-alert", "category": "diagnostic"},
         {"key": "cpu_clock", "platform": "sensor", "name": "CPU clock", "unit": "MHz", "device_class": "frequency",
@@ -404,7 +338,7 @@ def descriptors(network: bool | None = None) -> list[dict]:
          "state_class": "measurement", "category": "diagnostic"},
         {"key": "sd_usage", "platform": "sensor", "name": "SD card usage", "unit": "%", "icon": "mdi:sd",
          "state_class": "measurement", "category": "diagnostic"},
-        {"key": "undervoltage_events", "platform": "sensor", "name": "Undervoltage events",
+        {"key": "undervoltage_events_today", "platform": "sensor", "name": "Undervoltage events today",
          "state_class": "total_increasing", "icon": "mdi:flash-alert", "category": "diagnostic"},
     ]
     if network:

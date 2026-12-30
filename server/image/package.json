@@ -1,1 +1,1 @@
-{"name": "friday-image-deps", "private": true, "dependencies": {"openclaw": "2026.11.6", "mcporter": "0.17.1", "@steipete/summarize": "0.25.1"}}
+{"name": "friday-image-deps", "private": true, "dependencies": {"openclaw": "2026.11.35", "mcporter": "0.18.0", "@steipete/summarize": "0.25.1"}}

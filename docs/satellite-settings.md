@@ -4,9 +4,35 @@ The settings dialog of each satellite (gear → Advanced) keeps its help texts s
 It is the one place for the key, the meaning, the default and the fallback of these settings.
 The how-it-works pages tell what each mechanism does, and link here.
 
-Status: v0.5.2 (branches `fix/desk-check-findings` and `feat/system-ota-packages`). Last change: 24/12/2026.
+Status: v0.5.2 (branches `fix/desk-check-findings` and `feat/system-ota-packages`).
+The English key names are in branch `feat/english-names`. It is not in a release. Last change: 27/12/2026.
 Code: `agents/satellite/friday_satellite_agent/capabilities.py` (keys and ranges in Home Assistant),
-`satellite/program/configuracao.py` (Pi keys, defaults and limits).
+`satellite/program/configuracao.py` (Pi keys, defaults and limits),
+`satellite/program/config_names.py` (English names and old names).
+
+## Names of the Pi keys (English and old)
+
+**Done in the code** (names in English: owner, 26/12). The Pi keys are in `/etc/friday-satelite/config.json`.
+The local port of the satellite (port 8700, `/config`) reads and changes the same keys.
+The satellite program keeps its old, Portuguese names in its code.
+
+- The satellite writes each renamed key two times in the file: under the English name and under the old name.
+  The port password is the exception (see below).
+- The local port also shows the two names.
+- Reason for the two names: after a rollback, an older program still finds each value (spec 26/12).
+- If the two names have different values in the file, the old name wins. Only an older program causes this.
+  Thus, to change the file by hand, change the old name.
+- The local port accepts a change under one name, old or English. It refuses a request that gives one setting under the two names.
+- The names inside `extra_wake_words` and `sounds` are also English. The modes of a wake word are `active`, `shadow` and `off`.
+- `volume_sons` is gone, because the program never used it. It leaves the file at the next write.
+- A later release deletes the old names ([remove-old-setting-names.md](evolution/remove-old-setting-names.md)).
+- The port password is the exception: the file holds it under its old name only, `senha_porta_local`.
+  Reason: after a rollback, the older program shows every key of the file except its password. An English copy would go out in clear.
+  The program also understands `local_port_password` in the file. The local port never shows or changes the password.
+- `house.json`, written by the image, keeps the old name `endereco_friday` for now. The agent (`server_watch.py`) and the upload script read it.
+- A request under an old name must also have old names inside it. For example, `palavras_extras` takes `nome` and `modo`, not `name` and `mode`.
+
+The list of all renamed keys is in [names-before-1.0.0.md §2](evolution/names-before-1.0.0.md#2-settings-of-the-satellite-configjson).
 
 ## Update channel (`ota_channel`)
 
@@ -53,7 +79,7 @@ The mechanism is in [direction-of-arrival.md §6](how-it-works/direction-of-arri
 
 Default: on. It needs "Only the wake word interrupts" (`only_wake_word_interrupts`) on, and an XVF3800 board.
 The six related keys are `tv_azimuth`, `tv_elevation`, `caller_margin`, `tv_margin`, `caller_silence` and `turn_ceiling`.
-In two-beam mode the "Beam lock" switch (`beam_lock`) has no effect.
+In two-beam mode the "Beam lock" setting (`beam_lock`) has no effect.
 
 **When it is not used.**
 - The settings do not allow it: the board is not an XVF3800, the switch is off, or "Only the wake word interrupts" is off.
@@ -86,6 +112,16 @@ It works only when the satellite is idle. It stores `tv_azimuth` and `tv_elevati
 **The turn ceiling.** `turn_ceiling` (s, default 60, 10 to 300) is the longest single turn.
 Longer speech is split in two, and the conversation goes on. It is not cut.
 
+## XVF3800 values (`beam_lock` and `xvf_sys_delay`)
+
+Only XVF3800 boards have these two settings. They are in the Advanced step of the settings dialog, and they have no entity.
+Reason: with two-beam listening, "Beam lock" has no effect, and the delay is an engineering value (spec 26/12).
+
+- "Beam lock" (`beam_lock`): the listening beam stays on the caller.
+  The mechanism is in [direction-of-arrival.md §2](how-it-works/direction-of-arrival.md#2-beam-lock-and-release).
+- "XVF3800 delay" (`xvf_sys_delay`): the audio delay of the board, in samples. Range 0 to 256; the factory value is 12.
+  A wrong value makes the echo cancellation worse.
+
 ## Volume (the `volume` number, Pi keys `volume_pct` and `volume`)
 
 **What it does.** One volume for each satellite, 0-100%, for voice and music together. Each percent from 1 to 100 has its own loudness.
@@ -111,6 +147,8 @@ Keep the volume of the player itself at 100. A notification in Home Assistant te
 - For a new link, it names the player after the room: `media_player.friday_<room>`, device `F.R.I.D.A.Y. <room>`. It does not rename a player that you named.
 - It puts the player in that area and exposes it to Assist. If you move the satellite to another area, its player moves too.
 - It keeps a player that works. It replaces a missing or unavailable player when another player of the same satellite is available (for example after a change from cable to Wi-Fi).
+- If the player is the one of another connected satellite, it goes back to the player of its own board. This occurs when two boards or two SD cards change places. The names stay, and the areas follow the satellites. The settings of one player are not copied to the other.
+- It does this only when the other satellite is connected and its own player is available. A player that belongs to no satellite is your choice, so it stays.
 - It tries again when the satellite connects, when a player appears, 60 s after start and every 10 minutes. There is no time limit.
 - It matches the MAC as a device identifier (Music Assistant 2.11) or as the output id (older versions).
 - Each satellite has a fixed client id, so its player does not change at a reboot. See [satellite-music.md](how-it-works/satellite-music.md#2-the-identity-of-the-player).
@@ -123,6 +161,8 @@ Keep the volume of the player itself at 100. A notification in Home Assistant te
 **What it does.** While she speaks, listens or plays a sound, the satellite lowers the music to `ducking_level` percent.
 It changes the `Music` control, not the volume.
 `ducking_restore` seconds after the last sound, the music goes back to 100%.
+During a long wait for an answer, the music also goes back:
+[voice turns and identity §1.3](how-it-works/voice-turns-and-identity.md#13-sentences-while-the-brain-works).
 - `ducking_level`: 1 to 50%, default 15, the same on every board.
 - `ducking_restore`: 0 to 10 s, default 1 s.
 
@@ -146,12 +186,13 @@ It logs `music_duck_error` at the first failure, then at most each 30 s.
 It tries once. A failure is logged once as `music_restore_error` and does not hold the exit. With the switch off, it restores only music that it lowered.
 A crash or a power cut cannot do this. The program sets the music to 100% again when it starts.
 
-## Wake word threshold (`wakeword_<name>_sensitivity`, Pi keys `limiar_palavra` and `limiar_palavra_manual`)
+## Wake word threshold (`wakeword_<name>_threshold`, Pi keys `wake_threshold` and `wake_threshold_manual`)
 
 **What it does.** The score that the wake word model must reach on the Pi. One value for each word on each satellite.
 Range in Home Assistant: 0 to 0.99, step 0.01. The VM proposes the value, and the Pi applies it.
 When and how are in [voice-turns-and-identity.md §2](how-it-works/voice-turns-and-identity.md#2-wake-word-threshold-pi).
-For an extra word (for example "Sexta-feira") the Pi keys are `limiar` and `limiar_manual` in `palavras_extras`.
+For an extra word (for example "Sexta-feira") the Pi keys are `threshold` and `threshold_manual` in `extra_wake_words`.
+A satellite older than 0.6.0 reports the setting as `wakeword_<name>_sensitivity`, and Home Assistant still accepts it.
 
 **Automatic or manual.**
 - A value that you set gets a manual mark. The automatic process does not change a value with this mark.

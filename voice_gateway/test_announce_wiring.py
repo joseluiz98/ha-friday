@@ -254,6 +254,21 @@ class TestSend(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("X-Announcement-Sync", calls[0][1])
         self.assertEqual(calls[1][1]["X-Announcement-Sync"], "1")
 
+    async def test_every_request_asks_for_english_answers(self):
+        calls = []
+        answers = {"http://192.0.2.15:8700/announce": (200, {"resposta": "playing"})}
+        send = compiled("enviar", inside="DepsAnuncio", an=an, aiohttp=fake_http(answers, calls))
+        for sync in (False, True):
+            self.assertEqual(await send(None, "192.0.2.15", "a" * 43, "0123456789ab", b"RIFF", 0, sync=sync), "playing")
+        self.assertEqual([headers["X-Announcement-Answers"] for _, headers, _ in calls], ["en", "en"])
+
+    async def test_404_is_not_supported_and_other_status_is_error(self):
+        for status, esperada in ((404, "not_supported"), (500, "error")):
+            calls = []
+            answers = {"http://192.0.2.15:8700/announce": (status, {})}
+            send = compiled("enviar", inside="DepsAnuncio", an=an, aiohttp=fake_http(answers, calls))
+            self.assertEqual(await send(None, "192.0.2.15", "a" * 43, "0123456789ab", b"RIFF", 0), esperada, status)
+
 
 def wav(rate=48000, channels=2, width=2):
     buf = io.BytesIO()

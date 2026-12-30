@@ -3,7 +3,7 @@
 This page tells how the satellites and the server update the software that is not ours. It tells the parts, the sets,
 the proof, the failures and what you can do.
 
-Status: v0.5.3 (branch `feat/system-ota-python-server`). Last change: 27/12/2026.
+Status: v0.6.1 (branch `feat/system-ota-python-server`). Last change: 30/12/2026.
 No real board or server proved stage 2 yet.
 Code: `agents/common/friday_agent_core/system_ota.py`, `agents/server/friday_server_agent/system_ota/`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-system-apply`,
@@ -389,9 +389,9 @@ After 1 hour, these reboots can occur again, also when the installation did not 
    makes the set guilty, and the VM looks for a guilty package that does not exist.
 5. **Server that goes back to an older release.** The satellites keep the `update waiting` light.
    `Install` does nothing until the server is new again.
-   When it goes back to v0.5.3, `lanes/` stays there with its files (gigabytes).
+   When it goes back to v0.6.1 or older, `lanes/` stays there with its files (gigabytes).
    A new set can then get a number that a Python or server set has.
-6. **Satellite and server that both go back to v0.5.3.** A Python report that was not sent can hold the later reports of
+6. **Satellite and server that both go back to v0.6.1 or older.** A Python report that was not sent can hold the later reports of
    that satellite, until 19 more reports take its place.
 7. **Satellite that goes back to v0.5.1.** The timers of `apt` stay off, and no System OTA runs.
    A link of the service `friday-system-recover` stays. It does no harm.

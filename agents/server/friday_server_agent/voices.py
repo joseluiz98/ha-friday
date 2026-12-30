@@ -40,6 +40,24 @@ def _copy_new(src: str, dst: str) -> bool:
     return True
 
 
+def _filed(out_person: str, mic: str, rel: str, src: str) -> bool:
+    """The same recording (name, size and time) is already filed under another microphone. The microphones can change
+    satellite (29/12) and the upload deletes nothing on the VM: what stays from the one before keeps its label. Not for
+    `atual/`: it belongs to the set in use, and up to 29/12 every microphone was filed as the default one."""
+    if rel.startswith("atual" + os.sep):
+        return False
+    s = os.stat(src)
+    for other in os.listdir(out_person) if os.path.isdir(out_person) else []:
+        if other != mic:
+            try:
+                d = os.stat(os.path.join(out_person, other, rel))
+            except OSError:
+                continue
+            if d.st_size == s.st_size and abs(d.st_mtime - s.st_mtime) < 2:
+                return True
+    return False
+
+
 def consolidate(data_dir: str) -> dict:
     """incoming/<sat>/vozes/<person>/**/*.wav -> voices/<person>/<mic>/**/*.wav (names kept, no duplicates);
     the newest incoming/<sat>/friday_verificador.pkl -> voices/friday_verificador.pkl. Returns counts."""
@@ -62,7 +80,9 @@ def consolidate(data_dir: str) -> dict:
                         if not name.endswith(".wav"):
                             continue
                         rel = os.path.relpath(os.path.join(folder, name), base)
-                        copied += _copy_new(os.path.join(folder, name), os.path.join(out, person, mic, rel))
+                        src = os.path.join(folder, name)
+                        if not _filed(os.path.join(out, person), mic, rel, src):
+                            copied += _copy_new(src, os.path.join(out, person, mic, rel))
             ver = os.path.join(sat_dir, VERIFIER)
             if os.path.isfile(ver) and os.stat(ver).st_mtime > newest_t:
                 newest, newest_t = ver, os.stat(ver).st_mtime

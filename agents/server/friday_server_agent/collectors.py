@@ -90,7 +90,6 @@ def is_busy(activity: dict | None, now: float, log_tail) -> bool:
 def status_metrics(status: dict) -> dict:
     """status = JSON of GET :8800/v1/status plus `conversation_open` added by the agent."""
     lucid = status.get("lucid") or {}
-    views = status.get("memory_views") or {}
     lucid_attrs = {k: lucid[k] for k in LUCID_ATTRS if k in lucid} or None
     watcher = status.get("memory_watcher")
     if not isinstance(watcher, dict) or not isinstance(watcher.get("degraded"), bool):
@@ -105,7 +104,6 @@ def status_metrics(status: dict) -> dict:
             {"since": watcher.get("since"), "reason": watcher.get("reason")} if watcher else None),
         "lucid_last_run": lucid.get("finished_at"),
         "lucid_last_run_attributes": lucid_attrs,
-        "memory_views_mode": views.get("mode"),
         "conversation_open": status.get("conversation_open"),
         "conversation_open_attributes": status.get("conversation_open_attributes"),
     }
@@ -295,7 +293,6 @@ def capabilities(proxmox: bool) -> list[dict]:
           device_class="problem", **diag),
         s("brain_version", "Brain version", **diag),
         s("lucid_last_run", "Lucid Dreaming last run", device_class="timestamp", **diag),
-        s("memory_views_mode", "Memory views mode", **diag),
         s("wakeword_cache_last_ok", "Wake word feature cache last OK", device_class="timestamp", **diag),
         s("conversation_open", "Conversation open", platform="binary_sensor", **diag),
         s("tts_failing", "TTS failing", platform="binary_sensor", device_class="problem", **diag),
@@ -329,8 +326,8 @@ def capabilities(proxmox: bool) -> list[dict]:
         s("image_latest", "Provisioning image", icon="mdi:sd", **diag),
         s("ota_waiting_server", "Satellites waiting for the server", icon="mdi:timer-sand", **diag),
         s("snapshot_ready", "Snapshot available", platform="binary_sensor", icon="mdi:backup-restore", **diag),
-        s("ota_alpha_promotion", "Alpha promotion", device_class="timestamp", icon="mdi:timer-sand", **diag),
-        s("ota_alpha_promotion_allowed", "Alpha promotion", platform="switch", category="config",
+        s("ota_alpha_promotion", "Alpha promotion time", device_class="timestamp", icon="mdi:timer-sand", **diag),
+        s("ota_alpha_promotion_allowed", "Allow alpha promotion", platform="switch", category="config",
           icon="mdi:rocket-launch"),
         s("system_ota_status", "System OTA status", icon="mdi:package-up", **diag),
     ]

@@ -1,6 +1,7 @@
 """Identificador e configuração do satélite (spec §2.1). Um arquivo só, nada fixo no código."""
 import datetime, json, os, re, secrets, tempfile
 
+import config_names
 import escala
 
 # 17/12 (dono): teto do ducking da música, % do controle `Music` enquanto se fala. Igual em toda placa. O mesmo número
@@ -16,9 +17,7 @@ PADROES = {
     "janela_voz_palavra": 6,
     # volume_pct = o volume (0–100; None = usar o que o aparelho tem); volume = a posição dele, 1–11 (guardada para o
     # rollback). volume_alertas = escala falada 1–10 (spec 2026-10-12 §1 e §2)
-    # volume_sons: previsto na spec de 05/10 (sons de turno −12 dB abaixo da voz), NUNCA aplicado: os sons tocam no
-    # volume geral. Fora da página do HA desde 10/11; a chave segue aceita só para não quebrar config antiga.
-    "volume": None, "volume_pct": None, "volume_alertas": 6, "volume_sons": -12, "nao_perturbe": False,
+    "volume": None, "volume_pct": None, "volume_alertas": 6, "nao_perturbe": False,
     # 17/11: tons de fábrica = conjunto ElevenLabs escolhido pelo dono em 20/10 (migração 0003 troca os antigos)
     "sons": {"inicio": "inicio_elevenlabs.wav", "fim": "fim_elevenlabs_20261020.wav", "erro": "erro_b.wav",
              "volume": "volume_a.wav", "alarme": "alarme_elevenlabs.wav", "lembrete": "lembrete_elevenlabs.wav", "anuncio": "anuncio_elevenlabs.wav",
@@ -96,7 +95,7 @@ _REGRAS = {
     "limiar_voz_palavra": ((int, float), 0, 0.99),
     "janela_voz_palavra": ((int,), 1, 25),
     "volume": ((int,), 0, 11), "volume_pct": ((int,), 0, 100), "volume_alertas": ((int,), 1, 10),
-    "volume_sons": ((int, float), -40, 0), "nao_perturbe": ((bool,), None, None),
+    "nao_perturbe": ((bool,), None, None),
     "pre_gravacao_s": ((int, float), 0, PRE_GRAVACAO_MAX_S), "gravar_ativacoes": ((bool,), None, None),
     "comodo": ((str,), 1, 40),  # texto: mínimo e máximo valem para o tamanho
     "espera_resposta_s": ((int, float), 2, 30),
@@ -217,7 +216,7 @@ def gravar(caminho: str, cfg: dict):
     pasta = os.path.dirname(caminho) or "."
     fd, tmp = tempfile.mkstemp(dir=pasta, prefix=".config-")
     with os.fdopen(fd, "w") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=1)
+        json.dump(config_names.with_english(cfg), f, ensure_ascii=False, indent=1)
     os.chmod(tmp, 0o600)
     os.replace(tmp, caminho)
 
@@ -228,7 +227,7 @@ CASA = "/etc/friday-satelite/house.json"  # valores da casa gravados na imagem (
 def _casa(caminho: str) -> dict:
     try:
         with open(caminho) as f:
-            return json.load(f)
+            return config_names.to_program(json.load(f))
     except (OSError, ValueError):
         return {}
 
@@ -266,7 +265,7 @@ def carregar(caminho: str, casa: str = CASA) -> dict:
     cfg.update(da_casa)
     if os.path.exists(caminho):
         with open(caminho) as f:
-            gravado = json.load(f)
+            gravado = config_names.to_program(json.load(f))
         # 17/11: o firstboot grava PADROES (endereco_friday null) no config.json; um null ali não apaga o valor da casa
         cfg.update({k: v for k, v in gravado.items() if not (v is None and da_casa.get(k) is not None)})
         # sons: mescla, senão um config.json antigo (só inicio/fim/erro) apagaria os sons novos
@@ -303,6 +302,7 @@ def dados_conexao(sid: str, cfg: dict, extras: dict = None, turn_proposals: bool
     dados = {"origem": "satelite", "satelite_id": sid}
     if turn_proposals:
         dados["turn_proposals"] = 1
+        dados["wait_sentences"] = 1  # 28/12: this program tells a sentence said during a wait from an answer
     if extras:
         dados.update(extras)
         if dados.get("pi_turns") is not True:  # só vai quando verdadeiro (two-beam: a Pi decide os turnos)

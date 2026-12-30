@@ -19,6 +19,8 @@ DB = os.environ.get("FRIDAY_OPENCLAW_DB", "/srv/friday/home/.openclaw/state/open
 MAX_ITEMS = 10
 DESCRIPTOR = {"key": "reminders", "platform": "sensor", "name": "Reminders", "hidden": True, "available": True}
 LOST_WINDOW_MS = 24 * 3600 * 1000
+ARCHIVE_MS = 30 * 86400 * 1000  # OpenClaw archives a conversation after 30 days with no use
+RETRY_MS = 3600 * 1000  # a failed job that runs again so soon is a retry
 CACHE_PATH = os.environ.get("FRIDAY_REMINDER_CACHE", "/srv/friday/state/reminder-jobs.json")
 CACHE_TTL_S = 30 * 86400
 KEYS = ["reminders", "reminder_delivery_problem", "reminder_delivery_problem_attributes"]
@@ -175,9 +177,39 @@ def lost(run_rows, cache: dict, now_ms: int, skip=frozenset()) -> list[dict]:
                 continue
             entry = cache.get(job_id) if isinstance(cache.get(job_id), dict) else {}
             found.append((ended, {"job_id": job_id, "name": entry.get("name"), "at": _iso(ended),
-                                  "message": entry.get("message"), "delivered": bool(detail.get("delivered"))}))
+                                  "message": entry.get("message"), "delivered": bool(detail.get("delivered")),
+                                  "reason": "no_text"}))
     found.sort(key=lambda item: item[0], reverse=True)
     return [item for _, item in found][:MAX_ITEMS]
+
+
+def at_risk(job_rows, now_ms: int) -> list[dict]:
+    """job_rows = (job_id, job_json, state_json). Two problems that no run shows (30/12):
+    `failed`: in the last 24 h the scheduler paused the reminder, or its run failed, and no retry comes soon;
+    `will_stop`: the job has a link to the conversation where it was asked. OpenClaw pauses it when that conversation is
+    archived, so it is known days or months before. `scripts/detach_reminders.py` corrects it."""
+    out = []
+    for job_id, job_json, state_json in job_rows:
+        try:
+            job, st = json.loads(job_json), json.loads(state_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        delivery, payload, schedule = (job.get(k) or {} for k in ("delivery", "payload", "schedule"))
+        if not _rings_at_home((delivery.get("completionDestination") or {}).get("to") or ""):
+            continue
+        ran, nxt = (v if isinstance(v, (int, float)) else 0 for v in (st.get("lastRunAtMs"), st.get("nextRunAtMs")))
+        on = bool(job.get("enabled"))
+        if (st.get("lastStatus") in ("error", "skipped") and ran >= now_ms - LOST_WINDOW_MS
+                and not (on and now_ms - RETRY_MS < nxt < now_ms + RETRY_MS)):
+            reason, at = "failed", ran
+        elif (on and nxt and job.get("sourceConversation") and payload.get("kind") != "command"
+              and (schedule.get("kind") != "at" or nxt - (job.get("createdAtMs") or 0) > ARCHIVE_MS)):
+            reason, at = "will_stop", nxt
+        else:
+            continue
+        out.append({"job_id": job_id, "name": job.get("name") or job.get("displayName"), "at": _iso(at),
+                    "message": _job_text(payload), "delivered": bool(st.get("lastDelivered")), "reason": reason})
+    return out
 
 
 def sample(db: str = DB, cache_path: str = CACHE_PATH) -> dict:
@@ -199,6 +231,9 @@ def sample(db: str = DB, cache_path: str = CACHE_PATH) -> dict:
             items = None
     finally:
         con.close()
+    if items is not None:
+        order = ("failed", "no_text", "will_stop")  # the cut must not hide a reminder that already failed
+        items = sorted(items + at_risk(jobs, now_ms), key=lambda i: order.index(i["reason"]))[:MAX_ITEMS]
     problem, attributes = (None, None) if items is None else (bool(items), {"items": items} if items else None)
     return {
         "reminders": pending([(job_json, state_json) for _, job_json, state_json in jobs], now_ms),

@@ -2,6 +2,7 @@
 Base da futura integração no HA (spec §9.2). A senha nunca sai por aqui."""
 import hmac, json, os, re
 from aiohttp import web
+import config_names
 import configuracao as c
 
 
@@ -11,6 +12,9 @@ ANUNCIO_MAX_BYTES = 16 * 1024 * 1024  # spec 2026-11-20: 500 caracteres em ritmo
 ANUNCIOS_PADRAO = "/home/jose/anuncios"
 _ID_TIMER = re.compile(r"^t[0-9a-f]{6}$")
 TIMER_VOZ_MAX_BYTES = 2 * 1024 * 1024  # spec 2026-11-24: "o timer <nome> terminou" cabe em uma fração disto
+# A gateway that sends X-Announcement-Answers: en gets these words; without the header it gets the old ones (old gateway).
+ANNOUNCE_ANSWERS = {"vou_tocar": "playing", "na_fila": "queued", "calado": "do_not_disturb",
+                    "expirado": "expired", "pronto": "ready"}
 
 
 def _idade(valor) -> int:
@@ -45,20 +49,27 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
             return web.Response(status=401)
         cfg = c.carregar(cfg_caminho)
         cfg.pop("senha_porta_local", None)
-        return web.json_response(cfg)
+        return web.json_response(config_names.with_english(cfg))
 
     async def mudar_config(req):
         if not await autorizado(req):
             return web.Response(status=401)
         try:
             mudancas = await req.json()
-            novo = c.validar_mudancas(c.carregar(cfg_caminho), mudancas)
+            if isinstance(mudancas, dict):
+                dos_dois = config_names.twice(mudancas)
+                if dos_dois:
+                    raise ValueError("the same setting twice: " + ", ".join(dos_dois))
+                for k in mudancas:
+                    if k in config_names.RETIRED:  # to_program a descartaria em silêncio: um 200 seria mentira
+                        raise ValueError(f"chave não alterável: {k}")
+            novo = c.validar_mudancas(c.carregar(cfg_caminho), config_names.to_program(mudancas))
         except (ValueError, json.JSONDecodeError) as e:
-            return web.json_response({"erro": str(e)}, status=400)
+            return web.json_response({"erro": config_names.message(str(e))}, status=400)
         c.gravar(cfg_caminho, novo)
         ao_mudar_config(novo)
         novo = dict(novo); novo.pop("senha_porta_local", None)
-        return web.json_response(novo)
+        return web.json_response(config_names.with_english(novo))
 
     async def campainha(req):
         """Spec 2026-10-12 §3: o add-on avisa que há mensagem; só o id vem aqui, o texto chega pela conversa."""
@@ -107,6 +118,8 @@ def criar_app(cfg_caminho, estado_fn, ao_mudar_config, campainha_fn=None, palavr
                 except OSError:
                     pass
             raise
+        if req.headers.get("X-Announcement-Answers") == "en":
+            resposta = ANNOUNCE_ANSWERS.get(resposta, resposta)
         return web.json_response({"resposta": resposta})
 
     async def announce_player(req):

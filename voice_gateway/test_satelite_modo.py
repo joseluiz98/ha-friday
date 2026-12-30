@@ -1,4 +1,6 @@
 """cd /srv/friday/app && python3 -m unittest test_satelite_modo -v"""
+import asyncio
+import os
 import unittest
 from datetime import datetime, timezone
 
@@ -377,6 +379,61 @@ class TestTurnoDeCasa(unittest.TestCase):
         t.ferramenta("perguntar_ao_cerebro")
         self.assertIs(t.ela_parou(), False)
         t.ferramenta("homeassistant__GetLiveContext")
+        self.assertIs(t.ela_parou(), False)
+
+    def test_a_command_that_failed_keeps_the_conversation_open(self):
+        for failed in ('{"result": {"ok": false, "reason": "nothing_playing", "players": ["media_player.x"]}}',
+                       {"ok": False, "erro": "x"}, {"aplicado": False, "erro": "x"},
+                       "Error calling tool: No entities matched the name", "Sorry, could not call the mcp tool",
+                       '{"response_type": "error", "data": {"code": "no_valid_targets"}}',
+                       '{"response_type": "action_done", "data": {"success": [], "failed": [{"name": "Lamp"}]}}'):
+            t = sm.TurnoDeCasa()
+            t.ferramenta("script__music_play")
+            t.result("script__music_play", failed)
+            self.assertIs(t.ela_parou(), False, failed)
+            t.ferramenta("intent__HassTurnOn")  # the next turn starts clean
+            self.assertIs(t.ela_parou(), True, failed)
+
+    def test_a_command_that_worked_closes(self):
+        for done in ('{"result": {"ok": true, "mode": "play"}}', {"aplicado": True}, None, "done", "[]",
+                     '{"response_type": "action_done", "data": {"success": [{"name": "Lamp"}], "failed": []}}',
+                     '{"response_type": "action_done", "data": {"success": [{"name": "A"}], "failed": [{"name": "B"}]}}'):
+            t = sm.TurnoDeCasa()
+            t.ferramenta("script__music_play")
+            t.result("script__music_play", done)
+            self.assertIs(t.ela_parou(), True, done)
+
+    def test_the_same_command_tried_again_with_success_closes(self):
+        t = sm.TurnoDeCasa()
+        for result in ({"ok": False}, {"ok": True}):
+            t.ferramenta("script__music_play")
+            t.result("script__music_play", result)
+        self.assertIs(t.ela_parou(), True)
+
+    def test_the_success_of_another_target_does_not_hide_a_failure(self):
+        t = sm.TurnoDeCasa()
+        for i, (name, ok) in enumerate((("Lamp A", False), ("Lamp B", True))):
+            t.ferramenta("intent__HassTurnOff", {"name": name}, i)
+            t.result("intent__HassTurnOff", {"ok": ok}, {"name": name}, i)
+        self.assertTrue(t.failed)
+        self.assertIs(t.ela_parou(), False)
+
+    def test_she_speaks_before_the_result(self):
+        t = sm.TurnoDeCasa()
+        t.ferramenta("script__music_play", {}, "c1")
+        self.assertIs(t.ela_parou(), False)  # "one moment": the result is still to come
+        t.result("script__music_play", {"ok": True}, {}, "c1")
+        self.assertIs(t.ela_parou(), True)
+
+    def test_a_room_that_did_not_answer_is_a_failure(self):
+        self.assertTrue(sm.command_failed({"ok": True, "mudou": ["Office"], "sem_resposta": ["Living Room"]}))
+
+    def test_one_of_two_commands_failed(self):
+        t = sm.TurnoDeCasa()
+        t.ferramenta("intent__HassTurnOff")
+        t.ferramenta("script__music_play")
+        t.result("script__music_play", {"ok": False})
+        t.result("intent__HassTurnOff", {"ok": True})
         self.assertIs(t.ela_parou(), False)
 
     def test_fala_do_usuario_zera_o_turno(self):
@@ -1030,7 +1087,43 @@ class TestFatoDataHora(unittest.TestCase):
         self.assertIn("22:00", t)
 
 
+class TestModelReady(unittest.TestCase):
+    """28/12: four requests ended in silence: only the server knew that it was not connected to the model."""
+
+    def test_the_satellite_hears_the_state_at_the_start_and_at_each_change(self):
+        states, told = iter([False, False, True, True, None, True]), []
+
+        async def tell(msg):
+            told.append(msg)
+
+        async def run():
+            task = asyncio.create_task(sm.watch_model_ready(lambda: next(states), tell, every_s=0))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(run())
+        self.assertEqual([m["ready"] for m in told], [False, True, False])
+        self.assertEqual(told[0], {"evento": "model_ready", "ready": False})
+
+    def test_bot_starts_it_for_a_satellite_and_stops_it_with_the_conversation(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.py"), encoding="utf-8") as f:
+            source = f.read()
+        i = source.index("sm.watch_model_ready(")
+        self.assertIn("if eh_satelite:", source[i - 200:i])
+        self.assertIn("aquecimento.append(", source[i - 60:i])
+        self.assertIn('getattr(llm, "_consecutive_failures", 0) < 3', source[i:i + 400])
+        self.assertIn("for tarefa in aquecimento:\n            tarefa.cancel()", source)
+
+
 class TestTurnProtocol(unittest.TestCase):
+    def test_wait_sentences_only_from_a_satellite_that_knows_them(self):
+        self.assertTrue(sm.wait_sentences({"origem": "satelite", "wait_sentences": 1}))
+        for body in (None, {}, {"origem": "satelite", "turn_proposals": 1}, {"origem": "pagina", "wait_sentences": 1},
+                     {"origem": "satelite", "wait_sentences": True}, {"origem": "satelite", "wait_sentences": "1"}):
+            self.assertFalse(sm.wait_sentences(body), body)
+
     def test_turn_proposals_only_from_satellite_with_version(self):
         self.assertTrue(sm.turn_proposals({"origem": "satelite", "turn_proposals": 1}))
         for body in (None, {}, {"origem": "satelite"}, {"origem": "pagina", "turn_proposals": 1},

@@ -35,6 +35,7 @@ from . import voice_switch as vsw
 from .ota import github as otagh
 from .ota import http as otahttp
 from .ota import tls as otatls
+from . import mic_sets as micsets
 from . import negatives as negmod
 from . import labels as labelsmod
 from . import wake_rates as wakerates
@@ -481,6 +482,7 @@ async def main() -> None:
     sysotahttp.add_routes(app, system_ota, orch.tokens.check, lambda: token)  # satellites and the System OTA page
     negmod.add_routes(app, orch.tokens.check)  # voice-training baseline: other satellites' negatives, satellite bearer
     wakerates.add_routes(app, orch.tokens.check)  # Task 11b: upload (queued for the night) and result, satellite bearer
+    micsets.add_routes(app, orch.tokens.check)  # 29/12: the voices made with a microphone that moved, satellite bearer
     spkgate.add_routes(app, speaker_gate, outbox=notices, check=orch.tokens.check)  # scoring: localhost; calibration: OTA bearer
     labelsmod.ensure_folders(labelsmod.Roots.default())
     labelsmod.add_routes(app, lambda: token)  # Task 16a: clips and labels for the labelling page; the integration's own token

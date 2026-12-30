@@ -1,4 +1,6 @@
 """Modo satélite da voz (spec 2026-10-05 §2.2). Lógica pura, roda sem o Pipecat."""
+import asyncio
+import json
 import re
 import time
 import unicodedata
@@ -11,7 +13,27 @@ DONO = local_config.owner()  # nome do dono da casa: fica na configuração loca
 
 _ID = re.compile(r"^sat-[0-9a-f]{6}$")
 MSG_ENTREGANDO = {"evento": "cerebro_entregando"}
+MSG_WAIT_SENTENCE = {"evento": "wait_sentence"}  # 28/12: what she says next only fills the wait for the brain
 MSG_ENCERRAR = {"evento": "encerrar"}
+
+
+def msg_model_ready(ready: bool) -> dict:
+    """28/12: whether this conversation is connected to the model. Without it, a satellite that hears no answer cannot
+    tell a fault from her choice to stay quiet."""
+    return {"evento": "model_ready", "ready": ready}
+
+
+async def watch_model_ready(ready, tell, every_s=0.1):
+    """Tells the satellite the state at the start and at each change, until it is cancelled."""
+    told = None
+    while True:
+        now = bool(ready())
+        if now != told:
+            told = now
+            await tell(msg_model_ready(now))
+        await asyncio.sleep(every_s)
+
+
 MSG_ENCERRAR_TAKEOVER = {"evento": "encerrar", "motivo": "takeover"}  # 08/12: another satellite took the activation
 # 07/10: informação, não ordem nem frase pronta (regra de autonomia da Friday).
 DESCRICAO_ENCERRAR = (
@@ -264,29 +286,75 @@ HOME_COMMAND_EXCLUDED = ("script__music_now_playing",)
 HOME_NEUTRAL = ("homeassistant__GetLiveContext",)  # só lê o estado da casa: não conta nem contra
 
 
+def msg_command_failed(failed: bool) -> dict:
+    """29/12: a house command of this turn failed (or worked when tried again): with music on, the satellite closes by
+    itself after each answer, and only the server reads the result."""
+    return {"evento": "command_failed", "failed": failed}
+
+
 def e_comando_da_casa(nome: str) -> bool:
     if nome in HOME_COMMAND_EXCLUDED:
         return False
     return nome in HOME_COMMAND_NAMES or nome.startswith(HOME_COMMAND_PREFIXES)
 
 
+def command_failed(result) -> bool:
+    """The result of a house command says that nothing was done: `ok`/`aplicado` false (the house scripts and the
+    satellite), an intent of Home Assistant with no success, or the error text of the tool client."""
+    if isinstance(result, str):
+        if result.startswith(("Error calling", "Sorry, could not call")):
+            return True
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return False
+    if not isinstance(result, dict):
+        return False
+    inner = result["result"] if isinstance(result.get("result"), dict) else result
+    if (inner.get("ok") is False or inner.get("aplicado") is False or inner.get("response_type") == "error"
+            or inner.get("sem_resposta")):  # a room of several did not answer
+        return True
+    data = inner.get("data")
+    return isinstance(data, dict) and bool(data.get("failed")) and not data.get("success")
+
+
 class TurnoDeCasa:
     """As ferramentas que ela chamou desde a última fala do usuário. Quando ela para de falar, diz se o turno foi só
-    de comandos da casa (há pelo menos um e todos são comandos, ignorando as leituras de estado)."""
+    de comandos da casa (há pelo menos um e todos são comandos, ignorando as leituras de estado) e nenhum falhou
+    (dono, 29/12: com a falha a conversa fica aberta, para a pessoa responder)."""
 
     def __init__(self):
-        self._nomes = []
+        self._nomes, self._failed, self._open = [], set(), set()
 
     def usuario(self):
-        self._nomes = []
+        self._nomes, self._failed = [], set()
 
-    def ferramenta(self, nome):
+    def ferramenta(self, nome, arguments=None, call_id=None):
         self._nomes.append(str(nome))
+        self._failed.discard(self._call(nome, arguments))  # the same request again: only the new result counts
+        if call_id is not None and e_comando_da_casa(str(nome)):
+            self._open.add(call_id)
+
+    def result(self, nome, result, arguments=None, call_id=None, error=None):
+        self._open.discard(call_id)
+        if e_comando_da_casa(str(nome)) and (error or command_failed(result)):
+            self._failed.add(self._call(nome, arguments))
+
+    @staticmethod
+    def _call(nome, arguments):
+        """A command and its target: turning off A is not turning off B."""
+        return str(nome), json.dumps(arguments or {}, sort_keys=True, default=str)
+
+    @property
+    def failed(self) -> bool:
+        return bool(self._failed)
 
     def ela_parou(self) -> bool:
-        nomes = [n for n in self._nomes if n not in HOME_NEUTRAL]
-        self._nomes = []
-        return bool(nomes) and all(e_comando_da_casa(n) for n in nomes)
+        if self._open:  # she spoke before the result: what she says about it is still to come
+            return False
+        nomes, failed = [n for n in self._nomes if n not in HOME_NEUTRAL], self._failed
+        self._nomes, self._failed = [], set()
+        return bool(nomes) and not failed and all(e_comando_da_casa(n) for n in nomes)
 
 
 def fim_de_fala_ms(body):
@@ -895,6 +963,15 @@ def resultado_instalar_atualizacao(resposta) -> dict:
 
 # ---- spec 2026-12-14 Part 1: turn protocol (the server ends the caller's turns)
 MSG_TURN_PROTOCOL = {"evento": "turn_protocol", "version": 1}
+
+
+def wait_sentences(body) -> bool:
+    """28/12: the program of the satellite tells a sentence said during a wait from an answer (`wait_sentences: 1`). An
+    older one takes the sentence as the answer, and with music it closes the conversation: it gets none."""
+    if not isinstance(body, dict) or body.get("origem") != "satelite":
+        return False
+    v = body.get("wait_sentences")
+    return not isinstance(v, bool) and isinstance(v, int) and v >= 1
 
 
 def turn_proposals(body) -> bool:

@@ -16,11 +16,12 @@ class Clock:
 
 
 def ok(clock, rate=1.0):
+    clock.t += 10.0  # a new window each time, as in the loop
     return {"captura_taxa": rate, "captura_idade_s": 2.0}
 
 
 def watch(tmp_path, clock):
-    return uw.UsbWatch(str(tmp_path / "usb.json"), now=clock)
+    return uw.UsbWatch(str(tmp_path / "usb.json"), now=clock, mono=clock)
 
 
 def test_three_slow_windows_reboot(tmp_path):
@@ -89,7 +90,7 @@ def test_after_boot_event_and_count_persist(tmp_path):
     w2 = watch(tmp_path, c)
     assert w2.count == 1
     ev = w2.after_boot(ok(c))
-    assert ev == {"reason": "usb_error_71", "at": 1000.0, "recovered": True}
+    assert ev == {"reason": "usb_error_71", "at": 1010.0, "rate": 1.0, "recovered": True}
     assert w2.after_boot(ok(c)) is None  # only once
 
 
@@ -103,12 +104,66 @@ def test_after_boot_not_recovered_after_five_minutes(tmp_path):
     assert w2.after_boot(None)["recovered"] is False
 
 
-def test_kernel_71_counter_matches_only_error_71(tmp_path):
-    from friday_satellite_agent import hardware as hw
-    out = "usb 1-1.4: can't set config #1, error -71\nother\nusb 1-1.4: uac_clock_source_is_valid error -71\n-- cursor: s=1\n"
-    c = hw.UndervoltageCounter(run=lambda argv: out, read=lambda p: "boot1\n", path=str(tmp_path / "k71.json"),
-                               match="error -71")
-    assert c.sample() == 2
+def test_a_program_that_crashes_in_a_loop_never_reboots_the_pi(tmp_path):
+    # 07/12: one slow window in each run of a program that crashed made three, and the Pi rebooted
+    c = Clock(); w = watch(tmp_path, c)
+    for _ in range(6):
+        assert w.observe("xvf3800", ok(c, 0.5), 0) is None
+        c.t += 10
+        assert w.observe("xvf3800", {"captura_taxa": None, "captura_idade_s": None}, 0) is None
+
+
+def test_the_same_window_read_twice_counts_once(tmp_path):
+    c = Clock(); w = watch(tmp_path, c)
+    for age in (2.0, 12.0, 22.0):
+        assert w.observe("xvf3800", {"captura_taxa": 0.5, "captura_idade_s": age}, 0) is None
+        c.t += 10
+
+
+def test_capture_that_never_starts_reboots(tmp_path):
+    # 29/12: with the USB controller stuck the program answers, and no window ever closes
+    c = Clock(); w = watch(tmp_path, c)
+    none = {"captura_taxa": None, "captura_idade_s": None}
+    seen = []
+    for _ in range(20):
+        seen.append(w.observe("xvf3800", none, 0)); c.t += 10
+    assert seen.index("reboot") == 18 and w.reason == "capture_stopped"
+
+
+def test_a_clock_jump_after_the_boot_is_not_a_capture_that_never_starts(tmp_path):
+    c, m = Clock(), Clock()
+    w = uw.UsbWatch(str(tmp_path / "usb.json"), now=c, mono=m)
+    none = {"captura_taxa": None, "captura_idade_s": None}
+    assert w.observe("xvf3800", none, 0) is None
+    c.t += 5000; m.t += 10  # NTP
+    assert w.observe("xvf3800", none, 0) is None
+
+
+def test_the_sensor_shows_today_and_the_total(tmp_path):
+    c = Clock(1_800_000_000.0); w = watch(tmp_path, c)
+    assert w.state() == {"usb_recoveries": 0, "usb_recoveries_attributes": {
+        "first_today_at": None, "last_at": None, "last_reason": None, "total": 0, "drops_today": 0}}
+    for _ in range(2):
+        w.observe("xvf3800", ok(c), 1); w.record_reboot()
+    s = watch(tmp_path, c).state()
+    a = s["usb_recoveries_attributes"]
+    assert s["usb_recoveries"] == 2 and a["total"] == 2 and a["last_reason"] == "usb_error_71"
+    assert a["first_today_at"] < a["last_at"]
+    c.t += 86400
+    s = watch(tmp_path, c).state()
+    assert s["usb_recoveries"] == 0 and s["usb_recoveries_attributes"]["total"] == 2
+    assert s["usb_recoveries_attributes"]["first_today_at"] is None and s["usb_recoveries_attributes"]["last_at"]
+
+
+def test_the_sensor_tells_the_drops_of_the_board(tmp_path):
+    w = uw.UsbWatch(str(tmp_path / "usb.json"), drops=lambda: 4)
+    assert w.state()["usb_recoveries_attributes"]["drops_today"] == 4
+
+
+def test_the_state_file_of_the_release_before_keeps_its_total(tmp_path):
+    (tmp_path / "usb.json").write_text('{"count": 30, "reboots": [1.0], "pending": null, "exhausted_at": 5.0}')
+    s = watch(tmp_path, Clock()).state()
+    assert s["usb_recoveries"] == 0 and s["usb_recoveries_attributes"]["total"] == 30
 
 
 def test_descriptors_only_on_the_xvf():
@@ -117,6 +172,7 @@ def test_descriptors_only_on_the_xvf():
     x = keys("xvf3800")
     assert x["usb_recoveries"]["state_class"] == "total_increasing" and x["usb_recoveries"]["category"] == "diagnostic"
     assert x["usb_recovery"]["platform"] == "event" and set(x["usb_recovery"]["event_types"]) == {"rebooted", "exhausted"}
+    assert x["usb_recoveries"]["name"] == "USB recoveries today"
     assert "usb_recoveries" not in keys("jabra") and "usb_recovery" not in keys("jabra")
 
 
@@ -159,21 +215,41 @@ def test_loop_reboots_on_new_kernel_71(tmp_path):
         return None
 
     core = Core()
-    w = uw.UsbWatch(str(tmp_path / "usb.json"), now=c)
+    w = uw.UsbWatch(str(tmp_path / "usb.json"), now=c, mono=c)
     try:
         asyncio.run(uw.run("xvf3800", Program([ok(c), ok(c)]), core, lambda: next(counts), w, reboot, sleep=nosleep))
     except asyncio.CancelledError:
         pass
     assert reboots == [1] and w.count == 1
-    assert core.states[0] == {"usb_recoveries": 0} and core.states[-1] == {"usb_recoveries": 1}
+    assert core.states[0]["usb_recoveries"] == 0 and core.states[-1]["usb_recoveries"] == 1
     assert any("usb_error_71" in m for m in core.logs)
 
 
-def test_loop_does_nothing_on_the_jabra(tmp_path):
+def loop(board, core, rounds, w):
     import asyncio
+    n = {"n": 0}
+
+    async def sleep(_s):
+        n["n"] += 1
+        if n["n"] > rounds:
+            raise asyncio.CancelledError
+    try:
+        asyncio.run(uw.run(lambda: board(n["n"]), Program([]), core, lambda: 0, w, None, sleep=sleep))
+    except asyncio.CancelledError:
+        pass
+
+
+def test_loop_does_nothing_on_the_jabra(tmp_path):
     core = Core()
-    asyncio.run(uw.run("jabra", Program([]), core, lambda: 0, uw.UsbWatch(str(tmp_path / "u.json")), None))
+    loop(lambda n: "jabra", core, 5, uw.UsbWatch(str(tmp_path / "u.json")))
     assert core.states == [] and core.events == []
+
+
+def test_an_xvf_plugged_in_later_is_watched(tmp_path):
+    # 28/12: the agent started with the Jabra, and the watchdog stayed off for the XVF3800 of the swap
+    core = Core()
+    loop(lambda n: "jabra" if n < 3 else "xvf3800", core, 5, uw.UsbWatch(str(tmp_path / "u.json")))
+    assert [s["usb_recoveries"] for s in core.states] == [0]
 
 
 def test_wall_clock_jump_is_not_a_stall(tmp_path):
@@ -187,10 +263,10 @@ def test_count_goes_in_the_hello_state_and_event_waits_for_ha(tmp_path):
     # review I4: the count must be in the state HA reads on connect; the after-boot event waits for HA
     import asyncio
     c = Clock()
-    w = uw.UsbWatch(str(tmp_path / "usb.json"), now=c)
+    w = uw.UsbWatch(str(tmp_path / "usb.json"), now=c, mono=c)
     w.observe("xvf3800", ok(c), 1); w.record_reboot()
     c.t += 30
-    w2 = uw.UsbWatch(str(tmp_path / "usb.json"), now=c)
+    w2 = uw.UsbWatch(str(tmp_path / "usb.json"), now=c, mono=c)
     memo = {}
     core = Core(connected=False)
     sleeps = {"n": 0}
@@ -221,12 +297,13 @@ def test_no_reboot_while_an_update_installs_and_the_count_starts_again_after_it(
 
     async def sleep(_s):
         rounds.append(1)
+        c.t += 10
 
     async def reboot():
         reboots.append(len(rounds) - 1)                    # the pause before the reboot is no round
         raise asyncio.CancelledError
 
-    w = uw.UsbWatch(str(tmp_path / "usb.json"), now=c)
+    w = uw.UsbWatch(str(tmp_path / "usb.json"), now=c, mono=c)
     try:
         asyncio.run(uw.run("xvf3800", Program([slow] * 6), Core(), lambda: next(counts), w, reboot, sleep=sleep,
                            installing=lambda: len(rounds) <= 3))

@@ -13,6 +13,10 @@
 # reconexão, nunca aceita às cegas) e o ssh roda com StrictHostKeyChecking=yes. O ~/.ssh/known_hosts de antes (o
 # satélite que já confiava na VM à mão) segue valendo como segunda fonte verificada, para a atualização não custar uma
 # noite de envio até o HA fixar a chave; sem nenhum dos dois, nem tenta (rc 3).
+# 29/12: um conjunto de vozes por microfone (program/mic_sets.py): o conjunto em uso é salvo em ~/mic_sets/<placa>.tar e
+# sobe junto, para o outro satélite poder usá-lo quando o microfone mudar de Pi. O arquivo `mic` diz à VM com qual
+# microfone as vozes daqui foram gravadas (sem ele, tudo era arquivado como Jabra).
+# `sync_recordings.sh voices` (o agente, logo depois de uma troca de placa) sobe só as vozes, sem a marca do envio.
 # Com o envio inteiro OK, toca ~/.friday_sync_ok (fora de gravacoes/, que o rsync levaria): o agente do satélite lê.
 set -uo pipefail
 # 09/11: o endereço da VM vem do endereco_friday do config.json (ou do house.json da imagem), nunca do código
@@ -36,12 +40,26 @@ SSH="$SSH -o UserKnownHostsFile=$KNOWN -o GlobalKnownHostsFile=$LEGACY -o Strict
 # que a cópia na VM for conferida por conteúdo (--checksum), sem prazo de retenção. A lista é fechada ANTES do envio e
 # só leva arquivo parado há 10 min (o bloco em gravação tem 5). Ativações e vozes continuam na Pi.
 AMB=$HOME/gravacoes/ambiente
+ONLY=${1:-}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+PROGRAM=${FRIDAY_PROGRAM_DIR:-/opt/friday/current/program}
+board=""
+[ -f "$PROGRAM/mic_sets.py" ] && board=$(nice -n 19 python3 "$PROGRAM/mic_sets.py" export 2>/dev/null)
+mkdir "$work/mic"
+case "$board" in
+  xvf3800) echo xvf3800 > "$work/mic/mic";;
+  jabra) echo jabra-speak-410 > "$work/mic/mic";;
+esac
+srcs="gravacoes vozes"
+[ "$ONLY" = voices ] && srcs="vozes"
+[ -d "$HOME/mic_sets" ] && srcs="$srcs mic_sets"
 find "$AMB" -maxdepth 1 -type f -name 'ambiente_*.wav' -mmin +10 -printf '%f\n' 2>/dev/null | sort > "$work/ready"
 ok=0
-for src in gravacoes vozes; do
+for src in $srcs; do
+  # a set only gets its name on the VM when it is complete: another satellite may ask for it
+  partial=--partial; [ "$src" = mic_sets ] && partial=--no-partial
   for tentativa in 1 2 3; do
-    nice -n 19 ionice -c3 rsync -a --partial --timeout=120 --bwlimit=4000 --exclude '_cache/' -e "$SSH" \
+    nice -n 19 ionice -c3 rsync -a $partial --timeout=120 --bwlimit=4000 --exclude '_cache/' --exclude '.new/' --exclude '.lock' --exclude '*.tmp' --exclude '*.stamp' --exclude '*.part' --exclude '*.refused' -e "$SSH" \
       "$HOME/$src/" "$VM:$src/"
     r=$?
     [ "$r" = 0 ] && break
@@ -50,6 +68,9 @@ for src in gravacoes vozes; do
   done
   [ "$r" = 0 ] || ok=$r
 done
+# folder to folder, as the mark below: a file sent alone over an existing one fails in the VM's rrsync (09/11)
+if [ "$ok" = 0 ] && [ -f "$work/mic/mic" ]; then rsync -rt -e "$SSH" "$work/mic/" "$VM:./" || ok=$?; fi
+if [ "$ONLY" = voices ]; then echo "sync_recordings voices rc=$ok $(date -Is)"; exit $ok; fi
 if [ "$ok" = 0 ] && [ -s "$work/ready" ]; then
   # Ensaio (-n) com --checksum: a VM compara o conteúdo e devolve o que ainda enviaria. O que NÃO volta está idêntico lá.
   # A chave da VM é só de escrita (rrsync -wo): a Pi não lê nada de volta.

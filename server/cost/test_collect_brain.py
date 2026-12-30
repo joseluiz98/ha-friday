@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import sqlite3
 import tempfile
@@ -49,6 +51,17 @@ class CollectTest(unittest.TestCase):
 
     def read(self):
         return ledger.read(date(2026, 10, 24), date(2026, 10, 24), self.state)
+
+    def test_an_event_moved_to_the_cold_archive_is_not_an_error(self):
+        make_db(self.db, [(ev("a", input=10), False), (ev("b", input=10), False)])
+        c = sqlite3.connect(self.db)  # OpenClaw 2026.11.35 keeps the row and moves its content to a file
+        c.execute("update transcript_events set event_json = null where seq = 0")
+        c.commit()
+        c.close()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(collect_brain.collect(self.glob, self.state), {"friday": 1})
+        self.assertEqual(err.getvalue(), "")
 
     def test_classify_examples(self):
         c = collect_brain.classify

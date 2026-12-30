@@ -49,7 +49,7 @@ Sent right after connecting.
 - `hidden: true` marks a protocol-only command: it is never turned into an
   entity, but Home Assistant may still send it as a command.
   The satellite agent marks its engineering settings (wake word modes and thresholds, music ducking, speech
-  limits, conversation timings) as `hidden`; the integration still reads their `min`/`max`/`step`/`options` and
+  limits, conversation timings, and the two XVF3800 values) as `hidden`; the integration still reads their `min`/`max`/`step`/`options` and
   writes them through its settings forms and the `friday.set_setting` service.
 
 ### Entity placement
@@ -185,6 +185,18 @@ before (Gemini's server VAD, or the satellite's own `speech_stopped` at its paus
   sent after the turn was already closed towards Gemini. `source` is one of `model`, `guardrail`, `grace_empty`,
   `gate_trim`, `gate_drop`, `gate_short`, `green`, `fail_open`, `model_off`. (`pi_fallback` is only a gateway log value: the
   Pi already closed that turn.)
+- **Failed command** (gateway to satellite, from 29/12): `{"evento": "command_failed", "failed": true|false}`.
+  - The gateway sends it when the result of a house command says that it failed, and again if it works when tried again.
+  - The satellite then does not close after her next answer when music plays. An older satellite ignores it.
+- **State of the model** (gateway to satellite, from 28/12): `{"evento": "model_ready", "ready": true|false}`.
+  - The gateway sends it when the client connects, and at each change until the conversation ends.
+  - Without it, the satellite takes the model as connected. An older satellite ignores it.
+  - The use: [satellite-error-light.md](how-it-works/satellite-error-light.md#4-a-conversation-that-fails).
+- **Sentence during a wait** (gateway to satellite, from 28/12): `{"evento": "wait_sentence"}`.
+  - Meaning: what she says next fills the wait for the brain. It is not the answer.
+  - The gateway sends it just before the sound, only to a satellite with `wait_sentences: 1` in the offer.
+  - The satellite puts that key in each offer that has `turn_proposals`. It uses the notice for 2.0 s, then it ignores it.
+  - When she says a sentence: [voice turns and identity §1.3](how-it-works/voice-turns-and-identity.md#13-sentences-while-the-brain-works).
 - **Caller voice** (gateway to satellite, from 22/12): `{"evento": "caller_voice", "turn_id": n, "turn_ended": b}`.
   - Meaning: the person who opened the conversation speaks again in the turn `turn_id` (the Pi's turn id).
   - `turn_ended` is `true` when the Pi had already stopped that turn.
@@ -313,7 +325,7 @@ stage `back` with the error `cannot repack NAME` means that the installed versio
 server holds NAME (`held[].reason` is `no_way_back` in the view) and closes a set without it. NAME is tried again after
 7 days, and at once when a newer version fixes a severe flaw.
 
-**A satellite of v0.5.3** sends no `parts`, so it gets only `packages` offers. It ignores `part` and `send`, and asks
+**A satellite of v0.6.1 or older** sends no `parts`, so it gets only `packages` offers. It ignores `part` and `send`, and asks
 with `send_packages` as before.
 
 ### Page routes (Home Assistant)

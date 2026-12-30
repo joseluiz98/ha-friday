@@ -7,7 +7,7 @@ devices, so you can monitor and control the assistant without leaving HA.
 What you get:
 
 - **Server device:** health, memory, costs (today, month, projection, budget), restart buttons, voice on/off.
-- **Satellite devices:** wake word mode and sensitivity, volume, mute, Wi-Fi, CPU and temperature, timers and
+- **Satellite devices:** wake word mode and threshold, volume, mute, Wi-Fi, CPU and temperature, timers and
   reminders.
 - **Activations card** (`custom:friday-activations-card`): every wake-word activation with its details (word,
   score vs. threshold, voice gate, rejection cause) and an inline player for its recording.

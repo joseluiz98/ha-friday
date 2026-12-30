@@ -1,4 +1,4 @@
-"""Gemini cost sensors in BRL (server agent). Uses the VM's cost modules
+"""Model cost sensors in BRL (server agent). Uses the VM's cost modules
 (server/cost, installed in /opt/friday/cost) so the sensors are checked against
 cost_report's own functions."""
 
@@ -153,6 +153,13 @@ def test_descriptors():
     assert d["cost_today_brl"]["state_class"] == "total"
     assert d["cost_month_over_budget"]["device_class"] == "problem"
     assert set(cost.STATE_KEYS) == set(d)
+    assert d["cost_today_brl"]["name"] == "Model cost today"
+    assert d["cost_month_brl"]["name"] == "Model cost this month"
+    assert d["cost_month_projection_brl"]["name"] == "Model cost month projection"
+    assert d["cost_today_voice_brl"]["name"] == "Model cost today (voice)"
+    assert d["cost_today_embeddings_brl"]["name"] == "Model cost today (embeddings)"
+    assert d["cost_month_over_budget"]["name"] == "Model cost over budget"
+    assert cost.BUDGET_DESCRIPTOR["name"] == "Monthly model budget"
 
 
 def run_set(tmp_path, cmd, tr=None):

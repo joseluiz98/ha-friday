@@ -1,18 +1,21 @@
 # Voice turns and voice identity
 
-Status: v0.5.3 (branches `fix/wake-threshold-evidence` and `fix/request-after-the-word`). Last change: 27/12/2026.
+Status: v0.6.0 (branches `fix/speech-detector-noise`, `fix/model-fault-and-player-link` and
+`fix/xvf-usb-capture-diagnostics`). Last change: 29/12/2026.
 Code: `voice_gateway/turn_session.py`, `voice_gateway/voice_gate.py`, `agents/server/friday_server_agent/speaker_gate.py`,
 `agents/server/friday_server_agent/learned_voices.py`, `agents/server/friday_server_agent/wake_rates.py`,
-`satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`).
+`satellite/program/limiar_diario.py`, `satellite/program/friday_satelite.py` (`_limiar_diario_passo`),
+`satellite/program/speech_front.py`, `voice_gateway/cut_request.py`, `voice_gateway/brain_wait.py`.
 Spec: `docs/superpowers/specs/2026-12-14-turn-arbiter-voice-identity-design.md`; the caller message is in `docs/superpowers/specs/2026-12-22-doa-word-window-design.md`.
-Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-identity.md` (Progress log).
+Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice-identity.md` (Progress log);
+noise, cut requests and the wait: `docs/superpowers/plans/2026-12-28-speech-in-a-noisy-room.md`.
 
 ## Names
 
 | Name | Meaning |
 |---|---|
 | Wake word | "Friday" or "Sexta-feira". It opens a conversation. |
-| Wake word threshold | The score that the wake word model must reach on the Pi. One value for each word on each satellite. |
+| Wake word threshold | The score that the wake word model must reach on the Pi. One value for each word on each satellite and microphone ([voice sets](satellite-hardware.md#9-a-change-of-microphone-while-the-satellite-is-on)). |
 | Verifier (WakeSense) | The second check of the wake word on the Pi. The voice learning program makes it. |
 | Turn | One request of a person, from its start to its end. |
 | Follow-up turn | A turn after the first one of the same conversation. |
@@ -25,6 +28,8 @@ Plan and all measurements: `docs/superpowers/plans/2026-12-14-turn-arbiter-voice
 | Guided enrolment | The voice learning program. The person speaks when the satellite tells them to. |
 | AutoVoice Learning | All automatic learning of voices: profile growth and learned voices (owner name, 15/12). |
 | Learned voice | A profile that the system makes from an unknown voice, with no guided enrolment. |
+| Noisy room | At the wake word, the noise floor of the satellite is −45 dBFS or higher, for example with a fan. |
+| Cut request | A request that closed before its end (§1.2). |
 | Quiet room | The room report of the turn shows a floor of −50 dBFS or lower, and no music. A turn with no report is not quiet. The off-beam energy is not used yet (§8, item 1). During a beam lock the floor has its own rule ([direction §2.1](direction-of-arrival.md#21-room-floor-during-a-lock)). |
 | Conversation anchor | Old name: conversation reference (owner, 16/12). The code says `reference`. The mean voice vector of the first turn of a conversation. A follow-up window that matches it passes the gate. It does not make the caller (§3.2). |
 | Caller | The enrolled person that the first turn of the conversation identified (§3.2). The satellite releases the beam for this person only. |
@@ -60,11 +65,76 @@ Other rules:
 - **Switch:** write `off` in `/srv/friday/state/turn-model-mode` on the VM to stop the model. The VM reads it at the start of each conversation.
   With `off`, the turn ends after 0.8 s of pause. A missing file counts as `on`.
 - **Cut answer:** the wake word or the green button cuts her answer and keeps the conversation open, also while music plays.
+- **House command:** a turn with only house commands (light, TV, music, volume) closes the conversation when she stops.
+  If a command failed, the conversation stays open, so the person can answer (owner, 29/12).
+  This applies also while music plays on this satellite. Other answers with music still close the conversation.
 - **Reminder:** the conversation of a reminder closes when she completes it. Without that mark, it closes after 8 s of silence.
 - **Answer of the brain:** it waits while a person speaks. It waits 8 s at most, because TV talk can keep a turn open.
+  The sentences during the work of the brain are in §1.3.
 - The messages between the Pi and the VM are in [protocol.md, Turn protocol](../protocol.md#turn-protocol-satellite-and-voice-gateway-rtvi-messages).
 
 Results (replay): "Friday" + pause in one turn 31/36 (before: 1/36). Dialogues split 5/40, p90 end delay 1.41 s.
+
+### 1.1 What the speech detector hears
+
+**Done.** The speech detector of the Pi keeps a memory of the sound before each moment. The satellite keeps that memory correct.
+
+- **Start:** a conversation opens while the person speaks. The detector first hears the 1.28 s before that moment.
+  Before 28/12, it started with no sound, and it could miss the complete request.
+- **After each answer of hers,** the detector starts again with the last 0.64 s. Her voice and a long noise do not stay in the memory.
+- **Noisy room:** the detector hears the sound after a noise filter (WebRTC noise suppressor, level 2).
+  - Reason: the noise suppression of the XVF3800 does not reach the channel that the satellite uses to listen.
+  - The filter applies to the detector only. The wake word, the recordings and the assistant hear the sound with no filter.
+  - The satellite decides at the wake word, for the complete conversation. There is no setting.
+- If the filter library does not load, the detector hears the sound with no filter. The log tells it (§6).
+
+MK2, 18/12 to 27/12, replay of 120 conversations with a clear request. The table shows how many requests the detector missed.
+
+| Sound | Before | Now |
+|---|---|---|
+| The recorded sound, quiet room | 0 | 0 |
+| With added noise, the same level as two fans on 27/12 | 25 | 6 |
+| With the added sound of one real fan | 16 | 3 |
+
+Limits:
+
+- The noise was added to the recordings. The result with people who speak near a real fan is not measured.
+- The filter does not remove speech from a TV.
+- The check of the voice at the wake word does not use the filter (§8, item 5).
+
+### 1.2 Cut request
+
+**Done** (owner, 28/12). A request that arrives cut in the middle runs nothing. She asks for the missing part.
+
+A request is cut when the two signs are true:
+
+1. The turn ended, and the satellite detected no speech after the wake word.
+2. The text of the request is empty, or it ends with a word that needs another word (for example "do" or "na").
+
+- The text alone is not enough. From 03/11 to 27/12, 28 requests with an action ended with such a word, and 27 actions were correct.
+- A question to the brain and a tool that only reads still run.
+- If the person says more before the call of the tool, that is a new turn. The rule then looks at the new turn only.
+- The conversation stays open after her question, also with "no follow-up after home commands".
+
+### 1.3 Sentences while the brain works
+
+**Done** (owner, 28/12). On a satellite, she says a short sentence 5 s after a request to the brain, and another one after 30 s.
+
+- Reason: a request to the brain has a median of 24 s (261 turns). The light tells it only to a person who looks at it.
+- The sentences are fixed and have her voice. The gateway makes the audio one time for each voice and speed, then keeps it.
+- She does not say the first sentence if she spoke less than 4 s before.
+- She does not speak over a person. She waits, and she says nothing if the answer comes first.
+- The sentence is not an answer. The satellite keeps the light of the wait, and it keeps the microphone closed until the answer.
+  Thus music does not close the conversation, and the record of the conversation has one line for the request and its answer.
+- **Music during the wait** (owner, 28/12): after the first sentence, the music on the satellite goes back to its level.
+  - Reason: nobody speaks, and the microphone is closed. A low music for up to 90 s has no use.
+  - It goes low again for the second sentence, and for the answer. It goes low about 1 s before the answer starts.
+  - The wake word works as it does with music at any other time.
+- To complete the request during the wait, the person says the wake word. This is the same as before, but it starts at 5 s, not at 8 s.
+- Two requests at the same time have one sentence.
+- A satellite of an older release gets no sentence, because it takes the sentence as the answer.
+- She says no sentence in a conversation that she opened, for example a reminder.
+- There is no sentence with do not disturb, in a whispered conversation, or when the answer goes to Telegram.
 
 ## 2. Wake word threshold (Pi)
 
@@ -142,7 +212,7 @@ Conditions:
 - Judge scores stay in a cache on the VM, per satellite, with the 30-day audio. The first run on a satellite is long
   (MK2: 84 min for 563 fires). The next runs judge only new fires. A run continues on the next night if the night ends first.
 - **Manual threshold:** a value set by hand stops the process for that word. Set it to 0 to release it.
-  The rules (what sets the mark, 2 decimals) are in [satellite-settings.md](../satellite-settings.md#wake-word-threshold-wakeword_name_sensitivity-pi-keys-limiar_palavra-and-limiar_palavra_manual).
+  The rules (what sets the mark, 2 decimals) are in [satellite-settings.md](../satellite-settings.md#wake-word-threshold-wakeword_name_threshold-pi-keys-wake_threshold-and-wake_threshold_manual).
 - The MK2 0.2 is not locked at the v0.5.0 migration.
 - **Notices** (push and Telegram, §4.3). The brake and "not judged" notices come from the VM and go to both. The notice that a threshold changed, and the one for too little room audio, come from the satellite: push only.
   Notice list:
@@ -462,6 +532,10 @@ Limit: the margin is zero TV windows. All data is from one room on one day, with
 |---|---|
 | Gateway line `turn [<session>] id=<n> source=<s> prob=<p\|-> call_ms=<ms\|-> silence_s=<x\|-> delay_ms=<ms\|->` | One line for each end of turn (§1). `source` is the reason. `delay_ms` = the silence that the Pi saw at the latest candidate, plus the time since it arrived. A value with no candidate is `-`. |
 | `/srv/friday/state/voice-decisions/decisions.ndjson` | The decision log (§4.4). |
+| Satellite line `noise_filter` | `webrtc` at the start of the program. `unavailable` or `failed` = no filter (§1.1). |
+| Satellite line `quiet_room` | The noise floor at the wake word, the gain, and `noise_filter` true or false for this conversation. |
+| Gateway line `cut request [<session>]: <tool> not run` | A cut request (§1.2). |
+| Gateway line `cérebro [<session>] ainda trabalhando` | She said a sentence of §1.3. |
 
 ## 7. No new conversation during an update
 
@@ -486,3 +560,5 @@ This rule applies to each update that shows the update light: the program update
 2. **Test of AutoVoice Learning with the owner's voice over all MK2 history** (5 runs). After v0.5.0.
 3. **Reverberation (C50) is not measured.** The Brouhaha model needs an access token from the owner.
 4. **AS-norm with a real external cohort (VoxCeleb) is not tested.**
+5. **The voice check of the wake word has the same weak point as §1.1.** On 27/12, in a noisy room, it refused the wake word many times.
+   A new start after each silence accepts 3 of 5 refused moments. It is not tested with TV sound, so it stays as it is.

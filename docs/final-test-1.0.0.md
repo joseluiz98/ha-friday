@@ -9,7 +9,7 @@ The test asks one question for each of the three anti-goals of the Home Assistan
 | B | "If I do not find actions or options that I want to do or change" | The owner finds each option without help |
 | C | "If it is counter-intuitive" | The owner says what each control does before a touch |
 
-Status: accepted by the owner (26/12). The test did not start. Last change: 26/12/2026.
+Status: accepted by the owner (26/12). The test did not start. Last change: 27/12/2026.
 Spec: house document `2026-10-29-friday-ha-integration-design.md` §2 and §4 (not in this repository).
 Plan: house document `2026-10-29-friday-ha-integration.md`, Task 20 Step 4 (not in this repository).
 
@@ -152,9 +152,7 @@ Look at these with care, because they are close to each other or say little:
 
 - "Voice Program" on a satellite, and "F.R.I.D.A.Y." on the server.
 - "Reboot", "Reset network" and "Forget home".
-- "Alpha promotion", which is the name of a sensor and of a switch.
-- "Beam lock", "XVF3800 delay", "Learn TV direction" and "Calibrate voice check".
-- "Gemini cost ...", which also counts Claude.
+- "Learn TV direction" and "Calibrate voice check".
 
 - [ ] Pass: no control does something that you did not expect. Each bad name is corrected, or you accept it.
 
@@ -182,8 +180,8 @@ When the three parts pass and the owner approves:
 |---|---|
 | B1 | Integration, Configure, "Models, voice and budget", first screen |
 | B2, B3, B4 | The same path, second screen |
-| B5 | The same path, third screen. Also the number "Gemini monthly budget" of the server |
-| B6, B7 | Server device, sensors "Gemini cost ..." |
+| B5 | The same path, third screen. Also the number "Monthly model budget" of the server |
+| B6, B7 | Server device, sensors "Model cost ..." |
 | B8 | Server device, Diagnostic: "Memory Usage" and "VM disk" |
 | B9 | Server device, Diagnostic: "Proxmox backup job last run" |
 | B10 | Server device, Diagnostic: "Brain ready" |

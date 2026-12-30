@@ -72,6 +72,7 @@ folder, tag = sys.argv[1], sys.argv[2]
 names = sorted(n for n in (os.listdir(folder) if os.path.isdir(folder) else []) if re.match(r"^\d{4}_[a-z0-9_]+\.(sh|py)$", n))
 print(json.dumps({n: {"at": time.time(), "tag": tag, "baked": True} for n in names}, indent=1, sort_keys=True))
 PY
+  bash $R/migrations/0012_usb_audio_driver.sh   # the boot line: the same script as on a satellite in use
   echo "== system files of the release"
   U=$R/system
   visudo -cf $U/sudoers.friday-satellite-agent >/dev/null
