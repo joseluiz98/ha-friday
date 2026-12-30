@@ -85,6 +85,9 @@ openclaw config set gateway.http.endpoints.chatCompletions.enabled true >/dev/nu
   || log "não consegui ligar gateway.http.endpoints.chatCompletions"
 # O cérebro nunca usa o Code Mode do OpenClaw (23/11): tudo passa pelas ferramentas normais.
 openclaw config set tools.codeMode.enabled false >/dev/null 2>&1 || echo "codeMode: config set failed" >&2
+# Old conversations stay in the database (30/12, OpenClaw 2026.11.35). By default it moves the ones of more than 30 days
+# to files in sessions/cold, and the essentials backup copies only the databases: it would lose them.
+openclaw config set session.maintenance.coldStorage.enabled false >/dev/null 2>&1 || echo "coldStorage: config set failed" >&2
 if [ -n "${FRIDAY_OPENCLAW_MODEL:-}" ]; then
   openclaw config set agents.defaults.model.primary "$FRIDAY_OPENCLAW_MODEL" >/dev/null 2>&1
   log "cérebro forçado por friday.env: $FRIDAY_OPENCLAW_MODEL"

@@ -12,7 +12,7 @@ erro() { echo "FALHA - $1"; falhou=1; }
 
 novo_dist() {
   mkdir -p "$1"
-  cat > "$1/worker-task-pool-abc123.mjs" <<'EOF'
+  cat > "$1/worker-task-pool-Abc123xY.mjs" <<'EOF'
 	createWorker(slot) {
 		if ((this.options.idleTimeoutMs ?? 6e4) > 0) {
 			const pressure = channel("openclaw.memory.critical");
@@ -24,10 +24,10 @@ novo_dist() {
 		}
 	}
 EOF
-  chmod 644 "$1/worker-task-pool-abc123.mjs"
+  chmod 644 "$1/worker-task-pool-Abc123xY.mjs"
 }
 
-D="$TMP/d1"; novo_dist "$D"; F="$D/worker-task-pool-abc123.mjs"; ORIG="$(cat "$F")"
+D="$TMP/d1"; novo_dist "$D"; F="$D/worker-task-pool-Abc123xY.mjs"; ORIG="$(cat "$F")"
 
 # 1. aplicar troca só o temporizador de ociosidade.
 saida="$(bash "$R" "$D" aplicar)"; rc=$?
@@ -45,16 +45,16 @@ antes="$(cat "$F")"; bash "$R" "$D" aplicar > /dev/null && [ "$(cat "$F")" = "$a
 bash "$R" "$D" reverter > /dev/null && [ "$(cat "$F")" = "$ORIG" ] && ok "reverter restaura" || erro "reverter não restaurou"
 # 7. reverter num arquivo original, sem .orig, não faz nada e sai com 0.
 D2="$TMP/d2"; novo_dist "$D2"
-bash "$R" "$D2" reverter > /dev/null && [ ! -e "$D2/worker-task-pool-abc123.mjs.orig" ] && ok "reverter sem .orig = nada a fazer" || erro "reverter sem .orig falhou"
+bash "$R" "$D2" reverter > /dev/null && [ ! -e "$D2/worker-task-pool-Abc123xY.mjs.orig" ] && ok "reverter sem .orig = nada a fazer" || erro "reverter sem .orig falhou"
 # 8. assinatura diferente (OpenClaw atualizado): código != 0 e arquivo intacto.
-D3="$TMP/d3"; novo_dist "$D3"; F3="$D3/worker-task-pool-abc123.mjs"; sed -i 's/idleTimeoutMs ?? 6e4;/idleTimeoutMs ?? 3e4;/' "$F3"; antes="$(cat "$F3")"
+D3="$TMP/d3"; novo_dist "$D3"; F3="$D3/worker-task-pool-Abc123xY.mjs"; sed -i 's/idleTimeoutMs ?? 6e4;/idleTimeoutMs ?? 3e4;/' "$F3"; antes="$(cat "$F3")"
 saida="$(bash "$R" "$D3" aplicar)"; rc=$?
 [ $rc -ne 0 ] && [ "$(cat "$F3")" = "$antes" ] && [ ! -e "$F3.orig" ] && echo "$saida" | grep -q "assinatura" \
   && ok "assinatura diferente: recusa sem mexer" || erro "assinatura diferente: rc=$rc, saída '$saida'"
 # 9. dois arquivos de pool na raiz: recusa.
-D4="$TMP/d4"; novo_dist "$D4"; cp "$D4/worker-task-pool-abc123.mjs" "$D4/worker-task-pool-xyz999.mjs"
+D4="$TMP/d4"; novo_dist "$D4"; cp "$D4/worker-task-pool-Abc123xY.mjs" "$D4/worker-task-pool-Xyz999ab.mjs"
 bash "$R" "$D4" aplicar > /dev/null; rc=$?
-[ $rc -ne 0 ] && grep -qF '?? 6e4;' "$D4/worker-task-pool-abc123.mjs" && ok "dois pools: recusa" || erro "dois pools: aplicou (rc=$rc)"
+[ $rc -ne 0 ] && grep -qF '?? 6e4;' "$D4/worker-task-pool-Abc123xY.mjs" && ok "dois pools: recusa" || erro "dois pools: aplicou (rc=$rc)"
 # 10. ação inválida e dist inexistente: código != 0.
 bash "$R" "$D" apagar > /dev/null; [ $? -ne 0 ] && ok "ação inválida recusada" || erro "ação inválida aceita"
 bash "$R" "$TMP/nao-existe" aplicar > /dev/null; [ $? -ne 0 ] && ok "dist inexistente recusado" || erro "dist inexistente aceito"
@@ -137,11 +137,27 @@ if [ $rc -eq 0 ] && grep -qF 'const i = r ? t.burstIdleTimeoutMs ?? 6e4 : t.idle
 antes="$(cat "$F10")"; bash "$R" "$D10" aplicar > /dev/null && [ "$(cat "$F10")" = "$antes" ] && ok "2026.11.6: idempotente" || erro "2026.11.6: aplicar de novo mudou"
 bash "$R" "$D10" reverter > /dev/null && [ "$(cat "$F10")" = "$ORIG10" ] && ok "2026.11.6: reverter restaura" || erro "2026.11.6: reverter falhou"
 
+# ---- 2026.11.35: the whole src-*.mjs is minified, with no spaces and many statements in one line.
+novo_dist_261135() {
+  mkdir -p "$1"
+  cat > "$1/src-D4Y-r8_m.mjs" <<'EOF5'
+function idle(e,n=0){const r=isBurstSlot(e);const i=(r?t.burstIdleTimeoutMs:t.idleTimeoutMs)??6e4;e.idleSince??=_()-n;if(i<=0)return;}
+createWorker(e){if((this.options.idleTimeoutMs??6e4)>0){memoryPressure.unsubscribe(this)}}
+EOF5
+  printf 'const i=(r?t.burstIdleTimeoutMs:t.idleTimeoutMs)??6e4;\n' > "$1/managed-handoff-runtime.mjs"
+}
+D11="$TMP/d11"; novo_dist_261135 "$D11"; F11="$D11/src-D4Y-r8_m.mjs"; ORIG11="$(cat "$F11")"; B11="$(cat "$D11/managed-handoff-runtime.mjs")"
+saida="$(bash "$R" "$D11" aplicar)"; rc=$?
+if [ $rc -eq 0 ] && grep -qF 'const i=r?t.burstIdleTimeoutMs??6e4:t.idleTimeoutMs??0;e.idleSince' "$F11" \
+   && grep -qF '(this.options.idleTimeoutMs??6e4)>0' "$F11" && [ "$(cat "$D11/managed-handoff-runtime.mjs")" = "$B11" ]; then ok "2026.11.35: patches only the normal timer"; else erro "2026.11.35: failed (rc=$rc: $saida)"; fi
+antes="$(cat "$F11")"; bash "$R" "$D11" aplicar > /dev/null && [ "$(cat "$F11")" = "$antes" ] && ok "2026.11.35: idempotent" || erro "2026.11.35: the second run changed the file"
+bash "$R" "$D11" reverter > /dev/null && [ "$(cat "$F11")" = "$ORIG11" ] && ok "2026.11.35: revert restores" || erro "2026.11.35: revert failed"
+
 # 14. arquivo real da 2026.9.9, se informado (OC_DIST_REAL=<pasta dist do pacote>): aplica e reverte numa cópia.
 if [ -n "${OC_DIST_REAL:-}" ]; then
   D7="$TMP/d7"; mkdir -p "$D7"; cp "$OC_DIST_REAL"/*.mjs "$D7/"
   bash "$R" "$D7" aplicar > /dev/null; F7="$(ls "$D7"/*.orig | sed 's/\.orig$//')"; ORIG7="$(cat "$F7.orig")"
-  [ "$(ls "$D7"/*.orig | wc -l)" = 1 ] && [ "$(grep -cF 'idleTimeoutMs ?? 0;' "$F7")" = 1 ] \
+  [ "$(ls "$D7"/*.orig | wc -l)" = 1 ] && [ "$(grep -cE 'idleTimeoutMs ?\?\? ?0;' "$F7")" = 1 ] \
     && bash "$R" "$D7" reverter > /dev/null && [ "$(cat "$F7")" = "$ORIG7" ] \
     && ok "arquivo real ($(basename "$F7")): aplica e reverte" || erro "arquivo real: falhou"
 fi
