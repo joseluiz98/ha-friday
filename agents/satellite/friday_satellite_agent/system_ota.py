@@ -171,6 +171,7 @@ class SystemOtaClient:
         self._since = clock()  # when this process first saw the running installation
         self._busy_since: dict[str, float] = {}  # a part or "ota" -> when this process first saw it install
         self._preparing = False  # the helper works on a preparation and holds the lock of the updates
+        self._sent: dict | None = None  # the entity as Home Assistant got it the last time
         self._wake = asyncio.Event()
         ota_client.other_busy, ota_client.other_pending = self.busy, self.has_update
         ota_client.other_preparing = lambda: self._preparing
@@ -278,9 +279,12 @@ class SystemOtaClient:
         return True
 
     async def _changed(self) -> None:
-        if self._on_change:
+        """Compared with what was sent, not with an earlier read: a helper can end between two steps."""
+        now = self.entity_state()
+        if now != self._sent and self._on_change:
             try:
                 await self._on_change()
+                self._sent = now
             except Exception as err:  # noqa: BLE001 - HA being away never stops the System OTA
                 LOG.warning("System OTA state push failed: %s", type(err).__name__)
 
@@ -696,12 +700,17 @@ class SystemOtaClient:
         self.data["latest"], self.data["notes"], self.data["part"] = latest, notes, offer["part"]
 
     async def step(self) -> None:
+        try:
+            await self._look()
+        finally:  # also when the VM does not answer
+            await self._changed()
+
+    async def _look(self) -> None:
         self.updating()  # sees the end of one installation, so that the next one gets its own time limit
         await self._red_light()  # first: the lights need no VM
         await self._updating_light()
         if not self.ota.has_credentials() or not os.path.exists(self.helper_path):
             return
-        shown = self.entity_state()
         await self._collect()
         await self._cut_preparation()
         await self._flush()
@@ -737,8 +746,7 @@ class SystemOtaClient:
         self.data["answered"] = True
         self._save()
         await self.ota._pending(self.ota.has_update(), st)
-        if self.entity_state() != shown:
-            await self._changed()
+        await self._changed()  # before an installation, which can take an hour
         if installing or offer["reason"] in ("send_packages", "installing"):
             return  # the VM has not looked
         # a new press, here or on the page, ends the pause of a failed try, once

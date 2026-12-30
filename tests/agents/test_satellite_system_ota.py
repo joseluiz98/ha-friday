@@ -1945,3 +1945,72 @@ async def test_the_set_of_python_is_the_old_one_until_the_health_check_ends(tmp_
     assert (await seen())[0] == "2026.01.02"
     w.py_result("went_back", at=4.0, previous="2026.01.02")
     assert (await seen())[0] == "2026.01.02"
+
+
+# ------------------------------------------------------------------------------------------- what Home Assistant got
+def watch(w):
+    """The entity at each push: what Home Assistant has, and not what is true now."""
+    sent = []
+
+    async def changed():
+        sent.append(w.c.entity_state()["system"])
+    w.c._on_change = changed
+    return sent
+
+
+WAITS = {**offer(), "action": "none", "set": None, "kind": None, "install": [], "reason": "idle"}  # nothing else changes
+
+
+@pytest.mark.parametrize("seen", [True, False])  # a step ran during the installation, or none did
+@pytest.mark.parametrize("ours", [True, False])  # this agent started it, or it knows only the result file
+@pytest.mark.parametrize("end", ["refused", "went_back", "installed", "failed"])
+async def test_home_assistant_gets_the_end_of_an_installation(tmp_path, end, ours, seen):
+    """The helper ends between two steps. An installation is not ours after a start by hand, or when a full card lost
+    the note of it before the helper started this agent again."""
+    w = World(tmp_path, offer(manual=True) if ours else WAITS)
+    sent = watch(w)
+    if ours:
+        w.helper.during["install"] = lambda: w.result("installing", at=2.0)
+        await w.c.step()
+        assert w.installs()
+    else:
+        await w.c.step()
+        w.result("installing", at=2.0)
+        await w.c.startup()
+    assert sent[-1]["in_progress"] is True
+    w.http.offer = WAITS
+    if seen:
+        await w.c.step()
+    w.result(end, at=3.0)
+    await w.c.step()
+    assert sent[-1] == w.c.entity_state()["system"] and sent[-1]["in_progress"] is False
+    pushes = len(sent)
+    await w.c.step()
+    assert len(sent) == pushes
+
+
+@pytest.mark.parametrize("end", ["refused", "went_back", "installed", "failed"])
+async def test_home_assistant_gets_the_end_that_came_while_the_agent_started(tmp_path, end):
+    """The hello of a new agent takes the value from before its first step."""
+    w = World(tmp_path, WAITS)
+    await w.c.step()
+    w.result("installing", at=2.0)
+    w.c = w.client()
+    sent = watch(w)
+    assert w.c.entity_state()["system"]["in_progress"] is True
+    w.result(end, at=3.0)
+    await w.c.startup()
+    await w.c.step()
+    assert sent[-1] == w.c.entity_state()["system"] and sent[-1]["in_progress"] is False
+
+
+async def test_home_assistant_gets_the_end_also_when_the_vm_does_not_answer(tmp_path):
+    w = World(tmp_path, WAITS)
+    sent = watch(w)
+    await w.c.step()
+    w.result("installing", at=2.0)
+    await w.c.startup()
+    w.result("refused", at=3.0)
+    w.http.down = True
+    await w.c.step()
+    assert sent[-1]["in_progress"] is False
