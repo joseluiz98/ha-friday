@@ -1,0 +1,10 @@
+# 03:20: after the restart of 01:40, the memory work of 02:00 and the backup of 02:45.
+[Unit]
+Description=F.R.I.D.A.Y. - reminders with no link to a conversation, each day at 03:20
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

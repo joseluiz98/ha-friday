@@ -380,6 +380,51 @@ class TestLembreteDoAgendador(unittest.TestCase):
             self.assertIsNone(cc.pedido_do_lembrete(ruim), ruim)
 
 
+class TestFailedReminder(unittest.TestCase):
+    """30/12: the scheduler does not run a failed reminder again, so its text goes out from here."""
+
+    def event(self, payload=None, **kw):
+        job = {"id": "j1", "payload": payload or {"kind": "command", "argv": ["printf", "%s", "pagar o imposto"]}}
+        return {"action": "finished", "jobId": "j1", "status": "error", "job": job, **kw}
+
+    def test_the_text_that_was_asked_and_what_failed(self):
+        brain = {"kind": "agentTurn", "message": "This is a scheduled reminder for X. Rules.\n\ncomprar ração\n\n"
+                                                 "Before the reply, do this: ver o preço"}
+        out = cc.failed_reminder(self.event(brain))
+        self.assertEqual(out["texto"], "comprar ração\nA parte que dependia de pesquisa não foi feita.")
+        self.assertEqual(cc.validar_pedido(out)[2], "lembrete")
+        old = {"kind": "agentTurn", "message": "dar o remédio"}
+        self.assertEqual(cc.failed_reminder(self.event(old))["texto"], "dar o remédio\nEste lembrete teve uma falha.")
+        day = {"kind": "command", "argv": ["python3", "/s/criar-lembrete/business_day.py", "20", "previous", "*", "2026-12-30-ab", "emitir a nota"]}
+        self.assertIn("emitir a nota\nNão foi possível conferir", cc.failed_reminder(self.event(day))["texto"])
+
+    def test_a_skipped_run_and_a_run_with_no_text_are_failures(self):
+        self.assertIsNotNone(cc.failed_reminder(self.event(status="skipped")))
+        self.assertIsNotNone(cc.failed_reminder(self.event(status="ok", summary=" ")))
+
+    def test_a_good_or_silent_run_is_not(self):
+        for good in (self.event(status="ok", summary="x"), self.event(status="ok", summary="NO_REPLY"),
+                     self.event(status="ok", deliverySuppressionReason="silent"), self.event(action="started"),
+                     self.event(job=None), None, []):
+            self.assertIsNone(cc.failed_reminder(good), good)
+
+    def test_a_long_text_stays_in_the_limit(self):
+        out = cc.failed_reminder(self.event({"kind": "command", "argv": ["printf", "%s", "a" * 3000]}))
+        self.assertLessEqual(len(out["texto"]), cc.MAX_TEXTO)
+
+    def test_the_tries_of_one_job_are_told_one_time(self):
+        clock = [0.0]
+        seen = cc.RecentFailures(window_s=100, now=lambda: clock[0])
+        once = lambda i: {"jobId": i, "job": {"schedule": {"kind": "at"}}}
+        self.assertEqual([seen.first(once("a")), seen.first(once("a")), seen.first(once("b"))], [True, False, True])
+        clock[0] = 101
+        self.assertTrue(seen.first(once("a")))
+
+    def test_each_failure_of_a_repeating_job_is_told(self):
+        seen, daily = cc.RecentFailures(), {"jobId": "a", "job": {"schedule": {"kind": "cron"}}}
+        self.assertEqual([seen.first(daily), seen.first(daily)], [True, True])
+
+
 class TestAvisoCadastro(unittest.TestCase):
     """Spec 2026-10-15 D18, D25."""
 
