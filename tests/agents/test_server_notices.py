@@ -211,6 +211,7 @@ async def test_an_urgent_message_of_an_update_reaches_home_assistant_with_the_vo
     notifier.queue(text, pushes, urgent=True)
     for _ in range(2):
         await asyncio.to_thread(notifier.flush, pushes)
+        await asyncio.sleep(0)      # a thread that ends at once gives the loop no turn; in the house the drain comes again in 5 s
         await m.drain_notices(core, outbox)
     assert [(key, kind, data["message"]) for key, kind, data in core.events] == [("notice", "update_urgent", text)]
     assert len(pushes) == 1             # Telegram gets it when she works again
