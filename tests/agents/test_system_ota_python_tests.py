@@ -841,7 +841,8 @@ def test_the_score_of_a_clip_is_its_highest_and_wakesense_answers_from_the_entry
 def test_the_program_of_the_satellite_says_the_engine(env_scores, monkeypatch, tmp_path, end, engine):
     """The last one loads, and goes back to the slow one in the middle of the clips."""
     (tmp_path / "feature_engine.py").write_text(f"def attach(model, warn):\n{end}    return 'litert'\n")
-    monkeypatch.setattr(sys, "path", list(sys.path))
+    # other test files leave the real program in the path, and the script puts its folder last
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if not os.path.exists(os.path.join(p, "feature_engine.py"))])
     monkeypatch.delitem(sys.modules, "feature_engine", raising=False)
     predict = Heard.predict
     monkeypatch.setattr(Heard, "predict", lambda self, chunk: getattr(self, "late", int)() and 0 or predict(self, chunk))
