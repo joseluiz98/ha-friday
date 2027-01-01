@@ -2,6 +2,7 @@ import json
 import sqlite3
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agents" / "server"))
@@ -240,6 +241,9 @@ def test_remember_keeps_the_text_of_a_command_job():
 DAY = 86_400_000
 
 
+SEEN = {"j1": {"linked": (NOW - 2 * DAY) / 1000}}  # a night passed since the link was seen
+
+
 def risky(state=None, hook=HOOK, **kw):
     body = {"name": "Bill", "enabled": True, "createdAtMs": NOW - DAY, "schedule": {"kind": "cron"},
             "payload": {"kind": "agentTurn", "message": "Pay it"}, "delivery": {"completionDestination": {"to": hook}}}
@@ -251,30 +255,30 @@ LINK = {"sourceConversation": {"sessionKey": "agent:friday:openai-user:voz-1"}}
 
 
 def test_a_recurring_reminder_with_a_link_is_told_before_it_stops():
-    out = r.at_risk([risky(**LINK)], NOW)
+    out = r.at_risk([risky(**LINK)], NOW, SEEN)
     assert [(i["reason"], i["name"], i["message"], i["at"]) for i in out] == [("will_stop", "Bill", "Pay it", r._iso(NOW + 5 * DAY))]
 
 
 def test_a_one_time_reminder_with_a_link_is_told_only_when_it_rings_after_the_archive():
     once = {"schedule": {"kind": "at"}, **LINK}
-    assert r.at_risk([risky(**once)], NOW) == []
-    assert r.at_risk([risky(state={"nextRunAtMs": NOW + 40 * DAY}, **once)], NOW)[0]["reason"] == "will_stop"
+    assert r.at_risk([risky(**once)], NOW, SEEN) == []
+    assert r.at_risk([risky(state={"nextRunAtMs": NOW + 40 * DAY}, **once)], NOW, SEEN)[0]["reason"] == "will_stop"
 
 
 def test_a_reminder_that_nothing_threatens_is_quiet():
     assert r.at_risk([risky(), risky(enabled=False, **LINK), risky(hook="http://x/other", **LINK),
-                      risky(payload={"kind": "command", "argv": ["x"]}, **LINK), ("j2", "broken", None)], NOW) == []
+                      risky(payload={"kind": "command", "argv": ["x"]}, **LINK), ("j2", "broken", None)], NOW, SEEN) == []
 
 
 def test_a_paused_or_failed_reminder_is_told_for_one_day():
     paused = {"lastStatus": "skipped", "lastRunAtMs": NOW - 1000, "nextRunAtMs": None}
-    assert r.at_risk([risky(state=paused, enabled=False, **LINK)], NOW)[0]["reason"] == "failed"
-    assert r.at_risk([risky(state={"lastStatus": "error", "lastRunAtMs": NOW - 1000})], NOW)[0]["at"] == r._iso(NOW - 1000)
-    assert r.at_risk([risky(state={**paused, "lastRunAtMs": NOW - 2 * DAY}, enabled=False)], NOW) == []
+    assert r.at_risk([risky(state=paused, enabled=False, **LINK)], NOW, SEEN)[0]["reason"] == "failed"
+    assert r.at_risk([risky(state={"lastStatus": "error", "lastRunAtMs": NOW - 1000})], NOW, SEEN)[0]["at"] == r._iso(NOW - 1000)
+    assert r.at_risk([risky(state={**paused, "lastRunAtMs": NOW - 2 * DAY}, enabled=False)], NOW, SEEN) == []
 
 
 def test_a_failed_reminder_that_runs_again_soon_is_a_retry():
-    assert r.at_risk([risky(state={"lastStatus": "error", "lastRunAtMs": NOW - 1000, "nextRunAtMs": NOW + 60_000})], NOW) == []
+    assert r.at_risk([risky(state={"lastStatus": "error", "lastRunAtMs": NOW - 1000, "nextRunAtMs": NOW + 60_000})], NOW, SEEN) == []
 
 
 def test_the_sensor_goes_on_for_a_reminder_that_will_stop(tmp_path):
@@ -286,6 +290,30 @@ def test_the_sensor_goes_on_for_a_reminder_that_will_stop(tmp_path):
     con.execute("insert into cron_jobs values(?, ?, ?)", risky(state={"nextRunAtMs": now + 5 * DAY}, **LINK))
     con.commit()
     con.close()
+    (tmp_path / "cache.json").write_text(json.dumps({"j1": {"linked": now / 1000 - 2 * 86400, "seen": now / 1000}}))
     out = r.sample(str(db), str(tmp_path / "cache.json"))
     assert out["reminder_delivery_problem"] is True
     assert out["reminder_delivery_problem_attributes"]["items"][0]["reason"] == "will_stop"
+
+
+def test_a_new_link_is_quiet_until_the_night_repair_had_its_time():
+    assert r.at_risk([risky(**LINK)], NOW, {"j1": {"linked": (NOW - DAY) / 1000}}) == []
+    assert r.at_risk([risky(**LINK)], NOW, {}) == []
+
+
+def test_the_cache_keeps_when_the_link_was_first_seen():
+    row = [risky(**LINK)[:2]]
+    first = r.remember(row, {})["j1"]["linked"]
+    assert r.remember(row, {"j1": {"linked": first - 50, "seen": time.time()}})["j1"]["linked"] == first - 50
+    assert "linked" not in r.remember([risky()[:2]], {})["j1"]
+
+
+def test_a_business_day_reminder_shows_its_right_day():
+    argv = ["python3", "/x/criar-lembrete/business_day.py", "20", "previous", "*", "2027-01-01-ab", "Emitir a nota"]
+    check = datetime(2027, 6, 14, 12, tzinfo=timezone.utc)  # 20/06/2027 is a Sunday: the right day is Friday 18
+    row = risky(state={"nextRunAtMs": int(check.timestamp() * 1000)}, payload={"kind": "command", "argv": argv})
+    assert r.pending([row[1:]], NOW)[0]["at"] == "2027-06-18T12:00:00+00:00"
+
+
+def test_the_work_of_a_brain_job_is_not_its_text():
+    assert r._message_text(PREAMBLE + r.WORK + "search the price") == "text"
