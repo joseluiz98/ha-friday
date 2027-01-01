@@ -122,6 +122,7 @@ class ServerPart:
         self._looking = looking
         self._build = sb.ServerBuild(store.files, run)
         self._building, self._closed = threading.Event(), threading.Event()
+        self._starved = False               # the build ended because the memory was nearly gone
         self._s = store.data["devices"].setdefault(ID, {})
         for key, value in _NEW.items():
             self._s.setdefault(key, json.loads(json.dumps(value)))
@@ -155,6 +156,7 @@ class ServerPart:
             return
         with self.store.lock:
             tries = self._s["tries"]
+        self._starved = False
         self._build.stop.clear()
         if self._closed.is_set():       # asked after the clear, which can undo the stop of close()
             return
@@ -171,6 +173,8 @@ class ServerPart:
             with self.store.lock:
                 self._s.update(tries=tries, next_look=0)
                 self.store.save()
+            if self._starved:               # it can be the build itself that takes it: not again at once, and told
+                self._looked(sb.NO_MEMORY)
         except Exception as err:  # noqa: BLE001 - whatever it was, the next try is hours away and not a minute
             self._looked(str(err) if isinstance(err, (pk.AptError, Unreadable)) else type(err).__name__)
         finally:
@@ -432,8 +436,12 @@ class ServerPart:
 
     def watch(self) -> None:
         """Every minute, in a thread of its own: a change takes up to 20 minutes, and here is nothing else to hold up."""
-        if self._building.is_set() and (self._ota_busy(None) or self._free()[1] < sb.MEMORY_LOW):
-            self._build.stop.set()          # the other one goes first, and the machine has no memory for both
+        if self._building.is_set():         # the other one goes first, and the machine has no memory for both
+            if self._ota_busy(None):
+                self._build.stop.set()
+            elif self._free()[1] < sb.MEMORY_LOW:
+                self._starved = True
+                self._build.stop.set()
         try:
             self._settle()
             self._observe()
@@ -729,8 +737,7 @@ class ServerPart:
             if not self.store.record(number)["tag"]:        # the libraries of the agent were all that it had
                 self._fail(number, error, ())
                 self._leave(number)
-        # a failure in `install` is a way back that left other libraries than before
-        broken = stage == "rollback" or (stage, result) == ("install", "failed")
+        broken = stage == "rollback"
         error = f"agente do servidor: {error}"
         self._tell(nt.format_system_server_broken(number, error) if broken
                    else nt.format_system_server_failed(number, error), urgent=broken)
@@ -873,8 +880,7 @@ class ServerPart:
         alpha = self._alpha()
         with self.store.lock:
             s, held, paused, out = self._s, self.store.data["held"], self._paused(), []
-            live = {s["ready"], s["set"], *((s[k] or {}).get(w) for k, w in (("previous", "set"), ("agent", "number"),
-                                                                             ("step", "number")))}
+            live = {s["ready"], s["set"], *((s[k] or {}).get(w) for k, w in (("agent", "number"), ("step", "number")))}
             for number in reversed(self.store.numbers()[-SETS_SHOWN:]):
                 record, proof = self.store.record(number), self._proof(number) or pr.Proof()
                 kept = {_key(c): held[_key(c)] for c in record["changes"] if held.get(_key(c), {}).get("set") == number}

@@ -734,17 +734,20 @@ def test_the_ota_hand_off_keeps_the_lock_of_the_release(tmp_path):
     assert old.read_text() == "the lock of the release\n"
 
 
+@pytest.mark.parametrize("stage", ["health", "install", "interrupted"])
 @pytest.mark.parametrize("left", [None, LOCK])
-def test_a_renewal_that_went_back_with_other_libraries_is_a_failure(tmp_path, left):
+def test_a_renewal_that_went_back_with_other_libraries_is_a_failed_way_back(tmp_path, left, stage):
     w = World(tmp_path)
     Path(w.paths["lock:server-agent"]).write_text("installed before\n")
     w.inst.renew_agent(LOCK, "3")
     Path(w.paths["lock:server-agent"]).unlink()
     if left:
         Path(w.paths["lock:server-agent"]).write_text(left)
-    Path(w.paths["root"], "self.json").write_text('{"tag": "v0.1.0", "result": "rolled_back", "stage": "health"}')
+    Path(w.paths["root"], "self.json").write_text(
+        json.dumps({"tag": "v0.1.0", "result": "rolled_back", "stage": stage}))
     w.inst.absorb_self_result()
-    assert w.inst.system_result()["result"] == "failed"
+    out = w.inst.system_result()
+    assert (out["result"], out["stage"]) == ("failed", "rollback")
 
 
 def test_a_renewal_that_went_back_to_an_agent_with_no_copy_of_its_lock_is_a_way_back(tmp_path):

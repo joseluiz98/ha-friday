@@ -987,11 +987,10 @@ class ServerInstaller:
             return None  # a boot put back the agent of an update that was killed long ago: `recover` told it then
         if run and run.get("kind") == "system":
             end = out.get("result") if out.get("result") in ("installed", "failed") else "rolled_back"
-            error = ""
+            stage, error = str(out.get("stage") or ""), ""
             if end == "rolled_back" and self.agent_lock() not in run.get("lock_before", []):
-                end, error = "failed", "the agent does not have the libraries it had"
-            self._end_system_run(self._system_outcome(run, {"result": end, "stage": str(out.get("stage") or ""),
-                                                            "error": error}))
+                end, stage, error = "failed", "rollback", "the agent does not have the libraries it had"
+            self._end_system_run(self._system_outcome(run, {"result": end, "stage": stage, "error": error}))
             return None
         tag = str(out.get("tag") or (run or {}).get("tag") or "")
         out.update(component="server-agent", tag=tag)

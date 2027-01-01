@@ -489,11 +489,12 @@ def test_an_ota_or_a_full_memory_ends_the_build_and_it_is_no_try(house, shop, du
     look.join(30)
     assert not look.is_alive() and time.monotonic() - now < 50
     s = house.part._s
-    assert not house.store.numbers() and s["tries"] is None and s["error"] is None and s["next_look"] == 0
+    assert not house.store.numbers() and s["tries"] is None
     house.part._build._start, house.busy = start, False
-    if why == "no memory":
-        house.space = (30 * GB, 2 * GB)
-        assert house.look() is None and house.part._s["error"]["text"] == sb.NO_MEMORY      # no build again at once
+    if why == "an ota":
+        assert s["error"] is None and s["next_look"] == 0
+    else:                                           # the build itself can be what takes it: told, and not again at once
+        assert s["error"]["text"] == sb.NO_MEMORY and s["next_look"] >= house.now + HOUR
         house.space, house.now = (30 * GB, 6 * GB), house.now + DAY_S
     assert house.look()                             # now, not a day later
 
@@ -547,6 +548,16 @@ def test_a_set_that_a_release_took_away_is_not_told_as_in_proof(house, shop):
     house.part.watch()
     second = house.look()
     assert [(s["number"], s["state"]) for s in house.part.sets()] == [(second, "waiting"), (first, "replaced")]
+
+
+def test_only_the_set_that_runs_is_told_as_in_proof(house, shop):
+    shop.publish("codec", "1.1")
+    first = house.cycle()
+    house.now += DAY_S
+    shop.publish("httpfast", "1.1")
+    second = house.cycle()
+    assert house.part._s["set"] == second and house.part._s["previous"]["set"] == first
+    assert [(s["number"], s["state"]) for s in house.part.sets()] == [(second, "in_proof"), (first, "replaced")]
 
 
 def test_the_newest_images_and_the_previous_one_stay(house, shop):
@@ -1297,7 +1308,7 @@ def test_an_agent_with_other_libraries_than_the_set_is_a_failure(house, shop):
     assert list(house.store.data["held"]) == ["agent httpfast"]
 
 
-@pytest.mark.parametrize("stage, back", [("health", True), ("rollback", False), ("install", False)])
+@pytest.mark.parametrize("stage, back", [("health", True), ("rollback", False)])
 def test_an_agent_that_did_not_come_back_is_not_told_as_back(house, shop, stage, back):
     shop.publish("httpfast", "1.1")
     urgent, queue, renew = [], house.queue, house.renew_agent

@@ -3,7 +3,7 @@
 This page tells how the satellites and the server update the software that is not ours. It tells the parts, the sets,
 the proof, the failures and what you can do.
 
-Status: v0.6.1 (branch `feat/system-ota-python-server`). Last change: 30/12/2026.
+Status: v0.6.1 (branch `feat/system-ota-python-server`). Last change: 01/01/2027.
 No real board or server proved stage 2 yet.
 Code: `agents/common/friday_agent_core/system_ota.py`, `agents/server/friday_server_agent/system_ota/`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-system-apply`,
@@ -253,7 +253,8 @@ The version rules of §3 apply to the two library lists: the 7 days, the fixes a
 **Make and test.** The VM does this one time a day, at low priority, with one processor core and 2 GB of memory.
 
 - It needs 10 GB of free disk and 3 GB of free memory.
-- With less than 1 GB of free memory, the VM ends the work, and tries again later. This is not a failure of the set.
+- With less than 1 GB of free memory, the VM ends the work, and tries again 6 hours later. This is not a failure of the set.
+- The page shows that as a source error.
 - It waits for an OTA of the server, and a build stops when an OTA or an image build starts.
 - It tests the new image with no network: the library list, the OpenClaw pin, the Python version, the gateway tests.
 - It installs the new agent libraries in a test folder, and imports the whole agent.

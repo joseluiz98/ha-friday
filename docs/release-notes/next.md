@@ -62,6 +62,7 @@ This release lets the System OTA keep the libraries of the satellites and the so
 - A change of the server can cut an answer on Telegram or a scheduled job of the brain. Only a voice conversation, and a request of the voice to the brain, hold it.
 - A severe fix that is only for the server agent waits up to 48 hours while an image is in proof.
 - A set with only server agent libraries has no automatic way back on a fault.
+- A new dependency that refuses our Python version makes the build of a server set fail, until PyPI has one that fits.
 - A power cut right after the change of the libraries on a satellite can remove the previous way back.
 - An OTA with a new lock file of libraries removes the library set of a satellite until the set comes again. After any OTA, `Go back` is not offered for the libraries that are there.
 - A satellite can install an older library set while a new one is tested.
