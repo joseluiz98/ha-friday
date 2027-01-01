@@ -1,6 +1,6 @@
 <!-- DRAFT opened 27/12/2026. The version is not decided: the release owner chooses it from all merged changes
      (docs/releasing.md), renames this file to vX.Y.Z.md and replaces each X.Y.Z.
-     This draft covers #N (System OTA stage 2).
+     This draft covers #143 (System OTA stage 2).
      Delete this comment and the "(draft)" mark at publish. -->
 # F.R.I.D.A.Y. X.Y.Z: the System OTA also updates the Python libraries and the server (draft)
 
@@ -14,44 +14,44 @@ This release lets the System OTA keep the libraries of the satellites and the so
 
 ## Behaviour changes
 
-- **With `Automatic updates` on, the libraries of the satellites and the software of the server change by themselves.** An alpha satellite must exist, or you press `Promote`. To stop it, turn the switch off. (#N)
-- **A satellite installs at most 2 sets in 24 hours, system packages and libraries together.** A severe set does not wait. (#N)
-- **A press of `Install` is for the set that was offered then.** A newer set needs a new press. (#N)
-- **After a release that changes the voice container, the server waits 24 hours before a normal change.** A severe fix and `Install` do not wait. (#N)
-- **A satellite checks its network after a set of system packages.** With no link, or with an interface missing, it goes back. With our router off and other Wi-Fi networks in range, the set stays. (#N)
-- **An urgent message about an update reaches your phone also when the voice container is down.** Telegram needs that container, so before, "the server can be down" could not arrive. Home Assistant now sends it when Telegram cannot. The message of a release whose way back failed also stops waiting for the morning. (#N)
-- **A change of the network programs now restarts the satellite (reboot).** (#N)
-- **The server image takes only fixed versions.** Before, each build took the newest `pip` and `setuptools` of that moment, and `summarize` came with libraries of no fixed version. A build now also upgrades the Debian packages of the base image. She acts the same. (#N)
-- **The backup of the essential files also keeps the state of the Python and server parts of the System OTA.** (#N)
+- **With `Automatic updates` on, the libraries of the satellites and the software of the server change by themselves.** An alpha satellite must exist, or you press `Promote`. To stop it, turn the switch off. (#143)
+- **A satellite installs at most 2 sets in 24 hours, system packages and libraries together.** A severe set does not wait. (#143)
+- **A press of `Install` is for the set that was offered then.** A newer set needs a new press. (#143)
+- **After a release that changes the voice container, the server waits 24 hours before a normal change.** A severe fix and `Install` do not wait. (#143)
+- **A satellite checks its network after a set of system packages.** With no link, or with an interface missing, it goes back. With our router off and other Wi-Fi networks in range, the set stays. (#143)
+- **An urgent message about an update reaches your phone also when the voice container is down.** Telegram needs that container, so before, "the server can be down" could not arrive. Home Assistant now sends it when Telegram cannot. The message of a release whose way back failed also stops waiting for the morning. (#143)
+- **A change of the network programs now restarts the satellite (reboot).** (#143)
+- **The server image takes only fixed versions.** Before, each build took the newest `pip` and `setuptools` of that moment, and `summarize` came with libraries of no fixed version. A build now also upgrades the Debian packages of the base image. She acts the same. (#143)
+- **The backup of the essential files also keeps the state of the Python and server parts of the System OTA.** (#143)
 
 ## New features
 
-- **Python libraries in the System OTA.** The server chooses the versions, with a wait of 7 days, and only a fix of a known flaw does not wait. Before a satellite gets a set, the server runs the program tests and compares the activation word scores on recordings of that satellite. (#N)
-- **The server in the System OTA.** A new base image, its Debian packages, and the libraries of the voice gateway and of the server agent, built and tested on the VM. It goes in after a snapshot, with a proof of 48 hours and a `Go back`. (#N)
+- **Python libraries in the System OTA.** The server chooses the versions, with a wait of 7 days, and only a fix of a known flaw does not wait. Before a satellite gets a set, the server runs the program tests and compares the activation word scores on recordings of that satellite. (#143)
+- **The server in the System OTA.** A new base image, its Debian packages, and the libraries of the voice gateway and of the server agent, built and tested on the VM. It goes in after a snapshot, with a proof of 48 hours and a `Go back`. (#143)
   - The server has a `System` update entity, with `Install`.
-- **The `System OTA` page shows the parts and the server.** Each satellite shows its system packages and its Python libraries apart, each with its own state, proof and `Go back`. The page tells when the server tests new libraries, which libraries keep their version and why, and what waits for you. (#N)
-- **A notice when the music player has a new version.** It is not installed by itself. (#N)
+- **The `System OTA` page shows the parts and the server.** Each satellite shows its system packages and its Python libraries apart, each with its own state, proof and `Go back`. The page tells when the server tests new libraries, which libraries keep their version and why, and what waits for you. (#143)
+- **A notice when the music player has a new version.** It is not installed by itself. (#143)
 
 ## Fixes
 
-- **A satellite could stop at a set of system updates that the server had already deleted.** When the newest set stopped counting for one satellite (it failed there, you stopped it, or the satellite went back from it), the server chose the set before it, but the files of that set were gone. The satellite got no update and no message until a new package came out. The server now keeps the files of that set too. If the files of the newest set are lost, for example after a backup is restored, the server closes its changes again in a new set, which needs a new proof. It does not do this for a set that you stopped or went back from. `Promote` refuses a set with no files. (#N)
-- **The `System` entity of a satellite could stay "in progress" after an installation ended.** Home Assistant then refused `Install` until the satellite agent started again or the offer changed. This was rare, and in the releases since v0.5.2. It happened only with an installation that the satellite had no note of: one started by hand, or one whose note a full card lost. (#N)
-- **The satellites' voice library could send data to Microsoft.** onnxruntime 1.30.0, on the satellites since v0.2.0, could send a device id and usage events. The update turns this off and removes the files that it left. The server has it off too. (#N)
-- **A power cut during an update of the server agent could leave it half installed.** The way back now uses a copy of the agent from before, with its libraries. It works with no internet, and it runs at the next start after a cut. (#N)
+- **A satellite could stop at a set of system updates that the server had already deleted.** When the newest set stopped counting for one satellite (it failed there, you stopped it, or the satellite went back from it), the server chose the set before it, but the files of that set were gone. The satellite got no update and no message until a new package came out. The server now keeps the files of that set too. If the files of the newest set are lost, for example after a backup is restored, the server closes its changes again in a new set, which needs a new proof. It does not do this for a set that you stopped or went back from. `Promote` refuses a set with no files. (#143)
+- **The `System` entity of a satellite could stay "in progress" after an installation ended.** Home Assistant then refused `Install` until the satellite agent started again or the offer changed. This was rare, and in the releases since v0.5.2. It happened only with an installation that the satellite had no note of: one started by hand, or one whose note a full card lost. (#143)
+- **The satellites' voice library could send data to Microsoft.** onnxruntime 1.30.0, on the satellites since v0.2.0, could send a device id and usage events. The update turns this off and removes the files that it left. The server has it off too. (#143)
+- **A power cut during an update of the server agent could leave it half installed.** The way back now uses a copy of the agent from before, with its libraries. It works with no internet, and it runs at the next start after a cut. (#143)
 
 ## Changes by area
 
 - **Satellite agent:**
-  - It installs and goes back from Python library sets. (#N)
-  - It checks the network after a set of system packages. (#N)
+  - It installs and goes back from Python library sets. (#143)
+  - It checks the network after a set of system packages. (#143)
 - **Server agent:**
-  - The System OTA has the parts for the Python libraries and for the server. (#N)
-  - It keeps the files of each set that a satellite can still get. (#N)
-  - An update of the agent that fails or is cut goes back by itself. (#N)
-- **Integration:** the `System OTA` page shows the parts and the server, and the server has a `System` update entity. (#N)
-- **Image:** the server image has only fixed versions. (#N)
-- **Packaging:** the backup of the essential files takes the new state folders; `scripts/refresh_locks.py` refreshes the lock files, and Dependabot reads the fixed ones. (#N)
-- **Migrations:** `0013` turns off the telemetry of the voice library on the satellites and removes its files. (#N)
+  - The System OTA has the parts for the Python libraries and for the server. (#143)
+  - It keeps the files of each set that a satellite can still get. (#143)
+  - An update of the agent that fails or is cut goes back by itself. (#143)
+- **Integration:** the `System OTA` page shows the parts and the server, and the server has a `System` update entity. (#143)
+- **Image:** the server image has only fixed versions. (#143)
+- **Packaging:** the backup of the essential files takes the new state folders; `scripts/refresh_locks.py` refreshes the lock files, and Dependabot reads the fixed ones. (#143)
+- **Migrations:** `0013` turns off the telemetry of the voice library on the satellites and removes its files. (#143)
 
 ## Known limits
 
@@ -87,6 +87,6 @@ This release lets the System OTA keep the libraries of the satellites and the so
 
 ## All changes
 
-- feat: System OTA stage 2 (#N)
+- feat: System OTA stage 2 (#143)
 
 **Full Changelog**: https://github.com/joseluiz98/ha-friday/compare/v0.6.1...vX.Y.Z
