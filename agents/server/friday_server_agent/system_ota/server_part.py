@@ -217,9 +217,12 @@ class ServerPart:
                                  run=self._solve)
             if choice.absent:
                 raise pypi.ResolveError(f"not on PyPI: {', '.join(sorted(choice.absent))}")
+            changed = {n: w.version for n, w in _changed(choice.wheels, installed).items()}
+            # uv does not read the upper limit of `requires-python`; pip does, and refuses all
+            held = {n for n, v in changed.items()
+                    if n in installed and self.index.refuses(n, v, pypi.SERVER)}
             with self.store.lock:
-                held = {n for n, w in _changed(choice.wheels, installed).items()
-                        if self._holds(f"{where} {n}", w.version)} - stay
+                held = (held | {n for n, v in changed.items() if self._holds(f"{where} {n}", v)}) - stay
             if not held:
                 return choice
             stay |= held
@@ -429,8 +432,8 @@ class ServerPart:
 
     def watch(self) -> None:
         """Every minute, in a thread of its own: a change takes up to 20 minutes, and here is nothing else to hold up."""
-        if self._building.is_set() and self._ota_busy(None):
-            self._build.stop.set()          # it goes first, and the machine has no memory for both
+        if self._building.is_set() and (self._ota_busy(None) or self._free()[1] < sb.MEMORY_LOW):
+            self._build.stop.set()          # the other one goes first, and the machine has no memory for both
         try:
             self._settle()
             self._observe()
@@ -869,14 +872,17 @@ class ServerPart:
     def sets(self) -> list[dict]:
         alpha = self._alpha()
         with self.store.lock:
-            held, paused, out = self.store.data["held"], self._paused(), []
+            s, held, paused, out = self._s, self.store.data["held"], self._paused(), []
+            live = {s["ready"], s["set"], *((s[k] or {}).get(w) for k, w in (("previous", "set"), ("agent", "number"),
+                                                                             ("step", "number")))}
             for number in reversed(self.store.numbers()[-SETS_SHOWN:]):
                 record, proof = self.store.record(number), self._proof(number) or pr.Proof()
                 kept = {_key(c): held[_key(c)] for c in record["changes"] if held.get(_key(c), {}).get("set") == number}
                 out.append({
                     "number": number, "closed_at": record["closed_at"], "severe": record["severe"],
                     "state": "failed" if proof.failed else "stopped" if number in paused else "stable"
-                    if pr.complete(proof) else "in_proof" if proof.started_at and number != self._s["ready"]
+                    if pr.complete(proof) else "replaced" if number not in live
+                    else "in_proof" if proof.started_at and number != s["ready"]
                     else "waiting",         # also one that went back and is not guilty: it goes in again
                     "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
                     "stopped_by": paused.get(number),

@@ -29,6 +29,7 @@ LOG = logging.getLogger("friday_server_agent.system_ota")
 # No dash in the name: systemd puts `a-b.slice` inside `a.slice`, and docker then uses another group, with no limits.
 SLICE = "friday_sota.slice"
 MEMORY_MIN = 3 * 1024 ** 3          # this build, or a test of the satellites, may use 2 GB, and the VM has no swap
+MEMORY_LOW = 1024 ** 3              # under this, another program needs it more than a build
 NO_MEMORY = "memory: less than 3 GB free on the VM"
 LIMITS = ("CPUQuota=100%", "MemoryMax=2G", "CPUWeight=10", "IOWeight=10")
 RUN_NAME = "friday-system-run"       # one container at a time

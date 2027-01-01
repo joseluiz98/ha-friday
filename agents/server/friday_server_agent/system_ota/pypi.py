@@ -414,6 +414,12 @@ class Index:
                 out[parsed] = (uploaded, yanked)
         return dict(sorted(out.items()))
 
+    def refuses(self, name: str, version: str, target: Target) -> bool:
+        """Every file of this version asks for another Python. False for one that the page kept here does not have yet."""
+        pages = self._get("projects", name := name_of(name), INDEX_TTL_S, PROJECT_URL.format(name=name), _files, {})
+        files = pages.get(version, [])
+        return bool(files) and not any(_runs(needs, target) for *_, needs in files)
+
     def newest(self, name: str, now: float, target: Target, pre: bool = False) -> str | None:
         """The newest version that is not yanked and at least a week old. A pre-release counts only with `pre`: the
         installed one is a pre-release, as `--prerelease explicit` of resolve() decides."""

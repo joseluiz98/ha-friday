@@ -406,6 +406,15 @@ test("a satellite that installs is not sick: the installation restarts its progr
   assert.equal(verdict(view({ targets: [broken] }), PT).tone, "error");
 });
 
+test("a set of the server that a newer version replaced has its own words and no button", () => {
+  const old = set({ part: "server", state: "replaced", can_promote: false });
+  assert.equal(setStateText(old, PT), "Trocado por uma versão mais nova");
+  assert.equal(setStateText(old, EN), "Replaced by a newer version");
+  assert.deepEqual(actionsOfSet(old), []);
+  const now = view();
+  assert.deepEqual(verdict({ ...now, sets: [...now.sets, old] }, PT), verdict(now, PT));
+});
+
 test("Promote follows the server when it says so", () => {
   const of = (state, can_promote) => actionsOfSet(set({ state, can_promote }));
   assert.deepEqual(of("in_proof", true), ["promote", "stop"]);

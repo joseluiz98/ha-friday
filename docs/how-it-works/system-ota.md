@@ -253,6 +253,7 @@ The version rules of §3 apply to the two library lists: the 7 days, the fixes a
 **Make and test.** The VM does this one time a day, at low priority, with one processor core and 2 GB of memory.
 
 - It needs 10 GB of free disk and 3 GB of free memory.
+- With less than 1 GB of free memory, the VM ends the work, and tries again later. This is not a failure of the set.
 - It waits for an OTA of the server, and a build stops when an OTA or an image build starts.
 - It tests the new image with no network: the library list, the OpenClaw pin, the Python version, the gateway tests.
 - It installs the new agent libraries in a test folder, and imports the whole agent.

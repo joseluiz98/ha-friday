@@ -462,8 +462,9 @@ def test_an_agent_that_stops_ends_the_build(house, shop):
     assert len(house.builds) == builds and not [c for c in after if c[1] == "buildx"]
 
 
+@pytest.mark.parametrize("why", ["an ota", "no memory"])
 @pytest.mark.parametrize("during", ["the build", "the tests of the agent"])
-def test_an_ota_ends_the_build_and_it_is_no_try(house, shop, during):
+def test_an_ota_or_a_full_memory_ends_the_build_and_it_is_no_try(house, shop, during, why):
     shop.publish("httpfast", "1.1")
     began, start = threading.Event(), house.run
 
@@ -480,13 +481,20 @@ def test_an_ota_ends_the_build_and_it_is_no_try(house, shop, during):
     assert began.wait(60)
     house.part.watch()
     assert look.is_alive()
-    house.busy = True                               # an OTA, or the image of a satellite
+    if why == "an ota":
+        house.busy = True                           # or the image of a satellite
+    else:
+        house.space = (30 * GB, GB - 1)             # another program took it, and the VM has no swap
     house.part.watch()
     look.join(30)
     assert not look.is_alive() and time.monotonic() - now < 50
     s = house.part._s
     assert not house.store.numbers() and s["tries"] is None and s["error"] is None and s["next_look"] == 0
     house.part._build._start, house.busy = start, False
+    if why == "no memory":
+        house.space = (30 * GB, 2 * GB)
+        assert house.look() is None and house.part._s["error"]["text"] == sb.NO_MEMORY      # no build again at once
+        house.space, house.now = (30 * GB, 6 * GB), house.now + DAY_S
     assert house.look()                             # now, not a day later
 
 
@@ -520,6 +528,25 @@ def test_no_look_while_an_ota_or_an_image_build_runs(house, shop, name):
     assert house.look() is None and not house.cmds
     setattr(house, name, False)
     assert house.look()
+
+
+def test_a_version_for_an_older_python_holds_nothing_else(house, shop):
+    """uv takes it, because it does not read the upper limit of `requires-python`; pip then refuses the whole image."""
+    shop.publish("codec", "1.1", python=">=3.8,<3.11")
+    shop.publish("httpfast", "1.1")
+    house.look()
+    assert {c["name"] for c in house.store.record(house.store.numbers()[-1])["changes"]} == {"httpfast"}
+
+
+def test_a_set_that_a_release_took_away_is_not_told_as_in_proof(house, shop):
+    shop.publish("codec", "1.1")
+    first = house.cycle()
+    assert [(s["number"], s["state"]) for s in house.part.sets()] == [(first, "in_proof")]
+    house.images["v0.9.1"] = {**house.images["v0.9.0"], "labels": {"sha": SHA2}}
+    house.tag, house.release, house.sha = "v0.9.1", "v0.9.1", SHA2
+    house.part.watch()
+    second = house.look()
+    assert [(s["number"], s["state"]) for s in house.part.sets()] == [(second, "waiting"), (first, "replaced")]
 
 
 def test_the_newest_images_and_the_previous_one_stay(house, shop):

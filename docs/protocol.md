@@ -344,6 +344,7 @@ The bearer is the agent token.
   - `history` of the server: `stage` `agent` is the libraries of its control program. `agent_back` is their way back:
     `installed` means that it has the libraries of before the set, `went_back` or `failed` that it does not.
   - `sets[].state` of the server is `waiting` also for a set that went back and is not guilty: it goes in again.
+  - `sets[].state` of the server is `replaced` when a newer set or a release took its place before the end of its proof.
   - `sets[].not_compared`: ids of the satellites where the test could not compare each activation word (`python`).
   - `sets[].changes[].where` (`server`): `image`, `gateway` or `agent`.
   - `behind`: `[{"part":"python","name":"<library>","reason":"<text>"}]`, the libraries that keep an old version.

@@ -163,7 +163,7 @@ export const TEXTS = {
     "held.owner.server": "{name} is held since {when}, because you told the server to go back. A newer version ends that.",
     "held.other": "{name} is held since {when}.",
     "set.waiting": "Waits for its proof", "set.in_proof": "In proof", "set.stable": "Approved for all satellites",
-    "set.failed": "Held for now: a satellite failed with it", "set.held": "Held for now",
+    "set.failed": "Held for now: a satellite failed with it", "set.held": "Held for now", "set.replaced": "Replaced by a newer version",
     "set.stopped": "Stopped by you", "set.stopped_with": "Stopped together with set {set}", "set.other": "Unknown state",
     "set.waiting.server": "Waits to go in", "set.stable.server": "Proved on the server", "set.failed.server": "Held for now: it did not work",
     "set.stopped.server": "Stopped, waits for Resume",
@@ -419,7 +419,7 @@ export const TEXTS = {
     "held.owner.server": "{name} está retido desde {when}, porque você mandou o servidor voltar. Uma versão mais nova resolve.",
     "held.other": "{name} está retido desde {when}.",
     "set.waiting": "Espera a prova", "set.in_proof": "Em prova", "set.stable": "Aprovado para todos os satélites",
-    "set.failed": "Retido por enquanto: um satélite falhou com ele", "set.held": "Retido por enquanto",
+    "set.failed": "Retido por enquanto: um satélite falhou com ele", "set.held": "Retido por enquanto", "set.replaced": "Trocado por uma versão mais nova",
     "set.stopped": "Parado por você", "set.stopped_with": "Parado junto com o conjunto {set}", "set.other": "Estado desconhecido",
     "set.waiting.server": "Espera para entrar", "set.stable.server": "Aprovado no servidor", "set.failed.server": "Retido por enquanto: não funcionou",
     "set.stopped.server": "Parado, espera Retomar",
@@ -845,7 +845,7 @@ export function noticesOf(view, t, language) {
 // 2. situation(): what goes on by itself. It is the title only when there is no request.
 
 const STATES = ["error", "no_alpha", "held", "waiting", "in_proof", "current"];
-const SET_STATES = ["failed", "stopped", "held", "stable", "in_proof", "waiting"];
+const SET_STATES = ["failed", "stopped", "held", "stable", "in_proof", "waiting", "replaced"];
 const openSet = (view, part) => list(view?.sets).find((s) => partOf(s) === part && open(s) && canPromote(s));
 // `sets` is newest first; a satellite without a set, or with one that is not in the list, has an older one.
 const isNewer = (set, target, view) => {
