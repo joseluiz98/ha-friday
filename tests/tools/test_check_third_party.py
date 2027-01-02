@@ -177,7 +177,7 @@ class CheckTests(unittest.TestCase):
     def test_the_satellite_list_is_the_old_list_plus_the_two_new_packages(self):
         """The image installed these 15 packages by hand in customize-chroot.sh before the inventory; 2 are new (spec §8.1)."""
         before = ["python3", "python3-venv", "python3-pip", "alsa-utils", "libasound2-plugins", "libportaudio2",
-                  "libusb-1.0-0", "rsync", "openssh-client", "libavahi-compat-libdnssd1", "libpipewire-0.3-0",
+                  "libusb-1.0-0", "rsync", "openssh-client", "libavahi-compat-libdnssd1", "libpipewire-0.3-0t64",
                   "ca-certificates", "curl", "xz-utils", "network-manager"]
         inventory = tp.load()
         self.assertEqual(tp.required_packages(inventory, None), sorted(before + ["dpkg-repack", "python3-usb"]))
