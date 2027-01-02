@@ -30,8 +30,8 @@ def _hello(state, desc=DESC):
     return h
 
 
-async def _setup(hass, state, on_command=None, desc=DESC):
-    agent = FakeAgent(_hello(state, desc), on_command)
+async def _setup(hass, state, on_command=None, desc=DESC, agent=None):
+    agent = agent or FakeAgent(_hello(state, desc), on_command)
     await agent.start()
     entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, title="F", subentries_data=[
         ConfigSubentryData(data={"host": "127.0.0.1", "port": agent.port, "token": "t"},
@@ -195,6 +195,35 @@ async def _notes(hass, hass_ws_client):
     return msg["result"]
 
 
+async def test_the_server_has_a_system_entity_too(hass):
+    got = []
+
+    async def on_command(ws, cmd):
+        got.append((cmd["name"], cmd["key"]))
+        await ws.send_json({"type": "result", "id": cmd["id"], "ok": True})
+
+    agent = FakeAgent(_hello({"system": {**_state(installed="base", latest="2027.01.06", title="System"), "notes": []}},
+                             {"key": "system", "platform": "update", "name": "System", "category": "diagnostic"}),
+                      on_command)
+    agent.hello["device"] = {"id": "srv1", "kind": "server", "name": "Server"}
+    agent, entry = await _setup(hass, None, agent=agent)
+    entity, = hass.states.async_entity_ids("update")
+    assert hass.states.get(entity).attributes["latest_version"] == "2027.01.06"
+    await hass.services.async_call("update", "install", {"entity_id": entity}, blocking=True)
+    assert got == [("ota_install", "system")]
+    await _stop(hass, entry, agent)
+
+
+async def test_a_server_without_the_key_has_no_system_entity(hass):
+    """A server of stage 1 (v0.5.3) sends only the entity of its software."""
+    agent = FakeAgent(_hello({"ota": _state()}))
+    agent.hello["device"] = {"id": "srv1", "kind": "server", "name": "Server"}
+    agent, entry = await _setup(hass, None, agent=agent)
+    assert [e for e in hass.states.async_entity_ids("update") if "system" in e] == []
+    assert len(hass.states.async_entity_ids("update")) == 1
+    await _stop(hass, entry, agent)
+
+
 async def test_system_install_names_the_system_key(hass):
     got = []
 
@@ -215,6 +244,20 @@ async def test_system_notes_follow_the_system_language(hass, hass_ws_client, lan
     agent, entry = await _setup(hass, {"system": _system()}, desc=SYSTEM)
     assert await _notes(hass, hass_ws_client) == (
         f"- openssl 3.5.9 → 3.5.10 ({security})\n- tzdata 2026a → 2026b\n- dpkg-repack 1.55 ({new})")
+    await _stop(hass, entry, agent)
+
+
+@pytest.mark.parametrize(("language", "line"), [
+    ("pt-BR", "- Base do sistema: example-base:stable, versão nova 1a2b3c4d5e6f"),
+    ("en", "- Base of the system: example-base:stable, new version 1a2b3c4d5e6f")])
+async def test_the_base_image_of_the_server_is_no_new_package(hass, hass_ws_client, language, line):
+    """The words of the page. `where` says what it is: a package can have a version of 12 digits."""
+    hass.config.language = language
+    notes = [{"name": "example-base:stable", "old": "", "new": "1a2b3c4d5e6f", "security": False, "where": "image"},
+             {"name": "tzlib", "old": "", "new": "202612270000", "security": False}]
+    agent, entry = await _setup(hass, {"system": {**_system(), "notes": notes}}, desc=SYSTEM)
+    first, second = (await _notes(hass, hass_ws_client)).split("\n")
+    assert first == line and second.startswith("- tzlib 202612270000 (")
     await _stop(hass, entry, agent)
 
 

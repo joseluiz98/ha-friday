@@ -112,7 +112,7 @@
       "stage": 1
     },
     {
-      "name": "libpipewire-0.3-0",
+      "name": "libpipewire-0.3-0t64",
       "target": "satellite",
       "kind": "apt",
       "source": "Debian and Raspberry Pi archives of Raspberry Pi OS Trixie (apt)",
@@ -392,7 +392,7 @@
       "kind": "pip",
       "source": "https://pypi.org/project/ai-edge-litert/",
       "mode": "auto",
-      "test": "venv imports in verify_image.sh (new image); health check of friday-ota-apply on an update",
+      "test": "venv imports in verify_image.sh (new image); health check of friday-ota-apply on an update; the engine of the wake word scores of a Python set (system_ota/python_tests.py)",
       "way_back": "previous release folder with its venv (friday-ota-apply rollback)",
       "board": null,
       "stage": 2
@@ -556,7 +556,7 @@
       "target": "server",
       "kind": "pip",
       "source": "https://pypi.org/project/faster-whisper/",
-      "mode": "auto",
+      "mode": "ota",
       "test": "none today",
       "way_back": "none today",
       "board": null,
@@ -567,7 +567,7 @@
       "target": "server",
       "kind": "pip",
       "source": "https://pypi.org/project/livekit/",
-      "mode": "auto",
+      "mode": "ota",
       "test": "server/aec/test_aec.py, run by hand inside the image",
       "way_back": "none today",
       "board": null,
@@ -578,7 +578,7 @@
       "target": "server",
       "kind": "pip",
       "source": "https://pypi.org/project/scipy/",
-      "mode": "auto",
+      "mode": "ota",
       "test": "server/aec/test_aec.py in CI (another version)",
       "way_back": "none today",
       "board": null,
@@ -629,6 +629,50 @@
       "stage": 2
     },
     {
+      "name": "uv",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/uv/",
+      "mode": "ota",
+      "test": "tests/agents/test_system_ota_pypi.py in CI (another version, requirements_test.lock)",
+      "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "packaging",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/packaging/",
+      "mode": "auto",
+      "test": "tests/agents/test_system_ota_pypi.py in CI (another version, requirements_test.lock)",
+      "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "pip",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pip/ (server/image/requirements-build.txt)",
+      "mode": "ota",
+      "test": "image build; pip check of the image of a system set (system_ota/server_build.py)",
+      "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "setuptools",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/setuptools/ (server/image/requirements-build.txt)",
+      "mode": "ota",
+      "test": "image build (it builds docopt, which has only source)",
+      "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
+      "board": null,
+      "stage": 2
+    },
+    {
       "name": "openclaw",
       "target": "server",
       "kind": "npm",
@@ -654,9 +698,9 @@
       "name": "@steipete/summarize",
       "target": "server",
       "kind": "npm",
-      "source": "https://www.npmjs.com/package/@steipete/summarize (server/image/Dockerfile)",
-      "mode": "auto",
-      "test": "image build only",
+      "source": "https://www.npmjs.com/package/@steipete/summarize (server/image/package.json)",
+      "mode": "ota",
+      "test": "server/image/test_openclaw_pin.sh (exact pin); image build",
       "way_back": "a failed release goes back to the VM snapshot or the previous image or sources (server_install.py)",
       "board": null,
       "stage": 2
@@ -710,7 +754,9 @@
       "target": "satellite",
       "kind": "file",
       "source": "https://github.com/Sendspin/sendspin-cpp-cli (Apache-2.0), release v0.3.0, asset sendspin-cli-0.3.0-linux-arm64.tar.gz; its SHA256SUMS equals the vault entry's sha256 (checked 23/12/2026)",
-      "mode": "auto",
+      "mode": "notice",
+      "version": "0.3.0",
+      "watch": "Sendspin/sendspin-cpp-cli",
       "test": "none today",
       "way_back": "none today",
       "board": null,
@@ -938,6 +984,172 @@
       "installs": [
         "/opt/friday/agent/friday_server_agent/system_ota/raspberrypi-archive-keyring.asc"
       ]
+    },
+    {
+      "name": "python:3.13-slim-trixie",
+      "target": "server",
+      "kind": "image",
+      "source": "https://hub.docker.com/_/python (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "libportaudio2",
+      "target": "server",
+      "kind": "apt",
+      "source": "Debian trixie (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "libusb-1.0-0",
+      "target": "server",
+      "kind": "apt",
+      "source": "Debian trixie (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "libasound2t64",
+      "target": "server",
+      "kind": "apt",
+      "source": "Debian trixie (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "libsndfile1",
+      "target": "server",
+      "kind": "apt",
+      "source": "Debian trixie (agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "auto",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "pytest",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pytest/ (pinned in agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "pytest-asyncio",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pytest-asyncio/ (pinned in agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "pytest-socket",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pytest-socket/ (pinned in agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "openwakeword/resources/models/melspectrogram.onnx",
+      "target": "server",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx (openWakeWord v0.5.1, Apache-2.0; agents/server/friday_server_agent/system_ota/image/Dockerfile, sha256 checked)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2,
+      "installs": [
+        "/opt/oww/melspectrogram.onnx"
+      ]
+    },
+    {
+      "name": "openwakeword/resources/models/melspectrogram.tflite",
+      "target": "server",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.tflite (openWakeWord v0.5.1, Apache-2.0; agents/server/friday_server_agent/system_ota/image/Dockerfile, sha256 checked)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2,
+      "installs": [
+        "/opt/oww/melspectrogram.tflite"
+      ]
+    },
+    {
+      "name": "openwakeword/resources/models/embedding_model.onnx",
+      "target": "server",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx (openWakeWord v0.5.1, Apache-2.0; agents/server/friday_server_agent/system_ota/image/Dockerfile, sha256 checked)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2,
+      "installs": [
+        "/opt/oww/embedding_model.onnx"
+      ]
+    },
+    {
+      "name": "openwakeword/resources/models/embedding_model.tflite",
+      "target": "server",
+      "kind": "file",
+      "source": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.tflite (openWakeWord v0.5.1, Apache-2.0; agents/server/friday_server_agent/system_ota/image/Dockerfile, sha256 checked)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2,
+      "installs": [
+        "/opt/oww/embedding_model.tflite"
+      ]
+    },
+    {
+      "name": "openwakeword",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/openwakeword/ (system_ota/env_scores.py, inside the test container only, with the libraries of a satellite)",
+      "mode": "notice",
+      "test": "the scores of the recordings before and after a change (system_ota/python_tests.py)",
+      "way_back": "the VM does not install it: there is nothing to undo",
+      "board": null,
+      "stage": 2
+    },
+    {
+      "name": "pytest-aiohttp",
+      "target": "server",
+      "kind": "pip",
+      "source": "https://pypi.org/project/pytest-aiohttp/ (pinned in agents/server/friday_server_agent/system_ota/image/Dockerfile)",
+      "mode": "notice",
+      "test": "the tests of a Python set run in the image (system_ota/python_tests.py)",
+      "way_back": "the image is built again from the previous Dockerfile (git)",
+      "board": null,
+      "stage": 2
     }
   ]
 }

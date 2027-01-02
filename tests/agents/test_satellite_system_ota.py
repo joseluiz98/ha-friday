@@ -2,6 +2,7 @@
 
 import asyncio
 import fcntl
+import gzip
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -27,6 +28,8 @@ FP = "ab" * 32
 DEB = b"a debian package"
 SHA = hashlib.sha256(DEB).hexdigest()
 SET = "2026.01.05"
+NEWER = "2026.01.09"
+PY_SET = "2026.01.06"
 IDLE = {"estado": "parada", "timers": [], "alarme": None, "musica": False, "pendentes": 0, "fila_entregas": 0,
         "ultima_abertura": 100, "update_pendente": False, "palavras_carregadas": ["friday"], "captura_taxa": 1.0,
         "captura_idade_s": 1.0}
@@ -51,6 +54,11 @@ class Http:
     def __init__(self, offer_=None):
         self.offer, self.body = offer_ or offer(), DEB
         self.statuses, self.uploads, self.reports, self.downloads = [], [], [], []
+        self.libraries = []  # the lists of the Python part
+        self.parts = ("packages", "python")  # that the server knows; a server of stage 1 has only the first
+        self.damaged: tuple = ()  # parts that raise in the server
+        self.refused_uploads = 0
+        self.takes_presses = True
         self.down, self.fail_status, self.download_error = False, None, None
 
     async def post_json(self, url, body, token, fingerprint=None):
@@ -62,17 +70,30 @@ class Http:
         if url.endswith("/v1/system/status"):
             parse_status(body)  # the real contract
             self.statuses.append(body)
+            if body.get("install_requested") and self.takes_presses and self.offer["action"] == "install":
+                self.offer = {**self.offer, "manual": True}  # the VM keeps a press for the set of that moment
             return self.offer
         assert url.endswith("/v1/system/report")
         parse_report(body)
+        if body["part"] not in self.parts:
+            raise ota.Failure("report", "http 400")
+        if body["part"] in self.damaged:
+            raise ota.Failure("report", "http 500")
         self.reports.append(body)
         return {"ok": True}
 
     async def put_bytes(self, url, data, token, fingerprint=None):
-        assert fingerprint == FP and url.endswith(f"/v1/system/packages?sat_id={SAT}")
+        route = f"/v1/system/packages?sat_id={SAT}"
+        assert fingerprint == FP and url.removesuffix("&part=python").endswith(route)
         if self.down:
             raise OSError("down")
-        self.uploads.append(snapshot_from_wire(data))
+        if url.endswith("&part=python"):
+            if "python" not in self.parts:
+                self.refused_uploads += 1
+                raise ota.Failure("upload", "http 400")
+            self.libraries.append(json.loads(gzip.decompress(data)))
+        else:
+            self.uploads.append(snapshot_from_wire(data))
 
     async def download(self, url, token, dest, fingerprint=None, *, max_bytes=None, pause=0.0):
         self.downloads.append((url, max_bytes, pause))
@@ -99,15 +120,15 @@ class Program:
 
 
 class Helper:
-    def __init__(self, world):
-        self.w, self.calls, self.rc, self.during = world, [], {}, {}
+    def __init__(self, world, suffix=".deb"):
+        self.w, self.calls, self.rc, self.during, self.suffix = world, [], {}, {}, suffix
 
     async def __call__(self, args):
         self.calls.append(list(args))
         if args[0] == "prepare":
             plan = json.loads(Path(args[1]).read_text())
             for item in plan["install"]:
-                assert (Path(args[2]) / f"{item['sha256']}.deb").read_bytes() == DEB
+                assert (Path(args[2]) / f"{item['sha256']}{self.suffix}").read_bytes() == DEB
         if args[0] in self.during:
             self.during[args[0]]()
         return self.rc.get(args[0], (0, ""))
@@ -130,7 +151,7 @@ class World:
     def __init__(self, tmp: Path, offer_=None, status=None):
         self.tmp, self.now = tmp, 5_000.0
         self.http, self.program = Http(offer_), Program(status)
-        self.helper = Helper(self)
+        self.helper, self.py = Helper(self), Helper(self, ".whl")
         self.gaming, self.voice_off, self.stopped, self.free = False, False, False, 10 ** 12
         etc = tmp / "etc"
         etc.mkdir()
@@ -164,11 +185,29 @@ class World:
             result_path=str(self.tmp / "result.json"), downloads=str(self.tmp / "downloads"),
             helper_path=str(self.tmp / "helper"), root=str(self.root), boot_id_path=str(self.tmp / "boot_id"),
             owned=lambda paths: {p for p in paths if os.path.basename(p) in self.owned},
-            disk_free=lambda path: self.free)
+            disk_free=lambda path: self.free, python_helper=self.py,
+            python_helper_path=str(self.tmp / "py-helper"), python_result_path=str(self.tmp / "py-result.json"))
 
-    def result(self, state, set_number=SET, at=1.0, **kw):
+    def result(self, state, set_number=SET, at=1.0, file="result.json", **kw):
         doc = {"set": set_number, "previous": None, "state": state, "step": "", "error": "", "at": at, **kw}
-        (self.tmp / "result.json").write_text(json.dumps(doc))
+        (self.tmp / file).write_text(json.dumps(doc))
+
+    def py_result(self, state, set_number=PY_SET, at=1.0, **kw):
+        self.result(state, set_number, at, "py-result.json", **kw)
+
+    def python(self, mark=None, release="v1", libraries=("Demo_Lib 1.0",)):
+        """A release with its libraries becomes the running one, and the Python helper is there."""
+        (self.tmp / "py-helper").write_text("#")
+        folder = self.tmp / "releases" / release
+        sp = folder / "venv/lib/python3.13/site-packages"
+        sp.mkdir(parents=True)
+        for line in libraries:
+            add_library(sp, *line.split())
+        if mark:
+            (sp / "friday-system-ota.json").write_text(json.dumps({"set": mark}))
+        (self.tmp / "current").unlink(missing_ok=True)
+        (self.tmp / "current").symlink_to(folder)
+        return folder
 
     async def idle(self):
         """One poll, 30 min, one more poll."""
@@ -178,6 +217,20 @@ class World:
 
     def installs(self):
         return [c for c in self.helper.calls if c[0] == "install"]
+
+
+def add_library(site_packages, name, version):
+    info = site_packages / f"{name}-{version}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+
+
+def py_offer(**kw):
+    item = {"name": "demo-lib", "version": "2.0", "sha256": SHA, "size": len(DEB),
+            "filename": "demo_lib-2.0-py3-none-any.whl", "url": f"/v1/system/file/{SHA}?sat_id={SAT}"}
+    base = offer(part="python", set=PY_SET, latest=PY_SET, install=[item],
+                 notes=[{"name": "demo-lib", "old": "1.0", "new": "2.0", "security": False}])
+    return {**base, **kw}
 
 
 # ------------------------------------------------------------------------------------------- safe moment
@@ -853,7 +906,11 @@ async def test_a_manual_installation_refused_by_the_detached_helper_waits_too(tm
     for _ in range(3):
         await w.c.step()
         w.now += 120
-    assert len(w.installs()) == 1 and w.http.statuses[-1]["install_requested"] is True
+    assert len(w.installs()) == 1
+    w.now += RETRY_DELAYS_S[0]
+    w.program.st["ultima_abertura"] = 200  # somebody spoke: no 30 min of idle
+    await w.c.step()
+    assert len(w.installs()) == 2, "the press still stands: nothing had started"
 
 
 @pytest.mark.parametrize("how", ["button", "page"])
@@ -888,19 +945,62 @@ async def test_a_press_during_a_step_that_fails_still_counts(tmp_path):
     assert len(w.http.downloads) == 2
 
 
-async def test_the_press_is_told_until_an_installation_starts(tmp_path):
-    w = World(tmp_path, none_offer("daily_limit", SET))
+async def test_a_press_is_told_until_the_vm_has_it(tmp_path):
+    """The VM keeps it. Said again and again, a second press would be no news there, and the VM would not take it."""
+    w = World(tmp_path, none_offer("ota", SET))
+    w.http.down = True
+    w.c.request_install()
+    await w.c.step()
+    w.http.down = False
+    await w.c.step()
+    await w.c.step()
+    w.c.request_install()
+    await w.c.step()
+    assert [s.get("install_requested") for s in w.http.statuses] == [True, None, True]
+
+
+async def test_a_press_that_the_vm_did_not_look_at_is_told_again(tmp_path):
+    w = World(tmp_path, none_offer("send_packages"))
+    w.c.request_install()
+    await w.c.step()
+    before = len(w.http.statuses)
+    w.http.offer = offer()
+    await w.c.step()
+    assert w.http.statuses[before]["install_requested"] is True and w.installs()
+
+
+async def test_a_press_does_not_start_another_set_without_the_idle_time(tmp_path):
+    """The VM says which set the press is for. Here another one closed meanwhile."""
+    w = World(tmp_path, none_offer("busy", SET))
+    w.http.takes_presses = False
+    w.c.request_install()
+    await w.c.step()
+    w.http.offer = offer(set=NEWER, latest=NEWER)
     w.c.request_install()
     await w.c.step()
     await w.c.step()
-    assert [s.get("install_requested") for s in w.http.statuses] == [True, True]
-    w.http.offer = offer()  # the VM answers it
+    assert not w.installs()
+    w.now += IDLE_S
     await w.c.step()
-    assert w.installs()
-    w.result("installed")
-    w.http.offer = none_offer()
+    assert w.installs() == [["install", NEWER]]
+
+
+async def test_a_press_while_the_answer_is_on_its_way_goes_in_the_next_status(tmp_path):
+    w = World(tmp_path)
+    real, pressed = w.http.post_json, []
+
+    async def post_json(url, body, token, fingerprint=None):
+        answer = await real(url, body, token, fingerprint)
+        if not pressed:
+            pressed.append(w.c.request_install())
+        return answer
+
+    w.http.post_json = post_json
+    w.c = w.client(system_ota.SystemOtaClient)
     await w.c.step()
-    assert "install_requested" not in w.http.statuses[-1]
+    assert not w.installs() and "install_requested" not in w.http.statuses[0]
+    await w.c.step()
+    assert w.http.statuses[1]["install_requested"] is True and w.installs() == [["install", SET]]
 
 
 @pytest.mark.parametrize("verb", ["prepare", "install"])
@@ -1254,7 +1354,7 @@ async def test_an_updating_off_that_did_not_arrive_is_sent_again(tmp_path, path)
     off = {"acao": "ring", "state": "off"}
     deaf_once(w, off)
     if path == "finished":
-        await w.c._finished("install", SET, "installed", "", "")
+        await w.c._finished("packages", "install", SET, "installed", "", "")
     else:
         real = w.program.command
 
@@ -1468,3 +1568,449 @@ async def test_an_ota_that_is_ready_waits_for_the_preparation_without_a_light(tm
     await step
     await w.ota.step()
     assert "activate" in w.helper.verbs()
+
+
+# ------------------------------------------------------------------------------------------- the parts
+
+
+async def test_an_offer_without_a_part_is_packages(tmp_path):
+    w = World(tmp_path, offer(manual=True))
+    w.python()
+    await w.c.step()
+    assert w.helper.verbs() == ["prepare", "install"] and not w.py.calls
+    w.result("installed")
+    await w.c.step()
+    assert w.http.reports[-1]["part"] == "packages"
+
+
+def stage_1_state(tmp_path, **data):
+    (tmp_path / "state.json").write_text(json.dumps(data))
+
+
+async def test_a_state_file_of_stage_1_is_read(tmp_path):
+    w = World(tmp_path, none_offer())
+    w.python()
+    queued = {"id": "a" * 32, "sat_id": SAT, "set": "2026.01.01", "part": "packages", "result": "installed",
+              "stage": "", "error": ""}
+    stage_1_state(tmp_path, activating={"what": "install", "set": SET, "kind": "set", "before": None, "manual": False},
+                  unsent=[queued])
+    w.result("installed")
+    w.c = w.client()
+    assert w.c.busy()
+    await w.c.step()
+    assert w.http.reports[0] == queued
+    assert [(r["set"], r["part"], r["result"]) for r in w.http.reports[1:]] == [(SET, "packages", "installed")]
+    assert not w.py.calls and not w.c.busy()
+
+
+async def test_a_prepared_set_and_a_pause_of_stage_1_are_kept(tmp_path):
+    w = World(tmp_path)
+    await w.c.step()  # prepares
+    saved = json.loads((tmp_path / "state.json").read_text())
+    stage_1_state(tmp_path, prepared=saved["prepared"]["packages"], uploaded=saved["uploaded"]["packages"])
+    w.c = w.client()
+    await w.idle()
+    assert w.helper.verbs() == ["prepare", "install"] and len(w.http.uploads) == 1
+
+
+async def test_a_cut_preparation_of_stage_1_is_of_packages(tmp_path):
+    w = World(tmp_path)
+    stage_1_state(tmp_path, preparing={"set": SET, "manual": False},
+                  refused={"what": f"install:{SET}", "failures": 1})
+    w.c = w.client()
+    await w.c.step()
+    r = w.http.reports[-1]
+    assert (r["part"], r["error"]) == ("packages", "interrupted")
+    assert w.c.data["refused"]["packages"]["failures"] == 2 and not w.helper.calls
+
+
+async def test_the_part_of_the_offer_reaches_its_helper(tmp_path):
+    w = World(tmp_path, py_offer(manual=True))
+    w.python()
+    await w.c.step()
+    assert w.py.verbs() == ["prepare", "install"] and not w.helper.calls
+    assert w.py.calls[-1] == ["install", PY_SET]
+    w.py_result("installed")
+    w.http.offer = none_offer()
+    await w.c.step()
+    assert [(r["part"], r["set"], r["result"]) for r in w.http.reports] == [("python", PY_SET, "installed")]
+    (tmp_path / "current/venv/lib/python3.13/site-packages/friday-system-ota.json").write_text(
+        json.dumps({"set": PY_SET}))
+    w.http.offer = {**none_offer("owner"), "part": "python", "action": "go_back", "set": PY_SET, "kind": "set"}
+    await w.c.step()
+    assert w.py.calls[-1] == ["go-back"] and not w.helper.calls
+
+
+async def test_an_installation_that_the_helper_has_already_is_installed_at_once(tmp_path):
+    w = World(tmp_path, py_offer(manual=True))
+    w.python()
+    sp = tmp_path / "current/venv/lib/python3.13/site-packages"
+    w.py.during["install"] = lambda: (sp / "friday-system-ota.json").write_text(json.dumps({"set": PY_SET}))
+    await w.c.step()
+    assert [(r["part"], r["result"]) for r in w.http.reports] == [("python", "installed")] and not w.c.busy()
+
+
+async def test_the_list_of_libraries_goes_when_the_vm_asks(tmp_path):
+    w = World(tmp_path, none_offer())
+    folder = w.python(mark=PY_SET)
+    await w.c.step()
+    assert not w.http.libraries and len(w.http.uploads) == 1  # not asked
+    w.http.offer = {**none_offer("send_packages"), "part": "python", "send": ["python"]}
+    await w.c.step()
+    assert w.http.libraries == [{"schema": 1, "python": "3.13", "platform": system_ota.platform.machine(),
+                                 "packages": {"demo-lib": "1.0"}}]
+    part = w.http.statuses[0]["parts"]["python"]
+    assert part["set"] == PY_SET and part["can_back"] is False
+    sp = folder / "venv/lib/python3.13/site-packages"
+    raw = json.dumps(w.http.libraries[0], sort_keys=True).encode()
+    assert part["sha256"] == hashlib.sha256(raw).hexdigest() and sp.is_dir()
+    w.http.offer = none_offer()
+    await w.c.step()
+    assert len(w.http.libraries) == 1
+    w.http.offer = offer(manual=True, send=["python"])  # an installation of one part and the list of the other
+    await w.c.step()
+    assert len(w.http.libraries) == 3 and w.installs()  # twice asked: a preparation is followed by a poll
+    w.result("installed")
+    w.http.offer = {**none_offer("send_packages"), "part": "python", "send": ["python"]}
+    await w.c.step()
+    assert len(w.http.libraries) == 4 and len(w.http.uploads) == 1
+
+
+async def test_the_list_changes_only_when_the_folder_changes(tmp_path, monkeypatch):
+    w = World(tmp_path, {**none_offer(), "send": ["python"]})
+    folder = w.python()
+    threads = []
+    real = system_ota.importlib.metadata.distributions
+
+    def distributions(**kw):
+        threads.append(threading.current_thread())
+        return real(**kw)
+
+    monkeypatch.setattr(system_ota.importlib.metadata, "distributions", distributions)
+    for _ in range(3):
+        await w.c.step()
+    assert len(threads) == 1 and threading.main_thread() not in threads
+    sp = folder / "venv/lib/python3.13/site-packages"
+    os.utime(sp, (1, 1))
+    add_library(sp, "other", "3")
+    await w.c.step()
+    assert len(threads) == 2 and w.http.libraries[-1]["packages"] == {"demo-lib": "1.0", "other": "3"}
+    w.python(release="v2", libraries=("demo-lib 9",))  # an OTA
+    await w.c.step()
+    assert len(threads) == 3 and w.http.libraries[-1]["packages"] == {"demo-lib": "9"}
+
+
+async def test_after_an_ota_with_a_new_lock_the_part_has_no_set(tmp_path):
+    w = World(tmp_path, none_offer())
+    folder = w.python(mark=PY_SET)
+    (folder / "venv.back").mkdir()
+    w.py_result("installed", last={"set": PY_SET, "release": os.path.realpath(folder)})
+    await w.c.step()
+    part = w.http.statuses[-1]["parts"]["python"]
+    assert (part["set"], part["can_back"]) == (PY_SET, True)
+    (folder / "venv.back").rmdir()
+    await w.c.step()
+    assert w.http.statuses[-1]["parts"]["python"]["can_back"] is False
+    (folder / "venv.back").mkdir()
+    w.python(release="v2")  # no mark, and the state file still names the set
+    (tmp_path / "releases/v2/venv.back").mkdir()
+    await w.c.step()
+    part = w.http.statuses[-1]["parts"]["python"]
+    assert (part["set"], part["can_back"]) == (None, False)
+
+
+async def test_one_entity_for_all_parts(tmp_path):
+    w = World(tmp_path, py_offer(reason="daily_limit", action="none", set=None, kind=None, install=[]))
+    w.python(mark="2026.01.02")
+    w.result("installed", "2026.01.03")
+
+    async def shown():
+        await w.c.step()
+        s = w.c.entity_state()["system"]
+        return s["installed"], s["latest"]
+
+    assert await shown() == ("2026.01.02", PY_SET) and w.ota.other_pending()  # the part that waits
+    w.http.offer = none_offer("daily_limit", "2026.01.07")
+    assert await shown() == ("2026.01.03", "2026.01.07")
+    w.http.offer = none_offer()  # nothing waits: the newest of all
+    assert await shown() == ("2026.01.03", "2026.01.03") and not w.ota.other_pending()
+    w.python(mark=PY_SET, release="v2")
+    assert await shown() == (PY_SET, PY_SET)
+    w.python(release="v3")
+    w.http.offer = py_offer(reason="daily_limit", action="none", set=None, kind=None, install=[])
+    assert await shown() == ("base", PY_SET)
+
+
+async def test_one_press_installs_each_part_that_waits(tmp_path):
+    w = World(tmp_path, offer())
+    w.python()
+    w.c.request_install()
+    await w.c.step()
+    assert w.installs() == [["install", SET]] and not w.py.calls
+    w.result("installed")
+    w.http.offer = py_offer(manual=True)  # the VM keeps the press for the other part
+    await w.c.step()
+    assert w.py.verbs() == ["prepare", "install"]
+
+
+async def test_one_installation_at_a_time(tmp_path):
+    w = World(tmp_path, py_offer(manual=True))
+    w.python()
+    w.result("installing")
+    await w.c.step()
+    assert not w.py.calls and w.http.statuses[-1]["installing"] is True
+
+
+async def test_a_pause_is_for_its_part(tmp_path):
+    w = World(tmp_path, py_offer(manual=True))
+    w.python()
+    w.py.rc["prepare"] = (2, "friday-system-python: refused at pip: no\n")
+    await w.c.step()
+    w.helper.rc["prepare"] = (2, "friday-system-apply: refused at check: dpkg is in use\n")
+    w.http.offer = offer(manual=True)
+    await w.c.step()
+    w.http.offer = py_offer(manual=True)
+    await w.c.step()
+    assert w.py.verbs() == ["prepare"] and [r["part"] for r in w.http.reports] == ["python", "packages"]
+
+
+async def test_the_red_light_of_any_part(tmp_path):
+    w = World(tmp_path, none_offer(), status=SICK)
+    w.python()
+    w.result("installed")
+    w.py_result("failed")
+    await w.c.step()
+    assert lights(w) == [True]
+    w.py_result("went_back", at=2.0)
+    w.result("refused", at=2.0)
+    await w.c.step()
+    assert lights(w) == [True, False]
+
+
+async def test_the_ota_and_the_watchdogs_wait_for_any_part(tmp_path):
+    w = World(tmp_path, none_offer())
+    w.python()
+    w.py_result("installing")
+    assert w.c.busy() and w.c.updating() and w.ota.other_busy()
+    await w.c.startup()
+    assert rings(w) == ["updating"] and w.c.entity_state()["system"]["in_progress"] is True
+    assert w.c.request_install() == {"ok": False, "error": "in_progress"}
+    w.now += system_ota.INSTALL_BUSY_S
+    assert not w.c.busy()  # a result file that is stuck
+    w.result("installing")
+    assert w.c.busy()  # the other part has its own limit
+
+
+async def test_without_the_python_helper_nothing_changes(tmp_path):
+    w = World(tmp_path, none_offer())
+    w.python(mark=PY_SET)
+    (tmp_path / "py-helper").unlink()
+    await w.c.step()
+    assert "parts" not in w.http.statuses[0] and len(w.http.uploads) == 1 and not w.http.libraries
+    assert w.c.entity_state()["system"]["installed"] == "base"
+
+
+async def test_another_part_does_not_end_what_a_bootstrap_says(tmp_path):
+    w = World(tmp_path, offer(manual=True, kind="bootstrap"))
+    w.python()
+    await w.c.step()
+    w.result("installed", previous="2026.01.01")
+    w.http.offer = py_offer(manual=True)
+    await w.c.step()
+    w.py_result("installed", at=2.0)
+    w.http.offer = none_offer()
+    await w.c.step()
+    assert w.c.installed_set() == "2026.01.01"
+
+
+# ------------------------------------------------------------------------------------------- the parts, fix round 1
+
+ASKS = {**none_offer(), "send": ["python"]}
+
+
+async def test_a_damaged_library_is_left_out_of_the_list(tmp_path):
+    w = World(tmp_path, ASKS)
+    sp = w.python() / "venv/lib/python3.13/site-packages"
+    add_library(sp, "bad", "1")
+    (sp / "bad-1.dist-info/METADATA").write_bytes(b"Name: bad\nSummary: \xff\xfe\nVersion: 1\n")
+    (sp / "empty-1.dist-info").mkdir()
+    add_library(sp, "noversion", "1")
+    (sp / "noversion-1.dist-info/METADATA").write_text("Name: noversion\n")
+    add_library(sp, "noname", "1")
+    (sp / "noname-1.dist-info/METADATA").write_text("Version: 1\n")
+    await w.c.step()
+    assert w.http.libraries[-1]["packages"] == {"demo-lib": "1.0"} and "python" in w.http.statuses[-1]["parts"]
+
+
+async def test_a_python_list_that_cannot_be_read_does_not_hold_the_status_back(tmp_path, monkeypatch):
+    w = World(tmp_path, offer(manual=True, send=["python"]))
+    w.python()
+
+    def broken(**kw):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(system_ota.importlib.metadata, "distributions", broken)
+    await w.c.step()
+    assert "parts" not in w.http.statuses[0] and w.installs() and not w.http.libraries
+
+
+async def test_a_server_of_stage_1_never_gets_the_python_list(tmp_path):
+    w = World(tmp_path, none_offer())
+    w.http.parts = ("packages",)
+    folder = w.python()
+    for turn in range(3):
+        add_library(folder / "venv/lib/python3.13/site-packages", f"more{turn}", "1")
+        await w.c.step()
+    assert w.http.refused_uploads == 0 and len(w.http.uploads) == 1
+
+
+async def test_a_report_that_an_old_server_refuses_holds_no_other_back(tmp_path):
+    w = World(tmp_path, none_offer())
+    w.http.parts = ("packages",)
+    base = {"sat_id": SAT, "set": SET, "result": "installed", "stage": "", "error": ""}
+    queued = [{**base, "id": "a" * 32, "part": "python"}, {**base, "id": "b" * 32, "part": "packages"}]
+    (tmp_path / "state.json").write_text(json.dumps({"unsent": queued}))
+    w.c = w.client()
+    await w.c.step()
+    assert [r["id"] for r in w.http.reports] == ["b" * 32] and w.c.data["unsent"] == queued[:1]
+    w.http.parts = ("packages", "python")  # the new server is back
+    await w.c.step()
+    assert [r["id"] for r in w.http.reports] == ["b" * 32, "a" * 32] and not w.c.data["unsent"]
+
+
+@pytest.mark.parametrize("part, other", [("packages", "python"), ("python", "packages")])
+async def test_a_part_that_is_damaged_in_the_server_holds_only_its_own_reports(tmp_path, monkeypatch, part, other):
+    w = World(tmp_path, none_offer())
+    base = {"sat_id": SAT, "set": SET, "stage": "", "error": ""}
+    queued = [{**base, "id": "a" * 32, "part": part, "result": "installed"},
+              {**base, "id": "b" * 32, "part": other, "result": "installed"},
+              {**base, "id": "c" * 32, "part": part, "result": "went_back"},
+              {**base, "id": "d" * 32, "part": other, "result": "went_back"}]
+    (tmp_path / "state.json").write_text(json.dumps({"unsent": queued}))
+    w.c, w.http.damaged = w.client(), (part,)
+    tried, post = [], w.http.post_json
+
+    async def post_json(url, body, *args):
+        tried.append(body.get("id"))
+        return await post(url, body, *args)
+    monkeypatch.setattr(w.http, "post_json", post_json)
+    await w.c.step()
+    assert [r["id"][0] for r in w.http.reports] == ["b", "d"] and "c" * 32 not in tried  # the older one goes first
+    assert w.c.data["unsent"] == [queued[0], queued[2]]
+    assert w.http.statuses  # the status goes too: the other part gets its updates
+    w.http.damaged = ()
+    await w.c.step()
+    assert [r["id"][0] for r in w.http.reports] == ["b", "d", "a", "c"] and not w.c.data["unsent"]
+
+
+async def test_a_server_that_is_busy_gets_one_report_at_a_time(tmp_path, monkeypatch):
+    w = World(tmp_path, none_offer())
+    queued = [{"sat_id": SAT, "set": SET, "stage": "", "error": "", "id": c * 32, "part": part, "result": "installed"}
+              for c, part in (("a", "python"), ("b", "packages"))]
+    w.c.data["unsent"], tried = list(queued), []
+
+    async def busy(url, body, *args):
+        tried.append(body)
+        raise ota.Failure("report", "http 503")
+    monkeypatch.setattr(w.http, "post_json", busy)
+    await w.c._flush()
+    assert tried == queued[:1] and w.c.data["unsent"] == queued
+
+
+@pytest.mark.parametrize("part,factor", [("packages", 2), ("python", 6)])
+@pytest.mark.parametrize("enough", [True, False])
+async def test_the_space_that_each_helper_needs(tmp_path, part, factor, enough):
+    w = World(tmp_path, py_offer(manual=True) if part == "python" else offer(manual=True))
+    w.python()
+    w.free = factor * len(DEB) + system_ota.SPACE_MARGIN - (0 if enough else 1)
+    await w.c.step()
+    assert bool(w.http.downloads) is enough
+
+
+async def test_the_set_of_python_is_the_old_one_until_the_health_check_ends(tmp_path):
+    w = World(tmp_path, py_offer(reason="daily_limit", action="none", set=None, kind=None, install=[]))
+    w.python(mark=PY_SET)  # the exchange is done
+    mark = tmp_path / "current/venv/lib/python3.13/site-packages/friday-system-ota.json"
+
+    async def seen():
+        await w.c.step()
+        return w.http.statuses[-1]["parts"]["python"]["set"], w.c.entity_state()["system"]["installed"]
+
+    w.py_result("installing", step="health", previous="2026.01.02")
+    assert await seen() == ("2026.01.02", "2026.01.02")
+    w.py_result("installed", at=2.0, previous="2026.01.02")
+    assert await seen() == (PY_SET, PY_SET)
+    w.py_result("installing", at=3.0, step="return_restart", previous="2026.01.02")
+    mark.write_text(json.dumps({"set": "2026.01.02"}))
+    assert (await seen())[0] == "2026.01.02"
+    w.py_result("went_back", at=4.0, previous="2026.01.02")
+    assert (await seen())[0] == "2026.01.02"
+
+
+# ------------------------------------------------------------------------------------------- what Home Assistant got
+def watch(w):
+    """The entity at each push: what Home Assistant has, and not what is true now."""
+    sent = []
+
+    async def changed():
+        sent.append(w.c.entity_state()["system"])
+    w.c._on_change = changed
+    return sent
+
+
+WAITS = {**offer(), "action": "none", "set": None, "kind": None, "install": [], "reason": "idle"}  # nothing else changes
+
+
+@pytest.mark.parametrize("seen", [True, False])  # a step ran during the installation, or none did
+@pytest.mark.parametrize("ours", [True, False])  # this agent started it, or it knows only the result file
+@pytest.mark.parametrize("end", ["refused", "went_back", "installed", "failed"])
+async def test_home_assistant_gets_the_end_of_an_installation(tmp_path, end, ours, seen):
+    """The helper ends between two steps. An installation is not ours after a start by hand, or when a full card lost
+    the note of it before the helper started this agent again."""
+    w = World(tmp_path, offer(manual=True) if ours else WAITS)
+    sent = watch(w)
+    if ours:
+        w.helper.during["install"] = lambda: w.result("installing", at=2.0)
+        await w.c.step()
+        assert w.installs()
+    else:
+        await w.c.step()
+        w.result("installing", at=2.0)
+        await w.c.startup()
+    assert sent[-1]["in_progress"] is True
+    w.http.offer = WAITS
+    if seen:
+        await w.c.step()
+    w.result(end, at=3.0)
+    await w.c.step()
+    assert sent[-1] == w.c.entity_state()["system"] and sent[-1]["in_progress"] is False
+    pushes = len(sent)
+    await w.c.step()
+    assert len(sent) == pushes
+
+
+@pytest.mark.parametrize("end", ["refused", "went_back", "installed", "failed"])
+async def test_home_assistant_gets_the_end_that_came_while_the_agent_started(tmp_path, end):
+    """The hello of a new agent takes the value from before its first step."""
+    w = World(tmp_path, WAITS)
+    await w.c.step()
+    w.result("installing", at=2.0)
+    w.c = w.client()
+    sent = watch(w)
+    assert w.c.entity_state()["system"]["in_progress"] is True
+    w.result(end, at=3.0)
+    await w.c.startup()
+    await w.c.step()
+    assert sent[-1] == w.c.entity_state()["system"] and sent[-1]["in_progress"] is False
+
+
+async def test_home_assistant_gets_the_end_also_when_the_vm_does_not_answer(tmp_path):
+    w = World(tmp_path, WAITS)
+    sent = watch(w)
+    await w.c.step()
+    w.result("installing", at=2.0)
+    await w.c.startup()
+    w.result("refused", at=3.0)
+    w.http.down = True
+    await w.c.step()
+    assert sent[-1]["in_progress"] is False

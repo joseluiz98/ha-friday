@@ -4,9 +4,10 @@ The inventory is agents/common/friday_agent_core/third_party.json. What the chec
 - apt, npm, pip: the `install` commands of shell files and Dockerfiles of the product folders, and the
   dependencies of package.json. A shell file is *.sh, Dockerfile* or a file whose shebang names a shell;
 - pip: also every library that satellite/, agents/ or voice_gateway/ import and that is not ours or standard;
-- image: the `FROM` images of Dockerfiles;
+- image: the `FROM` images of Dockerfiles (an ARG of the file is read as its default);
 - download: the URLs that curl, wget or `git clone` bring to the disk or to a program;
-- vault: the entries of vault/manifest.json whose source is a public address or says "upstream".
+- vault: the entries of vault/manifest.json whose source is a public address or says "upstream";
+- the image that the System OTA builds alone (UNATTENDED): each pip and npm install names exact versions.
 A declaration covers its own target only. Test folders and tools/ are out. Declared items must be complete, and an
 apt, pip, npm or image item must be used (not firmware and not stage 3: nothing installs those yet).
 A word that the check cannot read (a variable) is a problem by itself.
@@ -48,6 +49,14 @@ IMAGE_SCRIPT = "satellite/image/customize-chroot.sh"
 LIST_RE = re.compile(r"^\s*(\w+)=\$\(cat [^)]*apt-packages\.txt[\"']?\)")
 # Words after `pip install` that are not dependencies. `pip` is the installer upgrading itself.
 PIP_EXCEPTIONS = {"pip": "the installer upgrades itself, it is not a dependency"}
+# Requirements files hold the pins that an install reads with `pip install -r`.
+REQUIREMENTS_RE = re.compile(r"^requirements[\w.-]*\.txt$")
+
+# Libraries that are run as programs, so no import shows them: (name, target) -> the file that runs it.
+RUN_AS_PROGRAM = {("uv", "server"): "agents/server/friday_server_agent/system_ota/pypi.py"}
+# The System OTA builds this image with nobody there, so nothing in it is "the newest" of that moment.
+UNATTENDED = "server/image/Dockerfile"
+PYTHON_EXCEPTIONS = "agents/common/friday_agent_core/python_exceptions.json"
 
 APT_RE = re.compile(r"\bapt(?:-get)?(?:\s+-o\s+\S+|\s+-\S+)*\s+install\b(.*)")
 PIP_RE = re.compile(r"\bpip3?[\"']?(?:\s+-{1,2}[\w-]+)*\s+install\b(.*)")
@@ -56,8 +65,10 @@ NPM_RE = re.compile(r"\bnpm(?:\s+-{1,2}[\w-]+)*\s+(?:install|i|add)\b(.*)")
 VALUE_OPTIONS = {"-o", "-t", "-r", "-c", "-f", "-i", "-C", "--requirement", "--constraint", "--find-links",
                  "--index-url", "--extra-index-url", "--target", "--prefix", "--registry", "--timeout", "--retries",
                  "--cache-dir", "--omit", "--include"}
+COMMANDS_RE = re.compile(r"&&|\|\||;")
 END_RE = re.compile(r"&&|\|\||;|\||(?:^|\s)(?:\d?>|<|#)")
 FROM_RE = re.compile(r"^FROM\s+(\S+)")
+ARG_RE = re.compile(r"^ARG\s+(\w+)=(\S+)")
 FROM_IMPORT_RE = re.compile(r"^\s*from\s+([A-Za-z_][\w.]*)\s+import\b")
 IMPORT_RE = re.compile(r"^\s*import\s+([\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*)\s*(?:[#;].*)?$")
 CURL_TO_DISK_RE = re.compile(
@@ -177,6 +188,18 @@ def _pip_name(word: str) -> str | None:
     return norm(name) if PIP_NAME_RE.match(name) and "://" not in word else None
 
 
+def requirement_uses(root: Path) -> dict[tuple, list[str]]:
+    """(name, target) -> the requirements files (file:line) that pin it. Options and comments are not packages."""
+    uses: dict[tuple, list[str]] = {}
+    for rel in _files(root, PRODUCT_DIRS, lambda p: REQUIREMENTS_RE.match(p.name) is not None):
+        for number, line in enumerate((root / rel).read_text(encoding="utf-8").splitlines(), 1):
+            word = re.split(r"[\s;#]", line.strip(), maxsplit=1)[0]
+            name = _pip_name(word) if word and not word.startswith("-") else None
+            if name:
+                uses.setdefault((name, target_of(rel)), []).append(f"{rel}:{number}")
+    return uses
+
+
 def _npm_name(word: str) -> str | None:
     name = word[:1] + word[1:].split("@", 1)[0]
     return name if NPM_NAME_RE.match(name) else None
@@ -187,7 +210,7 @@ def installed(root: Path, regex, read_name, unreadable: list[str]) -> dict[tuple
     uses: dict[tuple, list[str]] = {}
     variable = image_list_variable(root)
     for rel, number, line in _commands(root):
-        for m in regex.finditer(line):
+        for m in (m for command in COMMANDS_RE.split(line) for m in regex.finditer(command)):
             for word in _words(m.group(1)):
                 if variable and word == f"${variable}" and rel.as_posix() == IMAGE_SCRIPT:
                     continue  # the one known list: its names are the inventory itself
@@ -201,6 +224,24 @@ def installed(root: Path, regex, read_name, unreadable: list[str]) -> dict[tuple
                 else:
                     unreadable.append(f"{rel}:{number}: cannot read '{word}' in an install command: name the package")
     return uses
+
+
+def floating(root: Path) -> list[str]:
+    """What the build of UNATTENDED would choose by itself. apt is out: a new package is what that build is for."""
+    problems = []
+    for rel, number, line in _commands(root):
+        if rel.as_posix() != UNATTENDED:
+            continue
+        if re.search(r"\bnpm(?:\s+-{1,2}[\w-]+)*\s+(?:install|i|add)\b", line):
+            problems.append(f"{rel}:{number}: npm install chooses versions: use package.json, its lock and `npm ci`")
+        for command in COMMANDS_RE.split(line):
+            for m in PIP_RE.finditer(command):
+                loose = [w for w in _words(m.group(1)) if "==" not in w and not w.endswith((".lock", ".txt"))]
+                problems += [f"{rel}:{number}: pip install of '{w}' has no exact version" for w in loose]
+                if not re.search(r"--(?:no-build-isolation|require-hashes)\b", command):
+                    problems.append(f"{rel}:{number}: pip fetches the newest build tools for a source package: "
+                                    "use --no-build-isolation")
+    return problems
 
 
 def apt_uses(root: Path) -> dict[str, list[str]]:
@@ -224,10 +265,13 @@ def base_images(root: Path) -> dict[tuple, list[str]]:
     """(image reference of each FROM, target) -> the places."""
     uses: dict[tuple, list[str]] = {}
     for rel in _dockerfiles(root):
+        args: dict[str, str] = {}
         for number, line in enumerate((root / rel).read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
-            m = FROM_RE.match(line)
-            if m:
-                uses.setdefault((m.group(1), target_of(rel)), []).append(f"{rel}:{number}")
+            if a := ARG_RE.match(line):
+                args[a.group(1)] = a.group(2)
+            elif m := FROM_RE.match(line):
+                ref = re.sub(r"\$\{(\w+)\}", lambda v: args.get(v.group(1), v.group(0)), m.group(1))
+                uses.setdefault((ref, target_of(rel)), []).append(f"{rel}:{number}")
     return uses
 
 
@@ -353,6 +397,17 @@ def _check_items(items) -> list[str]:
     return problems
 
 
+def _check_exceptions(root: Path) -> list[str]:
+    """An exception of the Python resolver changes what a house gets: each one says why."""
+    path = root / PYTHON_EXCEPTIONS
+    if not path.is_file():
+        return []
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    return [f"{PYTHON_EXCEPTIONS}: {entry.get('requirement') or entry.get('name')} has no reason"
+            for kind in ("overrides", "source_only") for entry in doc.get(kind, [])
+            if not str(entry.get("reason", "")).strip()]
+
+
 def check(root: Path) -> list[str]:
     path = root / INVENTORY
     if not path.is_file():
@@ -363,7 +418,7 @@ def check(root: Path) -> list[str]:
         return [f"{INVENTORY} is not valid JSON: {exc}"]
     if doc.get("schema") != 1 or not isinstance(doc.get("items"), list):
         return [INVENTORY + " must be {\"schema\": 1, \"items\": [...]}"]
-    problems = _check_items(doc["items"])
+    problems = _check_items(doc["items"]) + _check_exceptions(root) + floating(root)
     items = [it for it in doc["items"] if isinstance(it, dict)]
 
     def keys(kind, name=lambda it: it.get("name")):
@@ -393,8 +448,13 @@ def check(root: Path) -> list[str]:
     compare(npm, "npm", "npm package", "npm item")
 
     pip = installed(root, PIP_RE, _pip_name, problems)
+    for key, places in requirement_uses(root).items():
+        pip.setdefault(key, []).extend(places)
     for key, places in imported_distributions(root, problems).items():
         pip.setdefault(key, []).extend(places)
+    for key, runner in RUN_AS_PROGRAM.items():
+        if (root / runner).is_file():
+            pip.setdefault(key, []).append(runner)
     compare(pip, "pip", "library", "pip item", name=lambda it: norm(str(it.get("name"))))
 
     # image: every FROM is declared, and every declared image is a FROM or a download

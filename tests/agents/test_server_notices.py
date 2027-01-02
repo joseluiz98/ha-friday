@@ -1,9 +1,11 @@
 """Server agent: calibration route, fail-open route, notice drain, notice event descriptor (TV-proof spec, Task 5)."""
+import asyncio
 import base64
 import io
 import json
 import math
 import struct
+import subprocess
 import sys
 import wave
 from pathlib import Path
@@ -18,6 +20,7 @@ from friday_agent_core.notices import KINDS, Outbox  # noqa: E402
 from friday_server_agent import __main__ as m  # noqa: E402
 from friday_server_agent import collectors as c  # noqa: E402
 from friday_server_agent import speaker_gate as sg  # noqa: E402
+from friday_server_agent.ota import notify as nt  # noqa: E402
 
 SAT = "sat-aaaaaa"
 NOW = 1_000_000.0
@@ -196,3 +199,19 @@ async def test_drain_pushes_then_marks_sent(env):
     assert (key, event_type) == ("notice", "voice_gate_fail_open")
     assert data["state"] == "start" and data["count"] == 1 and "21:10" in data["message"]
     assert outbox.due(NOW + 7 * 3600) == []  # acknowledged: nothing left to send
+
+
+async def test_an_urgent_message_of_an_update_reaches_home_assistant_with_the_voice_container_down(tmp_path):
+    """The queue is sent from a thread; the outbox belongs to the event loop."""
+    core, outbox = FakeCore(), Outbox(str(tmp_path / "notices.json"))
+    text = nt.format_system_server_broken("2026.01.05", "x")
+    notifier = nt.notifier_for("123", unsent=m.by_notice(outbox))
+    notifier._run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1)
+    pushes = []
+    notifier.queue(text, pushes, urgent=True)
+    for _ in range(2):
+        await asyncio.to_thread(notifier.flush, pushes)
+        await asyncio.sleep(0)      # a thread that ends at once gives the loop no turn; in the house the drain comes again in 5 s
+        await m.drain_notices(core, outbox)
+    assert [(key, kind, data["message"]) for key, kind, data in core.events] == [("notice", "update_urgent", text)]
+    assert len(pushes) == 1             # Telegram gets it when she works again

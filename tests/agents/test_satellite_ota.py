@@ -453,6 +453,24 @@ async def test_a_result_that_never_comes_unblocks_after_the_deadline(tmp_path):
     assert w.http.reports[0]["stage"] == "activate" and w.http.reports[0]["error"] == "lost"
 
 
+async def test_a_release_that_a_cut_unstaged_is_staged_again(tmp_path):
+    """friday-ota-apply removes `.complete` while it copies the libraries again: a power cut there ends as a lost
+    activation, then as `release not staged`, and then the agent stages once more."""
+    w = World(tmp_path)
+    await w.c.step()  # stage + activate; the power goes off, so no result
+    w.now += ota.ACTIVATE_DEADLINE_S + 1
+    await w.c.step()
+    assert w.http.reports[-1]["error"] == "lost"
+    w.helper.rc["activate"] = (2, "friday-ota-apply: refused at args: release not staged")
+    w.now += 3600
+    await w.c.step()
+    assert "staged" not in w.c.data
+    w.helper.rc, w.now = {}, w.now + 6 * 3600
+    w.helper.calls.clear()
+    await w.c.step()
+    assert w.verbs() == ["stage", "activate"]
+
+
 async def test_helper_raising_on_activate_does_not_wedge(tmp_path):
     class Boom(Helper):
         async def __call__(self, args):

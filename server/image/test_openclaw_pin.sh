@@ -9,8 +9,9 @@ erro() { echo "FALHA - $1"; falhou=1; }
 
 grep -q 'openclaw@' "$DIR/Dockerfile" && erro "Dockerfile voltou a ter openclaw@ (a versão mora no package.json)" || ok "Dockerfile sem openclaw@"
 grep -q 'mcporter@' "$DIR/Dockerfile" && erro "Dockerfile voltou a ter mcporter@" || ok "Dockerfile sem mcporter@"
+grep -Eq 'npm (install|i|add) ' "$DIR/Dockerfile" && erro "Dockerfile voltou a ter npm install" || ok "Dockerfile sem npm install"
 grep -q 'npm ci' "$DIR/Dockerfile" && ok "Dockerfile instala com npm ci" || erro "Dockerfile sem npm ci"
-for dep in openclaw mcporter; do
+for dep in openclaw mcporter @steipete/summarize; do
   v="$(jq -r --arg d "$dep" '.dependencies[$d] // empty' "$DIR/package.json")"
   if [ -z "$v" ]; then erro "package.json sem $dep"
   elif [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then ok "$dep fixado em $v"

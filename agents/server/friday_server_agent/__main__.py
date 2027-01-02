@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import ssl
 import subprocess
 import time
@@ -225,6 +226,14 @@ def make_alpha_promotion_handler(orch, ota_state_push, push_log):
     return handler
 
 
+def make_install_dispatch(system_ota, fallback):
+    """The `ota_install` command: the `System` entity of the server, then `fallback` (the OTA)."""
+    async def install_dispatch(cmd: dict) -> dict:
+        args = cmd["args"] if isinstance(cmd.get("args"), dict) else cmd
+        return await (system_ota.install() if args.get("key") == sysota.ENTITY else fallback(cmd))
+    return install_dispatch
+
+
 def make_set_dispatch(orch, state: dict, push_state, ota_state_push, push_log, fallback):
     """The `set` command: the OTA switches, then `fallback` (budget / voice)."""
     promotion = make_alpha_promotion_handler(orch, ota_state_push, push_log)
@@ -243,6 +252,29 @@ def make_set_dispatch(orch, state: dict, push_state, ota_state_push, push_log, f
             return {"ok": True} if out.get("ok") else out
         return await fallback(cmd)
     return set_dispatch
+
+
+def by_notice(notices: Outbox):
+    """`unsent` of the updates' notifier: a notice of the phone, which needs no voice container. It is called in the
+    threads of the updates."""
+    loop = asyncio.get_running_loop()
+    return lambda text: loop.call_soon_threadsafe(notices.add, "update_urgent", {"text": text})
+
+
+def _end() -> None:
+    """As with no handler: at once, whatever the threads do."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def end_on_sigterm(system_ota) -> None:
+    def end() -> None:
+        try:
+            system_ota.stop()
+        finally:
+            _end()
+
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, end)
 
 
 async def learned_loop(gate, outbox, period_s: float = 600, clock=time.time) -> None:
@@ -294,7 +326,8 @@ async def main() -> None:
         LOG.error("OTA: vault module unavailable: %s", type(err).__name__)
         vault = None
     chat = os.environ.get("FRIDAY_TELEGRAM_CHAT", "")
-    notifier = otanotify.notifier_for(chat)
+    notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
+    notifier = otanotify.notifier_for(chat, unsent=by_notice(notices))
     ota_repo = otarepo.VmRepo()
     try:  # snapshot-only token (spec §16); without it a heavy server update fails before changing anything
         snapshots = otapve.ProxmoxSnapshots(PVE, os.environ["FRIDAY_VMID"], otapve.load_token()) if PVE else None
@@ -338,7 +371,6 @@ async def main() -> None:
         speaker_gate.warm()
 
     asyncio.get_running_loop().run_in_executor(None, _gate_start)  # M2: o modelo carrega na partida
-    notices = Outbox(os.path.join(spkgate.BASE, "notices.json"))  # owner notices, replayed until Home Assistant takes them
     kick = ota_kick.kick
 
     async def other_set(cmd: dict) -> dict:
@@ -368,7 +400,10 @@ async def main() -> None:
 
     system_ota = sysota.Service(lambda wake: sysota.build(
         auto_install=lambda: ota_store.auto_install, next_reminder_at=remmod.next_at, room_of=satellite_names.room,
-        ota_busy=orch.busy, notifier=notifier, wake=wake), push=system_ota_push)
+        ota_busy=orch.busy, ota_waits=orch.server_waits, installer=installer, releases=orch.releases_in_use,
+        source=ota_repo.archive, notifier=notifier, wake=wake),
+        push=system_ota_push)
+    end_on_sigterm(system_ota)
 
     async def press_dispatch(cmd: dict) -> dict:
         if cmd.get("key") == "ota_check_now":
@@ -381,6 +416,7 @@ async def main() -> None:
             return {"ok": bool(out.get("ok")), **({"error": out["error"]} if out.get("error") else {})}
         return await cmd_handlers["press"](cmd)
 
+    ota_handlers = otahttp.make_handlers(orch, kick, lambda: ota_tls)
     core = AgentCore(token, device, lambda: c.capabilities(bool(pve)), lambda: dict(state),
                      {"set": set_dispatch,
                       "alpha_promotion": make_alpha_promotion_handler(orch, ota_state_push, promotion_log),
@@ -388,7 +424,7 @@ async def main() -> None:
                       **modelsmod.make_handlers(store),
                       **provmod.make_handlers(bundles),
                       **cmd_handlers, **announcemod.make_handlers(), "press": press_dispatch,
-                      **otahttp.make_handlers(orch, kick, lambda: ota_tls)})
+                      **ota_handlers, "ota_install": make_install_dispatch(system_ota, ota_handlers["ota_install"])})
 
     async def loop(fn, arg, period, label, src):
         while True:

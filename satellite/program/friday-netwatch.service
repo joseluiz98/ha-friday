@@ -4,6 +4,8 @@ Description=F.R.I.D.A.Y. satellite network recovery
 [Service]
 Type=oneshot
 User=jose
+# onnxruntime >= 1.29 sends telemetry to Microsoft at import; children inherit this
+Environment=ORT_DISABLE_TELEMETRY=1
 StateDirectory=friday-netwatch
 WorkingDirectory=/opt/friday/current/program
 # the quick check runs every minute; netwatch.py (the full one) is exec'd only when something is not at rest.

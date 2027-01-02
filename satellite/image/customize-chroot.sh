@@ -3,6 +3,7 @@
 # Everything it needs is in /payload (copied there by build.sh and removed at the end). Idempotent enough to re-run.
 # Nothing from the house goes in: no token, no id, no voice, no recording (spec 2026-11-05 §6.1).
 set -euo pipefail
+export ORT_DISABLE_TELEMETRY=1   # onnxruntime telemetry: nothing sent and no device id baked into the image
 export DEBIAN_FRONTEND=noninteractive
 P=/payload
 H=/home/jose
@@ -76,7 +77,7 @@ PY
   U=$R/system
   visudo -cf $U/sudoers.friday-satellite-agent >/dev/null
   install -m 0440 $U/sudoers.friday-satellite-agent /etc/sudoers.d/friday-satellite-agent
-  for h in friday-wifi-apply friday-agent-apply friday-ota-apply friday-system-apply friday-error-light; do install -m 0755 $U/$h /usr/local/sbin/$h; done
+  for h in friday-wifi-apply friday-agent-apply friday-ota-apply friday-system-apply friday-system-python friday-error-light; do install -m 0755 $U/$h /usr/local/sbin/$h; done
   install -d -m 0755 /etc/friday-audio
   install -m 0644 $U/jabra.conf /etc/friday-audio/jabra.conf
   install -m 0644 $U/xvf3800.conf /etc/friday-audio/xvf3800.conf

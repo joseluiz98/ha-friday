@@ -7,6 +7,13 @@ watch() the short one (every minute). look(), status() and put_packages() can ru
 Locking: `store.lock` guards the state. apt and downloads never run under it, so what they were asked for is checked
 again before it is used. `_work` lets one look run at a time, `_sending` one flush of the Telegram queue.
 All times are the VM's clock: a satellite's clock is never read.
+
+The rules know nothing of apt. They ask a **box**, which knows one part (packages.AptBox): `part`, `suffix` of its
+files, `tool` that a satellite needs for the way back (or None), snapshot(raw), installed(snap), audit(snap, board),
+sources_of(snap), depends(candidate), newer(a, b), refresh(snap), candidates(snap, held, required),
+plan(snap, set_dir, held, required), bootstrap(snap, set_dir), freeze(candidates, pool_dir, set_dir, fetch) and
+check(record, set_dir, snaps). No answer is pk.AptError, a file that cannot be had is pk.PoolError. freeze() also links
+each file in `<set_dir>/pool`: store.clean() reads there what a set still needs.
 """
 from __future__ import annotations
 
@@ -16,7 +23,6 @@ import re
 import threading
 import time
 
-from friday_agent_core import third_party
 from friday_agent_core.system_ota import PROOF_GAP_S, REMINDER_GUARD_S, number_key, parse_report, parse_status
 
 from ..ota import notify as nt
@@ -37,16 +43,22 @@ _SAT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
-    def __init__(self, store, apt, flaws, notifier, *, auto_install, next_reminder_at, room_of, required_for, ota_busy,
-                 clock=time.time, fetch=web.download, page=web.fetch_page, wake=lambda: None):
+    def __init__(self, store, box, flaws, notifier, *, auto_install, next_reminder_at, room_of, required_for, ota_busy,
+                 clock=time.time, fetch=web.download, page=web.fetch_page, wake=lambda: None, taken=None, others=None):
         """`auto_install()` the OTA switch; `next_reminder_at()` time of the next reminder or alarm, or None;
         `room_of(sat_id)` room or None; `required_for(board)` packages of the inventory; `ota_busy(sat_id)` True while
         an OTA is ready or installing for this satellite or the server changes (a stopped OTA is not busy),
-        `ota_busy(None)` True while an OTA installation or an image build runs; `wake()` asks for a look() soon."""
-        self.store, self.apt, self.flaws, self.notifier = store, apt, flaws, notifier
+        `ota_busy(None)` True while an OTA installation or an image build runs; `wake()` asks for a look() soon.
+        With more than one part (lanes.py): `taken()` the numbers of all sets; `others(sat_id)` the installations of the
+        other parts there (`history`), if one of them has an offer or installs now (`busy`), and if the satellite has a
+        fault that can be of any part (`fault`)."""
+        self.store, self.box, self.flaws, self.notifier = store, box, flaws, notifier
         self._auto, self._reminder, self._room = auto_install, next_reminder_at, room_of
         self._required, self._busy, self._clock = required_for, ota_busy, clock
         self._fetch, self._page, self._wake = fetch, page, wake
+        self._taken = taken or store.numbers
+        self._others = others or (lambda sat_id: {"history": [], "busy": False, "fault": False})
+        self.deaf: set[str] = set()              # satellites whose last status raised here (lanes.py)
         self._started = clock()
         self._work, self._sending = threading.Lock(), threading.Lock()
         self._planning = threading.Lock()        # one plan at a time: the other request thread stays free
@@ -62,24 +74,25 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         """The package list of a satellite (gzip JSON). Raises ValueError and keeps the old one when it is bad."""
         if not _SAT_ID.fullmatch(sat_id or ""):
             raise ValueError("sat_id")
-        snap = pk.snapshot_from_wire(raw)
+        snap = self.box.snapshot(raw)
         with self.store.lock:
             board = self._device(sat_id)["board"]
-        items = third_party.load()
-        audit = pk.audit(snap, list(self._required(board)), third_party.declared_files(items),
-                         third_party.base_packages())
-        installed = pk.installed_packages(snap.status)
+        audit, installed = self.box.audit(snap, board), self.box.installed(snap)
         with self.store.lock:
             self.store.write_snapshot(sat_id, raw)
             self._packages[sat_id] = installed
             # the next status says which hash this list has: the satellite's own way to hash it does not matter
             self._device(sat_id).update(unbound=True, stale=False, audit=audit, no_change=None,
-                                        has_repack=pk.REPACK_TOOL in installed)
+                                        has_repack=self.box.tool is None or self.box.tool in installed)
             self.store.save()
 
     def status(self, data: dict) -> dict:
         """Saves what a satellite says about itself, moves the proof, and answers with its offer."""
-        s = parse_status(data)
+        return self.hear(parse_status(data))
+
+    def hear(self, s: dict, concerned: bool = True, can_back: bool = True) -> dict:
+        """The same with a status that was checked. `concerned` False: its installation or its fault is of another part.
+        `can_back` False: the satellite says that it has no way back in the release that runs now."""
         now = self._clock()
         sat_id = s["sat_id"]
         with self.store.lock:
@@ -89,8 +102,9 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                 if d["go_back"] and d["go_back"]["done_at"]:
                     d["go_back"]["done_at"] = now
             self._moved(d, s["set"])
-            d.update({k: s[k] for k in ("channel", "board", "model", "health", "installing")}, last_seen=now,
-                     sha=s["packages_sha256"], boot_id=s["booted_at_boot_id"])
+            d.update({k: s[k] for k in ("channel", "board", "model")}, last_seen=now, sha=s["packages_sha256"],
+                     boot_id=s["booted_at_boot_id"], said=s["health"], health=s["health"] if concerned else VOICE_OFF,
+                     installing=s["installing"] and concerned, says_back=can_back)
             if d["unbound"]:
                 first = not d["snapshot_sha"]
                 d.update(snapshot_sha=s["packages_sha256"], unbound=False)
@@ -98,11 +112,11 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                     self._wake()
             d["stale"] = d["snapshot_sha"] != s["packages_sha256"]
             running = {"set": d["go_back"]["set"], "kind": "set"} if d["go_back"] else d["offered"]
-            if s["installing"] and running:
+            if d["installing"] and running:
                 d["silence"] = {"set": running["set"], "kind": running["kind"], "told": False}
-            elif not s["installing"]:
+            elif not d["installing"]:
                 d["silence"] = None
-                if s["health"] == HEALTHY:
+                if d["health"] == HEALTHY:
                     d["broken"] = None
             if s["install_requested"] and not d["pressed"]:   # the satellite repeats a press until it has an effect
                 self.install(sat_id)
@@ -116,6 +130,16 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             self.store.save()
         return offer
 
+    def absent(self, sat_id: str) -> None:
+        """The program that runs there does not know this part (an older release came back): what was open there has
+        ended, and it is no tester. Its doubts stay."""
+        with self.store.lock:
+            d = self.store.data["devices"].get(sat_id)
+            if d and d["last_seen"]:
+                d.update(last_seen=0, installing=False, offer_open=False, go_back=None, silence=None, sick=None,
+                         broken=None)
+                self.store.save()
+
     # ---- the offer
 
     def _nothing(self, d: dict, reason: str, latest: str | None = None) -> dict:
@@ -124,10 +148,12 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             d["offer_open"] = False
         if reason in ("up_to_date", "auto_off"):
             d["waiting_since"] = None
-        if reason in ("up_to_date", "blocked", "plan_failed"):   # the press is not for a set that closes much later
+        # a plan that apt could not make is asked again, for as long as the press is for this set (_offer)
+        if reason in ("up_to_date", "blocked"):
             d["install_requested"] = False
-        return {"action": "none", "set": None, "kind": None, "install": [], "remove": [], "reboot": False,
-                "manual": False, "not_before": 0, "reason": reason, "latest": latest, "notes": []}
+        return {"action": "none", "part": self.box.part, "set": None, "kind": None, "install": [], "remove": [],
+                "reboot": False, "manual": False, "not_before": 0, "reason": reason, "latest": latest, "notes": [],
+                "send": [self.box.part] if reason == "send_packages" else []}
 
     def _wait(self) -> int:
         """Seconds until a reminder or alarm of the next hour has passed."""
@@ -139,8 +165,12 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         numbers = self.store.numbers()
         if d["has_repack"]:
             return self._target(sat_id, d, numbers), "set"
-        with_tool = [n for n in numbers if pk.REPACK_TOOL in self._names_of(n)]
+        with_tool = [n for n in numbers if self.box.tool in self._names_of(n)]
         return self._target(sat_id, {**d, "set": None}, with_tool), "bootstrap"
+
+    def _wanted(self, sat_id: str, d: dict) -> str | None:
+        """The set that a press is for. A bootstrap is only a step to it, or all that this satellite lacks."""
+        return self._target(sat_id, d, self.store.numbers()) or self._pick(sat_id, d)[0]
 
     def _outside(self, sat_id: str) -> tuple[bool, int, bool]:
         """(OTA first, seconds to wait for a reminder, automatic updates). Asked without the lock: it is not ours."""
@@ -165,7 +195,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             d = self._device(sat_id)
             if d["installing"]:
                 return self._nothing(d, "installing")
-            if d["health"] == VOICE_OFF:
+            if d["said"] == VOICE_OFF:
                 return self._nothing(d, "voice_off")
             if d["go_back"] and d["set"] == d["go_back"]["set"]:
                 return self._way_back(d, ota_busy, wait)
@@ -175,6 +205,12 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             if number is None:
                 d["blocked"] = None
                 return self._nothing(d, "up_to_date", d["set"])
+            if d["install_requested"]:
+                wanted = self._wanted(sat_id, d)
+                d["pressed_set"] = d["pressed_set"] or wanted      # a release before this one saved a press without it
+                d["install_requested"] = d["pressed_set"] == wanted
+            if self._others(sat_id)["busy"]:
+                return self._nothing(d, "busy", number)
             record = self.store.record(number)
             held = {c["name"] for c in record["changes"] if self._held_back(c["name"], c["new"])}
             key = (sat_id, number, kind, d["snapshot_sha"], tuple(sorted(held)))
@@ -198,8 +234,10 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                     before = none["sets"] if none and none["sha"] == d["snapshot_sha"] else []
                     d["no_change"] = {"sha": d["snapshot_sha"], "sets": sorted({*before, number})}
                 return self._nothing(d, "up_to_date", number)
-            manual, now = d["install_requested"], self._clock()
-            if not manual and not pr.may_install(d["history"], now, record["severe"]):
+            manual, now, others = d["install_requested"], self._clock(), self._others(sat_id)
+            if others["busy"]:         # again: another part may have offered while apt worked
+                return self._nothing(d, "busy", number)
+            if not manual and not pr.may_install(d["history"] + others["history"], now, record["severe"]):
                 return self._nothing(d, "daily_limit", number)
             if not manual and d["refused"] and now - d["refused_at"] < REFUSED_RETRY_S:
                 return self._nothing(d, "refused", number)
@@ -219,27 +257,29 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                 d["late_back"] = None
         security = {(c["name"], c["new"]): c["security"] for c in record["changes"]}
         return {
-            "action": "install", "set": number, "kind": kind,
+            "action": "install", "part": self.box.part, "set": number, "kind": kind,
             "install": [{"name": c.name, "version": c.new, "sha256": c.sha256, "size": c.size,
-                         "url": f"/v1/system/file/{c.sha256}?sat_id={sat_id}"} for c in plan.install],
+                         "url": f"/v1/system/file/{c.sha256}?sat_id={sat_id}",
+                         **({"filename": c.filename} if c.filename else {})} for c in plan.install],
             "remove": list(plan.remove), "reboot": plan.reboot, "manual": manual, "not_before": wait,
             "reason": "reminder" if wait else "", "latest": number,
             "notes": [{"name": c.name, "old": c.old, "new": c.new, "security": security.get((c.name, c.new), False)}
-                      for c in plan.install]}
+                      for c in plan.install], "send": []}
 
     def _plan(self, sat_id: str, number: str, kind: str, held: set[str], board: str | None) -> pk.Plan | str:
         """What the set changes on this satellite, or the reason why nobody can say now."""
         if self._busy(None):
             return "ota"
-        if self._work.locked():     # a look has apt for minutes: the satellite asks again, it does not wait
+        testing = self.testing      # hours, and the box is free: the sets that are closed can go on
+        if self._work.locked() and not testing:     # a look has apt for minutes: the satellite asks again
             return "changed"
         if not self._planning.acquire(blocking=False):     # the same for the plan of another request
             return "changed"
         try:
             snap = self._snapshot(sat_id)
-            if kind == "bootstrap":
-                return self.apt.bootstrap(snap, self.store.set_dir(number))
-            return self.apt.plan(snap, self.store.set_dir(number), held, list(self._required(board)))
+            plan = (self.box.bootstrap(snap, self.store.set_dir(number)) if kind == "bootstrap" else
+                    self.box.plan(snap, self.store.set_dir(number), held, list(self._required(board))))
+            return "changed" if testing and self.testing is not testing else plan     # the look goes on since then
         except (pk.AptError, OSError, ValueError) as err:
             LOG.warning("System OTA: no plan for %s: %s", sat_id, type(err).__name__)
             return "plan_failed"
@@ -252,7 +292,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
             offered = (self.store.data["devices"].get(sat_id) or {}).get("offered")
         if not offered or sha256 not in offered["shas"]:
             return None
-        path = os.path.join(self.store.pool, f"{sha256}.deb")
+        path = os.path.join(self.store.pool, f"{sha256}{self.box.suffix}")
         return path if os.path.isfile(path) else None
 
     # ---- reports
@@ -281,8 +321,10 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
                 self._install_report(sat_id, d, number, (offered or {}).get("kind", "set"), result, error)
             # last: when something above raises, the satellite sends the report again and it is not a duplicate
             d["report_ids"] = (d["report_ids"] + [r["id"]])[-REPORT_IDS_KEPT:]
-            self.store.event(sat_id=sat_id, set=number, result=result, stage=r["stage"], error=r["error"] or "",
-                             trigger=trigger)
+            # the tool for the way back comes first, under the number of the same set: the history tells them apart
+            tool = result == "installed" and (offered or {}).get("kind") == "bootstrap"
+            self.store.event(sat_id=sat_id, set=number, result=result, stage="bootstrap" if tool else r["stage"],
+                             error=r["error"] or "", trigger=trigger)
             self.store.save()
         self._wake()
         return {"ok": True}
@@ -325,7 +367,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         if result == "installed":
             if kind == "set":
                 self._moved(d, number)
-                d.update(can_back=True, installed_count=d["installed_count"] + 1)
+                d.update(can_back=True, says_back=True, installed_at=now, installed_count=d["installed_count"] + 1)
             return
         if result == "failed":
             d.update(broken=number, go_back=None)
@@ -334,9 +376,13 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
     # ---- owner actions
 
     def install(self, sat_id: str) -> None:
-        """The button: install now, without the daily limit and also with automatic updates off."""
+        """The button: install the set that is offered now, without the daily limit and also with automatic updates off.
+        A set that closes later is not what the owner asked for."""
         with self.store.lock:
-            self._device(sat_id).update(install_requested=True, held_sets=[], refused_at=0)
+            d = self._device(sat_id)
+            d.update(held_sets=[], refused_at=0)
+            wanted = self._wanted(sat_id, d)
+            d.update(install_requested=wanted is not None, pressed_set=wanted)
             self.store.event(sat_id=sat_id, set=None, result="install_requested", trigger="owner")
             self.store.save()
 
@@ -374,7 +420,7 @@ class SystemOta(SystemOtaRules, SystemOtaLook, SystemOtaView):
         return {"ok": True}
 
     def _can_go_back(self, d: dict) -> bool:
-        return bool(d["can_back"] and d["set"] and not d["go_back"] and not self._installs(d))
+        return bool(self._has_way_back(d) and d["set"] and not d["go_back"] and not self._installs(d))
 
     @staticmethod
     def _installs(d: dict) -> bool:

@@ -43,9 +43,9 @@ The owner's idea dates from 05/11/2026: updates that the satellite finds and ins
 | Name | Meaning |
 |---|---|
 | **System OTA**, short form **sOTA** | The updates of everything that is not ours. "OTA" stays the name for our software. **[owner]** |
-| Set | A list of exact versions, closed by the VM on one day. Its number is the date: `2027.01.06`. A second set on the same day is `2027.01.06.1`. |
+| Set | A list of exact versions of **one part**, closed by the VM on one day. Its number is the date: `2027.01.06`. A second set on the same day is `2027.01.06.1`. |
 | Target | A satellite or the server. |
-| Part | A piece of a set that installs, is proved and goes back alone: `packages`, `python`, `boot`, `board`. |
+| Part | What installs, is proved and goes back alone: `packages`, `python`, `boot`, `board`, `server`. |
 | Proof | The healthy time of a set on an alpha satellite before stable satellites get it. |
 | Held | A part or package that stays out after a failure or a test. |
 | Inventory | The file in the repository that declares each third-party item. |
@@ -78,13 +78,14 @@ Each item has a **mode** in the inventory:
 |---|---|---|
 | Satellite: Debian and Raspberry Pi packages | `auto` | |
 | Satellite: Python libraries | `auto` | |
-| Satellite: Sendspin player | `auto` | It is a binary outside the package system today. |
+| Satellite: Sendspin player | `notice` | Changed on 24/12 **[call]**: version 0.4.0 refuses our configuration, needs a new pairing and gives the player another identity, so an automatic update stops the music. One of our releases brings it (§8.5). |
 | Satellite: kernel, Pi firmware, Wi-Fi firmware | `auto` | From stage 3 (§15). |
 | Satellite: XVF3800 board firmware | `button` | **[owner: include it, with a backup]** Button only: there may be no other board of this type to prove it, and it can change how she hears. |
 | Satellite: Jabra firmware | `notice` | No way back. |
 | Satellite: models from others (openWakeWord base models, Silero VAD) and `xvf_host.py` | `notice` | They change how she hears. |
 | Server: container packages (Node base image, Chromium, ffmpeg and others) | `auto` | |
-| Server: Python of the agent, of the voice gateway and of the audio job images | `auto` | |
+| Server: Python of the agent and of the voice gateway | `auto` | |
+| Server: the two audio job images | `ota` | Changed on 24/12 **[call]**: they run for minutes, with no network, on files of the VM. Dependabot brings their versions. |
 | Server: OpenClaw with its npm packages | `ota` | A new version migrates its own database. |
 | Server: Pipecat, `google-genai`, `livekit-local-inference` | `ota` | Pipecat is pinned on purpose (`docs/notes/pipecat-gemini-version-branches.md`). The other two talk to the paid voice model or decide the end of a turn, and no free test covers that. **[call for the last two]** |
 | Server: operating system of the VM and Docker | none | Debian updates them on the VM already. HA shows the state and a pending reboot. |
@@ -99,8 +100,12 @@ Each item has a **mode** in the inventory:
 5. **Proof.** 48 h healthy, or 24 h for a severe flaw.
 6. **Stable.** Each stable satellite installs the newest set with a complete proof, at its own safe moment.
 
-One number covers satellites and server. A target sees a new version only when something of **that** target changed. A
-failure on the server does not hold the satellite parts of the same number, and the reverse is also true. **[call]**
+**A set has one part** (changed on 24/12, plan of stage 2). Before, one number had all parts of a day. With one part in
+each set, the proof, the holds and the search of stage 1 work for each part without a change, and a failure of one part
+cannot hold another. The numbers are shared, so a number names one set only. The daily limit is for all parts together.
+When a fault starts after two parts changed, the satellite goes back from the newest one first. Until the verdict, no other set
+that this satellite proves gains proof or goes to a stable one. One installation runs at a
+time on a satellite, whatever its part. **[call]**
 
 ### 5.1 Cadence
 
@@ -108,6 +113,9 @@ failure on the server does not hold the satellite parts of the same number, and 
   stops the voice of the whole house. **[call]**
 - A normal Python version waits **7 days** after its publication: harmful packages on PyPI are usually found in days.
   HA shows it as waiting, with the date. No button skips the wait.
+- The System OTA never chooses a version lower than the installed one. Measured on 24/12: without this rule, `pip` puts an
+  older openWakeWord on the satellites, with no error, because the current one asks for a library that has no build
+  for Python 3.13. Such an exception is declared in the repository, with its reason.
 - A Python version that fixes a known flaw does not wait.
 - **Blocked by another item:** the System OTA respects the version limits that each library declares. A fix can be
   outside the limit of an `ota` item. Example (23/12): Pipecat 1.12.0 needs `Pillow<13`, and the fixes of Pillow are in
@@ -172,8 +180,12 @@ No test uses a paid model. The recordings and the scores never leave the VM.
 The VM cannot prove Wi-Fi, USB audio, or the kernel on a real Pi. Only a satellite proves them.
 
 **Limits for this work:** 1 of the 4 cores, 2 GB of memory, low priority, never together with an image build or an OTA
-installation. The VM has no swap: a test without a limit could stop her. A test that reaches the limit fails and runs
-again later. The two numbers are initial values; stage 1 measures them.
+installation. The VM has no swap: a test without a limit could stop her. The two numbers are initial values; stage 1
+measures them.
+
+**A set opens only after a complete comparison.** A test that gives no answer with the libraries of today, or that
+reaches the memory limit, says nothing: no set opens, and it runs again later. When only the new libraries give no
+answer (a crash, the time limit, no score), it is their failure.
 
 ## 7. Safe moment
 
@@ -196,11 +208,18 @@ and has more risk of a power cut.
 
 ## 8. Parts on the satellite
 
-Each part installs, proves its health and goes back alone. Order: `packages`, `python`, `boot`. A failed part does not
-undo the parts before it.
+Each part installs, proves its health and goes back alone. Order: `packages`, `python`, `boot`. A failed part does not undo
+the parts before it.
 
 **Health** = the health check of the OTA (program, wake words, network, agent) + the microphone delivers audio at real
-time + the installed versions are the versions of the set. Time limit: 3 min after a restart, 10 min after a reboot.
+time + the installed versions are the versions of the set + (parts `packages` and `boot`) the network that was there
+before: every interface, and a link when there was one. Time limit for all of it: 3 min after a restart, 10 min after a
+reboot. The network is no part of the health of a way back.
+
+**Network, changed on 26/12 [call]:** the program does not say in time that the network is out, and a satellite with no
+link cannot get a `Go back`. A link counts when it holds for 20 s. No link at the limit = way back, except when Wi-Fi was
+the only link before and the radio hears other networks and not ours: then our router is off, and the set stays. A cable that
+lost its link goes back only when there is no Wi-Fi link either.
 
 ### 8.1 `packages`
 
@@ -210,27 +229,31 @@ time + the installed versions are the versions of the set. Time limit: 3 min aft
   back without a network. The satellite makes them from the installed files (`dpkg-repack`). When this fails too, the
   package is held: nothing installs by itself without a way back. **[call]** Stage 1 must prove `dpkg-repack` on a Pi.
 - Configuration files changed by us or by the owner stay.
-- A set that changes a base library or `systemd` ends with a reboot. Other sets restart only our programs.
+- A set that changes a base library, `systemd` or the network programs and their libraries ends with a reboot. Other sets
+  restart only our programs.
 - The timers of `apt` on the satellite stop. Only the System OTA installs by itself.
 - **Packages installed by hand** also get updates, from the source that the satellite has for them. A failure there
   never holds the others. HA lists them as "installed by hand".
 
 ### 8.2 `python`
 
-- The libraries leave the folder of the release and get their own folder, one for each version of the list. A link of
-  the release points to it. Way back = the link points to the previous folder.
-- **When a release and the set disagree, the set wins.** The lock file of a release is what CI tested. The satellite
-  and the server use the version of the set. The version of the lock is used only for a library that the set does not
-  have, or when the release declares a minimum that the set does not reach. A release that cannot work with a newer
-  version declares the limit. Thus an OTA never undoes a fix of the System OTA. The same rule applies to the server
-  image. **[call]**
-- **A release that needs a new library:** the VM builds the folder (approved set + the new library) before it offers
-  the release. The satellite gets the folder first and activates the release after it. A failure keeps the current
-  release.
-- The OTA that goes back also goes back to the folder that it used.
-- The lock files of the repository stay as the base for CI. A script updates them once for each release, by pull
-  request. It reads **only public sources**, never the sets of the VM: the repository must not show what a house runs.
-  The VM does not write to GitHub for this.
+Rewritten on 24/12, after a trial in an arm64 container. The first design had a folder of libraries outside the release,
+links and a migration. This one needs none of them. **[call]**
+
+- The new folder of libraries is made beside the one in use, in the folder of the release: a copy with hard links, and
+  then only the libraries that change. It costs little space and time, and the current folder does not change.
+- The installation exchanges the two folders in one atomic step. The way back is the same exchange. A power cut leaves the
+  old folder or the new one, never none.
+- A file inside the folder names its set. An OTA with the same lock file copies the folder of today, so the libraries of
+  the set and that file come along.
+- **An OTA with a new lock file** brings its own libraries, and the file is not there. The satellite then says that it has
+  no Python set, and the VM offers the newest proved one again at the next safe moment. So a fix of the System OTA can be
+  away for some hours, never for good. The first design held the release until a joined folder was ready. That stops our
+  own releases when a test fails, which is worse.
+- The versions in use are the floor: the VM never chooses a lower one. A release that cannot work with a newer version
+  changes the mode of that library to `ota` in the inventory: the pin of the release then stays.
+- The lock files of the repository stay as the base for CI. A script updates them once for each release, by pull request. It
+  reads **only public sources**, never the sets of the VM: the repository must not show what a house runs.
 
 ### 8.3 `boot`
 
@@ -238,11 +261,16 @@ A new kernel starts **one time only** (`tryboot`). Without a health confirmation
 
 - The firmware of the Pi 3 supports `tryboot`: the official documentation says all models do, and the running firmware
   shows the flag.
-- The hooks of Debian copy a new kernel over the old one in the boot partition. They must be turned off in
-  `/etc/default/raspi-firmware`. The new files go to their own folder, and `tryboot.txt` points to it.
-- The package `raspi-firmware` copies its files to the boot partition without a question. It must be installed only
-  **after** the proof.
+- The hooks of Debian copy a new kernel over the old one in the boot partition. The helper of stage 1 already turns them off
+  for its own work. The new files go to their own folder, and `tryboot.txt` points to it. When a person runs `apt` by hand,
+  the hooks change only the files at the top of the partition, and the satellite starts from its folder.
+- The package `raspi-firmware` copies its files to the boot partition without a question, so it is `notice` until the
+  rehearsal proves a way back.
 - `config.txt` changes only after the health confirmation.
+- When the firmware does not find the kernel in the new folder, it starts the old one with no error. So the health
+  confirmation also reads the version of the kernel that runs.
+- The documentation does not say if a Pi 3 can try a new `start.elf`. The rehearsal answers it. If it cannot, a new Pi
+  firmware comes only with a new card. **[call]**
 - During the test start, a kernel panic restarts the Pi after 10 s. The hardware watchdog covers a freeze after
   `systemd` starts.
 - **Not covered:** a freeze before that needs a person to unplug the Pi. The first boot file of the Pi 3
@@ -253,10 +281,18 @@ A rehearsal on a **spare card** proves all this before a satellite of the house 
 
 ### 8.4 `board` (XVF3800)
 
-Only by the button, and with its **own** `update` entity (`Board firmware`). The `System` button never writes the
+The offered version is the one that a release brings, because the maker signs nothing. **[call]** Only by the button, and
+with its **own** `update` entity (`Board firmware`). The `System` button never writes the
 board. The satellite refuses it with low voltage. Order: save the parameters and keep the file of the current firmware,
 write the new one (same variant), check the version, the microphone and the parameters. A failure writes the old file
 again. The way back was rehearsed on 17/11. If the board does not answer, its recovery mode needs a person.
+
+### 8.5 The music player
+
+The player is a program outside the package system, and its releases are public. The VM looks for a new release, and the
+page tells it. It does not install by itself: see §4. When one of our releases brings a version 1 player, with the pairing
+and the identity solved, its mode can become `auto` for versions with the same first number. The announcement player is
+another copy and comes with our releases. **[call]**
 
 ## 9. Server
 
@@ -270,8 +306,10 @@ again. The way back was rehearsed on 17/11. If the board does not answer, its re
    conversations of that time stay. The snapshot is only for the case where this fails too. The OTA uses the reverse
    order today (`server_install.py`: snapshot first), so this path is new.
 
-The audio job images are built again and checked with a fixed test clip. The agent of the VM changes last, as in the
-OTA.
+**An OTA after a server set** builds the image with the lock file of the release. The VM then sees that the image has no set,
+and makes the set again on top of the new release, at most one day later. Same rule as on a satellite (§8.2). **[call]**
+
+The agent of the VM changes last, as in the OTA, with the program that replaces it today (`self_update.sh`).
 
 **Dependabot** covers the `ota` items only. It does not read `.lock` files, so the direct pins of Pipecat and
 `livekit-local-inference` move to a file that it reads. The rest belongs to the System OTA: one owner for each item.
@@ -387,15 +425,17 @@ Reason: a list of what a house has not fixed tells where it is weak.
 
 ## 15. Delivery
 
-Each stage is a normal release with its own promotion gate, and is useful alone.
+Each stage is a normal release with its own promotion gate, and is useful alone. Each stage is **one pull request**, and
+stage 3 is built on the branch of stage 2. The code can be ready before the proof of the stage before it: that proof
+allows the **merge**, not the start of the work **[owner, 24/12]**.
 
 1. **Packages.** Sets, tests, channels, `packages` on the satellite, HA page, notices, record, inventory with its three
    locks, red light. Python stays in the release.
-2. **Python and server.** Libraries in their own folder, score test, Sendspin, server image, Dependabot.
-3. **Boot and board.** First the rehearsal: the owner puts a spare card in a satellite, and it must pass a good kernel,
-   a kernel that does not start, a kernel that starts without network, and a power cut in the middle. Then `boot`, then
-   the button for the XVF3800.
-4. **Images and new satellites.**
+2. **Python and server.** Python libraries of the satellites, score test, server image, agent and audio jobs, Dependabot.
+3. **Boot, board and images** (the owner asked on 24/12 to join two stages; this pair is a **[call]**). First the rehearsal: the owner puts a
+   spare card in a satellite, and it must pass a good kernel, a kernel that does not start, a kernel that starts without
+   network, and a power cut in the middle. Then `boot`, then the button for the XVF3800, then the images. They are one
+   stage because a new card is the only way back from a kernel that stops before Linux starts.
 
 The first set of a satellite is the largest one, and nobody measured its time on a Pi 3. Stage 1 measures it on the
 alpha satellite. If an installation takes long, grouping the sets in 2 or 3 days is a question for the owner.

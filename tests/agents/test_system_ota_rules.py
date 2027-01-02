@@ -634,18 +634,70 @@ def test_a_repeated_press_does_not_clear_the_hold_of_a_set_that_went_back(world)
     assert stable.status(install_requested=True)["set"] == number
 
 
-@pytest.mark.parametrize("answer", ["blocked", "plan_failed"])
-def test_a_press_without_a_possible_installation_is_over(world, monkeypatch, answer):
+def test_a_press_stays_when_apt_could_not_make_the_plan(world, monkeypatch):
+    """The satellite forgets it with this answer, so the server keeps it: the owner presses one time."""
     alpha, _, number = pair(world)
+    world.auto = False
 
     def plan(*args):
-        if answer == "blocked":
-            return pk.Plan(blocked="removes:tool")
         raise pk.AptError("no answer")
 
     real = world.apt.plan
     monkeypatch.setattr(world.apt, "plan", plan)
-    assert alpha.status(install_requested=True)["reason"] == answer
+    assert alpha.status(install_requested=True)["reason"] == "plan_failed"
+    monkeypatch.setattr(world.apt, "plan", real)
+    offer = alpha.status()
+    assert (offer["action"], offer["set"], offer["manual"]) == ("install", number, True)
+
+
+def test_a_press_is_only_for_the_set_of_that_moment(world, monkeypatch):
+    """apt gives no plan for days, and then another set closes that the owner never saw."""
+    alpha, _, number = pair(world)
+    world.auto = False
+    real = world.apt.plan
+    monkeypatch.setattr(world.apt, "plan", lambda *args: (_ for _ in ()).throw(pk.AptError("no answer")))
+    assert alpha.status(install_requested=True)["reason"] == "plan_failed"
+    world.stay(DAY_S, alpha)
+    world.newer(libthing1="2.0")
+    second = world.close()
+    monkeypatch.setattr(world.apt, "plan", real)
+    offer = alpha.status()
+    assert (offer["action"], offer["reason"], offer["latest"]) == ("none", "auto_off", second)
+    assert alpha.status(install_requested=True)["manual"] is True      # a press for this one
+
+
+def test_a_press_with_nothing_to_install_is_not_for_a_later_set(world):
+    alpha = world.sat()
+    world.auto, alpha.health = False, "voice_off"
+    assert alpha.status(install_requested=True)["reason"] == "voice_off"
+    world.newer(tool="2.0")
+    world.close()
+    alpha.health = "ok"
+    assert alpha.status()["reason"] == "auto_off"
+
+
+def test_a_press_that_an_older_release_saved_is_for_the_set_that_is_there(world, monkeypatch):
+    """That state has no set of the press. The update of the server must not lose the press, nor keep it for ever."""
+    alpha, _, number = pair(world)
+    world.auto = False
+    world.busy.add("sat-alpha")
+    assert alpha.status(install_requested=True)["reason"] == "ota"
+    world.store.data["devices"]["sat-alpha"].pop("pressed_set", None)
+    world.store.save()
+    world.start()
+    world.busy.clear()
+    offer = alpha.status()
+    assert (offer["set"], offer["manual"]) == (number, True)
+    world.newer(libthing1="2.0")
+    world.close()
+    assert alpha.status()["reason"] == "auto_off"
+
+
+def test_a_press_without_a_possible_installation_is_over(world, monkeypatch):
+    alpha, _, number = pair(world)
+    real = world.apt.plan
+    monkeypatch.setattr(world.apt, "plan", lambda *args: pk.Plan(blocked="removes:tool"))
+    assert alpha.status(install_requested=True)["reason"] == "blocked"
     monkeypatch.setattr(world.apt, "plan", real)
     world.newer(tool="3.0")
     world.close()
@@ -1702,6 +1754,19 @@ def test_a_bootstrap_does_not_use_up_the_press(world, auto):
     world.newer(libthing1="2.0")
     world.close()
     assert alpha.status()["manual"] is False
+
+
+def test_a_press_brings_the_tool_back_when_the_set_is_there(world):
+    """Somebody removed it: there is no set to install after the bootstrap."""
+    alpha = world.sat(installed={"tool": "1.0", "libthing1": "1.0"})
+    world.newer(tool="2.0")
+    world.close()
+    alpha.apply(alpha.apply(alpha.status()))
+    del alpha.installed["dpkg-repack"]
+    world.auto = False
+    assert alpha.status()["reason"] == "auto_off"
+    offer = alpha.status(install_requested=True)
+    assert (offer["kind"], offer["manual"]) == ("bootstrap", True)
 
 
 def test_the_first_package_list_asks_for_a_look(world):

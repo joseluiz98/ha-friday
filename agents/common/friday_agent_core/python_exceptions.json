@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "overrides": [
+    {
+      "requirement": "tflite-runtime ; sys_platform == 'never'",
+      "reason": "openwakeword asks for it on Linux and it has no build for Python 3.13; we run onnxruntime. Without this the resolver puts an older openwakeword"
+    }
+  ],
+  "source_only": [
+    {
+      "name": "docopt",
+      "reason": "a library of the voice gateway that was published only as a source package"
+    }
+  ]
+}

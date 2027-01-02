@@ -110,12 +110,25 @@ class SystemOtaView:
             add("search_stuck", None, ", ".join(sorted(suspects.names(search))), search["since"])
         return out
 
+    def view_damaged(self) -> dict:
+        """The page of a part that cannot show itself (lanes.py): each satellite with an error, from its record only."""
+        return {"sets": [], "history": [], "audit": {}, "notices": [], "targets": [{
+            "sat_id": sat_id, "name": satellite_names.name_by_user(sat_id) or sat_id, "room": self._room(sat_id),
+            "channel": d["channel"], "set": d["set"], "state": "error", "proof": None, "held": [], "can_go_back": False,
+            "health": d["said"], "reason": None, "last_seen": d["last_seen"],
+            "away": self._clock() - d["last_seen"] > AWAY_S, "blocked": None}
+            for sat_id, d in sorted(self._seen().items())]}
+
     def view(self) -> dict:
         with self.store.lock:
             data, numbers, proofs = self.store.data, self.store.numbers(), self._proofs()
             paused, held, barred = self._paused(proofs), self._holds(), self._barred(proofs)
             alone = set(self._cannot_repack())          # the newest set shows them too: it was closed without them
             waiting = {n for group in (data["search"] or {}).get("queue", []) for n in group}
+            # a set tells about the version that it has: under one with an older version a failure would look like its own
+            tells = {n: {name for name, new in self._versions_of(n)
+                         if name in held and held[name]["version"] in (new, None)}
+                     | (alone if n == numbers[-1] else set()) for n in numbers[-SETS_SHOWN:]}
             targets, audit = [], {}
             for sat_id, d in sorted(self._seen().items()):
                 state = self._state(sat_id, d, numbers)
@@ -130,7 +143,7 @@ class SystemOtaView:
                     "proof": {"done_s": int(proof.healthy_s),
                               "total_s": PROOF_SEVERE_S if proof.severe else PROOF_S} if running else None,
                     "held": sorted(set(d["held_sets"]) | set(held) | waiting | stops),
-                    "can_go_back": self._can_go_back(d), "health": d["health"],
+                    "can_go_back": self._can_go_back(d), "health": d["said"],
                     "reason": self._reason(d), "last_seen": d["last_seen"],
                     "away": self._clock() - d["last_seen"] > AWAY_S,
                     "blocked": _OUR_PATH.sub("(file)", d["blocked"]) if d["blocked"] else None})
@@ -147,10 +160,15 @@ class SystemOtaView:
                     "number": n, "closed_at": record["closed_at"], "state": state, "severe": record["severe"],
                     "changes": record["changes"], "waiting": [], "blocked": record["blocked"],
                     "stopped_by": paused.get(n), "can_promote": self._no_promote(n, proofs, paused) is None,
+                    # the satellites where the test could not compare each activation word with today's
+                    "not_compared": sorted({w["sat_id"] for w in record.get("scores", []) if "not_compared" in w}),
                     "held": [{"name": name, **{k: held[name][k] for k in ("version", "since", "reason")}}
-                             for name in sorted(self._names_of(n) & set(held)
-                                                | (alone if n == numbers[-1] else set()))]})
+                             for name in sorted(tells[n])]})
+            # what failed the tests got into no set, so no set tells why it is held
+            told = set().union(*tells.values())
+            left = [{"name": name, **{k: held[name][k] for k in ("version", "since", "reason")}}
+                    for name in sorted(set(held) - told)]
             history = [{k: e.get(k) for k in ("at", "sat_id", "set", "part", "result", "stage", "error", "trigger")}
                        for e in _once(reversed(self.store.events()))]
             return json.loads(json.dumps({"targets": targets, "sets": sets, "history": history, "audit": audit,
-                                          "notices": self._notices()}))
+                                          "notices": self._notices(), "testing": self.testing, "held": left}))

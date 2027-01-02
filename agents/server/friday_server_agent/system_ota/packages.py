@@ -30,10 +30,16 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from urllib.parse import unquote, urlsplit
 
+from friday_agent_core import third_party
 from friday_agent_core.system_ota import BOOT_PACKAGES
 
-# A set that installs or changes one of these ends with a reboot.
-REBOOT_PACKAGES: tuple[str, ...] = ("libc6", "systemd", "dbus*", "udev", "libssl3*")
+from .versions import newer
+
+# A set that installs or changes one of these ends with a reboot. Those of the network: the satellite looks at its
+# network after the set, and a daemon that still holds the old library would show the fault only at the next start.
+REBOOT_PACKAGES: tuple[str, ...] = ("libc6", "systemd", "dbus*", "udev", "libssl3*",
+                                    "network-manager", "wpasupplicant", "libnm0", "libnl-*", "libndp0",
+                                    "netplan-generator", "libnetplan1")
 REPACK_TOOL = "dpkg-repack"   # makes the way back on the satellite (§8.1)
 
 PACKED_MAX = 4 * 1024 * 1024
@@ -71,6 +77,14 @@ class AptError(RuntimeError):
     the same as "nothing to install"."""
 
 
+class NoVerdict(AptError):
+    """A test of a frozen set that could not be run to its end. It runs again at a later look."""
+
+
+class Stopped(NoVerdict):
+    """An OTA installation or an image build goes first."""
+
+
 @dataclass
 class Snapshot:
     status: str                  # /var/lib/dpkg/status
@@ -95,6 +109,7 @@ class Candidate:
     new_source: str = ""
     old_source: str = ""   # "" when the satellite does not have it
     feed: str = ""         # the sources that hold exactly this file, as written in a set (X-Friday-Source)
+    filename: str = ""     # the name that `pip` needs for a wheel; empty for a Debian package
 
 
 @dataclass
@@ -294,6 +309,8 @@ def _first_error(result: subprocess.CompletedProcess) -> str:
 class AptBox:
     """apt in a folder of its own. The source setup of a satellite has its own package lists under `boxes/`."""
 
+    part, suffix, tool = "packages", ".deb", REPACK_TOOL
+
     def __init__(self, root: str, run=run_limited, *, debian_keyring: str = _DEBIAN_KEYRING,
                  raspberry_keyring: str | None = None):
         self.root = os.path.abspath(root)
@@ -302,6 +319,43 @@ class AptBox:
                          "raspberry": raspberry_keyring
                          or os.path.join(self.root, "raspberrypi-archive-keyring.gpg")}
         self._lock = _LOCKS.setdefault(self.root, threading.RLock())
+
+    # - what the rules ask of every box (SystemOta) -
+
+    def snapshot(self, raw: bytes) -> Snapshot:
+        return snapshot_from_wire(raw)
+
+    def installed(self, snap: Snapshot) -> dict[str, str]:
+        return installed_packages(snap.status)
+
+    def audit(self, snap: Snapshot, board: str | None) -> dict:
+        items = third_party.load()
+        return audit(snap, third_party.required_packages(items, board), third_party.declared_files(items),
+                     third_party.base_packages())
+
+    def sources_of(self, snap: Snapshot) -> set[str]:
+        """The source packages of a dpkg status: `Source:` where it differs from the binary name."""
+        names = set()
+        for block in snap.status.split("\n\n"):
+            found = dict(re.findall(r"^(Package|Source): (\S+)", block, re.MULTILINE))
+            if found:
+                names.add(found.get("Source") or found.get("Package"))
+        return names
+
+    def depends(self, c: Candidate) -> list[str]:
+        found = re.search(r"^Depends: (.*)$", c.stanza, re.MULTILINE)
+        return sorted({re.split(r"[ :(]", p.strip())[0]
+                       for p in re.split(r"[,|]", found.group(1))}) if found else []
+
+    def newer(self, a: str, b: str) -> bool:
+        return newer(a, b)
+
+    def freeze(self, candidates: list[Candidate], pool_dir: str, set_dir: str, fetch) -> list[tuple[str, str]]:
+        return freeze(candidates, pool_dir, set_dir, fetch)
+
+    def check(self, record: dict, set_dir: str, snaps: dict[str, Snapshot]) -> dict[str, str]:
+        """{name: why} of what must stay out of a frozen set. The satellites in alpha are the test of a package."""
+        return {}
 
     # - sources -
 

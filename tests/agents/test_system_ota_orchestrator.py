@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import re
+import shutil
 import threading
 from zoneinfo import ZoneInfo
 
@@ -17,6 +18,7 @@ from friday_agent_core.system_ota import DAY_S, parse_offer
 from friday_server_agent.ota import notify as nt
 from friday_server_agent.system_ota import orchestrator as orc
 from friday_server_agent.system_ota import packages as pk
+from friday_server_agent.system_ota import python_tests as pt
 from friday_server_agent.system_ota import web
 from friday_server_agent.system_ota.store import SystemStore
 
@@ -40,8 +42,9 @@ def candidate(name, old, new, deps=()):
                         f"http://deb.debian.org/debian/pool/{name}_{new}.deb", name, new, old)
 
 
-class Apt:
-    """An apt that upgrades everything installed to the newest upstream version and adds what is required."""
+class Apt(pk.AptBox):
+    """An apt that upgrades everything installed to the newest upstream version and adds what is required. What the
+    rules ask without apt (the package list, the versions, the freeze) is the real box."""
 
     def __init__(self):
         self.upstream = dict(BASE)
@@ -110,10 +113,10 @@ class Sat:
             offer = self.world.ota.status(self.message(**extra))
         return parse_offer(offer) | {"reason": offer["reason"]}
 
-    def report(self, result, number, error=None, rid=None, stage="health"):
+    def report(self, result, number, error=None, rid=None, stage="health", part="packages"):
         self.reports += 1
         return self.world.ota.report({"id": rid or f"{self.id}-{self.reports}", "sat_id": self.id, "set": number,
-                                      "part": "packages", "result": result, "stage": stage, "error": error})
+                                      "part": part, "result": result, "stage": stage, "error": error})
 
     def apply(self, offer):
         """Installs what was offered and tells the VM."""
@@ -139,14 +142,19 @@ class World:
 
     def start(self):
         """The agent starts, or starts again from what is on disk."""
-        self.store = SystemStore(str(self.tmp / "state"), str(self.tmp / "files"), clock=lambda: self.now)
+        self.ota = self.lane(self.apt)
+        self.store = self.ota.store
+
+    def lane(self, box, required=("dpkg-repack",), **shared):
+        """The real rules around one box."""
+        store = SystemStore(str(self.tmp / "state"), str(self.tmp / "files"), clock=lambda: self.now, part=box.part)
         run = lambda cmd, **kw: (self.sent.append(cmd[-1]), type("R", (), {"returncode": 0})())[1]
-        self.ota = orc.SystemOta(
-            self.store, self.apt, self.flaws, nt.Notifier("1", run=run, clock=lambda: self.now, tz=SP),
+        return orc.SystemOta(
+            store, box, self.flaws, nt.Notifier("1", run=run, clock=lambda: self.now, tz=SP),
             auto_install=lambda: self.auto, next_reminder_at=lambda: self.reminder, room_of=self.rooms.get,
-            required_for=lambda board: ["dpkg-repack"], ota_busy=lambda sat: sat in self.busy,
+            required_for=lambda board: list(required), ota_busy=lambda sat: sat in self.busy,
             clock=lambda: self.now, fetch=self.fetch,
-            page=lambda url: f"Origin: Debian\nSuite: stable\nCodename: {self.debian}\n".encode())
+            page=lambda url: f"Origin: Debian\nSuite: stable\nCodename: {self.debian}\n".encode(), **shared)
 
     def fetch(self, url, path, max_bytes=None):
         name, version = url.rsplit("/", 1)[1][:-4].split("_")
@@ -207,6 +215,27 @@ def texts(world, part):
 
 
 # ---- closing sets
+
+def test_what_fails_the_test_of_a_set_is_held_and_the_rest_closes_again(world):
+    alpha = world.sat()
+    world.apt.check = lambda record, set_dir, snaps: {"tool": "program tests"} if "tool" in record["index"] else {}
+    world.newer(tool="2.0", libthing1="2.0")
+    assert world.close() is None and world.held() == {"tool"}
+    assert world.close() and names(alpha.status()) == ["libthing1"]
+
+
+@pytest.mark.parametrize("error", [pt.NoVerdict, pt.Stopped])
+def test_a_set_without_a_verdict_does_not_open(world, error):
+    world.sat()
+    world.newer(tool="2.0")
+
+    def check(record, set_dir, snaps):
+        raise error("no answer")
+
+    world.apt.check = check
+    assert world.close() is None and world.store.numbers() == [] and world.held() == set()
+    del world.apt.check
+    assert world.close()
 
 def test_nothing_new_closes_no_set(world):
     world.sat()
@@ -301,6 +330,10 @@ def test_first_offer_is_a_bootstrap_when_dpkg_repack_is_missing(world):
     assert world.store.data["devices"]["sat-alpha"]["history"] == []
     normal = alpha.status()
     assert normal["kind"] == "set" and names(normal) == ["tool"]
+    alpha.apply(normal)
+    # the page must not say two times that the same set was installed
+    assert [(e["set"], e["stage"]) for e in world.ota.view()["history"] if e["result"] == "installed"] == [
+        (number, "health"), (number, "bootstrap")]
 
 
 def test_first_offer_brings_the_other_missing_packages_with_the_normal_set(world):
@@ -800,6 +833,112 @@ def test_cleaning_keeps_installed_previous_and_in_proof(world):
     assert set(os.listdir(world.store.pool)) == files
 
 
+def two_proven_sets(world):
+    """An alpha proved both sets. Stable was away and has none of them."""
+    alpha, stable = world.sat(), world.sat("sat-stable", "stable")
+    world.newer(tool="2.0")
+    first = world.close()
+    world.newer(libthing1="2.0")
+    second = world.close()
+    alpha.apply(alpha.status())
+    world.pass_time(49 * HOUR, alpha, stable)
+    world.ota.look()
+    assert stable.status()["set"] == second
+    return alpha, stable, first, second
+
+
+def lose_files(world, *numbers):
+    for number in numbers:
+        shutil.rmtree(world.store.set_dir(number))
+    world.ota._plans.clear()
+
+
+def test_the_set_below_the_target_keeps_its_files(world):
+    """The owner stops the newest set: the satellite gets the one before it."""
+    _, stable, first, second = two_proven_sets(world)
+    world.ota.action("stop", second)
+    offer = stable.status()
+    assert (offer["action"], offer["set"]) == ("install", first)
+
+
+def test_a_set_without_its_files_is_no_target(world):
+    _, stable, first, second = two_proven_sets(world)
+    lose_files(world, first)
+    world.ota.action("stop", second)
+    assert stable.status()["reason"] == "up_to_date"
+    assert world.ota.overall() == "held"
+
+
+def test_a_set_that_lost_its_files_closes_again(world):
+    alpha, stable, first, second = two_proven_sets(world)
+    lose_files(world, first, second)
+    assert stable.status()["action"] == "none" and world.ota.overall() == "in_proof"
+    again = world.close()
+    assert again not in (None, first, second) and world.close() is None
+    world.pass_time(49 * HOUR, alpha, stable)
+    offer = stable.status()
+    assert offer["set"] == again and names(offer) == ["libthing1", "tool"]
+
+
+@pytest.mark.parametrize("action", ["go_back", "stop"])
+def test_a_set_that_the_owner_does_not_want_does_not_close_again(world, action):
+    """With a new number, the alpha would get it at once, and stable after its proof."""
+    alpha, stable, number = pair(world)
+    before = dict(alpha.installed)
+    alpha.apply(alpha.status())
+    assert world.ota.action(action, number, "sat-alpha") == {"ok": True}
+    if action == "go_back":
+        assert alpha.status()["action"] == "go_back"
+        alpha.go_back(before, None)
+        alpha.status()
+    lose_files(world, number)
+    assert world.close() is None
+    assert alpha.status()["action"] == stable.status()["action"] == "none"
+    world.newer(libthing1="2.0")                     # it waited for something new
+    assert world.close() not in (None, number)
+
+
+def test_a_set_without_its_files_cannot_be_promoted(world):
+    """No satellite could get it, so its doubts and holds must stay."""
+    alpha, _, number = pair(world)
+    alpha.status()
+    alpha.report("went_back", number, "x")
+    alpha.status()
+    world.now += 8 * DAY_S                           # nobody is left to clear the doubt
+    lose_files(world, number)
+    assert world.ota.action("promote", number) == {"ok": False, "error": "failed"}
+    world.newer(libthing1="2.0")
+    world.sat("sat-stable", "stable")
+    good = world.close()
+    assert world.ota.view()["sets"][0]["can_promote"]
+    lose_files(world, good)
+    assert not world.ota.view()["sets"][0]["can_promote"]
+    assert world.ota.action("promote", good) == {"ok": False, "error": "failed"}
+    assert not world.store.data["proofs"][good]["promoted"]
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_a_try_that_lost_its_files_closes_again(world, opened):
+    alpha, _, number = pair(world, tool="2.0", libthing1="2.0")
+    alpha.status()
+    alpha.report("went_back", number, "x")
+    alpha.status()
+    first = world.close()
+    group = names(alpha.status())
+    if not opened:                       # the alpha cannot try it now, so the try waits in the queue
+        alpha.health = "no network"
+        alpha.status()
+        world.ota.look()
+        assert world.store.data["search"]["set"] is None
+        alpha.health = "ok"
+    lose_files(world, first)
+    assert alpha.status()["action"] == "none"
+    again = world.close()
+    assert again not in (None, number, first)
+    offer = alpha.status()
+    assert offer["set"] == again and names(offer) == group
+
+
 def test_set_records_stay_for_ever(world):
     alpha = world.sat()
     numbers = []
@@ -826,13 +965,14 @@ def test_view_has_the_agreed_keys(world):
     alpha, _, number = pair(world)
     alpha.apply(alpha.status())
     view = world.ota.view()
-    assert set(view) == {"targets", "sets", "history", "audit", "notices"}
+    assert set(view) == {"targets", "sets", "history", "audit", "notices", "testing", "held"}
+    assert view["testing"] is None and view["held"] == []
     assert set(view["targets"][0]) == {"sat_id", "name", "room", "channel", "set", "state", "proof", "held",
                                        "can_go_back", "health", "reason", "blocked", "last_seen",
                                        "away"}
     assert view["targets"][0]["proof"] == {"done_s": 0, "total_s": 48 * HOUR}
     assert set(view["sets"][0]) == {"number", "closed_at", "state", "severe", "changes", "waiting", "blocked", "held",
-                                    "stopped_by", "can_promote"}
+                                    "stopped_by", "can_promote", "not_compared"}
     assert view["sets"][0]["changes"] == [{"name": "tool", "old": "1.0", "new": "2.0", "security": True, "cves": []}]
     assert set(view["audit"]["sat-alpha"]) == {"undeclared", "by_hand", "missing"}
     assert set(view["history"][0]) == {"at", "sat_id", "set", "part", "result", "stage", "error", "trigger"}

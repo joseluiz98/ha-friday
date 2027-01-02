@@ -52,6 +52,24 @@ class FalseRepo:
         self._tmp.cleanup()
 
 
+def dependabot_gaps(items, declared, dependabot_text):
+    """One line for each ota pip item that no requirements file declares in a folder that dependabot reads."""
+    pip_dirs = {"/" + d.strip("/") for eco, d in
+                re.findall(r'package-ecosystem: "(\w+)"\s+directory: "([^"]+)"', dependabot_text) if eco == "pip"}
+    gaps = []
+    for it in items:
+        if it["kind"] != "pip" or it["mode"] != "ota":
+            continue
+        places = declared.get((ctp.norm(it["name"]), it["target"]), [])
+        if not places:
+            gaps.append(f"{it['name']} ({it['target']}) is in no requirements file")
+        for place in places:
+            folder = "/" + Path(place.split(":", 1)[0]).parent.as_posix()
+            if folder not in pip_dirs:
+                gaps.append(f"{it['name']} ({it['target']}) is in {place}, a folder dependabot does not read")
+    return gaps
+
+
 class CheckTests(unittest.TestCase):
     def repo(self, files, items=(), vault=None):
         r = FalseRepo(files, items, vault)
@@ -97,6 +115,14 @@ class CheckTests(unittest.TestCase):
         declared = [item("satellite/program/vendor/v.onnx", "file", stage=2, mode="notice")]
         self.assertEqual(self.repo({}, items=declared, vault=vault).check(), [])
 
+    def test_an_exception_without_a_reason_fails_the_check(self):
+        rules = {"schema": 1, "overrides": [{"requirement": "gone ; sys_platform == 'never'", "reason": ""}],
+                 "source_only": [{"name": "oldlib"}]}
+        r = self.repo({str(CORE / "python_exceptions.json"): json.dumps(rules)})
+        problems = "\n".join(r.check())
+        self.assertIn("gone", problems)
+        self.assertIn("oldlib", problems)
+
     def test_incomplete_item_fails(self):
         empty_source = item("curl", "apt", source="")
         no_way_back = item("curl", "apt")
@@ -124,6 +150,10 @@ class CheckTests(unittest.TestCase):
                 problems = self.repo(files, items=[item("curl", "apt")]).check()
                 self.assertTrue(any("curl" in p for p in problems), problems)
 
+    def test_a_base_image_in_an_arg_is_read_from_its_default(self):
+        r = self.repo({"server/image/Dockerfile": "ARG BASE=python:3.13-slim\nFROM ${BASE}\nRUN echo\n"})
+        self.assertTrue(any("base image python:3.13-slim " in p for p in r.check()), r.check())
+
     def test_undeclared_base_image_of_a_dockerfile_fails(self):
         r = self.repo({"server/image/Dockerfile": "FROM python:3.13-slim\nRUN echo\n"})
         problems = r.check()
@@ -135,10 +165,19 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(any("faster-whisper" in p for p in problems), problems)
         self.assertFalse(any("numpy" in p for p in problems), problems)
 
+    def test_a_pin_in_a_requirements_file_needs_declaration_and_an_install_with_dash_r_does_not(self):
+        files = {"server/aec/requirements.txt": "# the image's pins\n-r base.txt\nlivekit==1.1.21\n",
+                 "server/aec/Dockerfile": "COPY requirements.txt /w/\n"
+                                          "RUN pip install --no-cache-dir -r requirements.txt\n"}
+        problems = self.repo(files).check()
+        self.assertTrue(any("livekit" in p for p in problems), problems)
+        self.assertFalse(any("base.txt" in p or "Dockerfile" in p for p in problems), problems)
+        self.assertEqual(self.repo(files, items=[item("livekit", "pip", target="server")]).check(), [])
+
     def test_the_satellite_list_is_the_old_list_plus_the_two_new_packages(self):
         """The image installed these 15 packages by hand in customize-chroot.sh before the inventory; 2 are new (spec §8.1)."""
         before = ["python3", "python3-venv", "python3-pip", "alsa-utils", "libasound2-plugins", "libportaudio2",
-                  "libusb-1.0-0", "rsync", "openssh-client", "libavahi-compat-libdnssd1", "libpipewire-0.3-0",
+                  "libusb-1.0-0", "rsync", "openssh-client", "libavahi-compat-libdnssd1", "libpipewire-0.3-0t64",
                   "ca-certificates", "curl", "xz-utils", "network-manager"]
         inventory = tp.load()
         self.assertEqual(tp.required_packages(inventory, None), sorted(before + ["dpkg-repack", "python3-usb"]))
@@ -206,6 +245,19 @@ class GapTests(unittest.TestCase):
                 self.assertFlagged(files, "mutant-e")
         self.assertFlagged({"server/x.sh": "pip install $EXTRA\n"}, "$EXTRA")
 
+    def test_the_image_that_the_system_ota_builds_takes_no_version_of_the_day(self):
+        """Nobody looks at that build, and what came out this morning did not wait its week."""
+        items = [item("lib", "pip", target="server"), item("tool", "npm", target="server")]
+        image, tool = "server/image/Dockerfile", {"server/image/package.json": '{"dependencies": {"tool": "1.0.0"}}'}
+        for line in ("pip install --upgrade pip", "pip install --no-build-isolation lib",
+                     "pip install --no-build-isolation 'lib>=1'", "npm install -g tool@1.0.0", "npm install",
+                     "pip install -c x.lock -r requirements.txt"):       # pip fetches what builds a source package
+            with self.subTest(line=line):
+                self.assertFlagged({image: f"RUN pip install --require-hashes -r r.txt lib==1.0 && {line}\n", **tool},
+                                   f"{image}:1: ", items=items)
+        self.assertClean({image: "RUN npm ci && pip install --require-hashes -r r.txt \\\n"
+                                 " && pip install --no-build-isolation -c x.lock lib==1.0\n", **tool}, items=items)
+
     def test_pip_option_values_are_not_packages(self):
         self.assertClean({"satellite/x.sh": '"$D/venv/bin/pip" install -q --find-links "$W" '
                                             '-r "$R/program/requirements.lock" -c $C\n'})
@@ -242,7 +294,7 @@ class GapTests(unittest.TestCase):
                            "mutantlib")
 
     def test_a_declaration_covers_its_own_target_only(self):
-        server = {"server/image/Dockerfile": "RUN apt-get install -y curl && pip install lib\n"}
+        server = {"server/aec/Dockerfile": "RUN apt-get install -y curl && pip install lib\n"}
         satellite = {"satellite/x.sh": "apt-get install -y curl\n", "satellite/program/a.py": "import lib\n"}
         items = [item("curl", "apt", target="server"), item("lib", "pip", target="server")]
         self.assertClean(server, items=items)
@@ -301,6 +353,23 @@ class RealInventoryTests(unittest.TestCase):
                     ("server/models/ecapa_voxceleb.onnx", "server")):
             with self.subTest(key=key):
                 self.assertIn(key, self.items)
+
+    def test_each_ota_pip_item_is_in_a_requirements_file_that_dependabot_reads(self):
+        text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        self.assertEqual(dependabot_gaps(tp.load(), ctp.requirement_uses(ROOT), text), [])
+
+    def test_an_ota_item_of_any_target_without_a_dependabot_file_is_a_gap(self):
+        text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        items = [{"name": "invented-lib", "kind": "pip", "target": "satellite", "mode": "ota"}]
+        gaps = dependabot_gaps(items, {}, text)
+        self.assertEqual(len(gaps), 1, gaps)
+        self.assertIn("invented-lib", gaps[0])
+
+    def test_an_ota_item_in_a_folder_dependabot_does_not_read_is_a_gap(self):
+        text = (ROOT / ".github/dependabot.yml").read_text(encoding="utf-8")
+        items = [{"name": "invented-lib", "kind": "pip", "target": "server", "mode": "ota"}]
+        gaps = dependabot_gaps(items, {("invented-lib", "server"): ["server/invented/requirements.txt:1"]}, text)
+        self.assertEqual(len(gaps), 1, gaps)
 
     def test_a_pip_item_that_names_verify_image_is_in_its_import_line(self):
         text = (ROOT / "satellite/image/verify_image.sh").read_text(encoding="utf-8")

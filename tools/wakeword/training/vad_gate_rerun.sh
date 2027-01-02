@@ -23,14 +23,14 @@ I=/srv/wakeword-data/incoming/$SAT/gravacoes
 CODE=/opt/friday/wwt/training
 T=${CLAUDE_JOB_DIR:-/tmp}/vadgate-$SAT-$DIA; mkdir -p "$T"
 ssh $VM "sudo mkdir -p $W && sudo sh -c 'ls $I/ambiente/ambiente_${DIA}_*.wav | sed s#$I#/in# > $W/list_amb.txt; wc -l < $W/list_amb.txt'"
-ssh $VM "sudo docker run --rm --name wwt-vadgate-$SAT-$DIA --cpus 2 --memory 2g -v $W:/d -v /opt/friday/wakeword-trainer/models:/m:ro \
+ssh $VM "sudo docker run --rm --name wwt-vadgate-$SAT-$DIA -e ORT_DISABLE_TELEMETRY=1 --cpus 2 --memory 2g -v $W:/d -v /opt/friday/wakeword-trainer/models:/m:ro \
   -v $CODE:/code:ro -v /mnt/haos/config/tools/satelite/programa:/programa:ro -v $I:/in:ro wakeword-trainer:1 \
   python /code/vad_gate_trial.py frames /d/frames_amb.ndjson /m @/d/list_amb.txt | tail -1"
 ssh $VM "sudo python3 -c \"
 import json
 n=[json.loads(l)['name'] for l in open('$W/frames_amb.ndjson')]
 json.dump({x:{'neg':True} for x in n}, open('$W/rot_amb.json','w'))\"
-sudo docker run --rm -v $W:/d -v $CODE:/code:ro wakeword-trainer:1 python /code/vad_gate_trial.py sim /d/frames_amb.ndjson /d/rot_amb.json /d/sim_amb.json >/dev/null
+sudo docker run --rm -e ORT_DISABLE_TELEMETRY=1 -v $W:/d -v $CODE:/code:ro wakeword-trainer:1 python /code/vad_gate_trial.py sim /d/frames_amb.ndjson /d/rot_amb.json /d/sim_amb.json >/dev/null
 sudo cat $W/sim_amb.json" > "$T/sim_amb.json"
 D="${DIA:0:4}-${DIA:4:2}-${DIA:6:2}"
 ssh $PI "grep -a '\"$D' ~/gravacoes/eventos_palavra.ndjson | grep -av '\"quase\"'" > "$T/ev.ndjson" || true

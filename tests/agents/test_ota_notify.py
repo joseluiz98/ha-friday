@@ -1,5 +1,6 @@
 from zoneinfo import ZoneInfo
 import datetime as dt
+import json
 import pytest
 from friday_server_agent.ota import notify as n
 SP = ZoneInfo("America/Sao_Paulo")
@@ -26,6 +27,32 @@ def test_failed_send_is_kept():
     pushes = [{"at": 0, "text": "x"}]
     run = lambda cmd, **kw: type("R", (), {"returncode": 1})()
     assert n.Notifier("123", run=run, clock=lambda: 1).flush(pushes) == 0 and len(pushes) == 1
+
+def test_an_urgent_message_that_telegram_does_not_take_goes_the_other_way_once():
+    """The send goes through the container of the voice, which is what can be down."""
+    now, works, other, pushes = [at(12)], [False], [], []
+    run = lambda cmd, **kw: type("R", (), {"returncode": 0 if works[0] else 1})()
+    nt = n.Notifier("123", run=run, clock=lambda: now[0], tz=SP, unsent=other.append)
+    nt.queue("normal", pushes)
+    nt.queue("urgent", pushes, urgent=True)
+    nt.flush(pushes)
+    saved = json.loads(json.dumps(pushes))      # the agent starts again
+    assert nt.flush(saved) == 0 and other == ["urgent"] and [p["text"] for p in saved] == ["normal", "urgent"]
+    works[0] = True
+    assert nt.flush(saved) == 2 and other == ["urgent"]
+    nt.queue("again", saved, urgent=True)
+    assert nt.flush(saved) == 1 and other == ["urgent"]     # Telegram took it: no second push
+
+
+def test_with_no_telegram_chat_only_an_urgent_message_goes_the_other_way():
+    other, pushes = [], []
+    nt = n.notifier_for("", unsent=other.append)
+    nt.queue("normal", pushes)
+    nt.queue("urgent", pushes, urgent=True)
+    nt.flush(pushes)
+    saved = json.loads(json.dumps(pushes))      # the agent starts again
+    assert nt.flush(saved) == 0 and other == ["urgent"] and [p["text"] for p in saved] == ["normal", "urgent"]
+
 
 def test_empty_chat_rejected():
     with pytest.raises(ValueError):

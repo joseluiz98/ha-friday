@@ -12,7 +12,7 @@
                "server/images", "server/systemd", "server/install.sh", "voice_gateway/local_config.py"],
     "voice-gateway": ["voice_gateway", "scripts/lib", "scripts/vault.py", "vault/manifest.json"],
     "brain-skills": ["brain"],
-    "container": ["server/image", "voice_gateway/requirements.lock"],
+    "container": ["server/image", "voice_gateway/requirements.lock", "voice_gateway/requirements-ota.txt"],
     "wwt": ["tools/wakeword/training", "tools/wakeword/wwt"],
     "integration": ["custom_components/friday"]
   },
@@ -30,6 +30,7 @@
         "agents/satellite/friday-wifi-apply",
         "agents/satellite/friday-ota-apply",
         "agents/satellite/friday-system-apply",
+        "agents/satellite/friday-system-python",
         "agents/satellite/friday-system-recover.service",
         "agents/satellite/friday-error-light",
         "agents/satellite/friday-error-light.service",
@@ -53,6 +54,7 @@
         "agents/satellite/friday-wifi-apply",
         "agents/satellite/friday-ota-apply",
         "agents/satellite/friday-system-apply",
+        "agents/satellite/friday-system-python",
         "agents/satellite/friday-system-recover.service",
         "agents/satellite/friday-error-light",
         "agents/satellite/friday-error-light.service"

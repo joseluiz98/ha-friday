@@ -3,7 +3,7 @@
 This page tells when a satellite shows its error light, what the light looks like, and when it goes off.
 It also tells when a conversation ends with the short error light and the error sound.
 
-Status: v0.6.0 (branch `fix/model-fault-and-player-link`). Last change: 29/12/2026.
+Status: v0.6.1 (branch `feat/system-ota-python-server`). Last change: 30/12/2026.
 Code: `satellite/program/ring.py`, `satellite/program/maestro.py`, `voice_gateway/satelite_modo.py`, `agents/satellite/friday_satellite_agent/server_watch.py`,
 `agents/satellite/friday_satellite_agent/system_ota.py`, `agents/satellite/friday-error-light`,
 `agents/satellite/friday-system-apply`.
@@ -18,7 +18,7 @@ Spec: `docs/superpowers/specs/2026-12-23-system-ota-design.md` §12.
 | Model | The voice model at Google. The VM connects to it for each conversation. |
 | Program | The satellite program. It draws the light of the satellite. |
 | Agent | The second service of the satellite. It tells the program about faults that the program cannot see. |
-| System OTA | The automatic update of the operating system packages of a satellite. |
+| System OTA | The automatic update of the software of others on a satellite: system packages and Python libraries. |
 | Independent light | A small script, `friday-error-light`, that draws the light when the program does not answer. |
 
 ## 1. Causes

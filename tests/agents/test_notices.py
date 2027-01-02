@@ -30,6 +30,7 @@ SAMPLE = {
                       "to": "14/12"},
     "voice_merged": {"name": "voz_2", "person": "Ana"},
     "voice_pending": {"device": "Living Room", "windows": 4, "conversations": 2, "since": "10/12"},
+    "update_urgent": {"text": "F.R.I.D.A.Y.: a cozinha não respondeu depois da atualização do sistema."},
 }
 
 
@@ -44,7 +45,7 @@ def test_kinds_match_spec():
         "profiles_changed", "threshold_calibrated", "calibration_refused",
         "voice_gate_fail_open", "voice_gate_switched", "voice_process_stale",
         "wake_threshold_changed", "wake_threshold_no_room_audio", "wake_threshold_braked", "wake_threshold_not_judged",
-        "voice_learned", "voice_merged", "voice_pending",
+        "voice_learned", "voice_merged", "voice_pending", "update_urgent",
     )
 
 
@@ -59,6 +60,20 @@ def test_first_notice_due_immediately(tmp_path):
     assert n["first_at"] == t[0]
     assert isinstance(n["id"], str) and n["id"]
     assert n["message"] == texto("listen_beam_guard", {"state": "off"})
+
+
+def test_an_urgent_message_of_an_update_does_not_wait_for_the_hour(tmp_path):
+    t, clock = _clock()
+    o = Outbox(str(tmp_path / "o.json"), clock=clock)
+    o.add("update_urgent", {"text": "A cozinha parou."})
+    [n] = o.due(t[0])
+    assert n["message"] == "A cozinha parou."
+    o.sent([n["id"]])
+    t[0] += 60
+    o.add("update_urgent", {"text": "A sala parou."})
+    o.add("update_urgent", {"text": "Ela parou."})        # two messages, not one with the last text
+    [n] = o.due(t[0])
+    assert n["message"] == "A sala parou. Ela parou." and n["subjects"] == 2
 
 
 def test_second_same_kind_within_hour_is_merged_and_waits(tmp_path):

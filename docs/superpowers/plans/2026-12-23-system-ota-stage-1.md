@@ -380,4 +380,4 @@ Order of `install`: check (lock, space, voltage, `dpkg --audit` empty) -> way ba
 
 ## After this plan
 
-Stage 2 (Python and server), stage 3 (boot and board) and stage 4 (images) get their own plans, written after the results of this one. Three facts of this stage change them: the time of an installation on a Pi 3, the quality of `dpkg-repack`, and the memory of the tests on the VM.
+Stage 2 (Python and server) and stage 3 (boot, board and images) have their own plans of 24/12/2026. Each one says what must pass before its merge. Three facts of this stage change them: the time of an installation on a Pi 3, the quality of `dpkg-repack`, and the memory of the tests on the VM.

@@ -112,13 +112,13 @@ PY
   || { echo "modelo da VM difere do da Pi" >&2; exit 1; }
 ssh $VM "ls $W/wav/*.wav | sed s#^$W#/d# > $W/list.txt"
 # um de cada vez: o limite de CPUs vale para a coleta inteira; o Whisper medium passa de 3 GB (OOM em 07/12)
-ssh $VM "sudo docker run --rm --name wwt-score --cpus 2 --cpu-shares 256 --memory 2g -v $W:/d -v $MD:/m:ro -v /opt/friday/wwt/training:/code:ro wakeword-trainer:1 python /code/score.py /d/scores.ndjson $MODEL /m @/d/list.txt" > "$W/score.log" 2>&1
+ssh $VM "sudo docker run --rm --name wwt-score -e ORT_DISABLE_TELEMETRY=1 --cpus 2 --cpu-shares 256 --memory 2g -v $W:/d -v $MD:/m:ro -v /opt/friday/wwt/training:/code:ro wakeword-trainer:1 python /code/score.py /d/scores.ndjson $MODEL /m @/d/list.txt" > "$W/score.log" 2>&1
 echo $? > "$W/score.rc"
 # 08/12: transcrição já feita não se repete (cache por satélite na VM, fora de backup); notas são sempre refeitas
 ASR_CACHE=${FRIDAY_ASR_CACHE:-/srv/nobackup/wakeword-data/asr-cache}
 scp -q "$W/sources.ndjson" $VM:$W/
 ssh $VM "python3 -I - separar $W $ASR_CACHE medium" < "$HERE/asr_cache.py" || { echo "falha ao separar as transcrições" >&2; exit 1; }
-ssh $VM "[ -z \"\$(ls $W/novos 2>/dev/null)\" ] || sudo docker run --rm --name wwt-asr --cpus 2 --cpu-shares 256 --memory 5g --memory-swap 5g -v /var/cache/friday-asr:/models -v $W:/d friday-asr:1 /d/novos /d/transcricoes_novas.ndjson medium" > "$W/asr.log" 2>&1
+ssh $VM "[ -z \"\$(ls $W/novos 2>/dev/null)\" ] || sudo docker run --rm --name wwt-asr -e ORT_DISABLE_TELEMETRY=1 --cpus 2 --cpu-shares 256 --memory 5g --memory-swap 5g -v /var/cache/friday-asr:/models -v $W:/d friday-asr:1 /d/novos /d/transcricoes_novas.ndjson medium" > "$W/asr.log" 2>&1
 echo $? > "$W/asr.rc"
 # também depois de uma queda: o que já saiu do Whisper entra no cache
 ssh $VM "python3 -I - juntar $W $ASR_CACHE medium" < "$HERE/asr_cache.py" || echo 1 > "$W/asr.rc"

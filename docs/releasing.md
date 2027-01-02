@@ -75,9 +75,20 @@ Release notes follow the Home Assistant style, in this order:
 5. **House side**: steps done by the maintainer outside the release. Always present; "None." when empty.
 6. **Promotion gate (stable)**, on a pre-release: what has to be proven in alpha before promotion.
 
+## Pinned versions
+
+Once for each release, run `python3 scripts/refresh_locks.py` (it needs `uv`; `--check` only prints the changes). It moves
+the libraries of the satellite, voice gateway and server agent lock files to versions from PyPI that are 7 days old.
+It does not move the pins that only a person changes: Dependabot proposes them, and also the pins of `server/aec` and
+`server/asr`. When the script says that a new library is needed, add it to the lock and run it again. Then run the
+tests.
+
+A release build of the server image also upgrades its Debian packages.
+
 ## Heavy release
 
-A release whose diff touches `server/image/` or the OpenClaw pin changes the server container in a way that cannot be
+A release whose diff touches `server/image/`, `voice_gateway/requirements.lock`, `voice_gateway/requirements-ota.txt`
+or the OpenClaw pin changes the server container in a way that cannot be
 undone without the snapshot. Before publishing it as a pre-release:
 
 - `binary_sensor.friday_server_snapshot_ready` (**Snapshot available**) must be on (for the first release that carries the sensor, read `hasFeature` and the token's permissions on the Proxmox host instead), and

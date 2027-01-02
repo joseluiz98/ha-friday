@@ -12,7 +12,7 @@ has() { $SUDO test -e "$MNT$1" || bad "missing $1"; }
 echo "-- files"
 if $SUDO test -L "$MNT/opt/friday/current"; then  # versioned layout (OTA, plan 2026-11-10 Task 12)
   C=/opt/friday/current; PROG=$C/program; PY=$C/venv/bin/python; AGENT=$C/agent
-  for f in $C/.complete $C/manifest.json $C/venv/bin/python /usr/local/sbin/friday-ota-apply /usr/local/sbin/friday-system-apply /usr/local/sbin/friday-error-light /var/lib/friday/migrations.json; do
+  for f in $C/.complete $C/manifest.json $C/venv/bin/python /usr/local/sbin/friday-ota-apply /usr/local/sbin/friday-system-apply /usr/local/sbin/friday-system-python /usr/local/sbin/friday-error-light /var/lib/friday/migrations.json; do
     has "$f"; done
   # the announcement player comes in the release package (program/bin, 0644; the program copies it with 0755)
   $SUDO test -s "$MNT$PROG/bin/friday-announce-player" || bad "announcement player missing or empty ($PROG/bin)"
@@ -20,6 +20,7 @@ if $SUDO test -L "$MNT/opt/friday/current"; then  # versioned layout (OTA, plan 
   $SUDO grep -q "/opt/friday/current/venv/bin/python" "$MNT/etc/systemd/system/friday-satelite.service" || bad "program unit not on current"
   $SUDO grep -q "friday-ota-apply" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-ota-apply"
   $SUDO grep -q "friday-system-apply" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-system-apply"
+  $SUDO grep -q "friday-system-python" "$MNT/etc/sudoers.d/friday-satellite-agent" || bad "sudoers lacks friday-system-python"
   $SUDO test -L "$MNT/etc/systemd/system/multi-user.target.wants/friday-system-recover.service" || bad "friday-system-recover.service not enabled"
   $SUDO grep -q "dwc_otg.fiq_fsm_mask=0xB" "$MNT/boot/firmware/cmdline.txt" || bad "cmdline.txt lacks the USB audio option (migration 0012)"
   $SUDO test -e "$MNT/home/jose/satelite/friday_satelite.py" && bad "code in ~/satelite (data only on the versioned layout)"
@@ -91,10 +92,10 @@ n=$($SUDO find "$MNT/etc/ssh" -name 'ssh_host_*' 2>/dev/null | wc -l)
 [ "$($SUDO cat "$MNT/etc/machine-id" 2>/dev/null)" = uninitialized ] || bad "machine-id must be 'uninitialized' (empty is not a first boot)"
 
 echo "-- python (arm64 venv, run under qemu)"
-$SUDO env TMPDIR=/tmp chroot "$MNT" $PY -c \
+$SUDO env TMPDIR=/tmp ORT_DISABLE_TELEMETRY=1 chroot "$MNT" $PY -c \
   "import spake2, usb, libusb_package, openwakeword, zeroconf, cryptography, aiohttp, numpy, onnxruntime, ai_edge_litert.interpreter, webrtc_noise_gain, aiortc, av, scipy, threadpoolctl" 2>/dev/null \
   || bad "venv imports failed"
-$SUDO env TMPDIR=/tmp chroot "$MNT" $PY -c "import sys; sys.path.insert(0,'$PROG'); import ring, firstboot, comandos, maestro" \
+$SUDO env TMPDIR=/tmp ORT_DISABLE_TELEMETRY=1 chroot "$MNT" $PY -c "import sys; sys.path.insert(0,'$PROG'); import ring, firstboot, comandos, maestro" \
   2>/dev/null || bad "program modules do not import"
 
 [ "$fail" = 0 ] && echo "static checks: OK" || { echo "static checks: FAILED" >&2; exit 1; }

@@ -35,7 +35,7 @@ ssh $VM "mkdir -p $TMP/wav"
 ssh $PI "cd ~/gravacoes/ativacoes && tar cf - $(echo $LIST)" | ssh $VM "tar xf - -C $TMP/wav"
 
 echo "== 2/4 transcrição na VM (friday-asr)"
-ssh $VM "sudo docker run --rm --name wwa-asr --cpus 3 --memory 3g -v /var/cache/friday-asr:/models \
+ssh $VM "sudo docker run --rm --name wwa-asr -e ORT_DISABLE_TELEMETRY=1 --cpus 3 --memory 3g -v /var/cache/friday-asr:/models \
   -v $TMP:/d friday-asr:1 /d/wav /d/transcricoes.ndjson $WHISPER" | tail -n +1 | sed 's/^/   /' | tail -3
 scp -q $VM:$TMP/transcricoes.ndjson "$OUT/"
 
@@ -43,7 +43,7 @@ echo "== 3/4 repontuação na Pi (lenta de propósito: ~35 s por contexto com te
 ssh $PI "mkdir -p $TMP"
 scp -q "$HERE/rescore.py" $PI:$TMP/
 ssh $PI "cd ~/gravacoes/ativacoes && sudo systemd-run --scope -q -p MemoryMax=450M -p CPUQuota=120% \
-  nice -n 19 sudo -u jose ~/oww/bin/python $TMP/rescore.py $MODEL $TMP/rescored.ndjson $(echo $LIST)"
+  nice -n 19 sudo -u jose env ORT_DISABLE_TELEMETRY=1 ~/oww/bin/python $TMP/rescore.py $MODEL $TMP/rescored.ndjson $(echo $LIST)"
 scp -q $PI:$TMP/rescored.ndjson "$OUT/"
 
 echo "== 4/4 relatório"

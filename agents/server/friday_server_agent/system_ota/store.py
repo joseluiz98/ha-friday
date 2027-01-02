@@ -2,6 +2,7 @@
 
 `root` is inside the backup: the state, one record for ever for each set (`sets/<number>.json`), the events and the
 package list of each satellite. `files` is outside it: the frozen sets and the package files, which can be had again.
+Each part has its own state, in `lanes/<part>` of both; `packages` came first and has the folders themselves.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import shutil
 import threading
 import time
 
-from friday_agent_core.system_ota import number_key
+from friday_agent_core.system_ota import PARTS, number_key
 
 from ..ota.store import _write_json
 
@@ -23,14 +24,20 @@ EVENTS_READ = 256 * 1024            # the end of the file, enough for that many 
 LOG = logging.getLogger("friday_server_agent.system_ota")
 
 
+class Unreadable(OSError):
+    """The folder of the sets of one part is damaged. The text names it: the other parts read it too, for their numbers."""
+
+
 def _empty() -> dict:
     return {"devices": {}, "proofs": {}, "held_sets": [], "held": {}, "cannot_repack": {}, "search": None,
             "source_errors": {}, "debian": None, "debian_at": 0, "told": [], "pushes": []}
 
 
 class SystemStore:
-    def __init__(self, root: str = ROOT, files: str = FILES, clock=time.time):
-        self.root, self.files, self._clock = root, files, clock
+    def __init__(self, root: str = ROOT, files: str = FILES, clock=time.time, part: str = PARTS[0]):
+        if part != PARTS[0]:
+            root, files = (os.path.join(folder, "lanes", part) for folder in (root, files))
+        self.root, self.files, self.part, self._clock = root, files, part, clock
         self.pool = os.path.join(files, "pool")
         self.lock = threading.RLock()
         self._numbers: list[str] | None = None
@@ -76,8 +83,17 @@ class SystemStore:
                 names = os.listdir(os.path.join(self.root, "sets"))
             except FileNotFoundError:
                 names = []
-            self._numbers = sorted((n[:-5] for n in names if n.endswith(".json")), key=number_key)
+            except OSError as err:
+                raise self._unreadable(err) from err
+            try:
+                self._numbers = sorted((n[:-5] for n in names if n.endswith(".json")), key=number_key)
+            except ValueError as err:       # a file that is no set
+                raise self._unreadable(err) from err
         return list(self._numbers)
+
+    def _unreadable(self, err: Exception) -> Unreadable:
+        folder = "sets" if self.part == PARTS[0] else f"lanes/{self.part}/sets"
+        return Unreadable(f"{folder} cannot be read: {type(err).__name__}")
 
     def record(self, number: str) -> dict:
         if number not in self._records:
@@ -92,7 +108,7 @@ class SystemStore:
     # - events -
 
     def event(self, **line) -> None:
-        line = {"at": self._clock(), "part": "packages", "stage": "", "error": "", **line}
+        line = {"at": self._clock(), "part": self.part, "stage": "", "error": "", **line}
         try:
             os.makedirs(self.root, exist_ok=True)
             with open(os.path.join(self.root, "events.ndjson"), "a", encoding="utf-8") as f:

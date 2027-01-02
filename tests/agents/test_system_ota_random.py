@@ -5,12 +5,14 @@ import random
 
 import pytest
 
-from friday_agent_core.system_ota import DAY_S, number_key
+from friday_agent_core.system_ota import ALPHA_SEEN_S, DAY_S, PARTS, PROOF_GAP_S, number_key
 from friday_server_agent.system_ota import proof as pr
 from friday_server_agent.system_ota import suspects
+from tests.agents.test_system_ota_lanes import LIBS, House as TwoParts
 from tests.agents.test_system_ota_orchestrator import BASE, HOUR, STEP, World
 
 SEEDS = 200
+LOST_FILES = (523, 1104, 1138)      # here a satellite was sent to a set whose files were gone
 EVENTS = 45
 PACKAGES = {**BASE, "libthing2": "1.0", "other": "1.0", "only-there": "1.0", "only-alpha": "1.0"}
 PASS = HOUR // 2
@@ -61,6 +63,7 @@ class House:
         return {c["name"] for c in self.w.store.record(number)["changes"]}
 
     def check_offer(self, sat, offer):
+        assert offer["reason"] != "plan_failed", "the files of its set are gone"
         number, held = offer["set"], self.w.store.data["held"]
         for item in offer["install"] if offer["kind"] == "set" else []:
             assert item["name"] not in held or float(item["version"]) > float(held[item["name"]]["version"]), \
@@ -356,20 +359,349 @@ class House:
         return left + [name for name, note in data["cannot_repack"].items() if not note["over"]]
 
 
-@pytest.mark.parametrize("part", range(10))
-def test_random_orders_of_events_keep_the_promises(tmp_path, monkeypatch, part):
-    monkeypatch.setattr(pr, "PROOF_S", 2 * HOUR)            # the days of a proof, in fewer steps
+def one_part(tmp, seed):
+    """One sequence. Gives the house at its end."""
+    house = House(tmp, seed)
+    try:
+        for _ in range(EVENTS):
+            house.step()
+        if seed % 5 == 0:
+            house.settle()
+    except Exception as err:
+        raise AssertionError(f"seed {seed}, after {house.log}") from err
+    return house
+
+
+@pytest.fixture
+def short_proofs(monkeypatch):
+    """The days of a proof, in fewer steps."""
+    monkeypatch.setattr(pr, "PROOF_S", 2 * HOUR)
     monkeypatch.setattr(pr, "PROOF_SEVERE_S", HOUR)
     monkeypatch.setattr(suspects, "PASS_S", PASS)
+
+
+@pytest.mark.parametrize("part", range(10))
+def test_random_orders_of_events_keep_the_promises(tmp_path, short_proofs, part):
     reached = 0
     for seed in range(part * SEEDS // 10, (part + 1) * SEEDS // 10):
-        house = House(tmp_path / str(seed), seed)
-        try:
-            for _ in range(EVENTS):
-                house.step()
-            if seed % 5 == 0:
-                house.settle()
-        except Exception as err:
-            raise AssertionError(f"seed {seed}, after {house.log}") from err
-        reached += any(s.set for s in house.sats[2:])
+        reached += any(s.set for s in one_part(tmp_path / str(seed), seed).sats[2:])
     assert reached > 2              # sets do reach the stable satellite: the promises are not kept by standing still
+
+
+@pytest.mark.parametrize("seed", LOST_FILES)
+def test_the_orders_that_lost_the_files_of_a_set(tmp_path, short_proofs, seed):
+    one_part(tmp_path, seed)
+
+
+# ---- two parts
+
+class TwoPartHouse:
+    """Four satellites with two parts, one of them with a program of stage 1, and what the test itself counts."""
+
+    def __init__(self, tmp, seed):
+        self.r = random.Random(seed)
+        self.h = TwoParts(tmp)
+        self.saved = {}
+        self.fast_disk()
+        self.sats = [self.h.add("alpha"), self.h.add("other"), self.h.add("stable", "stable"),
+                     self.h.add("old", "stable", python=False)]
+        self.runs = {}                  # sat -> the offer that it installs now
+        self.done = {s.id: [] for s in self.sats}      # the time of each installation, whatever its part
+        self.off, self.promoted, self.log = set(), set(), []
+        self.bad = {}                   # (package, version) -> the satellites that it makes sick, and after how long
+        self.sick_at = {}               # (sat, package, version) -> since when it is sick with it
+        self.open = {}                  # alpha with a fault -> {(part, set): the proof of it when the fault came}
+        self.seen, self.unowned = {}, {}               # sat -> last status; since when nobody has its fault
+        self.turns = {}                 # (sat, part) -> tries of the other part while this one waits
+
+    def fast_disk(self):
+        """As House.fast_disk(): the text of the last save goes to the disk before a restart."""
+        for part, lane in self.h.lanes.items():
+            def save(part=part, store=lane.store):
+                self.saved[part] = json.dumps(store.data)
+            lane.store.save = save
+
+    def restart(self):
+        for part, text in self.saved.items():
+            path = os.path.join(self.h.lanes[part].store.root, "state.json")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        self.h.start()
+        self.fast_disk()
+
+    def lane(self, offer):
+        return self.h.lanes[offer["part"]]
+
+    # - the promises -
+
+    def devices(self, sat):
+        return {p: lane.store.data["devices"].get(sat.id) for p, lane in self.h.lanes.items()
+                if p == "packages" or sat.python}
+
+    def has(self, sat):
+        """The sets that this satellite runs, whole or in part: {(part, set)}. What a proven set brought is good."""
+        there = {"packages": (sat.installed, sat.set), **({"python": (sat.libs, sat.python_set)} if sat.python else {})}
+        out = set()
+        for part, (runs, mine) in there.items():
+            proofs, changes = self.h.lanes[part]._proofs(), {}
+            for n in proofs:
+                changes[n] = {(c["name"], float(c["new"])) for c in self.h.lanes[part].store.record(n)["changes"]}
+            good = {v for n, p in proofs.items() if pr.proven(p) and not p.failed for v in changes[n]}
+            doubtful = {name: float(v) for name, v in runs.items() if (name, float(v)) not in good}
+            out |= {(part, n) for n in proofs if n == mine or any(
+                doubtful.get(name, 0) >= v for name, v in changes[n] - good)}
+        return out
+
+    def check_fault(self, sat, before):
+        """From the start of a fault to its verdict: one part has it, and no unproven set of this alpha gets proof."""
+        devices, late = self.devices(sat), self.h.now - self.seen.get(sat, 0) > PROOF_GAP_S
+        self.seen[sat] = self.h.now
+        if sat.channel != "alpha" or sat in self.runs or sat.health == "voice_off":
+            self.unowned.pop(sat, None)
+            return
+        backs = [p for p, d in devices.items() if d["go_back"] and d["go_back"]["why"] == "fault"]
+        if sat.health == "ok":
+            self.unowned.pop(sat, None)
+            if not any(not devices[p]["go_back"]["judged"] for p in backs):
+                self.open.pop(sat, None)
+            return
+        self.open.setdefault(sat, {})
+        assert [d["health"] for d in devices.values()].count(sat.health) == 1, "a fault of no part, or of two"
+        broken = [p for p, d in before.items() if d["broken"]]
+        if broken and not any(d["go_back"] for d in before.values()):
+            assert not set(backs) - set(broken), "blamed for the fault of a part that is broken"
+        owned = any(d["go_back"] or d["broken"] for d in devices.values())
+        if owned or late or not any(self.h.lanes[p].unproven(d["set"]) for p, d in devices.items()):
+            self.unowned.pop(sat, None)
+        elif self.h.now - self.unowned.setdefault(sat, self.h.now) > 25 * 60:
+            raise AssertionError("nobody has the fault")
+
+    def check_proofs(self):
+        for sat, held in self.open.items():
+            if self.h.now - self.seen[sat] > ALPHA_SEEN_S:
+                held.clear()
+                continue
+            has = self.has(sat)
+            for key in [k for k in held if k not in has or k[1] in self.promoted]:
+                del held[key]
+            for part, n in has:
+                proof = self.h.lanes[part]._proofs()[n]
+                if (part, n) in held:
+                    assert proof.healthy_s == held[part, n], f"{n} got proof with {sat.id} sick"
+                elif not pr.proven(proof):
+                    held[part, n] = proof.healthy_s
+
+    def check(self, sat, offer):
+        devices = {p: lane.store.data["devices"].get(sat.id) for p, lane in self.h.lanes.items()}
+        busy = [p for p, d in devices.items() if d and (d["installing"] or d["offer_open"] or d["go_back"])]
+        assert len(busy) <= 1, f"two parts at the same time: {busy}"
+        assert sat.python or offer["part"] == "packages" and not offer["send"]
+        assert "plan_failed" not in [d["reason"] for d in devices.values() if d], "the files of its set are gone"
+        if sat in self.runs:
+            assert offer["action"] == "none", "an offer in the middle of an installation"
+        if offer["action"] != "install":
+            return
+        number, record = offer["set"], self.lane(offer).store.record(offer["set"])
+        recent = [t for t in self.done[sat.id] if self.h.now - t < DAY_S]
+        assert offer["manual"] or record["severe"] or len(recent) < 2, "three installations in one day"
+        if sat.channel == "stable" and number not in self.promoted:
+            proof = self.lane(offer)._proofs()[number]
+            assert pr.complete(proof) and not proof.failed, "a set reached stable before its proof"
+            for sick, held in self.open.items():
+                assert (offer["part"], number) not in held, f"stable gets what {sick.id} is sick with"
+                doubts = (self.devices(sick).get(offer["part"]) or {"doubts": {}})["doubts"]
+                assert not doubts.keys() & {f"{i['name']} {i['version']}" for i in offer["install"]}
+
+    def ask(self, sat, **extra):
+        self.falls_sick(sat)
+        before = {p: dict(d) for p, d in self.devices(sat).items() if d}
+        offer = sat.status(installing=sat in self.runs, **extra)
+        self.check_fault(sat, before)
+        self.check_proofs()
+        self.check(sat, offer)
+        for part, d in self.devices(sat).items():
+            if d["reason"] != "busy":
+                self.turns[sat, part] = 0
+        return offer
+
+    def falls_sick(self, sat):
+        """A bad version shows itself some time after it was installed, and again after each other `ok`."""
+        for name, version in [*sat.installed.items(), *sat.libs.items()]:
+            who, after = self.bad.get((name, version), ((), 0))
+            if sat.id in who and self.h.now >= self.sick_at.setdefault((sat, name, version), self.h.now + after):
+                sat.health = "no network"
+
+    # - the events -
+
+    def status(self):
+        sat = self.r.choice(self.sats)
+        if sat in self.off:
+            return
+        if sat in self.runs:
+            self.ends(sat)
+        offer = self.ask(sat, install_requested=self.r.random() < 0.05)
+        if self.r.random() < 0.8:
+            self.act(sat, offer)
+
+    def act(self, sat, offer):
+        if offer["action"] == "go_back" and self.r.random() < 0.8:
+            if offer["part"] not in sat.before or self.r.random() < 0.15:
+                sat.tell("refused", offer["set"], offer["part"], "low voltage")
+                return
+            sat.undo(offer["part"])
+            sat.health = "ok" if self.r.random() < 0.7 else sat.health
+            sat.tell("went_back", offer["set"], offer["part"])
+        elif offer["action"] == "install":
+            self.runs[sat] = offer
+            self.ask(sat)
+
+    def ends(self, sat, luck=None):
+        offer, luck = self.runs.pop(sat), self.r.random() if luck is None else luck
+        for part, d in self.devices(sat).items():
+            if part != offer["part"] and d["reason"] == "busy":
+                self.turns[sat, part] = self.turns.get((sat, part), 0) + 1
+                assert self.turns[sat, part] <= 2, f"{part} waits for ever"
+        if luck < 0.1:
+            sat.tell("refused", offer["set"], offer["part"], "no space")
+            return
+        if offer["kind"] == "set":
+            self.done[sat.id].append(self.h.now)
+        if luck < 0.3:
+            sat.tell("went_back", offer["set"], offer["part"], "health")
+            return
+        if luck < 0.34:
+            if self.r.random() < 0.5:
+                sat.change(offer)
+            sat.health = "no network"
+            sat.tell("failed", offer["set"], offer["part"], "boom")
+            return
+        sat.change(offer)
+        sat.tell("installed", offer["set"], offer["part"])
+        if self.r.random() < 0.2:
+            sat.health = "no network"
+
+    def release(self):
+        for part in self.r.sample(PARTS, self.r.randint(1, 2)):
+            upstream = (self.h.apt if part == "packages" else self.h.box).upstream
+            name = self.r.choice(["tool", "libthing1"] if part == "packages" else sorted(LIBS))
+            upstream[name] = f"{float(upstream[name]) + 1}"
+            self.h.flaws.severe = {name} if self.r.random() < 0.15 else set()
+            if self.r.random() < 0.2:
+                self.bad[name, upstream[name]] = (self.r.choice([("sat-alpha",), ("sat-other",),
+                                                                 ("sat-alpha", "sat-other", "sat-stable")]),
+                                                  self.r.choice([0, HOUR, 1.9 * HOUR]))
+        self.h.ota.look()
+
+    def silent(self):
+        """A satellite that installs gives no answer for 16 minutes: only that part is blamed."""
+        if not self.runs:
+            return
+        sat, offer = self.r.choice(sorted(self.runs.items(), key=lambda run: run[0].id))
+        other = next(lane for part, lane in self.h.lanes.items() if part != offer["part"])
+
+        def blamed():                   # here only: another satellite may be silent too, with that part
+            d = other.store.data["devices"].get(sat.id) or {}
+            return json.dumps([d.get("broken"), d.get("doubts")])
+        before = blamed()
+        self.h.now += 16 * 60
+        self.h.ota.watch()
+        assert blamed() == before, "the other part was blamed for a silence"
+
+    def owner(self):
+        name, part = self.r.choice(["promote", "stop", "resume", "resume", "go_back"]), self.r.choice(PARTS)
+        numbers = self.h.lanes[part].store.numbers()
+        if name == "go_back":
+            self.h.ota.action(name, None, self.r.choice(self.sats).id, part)
+        elif numbers and self.h.ota.action(name, number := self.r.choice(numbers[-3:]))["ok"] and name == "promote":
+            self.promoted.add(number)
+
+    def health(self):
+        self.r.choice(self.sats).health = self.r.choice(["ok", "ok", "no network", "voice_off"])
+
+    def program(self):
+        """An OTA: the libraries stay and their way back is gone, or an older program comes back for some time."""
+        sat = self.r.choice(self.sats[:3])
+        if sat not in self.runs:
+            sat.can_back = False
+            sat.python = self.r.random() < 0.7
+            self.unowned.pop(sat, None)
+
+    def away(self):
+        self.off ^= {self.r.choice(self.sats)}
+
+    def time(self):
+        for sat in self.sats:
+            if self.r.random() < 0.5:
+                sat.health = "ok"
+        if self.r.random() < 0.1:
+            self.h.now += self.r.choice([HOUR, DAY_S])
+        for _ in range(self.r.randint(3, 20)):
+            self.h.now += STEP
+            for sat in self.sats:
+                if sat in self.off:
+                    continue
+                if sat in self.runs:
+                    self.ends(sat)
+                self.act(sat, self.ask(sat))
+
+    def step(self):
+        event = self.r.choices([self.status, self.release, self.owner, self.health, self.program, self.away, self.time,
+                                self.restart, self.silent], [5, 4, 1.5, 1.5, 0.7, 1, 6, 1, 1])[0]
+        self.log.append(event.__name__)
+        event()
+        view = self.h.ota.view()
+        assert len({t["sat_id"] for t in view["targets"]}) == len(view["targets"])
+        assert len({s["number"] for s in view["sets"]}) == len(view["sets"])
+
+    def settle(self):
+        """Nothing new comes and all satellites work: no part keeps the other from its turn for ever."""
+        self.off.clear()
+        self.bad.clear()
+        for lane in self.h.lanes.values():
+            for number in lane.store.numbers():
+                self.h.ota.action("resume", number)
+        for sat in self.sats:
+            sat.health = "ok"
+            sat.python = sat is not self.sats[3]
+        for _ in range(30):
+            for step in range(8):
+                self.h.now += STEP
+                for sat in self.sats:
+                    if sat in self.runs:
+                        self.ends(sat, luck=0.9)
+                        sat.health = "ok"
+                    offer = self.ask(sat)
+                    if offer["action"] == "go_back" and offer["part"] in sat.before:
+                        sat.undo(offer["part"])
+                        sat.tell("went_back", offer["set"], offer["part"])
+                    elif offer["action"] == "install":
+                        self.runs[sat] = offer
+                if step in (0, 4):
+                    self.h.ota.look()
+            self.h.now += DAY_S
+        states = {(t["sat_id"], p["part"]): p["state"] for t in self.h.ota.view()["targets"] for p in t["parts"]}
+        assert set(states.values()) <= {"current", "in_proof", "held"}, states
+
+
+def two_parts(tmp, seed):
+    """One sequence. Gives the house at its end."""
+    house = TwoPartHouse(tmp, seed)
+    try:
+        for _ in range(EVENTS):
+            house.step()
+        if seed % 5 == 0:
+            house.settle()
+    except Exception as err:
+        raise AssertionError(f"seed {seed}, after {house.log}") from err
+    return house
+
+
+@pytest.mark.parametrize("group", range(6))
+def test_random_orders_over_two_parts_keep_the_promises(tmp_path, short_proofs, group):
+    reached = {part: 0 for part in PARTS}
+    for seed in range(group * 15, (group + 1) * 15):
+        stable = two_parts(tmp_path / str(seed), seed).sats[2]
+        reached["packages"] += stable.set is not None
+        reached["python"] += stable.python_set is not None
+    assert min(reached.values()) > 2, reached
